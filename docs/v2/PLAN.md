@@ -243,7 +243,7 @@ that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
 **What blocks the page's thread, measured** (every call into the engine timed
-over a session with all 58 layers on): a height tile goes in in 1 ms and a
+over a session with all 58 vector layers on): a height tile goes in in 1 ms and a
 picture in 0.01; the frame's own work is 1.6 ms with the default layers. The
 two things that were ever long are a layer's geometry going in (0.1 s for the
 biggest, EA's contours: 445,000 edges) and its linework being reduced to a new
@@ -278,6 +278,27 @@ slope (degrees and per cent) or the facing while the ground wears it, from the
 finest ground in memory. Measured on the software renderer the photograph's
 frame is unchanged and a reading costs about a third more (sixteen more
 height lookups a pixel).
+
+**Drawing sheets on the ground.** A layer may carry a PICTURE: EA's fourteen
+registered plan sheets are each one, laid over the rectangle its registration
+gives it (the plan was turned north up when it was registered, so a sheet
+drafted on a turned grid arrives as a turned plan in a transparent frame). The
+pack holds the registered PNG byte for byte — `--verify` reads each back
+against `data/design/` and its rectangle against `data/design_ea.json` — under
+a key of its own (`i/sheet_c_103`), fetched when its row is first switched on
+(0.3 to 3.3 MB a sheet; none in the boot bundle). It is draped the way every
+layer is: a box through the survey's height, each pixel asking where in the
+rectangle the ground it shows is, so the sheet lies on the ground in plan and
+in 3D at every level of detail and a hill in front hides it. Pictures are
+drawn under all linework, wherever their layer is listed. The layer's own
+geometry is the sheet's footprint, so the sheet is found by name, flown to and
+picked like any layer. Seen from far off it is filtered between smaller copies
+of itself that the page makes when it arrives; its colour is multiplied by its
+alpha there too, in the numbers, because a bitmap the browser calls
+premultiplied is one WebGL2 will not take and WebGPU would quietly undo. In
+the current app a sheet is two things — an image overlay on the map, and a
+separate drape mesh in 3D with its own switch that a preset could silently
+turn off (v25); here it is one layer with one switch.
 
 131 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.

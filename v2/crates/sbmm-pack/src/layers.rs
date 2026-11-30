@@ -301,6 +301,8 @@ pub struct Layer {
     pub decl: LayerDecl,
     pub geom: VectorLayer,
     pub props: Vec<J>,
+    /// The bytes of the layer's picture, when it has one (`decl.picture`).
+    pub picture: Option<Vec<u8>>,
 }
 
 impl Layer {
@@ -316,6 +318,8 @@ impl Layer {
                 chunk: format!("v/{name}"),
                 props: Some(format!("p/{name}")),
                 classes,
+                picture: None,
+                opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
                 label_priority: 0.0,
@@ -323,6 +327,7 @@ impl Layer {
             },
             geom: VectorLayer::default(),
             props: Vec::new(),
+            picture: None,
         }
     }
     /// Add a feature and its attributes together, so the two arrays cannot fall
@@ -438,6 +443,12 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         }
         None => skip("EA native CAD", "datajs/d_cad_native.js"),
     }
+    // the drawing sheets, last in the group as the current app lists them (a picture is drawn
+    // under every layer's linework, wherever its layer is listed)
+    match read(repo, "data/design_ea.json")? {
+        Some(d) => design.extend(sheets(repo, &d)?),
+        None => skip("the drawing sheets", "data/design_ea.json"),
+    }
     // Investigations, in the tree's order: the samples, the survey sub-group,
     // the site areas, then the static Datasets sub-group at the bottom.
     // Row ids are made in REGISTRATION order (samples, datasets, survey, site
@@ -497,8 +508,11 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     catalog.check()?;
     let mut names = HashSet::new();
     for l in &layers {
-        if !names.insert(l.decl.chunk.clone()) {
+        if !names.insert(l.decl.chunk.clone()) || l.decl.picture.as_ref().is_some_and(|p| !names.insert(p.chunk.clone())) {
             return Err(format!("two layers share the chunk key {}", l.decl.chunk));
+        }
+        if l.decl.picture.is_some() != l.picture.is_some() {
+            return Err(format!("layer {} declares a picture and has none, or has one it does not declare", l.decl.id));
         }
     }
     Ok(Built { layers, catalog })
@@ -512,6 +526,9 @@ impl Built {
         for l in &self.layers {
             out.push((l.decl.chunk.clone(), l.geom.to_bytes(origin)));
             out.push((l.decl.props.clone().unwrap(), serde_json::to_string(&l.props).expect("attributes serialise").into_bytes()));
+            if let (Some(p), Some(bytes)) = (&l.decl.picture, &l.picture) {
+                out.push((p.chunk.clone(), bytes.clone()));
+            }
         }
         out.push(("names".to_string(), serde_json::to_string(&self.names()).expect("names serialise").into_bytes()));
         out
@@ -545,6 +562,62 @@ impl Built {
 }
 
 // ------------------------------------------------------------ the layers
+
+const SHEET_SUB: &str = "Sheets (draped)";
+const SHEET_EDGE: &str = "#9FB6C2";
+
+/// Width and height of a PNG, from its header.
+pub fn png_size(bytes: &[u8]) -> Option<[u32; 2]> {
+    let be = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    (bytes.get(..8)? == b"\x89PNG\r\n\x1a\n" && bytes.get(12..16)? == b"IHDR").then_some(())?;
+    Some([be(16)?, be(20)?])
+}
+
+/// EA's drawing sheets, each laid on the ground where it was registered
+/// (js/designea.js, `data/design_ea.json`): the sheet's plan, turned north up
+/// when it was registered, as a picture over the rectangle the registration
+/// gives it. One layer a sheet, off until asked for, named as the current app
+/// names its rows; the layer's own geometry is the sheet's footprint. A sheet
+/// with no registration (C-101, the index sheet) has no picture and no layer.
+fn sheets(repo: &Path, d: &J) -> R<Vec<Layer>> {
+    let mut out = Vec::new();
+    let mut all: Vec<&(String, J)> = d.get("sheets").entries().iter().collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, s) in all {
+        let r = s.get("raster");
+        let (Some(file), Some(x0), Some(y0), Some(x1), Some(y1)) = (r.get("file").s(), r.get("x0").f(), r.get("y0").f(), r.get("x1").f(), r.get("y1").f()) else { continue };
+        let path = repo.join("data/design").join(file);
+        let Ok(bytes) = std::fs::read(&path) else {
+            println!("layers: no {}: sheet {name} not built", path.display());
+            continue;
+        };
+        let size = png_size(&bytes).ok_or(format!("{file} is not a PNG"))?;
+        if (Some(size[0] as f64), Some(size[1] as f64)) != (r.get("w").f(), r.get("h").f()) {
+            return Err(format!("{file} is {} x {} and its registration says otherwise", size[0], size[1]));
+        }
+        let subject = s.get("subject").s().unwrap_or("");
+        let early = s.get("design_set").s() == Some("90%");
+        let label = format!("{name}{}{}", if subject.is_empty() { String::new() } else { format!(" · {subject}") }, if early { " (90 %)" } else { "" });
+        let set = if early { "the 90 % Pre-Final Design set (May 2025); absent from the Final set" } else { "EA Final Residential Design, September 2025" };
+        let key = slug(name);
+        let mut l = Layer::new(
+            &format!("design/sheet_{key}"),
+            Some(SHEET_SUB),
+            &label,
+            false,
+            vec![class("", stroke(SHEET_EDGE, 0.9, 1.2, 0.8, Some([6.0, 4.0])), None, None)],
+            Some(format!("{name} — {subject}. From {set}. The plan as registered: {} ft a pixel; {}.", js_num(r.get("ft_per_px").f().unwrap_or(0.0)), s.get("method").s().unwrap_or("registered by its printed nodes"))),
+        );
+        l.decl.picture = Some(sbmm_core::catalog::Picture { chunk: format!("i/sheet_{key}"), rect: [x0, y0, x1, y1], size });
+        l.decl.opacity = Some(0.85);
+        l.picture = Some(bytes);
+        let ring = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+        let keep = |k: &str| s.get(k).clone();
+        l.polygon(0, name, &[(ring, false)], obj(vec![("sheet", st(name)), ("subject", st(subject)), ("design_set", keep("design_set")), ("ft_per_px", r.get("ft_per_px").clone()), ("rotation_deg", keep("rot_deg")), ("residual_max_ft", keep("resid_max_ft")), ("ortho_agree_ft", keep("ortho_agree_ft"))]));
+        out.push(l);
+    }
+    Ok(out)
+}
 
 fn ring_area(r: &[[f64; 2]]) -> f64 {
     (0..r.len()).map(|i| r[i][0] * r[(i + 1) % r.len()][1] - r[(i + 1) % r.len()][0] * r[i][1]).sum::<f64>().abs() / 2.0
@@ -1647,6 +1720,8 @@ pub fn guard_cultural(repo: &Path, chunks: &[(String, Vec<u8>)], origin: [f64; 2
             if v.coords.iter().any(|c| points.contains(&(q(c[0], origin[0]), q(c[1], origin[1])))) {
                 return Err(format!("{k}: a vertex sits on a cultural-resources location"));
             }
+        } else if k.starts_with("i/") {
+            // a picture: its bytes are not text, and a search of them for a word would only ever find noise
         } else if hit(&String::from_utf8_lossy(b)) {
             return Err(format!("{k}: carries cultural-resources text"));
         }
@@ -2021,6 +2096,14 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
         }
         m.insert("base/place_names".into(), out);
     }
+    // the drawing sheets: each one's rectangle, straight from its registration
+    if let Some(d) = vread(repo, "data/design_ea.json") {
+        for (name, s) in d["sheets"].as_object().into_iter().flatten() {
+            let r = &s["raster"];
+            let (Some(x0), Some(y0), Some(x1), Some(y1)) = (r["x0"].as_f64(), r["y0"].as_f64(), r["x1"].as_f64(), r["y1"].as_f64()) else { continue };
+            m.insert(format!("design/sheet_{}", slug(name)), RefF::new(Kind::Polygon, 0, name.clone(), vec![(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]], false)]).into_iter().collect());
+        }
+    }
     m
 }
 
@@ -2181,6 +2264,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
     let (mut tot_b, mut tot_f) = (0u64, 0usize);
+    let mut pictures = 0usize;
     let mut areas = Vec::new();
     for d in &cat.layers {
         let vb = file(&d.chunk)?;
@@ -2188,6 +2272,28 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         let pb = file(d.props.as_deref().unwrap_or(""))?;
         let props: Vec<serde_json::Value> = serde_json::from_slice(&pb).map_err(|e| format!("{}: {e}", d.id))?;
         let mut bad: Vec<String> = Vec::new();
+        // a picture: the file the registration names, byte for byte, over the rectangle it gives
+        if let Some(p) = &d.picture {
+            let pb = file(&p.chunk)?;
+            let ea: serde_json::Value = serde_json::from_str(&fs::read_to_string(repo.join("data/design_ea.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let sheet = ea["sheets"].as_object().and_then(|m| m.iter().find(|(k, _)| format!("i/sheet_{}", slug(k)) == p.chunk)).map(|(_, s)| &s["raster"]);
+            match sheet {
+                Some(r) => {
+                    let src = fs::read(repo.join("data/design").join(r["file"].as_str().unwrap_or(""))).unwrap_or_default();
+                    let rect = [r["x0"].as_f64(), r["y0"].as_f64(), r["x1"].as_f64(), r["y1"].as_f64()].map(|v| v.unwrap_or(f64::NAN));
+                    if src != pb || png_size(&pb) != Some(p.size) || rect != p.rect {
+                        bad.push("its picture is not the registered sheet's".into());
+                    }
+                    // and the layer's own geometry is that rectangle
+                    let e = v.coords.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |e, c| [e[0].min(c[0]), e[1].min(c[1]), e[2].max(c[0]), e[3].max(c[1])]);
+                    if !(0..4).all(|k| (e[k] - p.rect[k]).abs() <= tol) {
+                        bad.push("its footprint is not its picture's rectangle".into());
+                    }
+                    pictures += 1;
+                }
+                None => bad.push(format!("no sheet is registered for {}", p.chunk)),
+            }
+        }
         if props.len() != v.features.len() {
             bad.push(format!("{} attribute rows for {} features", props.len(), v.features.len()));
         }
@@ -2257,7 +2363,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", d.id, v.features.len(), verts, vb.len(), if d.on { "on" } else { "off" }, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
         ok &= bad.is_empty();
     }
-    println!("{} layers, {} features, {} bytes of geometry and attributes", cat.layers.len(), tot_f, tot_b);
+    println!("{} layers, {} features, {} bytes of geometry and attributes; {} pictures, each the registered sheet byte for byte over its rectangle", cat.layers.len(), tot_f, tot_b, pictures);
     // EA's CAD: the count each layer must carry, from the payload the app reads and
     // again from the plain JSON the builder writes beside it (data/design/cad_native.json)
     if !cad_rows.is_empty() || cad.is_some() {

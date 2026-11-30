@@ -12,10 +12,12 @@ import type { Transport } from "./pack.ts";
 const MAX_IN_FLIGHT = 8;
 const RETRY_AFTER_MS = 8000;
 
-type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap };
+type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap } | { key: string; picture: ImageBitmap[]; chunk: true };
 
 /** A chunk that is not a tile of a pyramid: the catalog, a layer's geometry. */
 const isChunk = (key: string) => key === "catalog" || key.startsWith("v/");
+/** A layer's picture: a drawing sheet that lies on the ground. */
+const isPicture = (key: string) => key.startsWith("i/");
 
 export class Stream {
   readonly net = { files: 0, bytes: 0 };
@@ -56,6 +58,7 @@ export class Stream {
   /** A chunk in hand (the boot bundle's): decode and queue it like any other. */
   async take(key: string, bytes: Uint8Array): Promise<void> {
     if (isChunk(key)) this.ready.push({ key, bytes, chunk: true });
+    else if (isPicture(key)) this.ready.push({ key, picture: await decodePicture(bytes), chunk: true });
     else if (this.heights.has(key.slice(0, key.indexOf("/")))) this.ready.push({ key, bytes });
     else this.ready.push({ key, bitmap: await decode(bytes) });
   }
@@ -105,7 +108,10 @@ export class Stream {
       if ("chunk" in a && a.key !== "catalog" && !calm) { held.push(a); continue; }
       this.flying.delete(a.key);
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
-      if ("chunk" in a) {
+      if ("picture" in a) {
+        this.engine.put_picture(a.key, a.picture);
+        this.onLayers();
+      } else if ("chunk" in a) {
         this.engine.put_chunk(a.key, a.bytes);
         this.onLayers();
       } else if ("bytes" in a) this.engine.put_height(layer, a.bytes);
@@ -120,4 +126,42 @@ export class Stream {
 
 function decode(bytes: Uint8Array): Promise<ImageBitmap> {
   return createImageBitmap(new Blob([bytes as BlobPart], { type: "image/jpeg" }), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+}
+
+/** A picture and each smaller copy of it, largest first, down to a few pixels: what the
+ *  engine filters between when the picture is seen from far off.
+ *
+ *  Each is handed over with its colour already multiplied by its alpha, so that a
+ *  transparent edge takes no colour from the nothing beside it when it is filtered. That
+ *  is done HERE, to the numbers: a bitmap the browser itself calls premultiplied is one
+ *  WebGL2 will not take and WebGPU would quietly undo, so the engine is given a plain
+ *  bitmap whose numbers are the premultiplied ones. */
+async function decodePicture(bytes: Uint8Array): Promise<ImageBitmap[]> {
+  const plain = { premultiplyAlpha: "none", colorSpaceConversion: "none" } as const;
+  let from = await createImageBitmap(new Blob([bytes as BlobPart], { type: "image/png" }), { colorSpaceConversion: "none" });
+  const [w, h] = [from.width, from.height];
+  const g = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true })!;
+  g.imageSmoothingQuality = "high";
+  const out: ImageBitmap[] = [];
+  for (let k = 0; k < 12; k++) {
+    const [lw, lh] = [Math.max(1, w >> k), Math.max(1, h >> k)];
+    // each level from the one before it: a halving at a time is the average a smaller copy should be
+    g.clearRect(0, 0, lw, lh);
+    g.drawImage(from, 0, 0, lw, lh);
+    from.close();
+    const img = g.getImageData(0, 0, lw, lh);
+    from = await createImageBitmap(img, plain);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3]!;
+      if (a === 255) continue;
+      d[i] = (d[i]! * a + 127) / 255;
+      d[i + 1] = (d[i + 1]! * a + 127) / 255;
+      d[i + 2] = (d[i + 2]! * a + 127) / 255;
+    }
+    out.push(await createImageBitmap(img, plain));
+    if (lw <= 4 || lh <= 4) break;
+  }
+  from.close();
+  return out;
 }

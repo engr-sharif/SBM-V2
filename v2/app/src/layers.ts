@@ -14,7 +14,7 @@ import type { Compute } from "./compute.ts";
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[] };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
 
@@ -173,8 +173,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           if (l.provenance) row.title = l.provenance;
           row.append(box, sw, name);
-          if (l.on && !l.loaded) row.append(el("i", "wait"));
-          else if (l.features !== null) row.append(el("em", "", String(l.features)));
+          if (l.on && (!l.loaded || l.picture === false)) row.append(el("i", "wait"));
+          else if (l.features !== null && l.picture === null) row.append(el("em", "", String(l.features)));
           if (l.on) {
             const more = el("button", "more", "⋯");
             more.title = "Opacity, zoom to";

@@ -46,6 +46,15 @@ pub struct LayerDecl {
     pub props: Option<String>,
     /// How each class of feature is drawn; a feature's `class` indexes this.
     pub classes: Vec<Class>,
+    /// A picture laid on the ground under the layer's geometry: a drawing
+    /// sheet, registered. The geometry is then what the picture is OF (its
+    /// footprint), so the layer is found, named and picked like any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    /// How strongly the layer is drawn when the app is first opened, where
+    /// that is not fully (a sheet over a photograph).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     /// Drawn only while a screen pixel at the target is at most this many feet
     /// (a dense layer that is noise from far away).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +69,19 @@ pub struct LayerDecl {
     /// Where the data came from, for the layer's information card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
+}
+
+/// A picture that lies on the ground: where it is in the pack, and where on
+/// the ground. It is north up — a sheet drafted on a turned grid was turned
+/// back when it was registered — and its first row is its north edge.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Picture {
+    /// Pack key of the image (`"i/sheet_c103"`): a PNG, transparent where the picture has nothing.
+    pub chunk: String,
+    /// `[x0, y0, x1, y1]`, world feet: the outer edges of its corner pixels.
+    pub rect: [f64; 4],
+    /// Its size in pixels.
+    pub size: [u32; 2],
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -167,6 +189,14 @@ impl Catalog {
             if l.classes.is_empty() {
                 return Err(format!("layer {} has no class", l.id));
             }
+            if let Some(p) = &l.picture {
+                if !p.chunk.starts_with("i/") || !(p.rect[2] > p.rect[0] && p.rect[3] > p.rect[1]) || p.size.contains(&0) {
+                    return Err(format!("layer {}: its picture has no key under i/, no extent, or no size", l.id));
+                }
+            }
+            if l.opacity.is_some_and(|o| !(o > 0.0 && o <= 1.0)) {
+                return Err(format!("layer {}: an opacity is more than 0 and at most 1", l.id));
+            }
             for c in &l.classes {
                 let cols = c.stroke.iter().map(|s| &s.color).chain(c.fill.iter()).chain(c.point.iter().flat_map(|p| std::iter::once(&p.color).chain(p.outline.iter())));
                 let mut any = false;
@@ -202,6 +232,8 @@ mod tests {
                 chunk: "v/dus".into(),
                 props: Some("p/dus".into()),
                 classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true, naming: None }],
+                picture: None,
+                opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
                 label_priority: 0.0,

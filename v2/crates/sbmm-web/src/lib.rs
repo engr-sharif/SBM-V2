@@ -657,6 +657,15 @@ impl Engine {
         self.layers.put(&self.device, key, bytes).map_err(js_err)
     }
 
+    /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
+    /// the browser: an array of ImageBitmaps, the picture and each smaller copy
+    /// of it, largest first. False if no layer wanted it.
+    pub fn put_picture(&mut self, key: &str, levels: js_sys::Array) -> bool {
+        let levels: Vec<web_sys::ImageBitmap> = levels.iter().filter_map(|v| v.dyn_into().ok()).collect();
+        self.dirty = true;
+        self.layers.put_picture(&self.device, &self.queue, &self.globals, &self.reach, key, levels)
+    }
+
     /// The names of a layer's features as a JSON array, in feature order; `[]`
     /// until its geometry has arrived.
     pub fn feature_names(&self, id: &str) -> String {
@@ -715,7 +724,7 @@ impl Engine {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
                     "on": l.on, "opacity": l.opacity, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
-                    "provenance": l.decl.provenance, "props": l.decl.props,
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i),
                     "classes": l.decl.classes,
                 })
             })

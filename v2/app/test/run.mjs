@@ -343,6 +343,53 @@ for (const mode of modes) {
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 4 && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    // a drawing sheet lies on the ground where it was registered: a picture layer, fetched when switched on,
+    // drawn under the linework, inside its rectangle and nowhere else, and gone again when switched off
+    // (a sheet drafted on a turned grid is a turned plan in a transparent frame, so about half its rectangle changes)
+    const sheet = await S(async () => {
+      const E = SBV2.engine, ID = "design/sheet_c_103", cam = Array.from(E.camera());
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const shot = () => { const c = document.createElement("canvas"); c.width = 288; c.height = 180; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 288, 180); return g.getImageData(0, 0, 288, 180).data; };
+      const before = row();
+      // its footprint first (the layer's own geometry), to fly to it; then the view with the sheet off
+      E.set_layer(ID, true, 0.85); SBV2.kick();
+      for (let k = 0; k < 400 && !(row().loaded && row().picture); k++) await new Promise(r => setTimeout(r, 50));
+      const arrived = row();
+      E.fly_to_layer(ID, -1); SBV2.kick();
+      await SBV2.settled(60000);
+      const on = shot();
+      const light = d => { let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200) n++; return n / (d.length / 4); };
+      // where on the view the rectangle is: the sheet's four corners, projected by picking the ground back
+      E.set_layer(ID, false, 0.85); SBV2.kick();
+      await SBV2.settled(60000);
+      const off = shot();
+      let inside = 0, outside = 0, nIn = 0, nOut = 0;
+      const [x0, y0, x1, y1] = [6370568.887, 2129343.982, 6370922.387, 2129677.482];
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
+      for (let j = 4; j < 180; j += 8) for (let i = 4; i < 288; i += 8) {
+        const p = E.pick((i + 0.5) * W / 288, (j + 0.5) * H / 180), k = (j * 288 + i) * 4;
+        if (!p.length) continue;
+        const d = Math.abs(on[k] - off[k]) + Math.abs(on[k + 1] - off[k + 1]) + Math.abs(on[k + 2] - off[k + 2]) > 24;
+        // a margin either side of the edge: a sample is a block of pixels, and the footprint's own outline is drawn there
+        if (p[0] > x0 + 12 && p[0] < x1 - 12 && p[1] > y0 + 12 && p[1] < y1 - 12) { nIn++; if (d) inside++; }
+        else if (p[0] < x0 - 12 || p[0] > x1 + 12 || p[1] < y0 - 12 || p[1] > y1 + 12) { nOut++; if (d) outside++; }
+      }
+      const found = JSON.parse(E.pick_features(W / 2, H / 2)).map(f => f.layer);
+      E.set_layer(ID, true, 0.85); SBV2.kick();
+      await SBV2.settled(60000);
+      const picked = JSON.parse(E.pick_features(W / 2, H / 2)).filter(f => f.layer === ID).map(f => f.name);
+      const net = SBV2.stream.net.files;
+      E.set_layer(ID, false, 0.85); SBV2.kick();
+      E.set_layer(ID, true, 0.85); SBV2.kick();
+      await SBV2.settled(60000);
+      const again = SBV2.stream.net.files - net;
+      E.set_layer(ID, before.on, before.opacity);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { before, arrived, lightOn: light(on), lightOff: light(off), inside, nIn, outside, nOut, found, picked, again, sheets: JSON.parse(E.layers()).layers.filter(l => l.picture !== null).length };
+    });
+    check(mode, "a drawing sheet lies on the ground where it was registered: inside its rectangle and nowhere else", sheet.before.picture === false && !sheet.before.on && Math.abs(sheet.before.opacity - 0.85) < 1e-6 && sheet.arrived.picture === true && sheet.sheets === 14 && sheet.nIn > 40 && sheet.inside / sheet.nIn > 0.4 && sheet.nOut > 20 && sheet.outside === 0 && !sheet.found.includes("design/sheet_c_103") && sheet.picked.join() === "C-103" && sheet.again === 0, `${sheet.sheets} sheets; C-103: ${sheet.inside} of ${sheet.nIn} samples inside changed, ${sheet.outside} of ${sheet.nOut} outside; picked ${sheet.picked.join()}; fetched again ${sheet.again}`);
+
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them
     await page.mouse.move(700, 430);
@@ -498,6 +545,7 @@ for (const mode of modes) {
     check(mode, "3 tilts into a 3D view of the same place", cam2[4] > 30 && cam2[4] < 45 && Math.hypot(cam2[0] - cam1[0], cam2[1] - cam1[1]) < 1, `elevation ${cam2[4].toFixed(1)}`);
     const names3 = await S(() => JSON.parse(SBV2.engine.labels()));
     check(mode, "names stand on the ground in 3D too, and still do not overlap", names3.length > 0 && overlap(names3) === 0, `${names3.length} names`);
+
     await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
 
     // an orbit: right-drag turns about the point it began on

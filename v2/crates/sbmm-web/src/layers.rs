@@ -263,6 +263,8 @@ fn own_layers() -> Vec<LayerDecl> {
         chunk: String::new(),
         props: None,
         classes,
+        picture: None,
+        opacity: None,
         max_ft_per_px: None,
         label_max_ft_per_px: None,
         label_priority: priority,
@@ -297,6 +299,25 @@ pub struct Layer {
     style: wgpu::Buffer,
     bind: wgpu::BindGroup,
     loaded: Option<Loaded>,
+    /// The layer's picture, when it has one (a drawing sheet on the ground).
+    pic: Option<Pic>,
+}
+
+/// A layer's picture: where it lies, and — once it has arrived — the picture.
+struct Pic {
+    uniform: wgpu::Buffer,
+    rect: [f32; 4],
+    /// The picture and the group it is drawn with (made again when the view changes size).
+    view: Option<wgpu::TextureView>,
+    bind: Option<wgpu::BindGroup>,
+}
+
+/// `Pic` in picture.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PicUniform {
+    rect: [f32; 4],
+    opts: [f32; 4],
 }
 
 /// One answer of the pick over every layer.
@@ -319,6 +340,11 @@ pub struct Layers {
     prism_ib: wgpu::Buffer,
     quad_vb: wgpu::Buffer,
     quad_ib: wgpu::Buffer,
+    pic_layout: wgpu::BindGroupLayout,
+    pic_pipeline: wgpu::RenderPipeline,
+    pic_sampler: wgpu::Sampler,
+    box_vb: wgpu::Buffer,
+    box_ib: wgpu::Buffer,
     origin: [f64; 2],
     label_layout: wgpu::BindGroupLayout,
     label_pipeline: wgpu::RenderPipeline,
@@ -457,6 +483,55 @@ impl Layers {
             cache: None,
         });
         let label_sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("label"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        // pictures on the ground: a box through the survey's height, the faces the view leaves it by
+        let pic_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("picture"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("picture.wgsl")).into()) });
+        let pic_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("picture"),
+            entries: &[
+                uniform(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                uniform(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let pic_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("picture"), bind_group_layouts: &[Some(&pic_layout)], immediate_size: 0 });
+        let pic_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("picture"),
+            layout: Some(&pic_pl),
+            vertex: wgpu::VertexState {
+                module: &pic_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &pic_shader, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })] }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let pic_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("picture"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        // a unit box: corner = x + 2y + 4z, faces wound counter-clockwise from outside
+        let box_v: [f32; 24] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let box_i: [u16; 36] = [0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 3, 2, 6, 3, 6, 7, 2, 0, 4, 2, 4, 6, 1, 3, 7, 1, 7, 5];
         let label_cap = 256u64;
         let label_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("labels"), size: label_cap * std::mem::size_of::<LabelInst>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let (v, i) = (wgpu::BufferUsages::VERTEX, wgpu::BufferUsages::INDEX);
@@ -480,6 +555,11 @@ impl Layers {
             prism_ib: buffer(device, queue, "prism", i, bytemuck::cast_slice(&prism_i)),
             quad_vb: buffer(device, queue, "quad", v, bytemuck::cast_slice(&quad_v)),
             quad_ib: buffer(device, queue, "quad", i, bytemuck::cast_slice(&quad_i)),
+            pic_layout,
+            pic_pipeline,
+            pic_sampler,
+            box_vb: buffer(device, queue, "box", v, bytemuck::cast_slice(&box_v)),
+            box_ib: buffer(device, queue, "box", i, bytemuck::cast_slice(&box_i)),
             origin: [0.0, 0.0],
         }
     }
@@ -502,9 +582,14 @@ impl Layers {
         self.groups = catalog.groups;
         self.list.clear();
         for decl in catalog.layers {
-            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0)));
+            let opacity = decl.opacity.unwrap_or(1.0);
+            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, opacity)));
             let bind = self.bind(device, globals, depth, &style);
-            self.list.push(Layer { on: decl.on, opacity: 1.0, decl, style, bind, loaded: None });
+            let pic = decl.picture.as_ref().map(|p| {
+                let rect = [(p.rect[0] - origin[0]) as f32, (p.rect[1] - origin[1]) as f32, (p.rect[2] - origin[0]) as f32, (p.rect[3] - origin[1]) as f32];
+                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None }
+            });
+            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic });
         }
         // the engine's own two layers, last so they are drawn over everything: what the user
         // has made, and the sketch in hand. They are layers like any other — draped, named and
@@ -515,7 +600,7 @@ impl Layers {
         for decl in own_layers() {
             let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0)));
             let bind = self.bind(device, globals, depth, &style);
-            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None });
+            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None });
             self.install(device, self.list.len() - 1, VectorLayer::default());
         }
     }
@@ -524,7 +609,62 @@ impl Layers {
     pub fn rebind(&mut self, device: &wgpu::Device, globals: &wgpu::Buffer, depth: &wgpu::TextureView) {
         for i in 0..self.list.len() {
             self.list[i].bind = self.bind(device, globals, depth, &self.list[i].style);
+            if let Some(p) = self.list[i].pic.as_ref().filter(|p| p.view.is_some()) {
+                let bind = self.bind_picture(device, globals, depth, p);
+                self.list[i].pic.as_mut().unwrap().bind = Some(bind);
+            }
         }
+    }
+
+    fn bind_picture(&self, device: &wgpu::Device, globals: &wgpu::Buffer, depth: &wgpu::TextureView, p: &Pic) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("picture"),
+            layout: &self.pic_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: p.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(p.view.as_ref().expect("a picture that has arrived")) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.pic_sampler) },
+            ],
+        })
+    }
+
+    /// A layer's picture has arrived, as the browser decoded it: the picture
+    /// itself and each smaller copy of it down to a few pixels, largest first
+    /// (each half the one before, rounded down), every one with its colour
+    /// already multiplied by its alpha. True if a layer took it.
+    pub fn put_picture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, key: &str, levels: Vec<web_sys::ImageBitmap>) -> bool {
+        let Some(i) = self.list.iter().position(|l| l.decl.picture.as_ref().is_some_and(|p| p.chunk == key)) else { return false };
+        let Some(first) = levels.first() else { return false };
+        let (w, h) = (first.width(), first.height());
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        for (k, b) in levels.into_iter().enumerate() {
+            let size = wgpu::Extent3d { width: (w >> k).max(1), height: (h >> k).max(1), depth_or_array_layers: 1 };
+            if (b.width(), b.height()) != (size.width, size.height) {
+                return false;
+            }
+            queue.copy_external_image_to_texture(
+                &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(b), origin: wgpu::Origin2d::ZERO, flip_y: false },
+                // copied as it is: the page has already multiplied the colour by the alpha (WebGL2 takes
+                // a bitmap no other way, and WebGPU would undo a premultiplied one)
+                wgpu::CopyExternalImageDestInfo { texture: &tex, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All, color_space: wgpu::PredefinedColorSpace::Srgb, premultiplied_alpha: false },
+                size,
+            );
+        }
+        self.list[i].pic.as_mut().unwrap().view = Some(tex.create_view(&Default::default()));
+        let bind = self.bind_picture(device, globals, depth, self.list[i].pic.as_ref().unwrap());
+        self.list[i].pic.as_mut().unwrap().bind = Some(bind);
+        true
     }
 
     pub fn find(&self, id: &str) -> Option<usize> {
@@ -537,12 +677,21 @@ impl Layers {
         if l.opacity != opacity {
             l.opacity = opacity;
             queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, opacity)));
+            if let Some(p) = &l.pic {
+                queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity, 0.0, 0.0, 0.0] }));
+            }
         }
     }
 
     /// Pack keys of the geometry that is switched on and has not arrived.
     pub fn wanted(&self) -> impl Iterator<Item = &str> {
-        self.list.iter().filter(|l| l.on && l.loaded.is_none() && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.as_str())
+        let pictures = self.list.iter().filter(|l| l.on && l.pic.as_ref().is_some_and(|p| p.view.is_none())).filter_map(|l| Some(l.decl.picture.as_ref()?.chunk.as_str()));
+        self.list.iter().filter(|l| l.on && l.loaded.is_none() && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.as_str()).chain(pictures)
+    }
+
+    /// Has a layer's picture arrived? `None` for a layer that has none.
+    pub fn pictured(&self, i: usize) -> Option<bool> {
+        self.list[i].pic.as_ref().map(|p| p.view.is_some())
     }
 
     /// A geometry chunk has arrived. True if a layer took it.
@@ -689,6 +838,16 @@ impl Layers {
             pass.set_vertex_buffer(1, b.buf.slice(..));
             for &(first, n) in &b.runs {
                 pass.draw_indexed(0..indices, 0, first..first + n);
+            }
+        }
+        // pictures first: a sheet lies under every layer's linework, wherever its layer is listed
+        for l in self.list.iter().filter(|l| l.on && l.opacity > 0.0) {
+            if let Some(bind) = l.pic.as_ref().and_then(|p| p.bind.as_ref()) {
+                pass.set_pipeline(&self.pic_pipeline);
+                pass.set_bind_group(0, bind, &[]);
+                pass.set_vertex_buffer(0, self.box_vb.slice(..));
+                pass.set_index_buffer(self.box_ib.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..36, 0, 0..1);
             }
         }
         for l in self.list.iter().filter(shown) {
