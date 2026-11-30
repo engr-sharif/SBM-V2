@@ -50,6 +50,10 @@
 //! | [`overtop`] | the overtopping analysis (rim spill, stage table, conduit spill) and its host | `overtop`, `js/water.js` overtop |
 //! | [`trace`] | the raindrop chained across windows, resumable a window at a time | `js/water.js` `traceRun` |
 //! | [`runoff`] | the design storm (curve numbers, TR-55 Tc, the SCS unit hydrograph) and level-pool routing | `runoff`, `js/runoff.js` `routeOne` |
+//! | [`tem`] | the 2026 TEM soundings gridded by kriging, IDW, nearest neighbour or minimum curvature | `temJob` |
+//! | [`temmap`] | maps derived from the TEM model: an interval, the top of the conductor, the support | `temMapJob` |
+//! | [`temwaste`] | the base of the waste: the logged contacts kriged, with or without the TEM as a drift | `temWasteJob` |
+//! | [`temseep`] | the conductive ground in an elevation band and the least-resistive route across it | `temSeepJob` |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
 //! in V1 (d3-delaunay). It is ported here as the same algorithm, so the
@@ -73,6 +77,10 @@ pub mod job;
 pub mod network;
 pub mod overtop;
 pub mod runoff;
+pub mod tem;
+pub mod temmap;
+pub mod temseep;
+pub mod temwaste;
 pub mod trace;
 pub mod volume;
 
@@ -86,6 +94,12 @@ pub use geom::simplify_path;
 pub use network::{Link, Mouth, Network, Node};
 pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
 pub use runoff::{route_one, runoff, RouteResult, RouteSpec, RunoffJob, RunoffResult, StageRow};
+pub use tem::{tem, Experimental, TemError, TemIdwOptions, TemJob, TemMcOptions, TemMethod, TemModel, TemResult,
+              TemVgOptions, Variogram, VgType};
+pub use temmap::{tem_stats, temmap, TemDatum, TemDir, TemInterval, TemMapJob, TemMapResult, TemMapWhat, TemStats,
+                 TemSupport, TemTop};
+pub use temseep::{temseep, SeepRoute, SeepStats, TemSeepJob, TemSeepResult};
+pub use temwaste::{temwaste, TemWasteJob, TemWasteResult, WasteCv, WasteHole, WasteHoleOut, WasteMethod, WasteTarget};
 pub use trace::{trace, Leg, Trace, TraceOptions, Tracer};
 pub use volume::{volume, Base, DesignGrid, VolumeJob, VolumeResult};
 

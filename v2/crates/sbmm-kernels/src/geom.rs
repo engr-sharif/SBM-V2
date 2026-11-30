@@ -737,6 +737,41 @@ pub fn js_log(x0: f64) -> f64 {
     }
 }
 
+/// V8's `Math.log10(x)` (fdlibm `__ieee754_log10`, built on [`js_log`]): the
+/// exponent is split off, the mantissa's natural log is scaled by 1/ln 10 and
+/// the exponent's share is added in two parts. The TEM kernels take every
+/// resistivity through it, and the platform's `log10` is not this routine to
+/// the last bit (`tests/tem.rs` counts the cases).
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+pub fn js_log10(x0: f64) -> f64 {
+    const TWO54: f64 = 1.80143985094819840000e+16;
+    const IVLN10: f64 = 4.34294481903251816668e-01;
+    const LOG10_2HI: f64 = 3.01029995663611771306e-01;
+    const LOG10_2LO: f64 = 3.69423907715893078616e-13;
+    let mut x = x0;
+    let mut hx = hi_word(x);
+    let mut lx = lo_word(x);
+    let mut k: i32 = 0;
+    if hx < 0x0010_0000 {
+        if ((hx & 0x7fff_ffff) as u32 | lx) == 0 { return f64::NEG_INFINITY; }
+        if hx < 0 { return f64::NAN; }
+        // a subnormal: scale it up
+        k -= 54;
+        x *= TWO54;
+        hx = hi_word(x);
+        lx = lo_word(x);
+    }
+    if hx >= 0x7ff0_0000 { return x + x; }
+    if hx == 0x3ff0_0000 && lx == 0 { return 0.0; }
+    k += (hx >> 20) - 1023;
+    let i = ((k as u32) & 0x8000_0000) >> 31;
+    hx = (hx & 0x000f_ffff) | ((0x3ff - i as i32) << 20);
+    let y = (k + i as i32) as f64;
+    x = from_words(hx, lx);
+    let z = y * LOG10_2LO + IVLN10 * js_log(x);
+    z + y * LOG10_2HI
+}
+
 /// V8's `Math.pow(x, y)`: fdlibm `__ieee754_pow` (the 5.3 special cases, so
 /// `1 ** NaN` and `(±1) ** ±Infinity` are NaN as JavaScript wants) with V8's
 /// own last step. See the section note.
