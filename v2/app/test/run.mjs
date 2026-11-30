@@ -1,0 +1,156 @@
+// The browser suite for the V2 app: what only a browser can show.
+//
+//   xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs [webgpu,gl,file]
+//
+// It opens the built app (dist/hosted over http on each backend, dist/portable
+// over file://), drives it with real pointer events and checks the things the
+// native tests cannot: that both backends draw, that an idle view draws
+// nothing, that the ground follows the hand, and that the page that opens from
+// disk streams its data without fetching anything. It prints PASS/FAIL lines
+// and a table of timings, and writes screenshots to test/shots/.
+//
+// WebGPU draws nothing in headless Chromium on a machine with no GPU, so the
+// browser is opened with a window: run under xvfb-run.
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.resolve(HERE, "../dist");
+const SHOTS = path.join(HERE, "shots");
+fs.mkdirSync(SHOTS, { recursive: true });
+const { chromium } = createRequire(path.resolve(HERE, "../../../test/x.js"))("playwright");
+const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);
+
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".bin": "application/octet-stream" };
+const srv = http.createServer((q, s) => {
+  const f = path.join(DIST, "hosted", decodeURIComponent(q.url.split("?")[0]).replace(/\/$/, "/index.html"));
+  fs.readFile(f, (e, d) => {
+    if (e) { s.writeHead(404); s.end(); return; }
+    s.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream" });
+    s.end(d);
+  });
+});
+await new Promise(r => srv.listen(0, r));
+const HOSTED = `http://localhost:${srv.address().port}/index.html`;
+const PORTABLE = pathToFileURL(path.join(DIST, "portable/index.html")).href;
+
+const ARGS = {
+  webgpu: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--no-sandbox"],
+  gl: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"],
+};
+const modes = (process.argv[2] || "webgpu,gl,file").split(",");
+let failed = 0;
+const table = {};
+const check = (mode, name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} [${mode}] ${name}${detail ? "  " + detail : ""}`); };
+const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+
+for (const mode of modes) {
+  const file = mode === "file";
+  const browser = await chromium.launch({ args: ARGS[file ? "gl" : mode], headless: false, executablePath: CHROME });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const logs = [];
+  const requests = [];
+  page.on("console", m => { if (m.type() === "error" || m.type() === "warning") logs.push(m.text()); });
+  page.on("pageerror", e => logs.push("PAGEERROR " + e.message));
+  page.on("request", r => requests.push(r.url()));
+  try {
+    await page.goto((file ? PORTABLE : HOSTED) + "?perf" + (mode === "gl" ? "&gl" : ""));
+    await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
+    const S = fn => page.evaluate(fn);
+    const boot = await S(() => ({ ...SBV2.timings, backend: SBV2.backend }));
+    check(mode, "the app starts and names its backend", /WebGpu|Gl/.test(boot.backend), boot.backend);
+    if (mode === "webgpu") check(mode, "WebGPU is the backend when the browser has it", /WebGpu/.test(boot.backend) && !boot.fallback);
+    check(mode, "the first frame came from the boot bundle alone", boot.bootBytes < 3e6, `${(boot.bootBytes / 1e6).toFixed(2)} MB, first frame at ${boot.total} ms`);
+
+    check(mode, "the opening view settles", await S(() => SBV2.settled()));
+    // how much of the view is ground (unlike the corner, which is beyond the survey), and how varied it is
+    const lit = () => S(() => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let n = 0; const seen = new Set(); for (let i = 0; i < d.length; i += 4) { if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 24) n++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); } return { ground: +(n / (d.length / 4)).toFixed(3), colours: seen.size }; });
+    const open = await lit();
+    check(mode, "the survey is on screen, in plan, with its photograph", open.ground > 0.25 && open.colours > 100, JSON.stringify(open));
+    const cam0 = await S(() => Array.from(SBV2.engine.camera()));
+    check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
+
+    // an idle view draws nothing
+    const f0 = await S(() => SBV2.frames);
+    await page.waitForTimeout(1500);
+    const f1 = await S(() => SBV2.frames);
+    check(mode, "an idle view draws no frame", f1 === f0, `${f1 - f0} frames in 1.5 s`);
+
+    // the ground follows the hand (slowly, and held before release: no coasting)
+    const A = [700, 300], B = [860, 420];
+    const under = p => page.evaluate(p => Array.from(SBV2.engine.pick(p[0], p[1])), p);
+    const g0 = await under(A);
+    await page.mouse.move(...A);
+    await page.mouse.down();
+    await page.mouse.move((A[0] + B[0]) / 2, (A[1] + B[1]) / 2, { steps: 4 });
+    await page.mouse.move(...B, { steps: 4 });
+    await page.waitForTimeout(300);
+    await page.mouse.up();
+    await S(() => SBV2.settled());
+    const g1 = await under(B);
+    const ftPx = (await S(() => Array.from(SBV2.engine.camera())))[6];
+    const slip = Math.hypot(g1[0] - g0[0], g1[1] - g0[1]);
+    check(mode, "a drag carries the grabbed ground to the cursor", g0.length === 3 && slip < ftPx * 1.5, `${slip.toFixed(2)} ft off at ${ftPx.toFixed(2)} ft/px`);
+
+    // the wheel zooms about the cursor
+    const C = [900, 380];
+    const z0 = await under(C);
+    const r0 = (await S(() => Array.from(SBV2.engine.camera())))[5];
+    await page.mouse.move(...C);
+    for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, -200); await page.waitForTimeout(30); }
+    await S(() => SBV2.settled());
+    const z1 = await under(C);
+    const cam1 = await S(() => Array.from(SBV2.engine.camera()));
+    const drift = Math.hypot(z1[0] - z0[0], z1[1] - z0[1]);
+    check(mode, "the wheel zooms in about the point under the cursor", cam1[5] < r0 * 0.5 && drift < cam1[6] * 2 + 1, `range ${r0.toFixed(0)} -> ${cam1[5].toFixed(0)} ft, the point moved ${drift.toFixed(2)} ft`);
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_2_zoomed.png`) });
+
+    // plan to 3D and back is one camera
+    await page.keyboard.press("3");
+    await S(() => SBV2.settled());
+    const cam2 = await S(() => Array.from(SBV2.engine.camera()));
+    check(mode, "3 tilts into a 3D view of the same place", cam2[4] > 30 && cam2[4] < 45 && Math.hypot(cam2[0] - cam1[0], cam2[1] - cam1[1]) < 1, `elevation ${cam2[4].toFixed(1)}`);
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
+
+    // an orbit: right-drag turns about the point it began on
+    const P = [700, 520];
+    const o0 = await under(P);
+    await page.mouse.move(...P);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(P[0] + 160, P[1] - 30, { steps: 6 });
+    await page.waitForTimeout(300);
+    await page.mouse.up({ button: "right" });
+    await S(() => SBV2.settled());
+    const o1 = await under(P);
+    const cam3 = await S(() => Array.from(SBV2.engine.camera()));
+    const swing = Math.hypot(o1[0] - o0[0], o1[1] - o0[1]);
+    check(mode, "a right-drag orbits about the point it began on", Math.abs(cam3[3] - cam2[3]) > 20 && swing < cam3[6] * 6 + 2, `turned ${(cam3[3] - cam2[3]).toFixed(1)} deg, the pivot moved ${swing.toFixed(2)} ft`);
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_4_orbit.png`) });
+
+    // frame cost: each frame forced to completion by reading a pixel back
+    const ms = await S(() => { const c = document.createElement("canvas"); c.width = c.height = 2; const g = c.getContext("2d", { willReadFrequently: true }); const out = []; const [, , , az] = SBV2.engine.camera(); for (let k = 0; k < 9; k++) { SBV2.engine.fly(NaN, NaN, az + 0.3 * (k + 1), NaN, NaN, 0); const t0 = performance.now(); SBV2.engine.frame(t0); g.drawImage(SBV2.canvas, 0, 0, 2, 2); g.getImageData(0, 0, 1, 1); out.push(performance.now() - t0); } return out; });
+    const stats = await S(() => SBV2.stats);
+    await page.keyboard.press("Home");
+    check(mode, "Home flies back to the whole site and settles", await S(() => SBV2.settled()));
+    const net = await S(() => ({ ...SBV2.stream.net }));
+    if (file) {
+      const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
+      check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
+    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 20e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
+    const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
+    check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
+    table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
+  } catch (e) {
+    check(mode, "the run completed", false, String(e).slice(0, 300) + " | " + logs.slice(-4).join(" | "));
+  }
+  await browser.close();
+}
+srv.close();
+console.table(table);
+console.log(failed ? `${failed} FAILED` : "all passed");
+process.exit(failed ? 1 : 0);

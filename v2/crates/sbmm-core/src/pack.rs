@@ -246,6 +246,9 @@ pub struct Manifest {
     pub boot: Vec<String>,
     /// Free text: where the data came from.
     pub source: String,
+    /// The box that holds every surveyed node: `[x0, y0, x1, y1]`, world feet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -388,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_manifest_round_trips_as_json() {
-        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into() };
+        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]) };
         let mut lv = BTreeMap::new();
         lv.insert(-1, Level { cell: 0.5, partial: true, tiles: vec![TileRef(3, 4, 1200, "abcd".into())] });
         m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv });

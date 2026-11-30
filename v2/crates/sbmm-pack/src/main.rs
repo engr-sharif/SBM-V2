@@ -407,7 +407,21 @@ fn run() -> R<()> {
     }
     layers.insert("h".to_string(), Layer { kind: "height".into(), mime: None, zmin: stack[0].zmin as f32, step: stack[0].step as f32, levels: hl });
     layers.insert("ortho".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: ol });
+    // the box of every surveyed node, over all three grids
+    let mut ext = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for g in &stack {
+        for row in 0..g.h {
+            for col in 0..g.w {
+                if g.v[(row * g.w + col) as usize] != 0 {
+                    let x = origin[0] + (g.ox + col * g.cell) as f64;
+                    let y = origin[1] + (g.oy + (g.h - 1 - row) * g.cell) as f64;
+                    ext = [ext[0].min(x), ext[1].min(y), ext[2].max(x), ext[3].max(y)];
+                }
+            }
+        }
+    }
     let mut man = Manifest {
+        extent: ext[0].is_finite().then_some(ext),
         version: 1,
         built,
         origin,

@@ -141,6 +141,9 @@ struct Slot {
     layer: u32,
     sub: [SubInfo; (SUB * SUB) as usize],
     used: u64,
+    /// The tile's own integers, kept so the ground can be asked a question
+    /// (what is under the pointer) without reading anything back from the GPU.
+    data: Vec<u16>,
 }
 
 /// The resident set: which tiles are on the GPU, and in which texture layer.
@@ -181,8 +184,37 @@ impl Ground {
                 self.slots.remove(&victim).unwrap().layer
             }
         };
-        self.slots.insert(id, Slot { layer, sub: t.sub, used: self.frame });
+        self.slots.insert(id, Slot { layer, sub: t.sub, used: self.frame, data: t.data.clone() });
         Some(layer)
+    }
+
+    /// The ground's elevation at a point, feet: bilinear inside the cell, from
+    /// the finest resident tile that has ground at all four corners of it.
+    pub fn height_at(&self, x: f64, y: f64) -> Option<f32> {
+        let (dx, dy) = (x - self.index.origin[0], y - self.index.origin[1]);
+        if dx < 0.0 || dy < 0.0 {
+            return None;
+        }
+        let n = crate::pack::NODES as usize;
+        for z in self.index.z_lo..=self.index.z_hi {
+            let cell = (2.0f64).powi(z);
+            let (fx, fy) = (dx / cell, dy / cell);
+            let (tx, ty) = ((fx / TILE as f64) as u32, (fy / TILE as f64) as u32);
+            let Some(slot) = self.slots.get(&TileId { z, x: tx, y: ty }) else { continue };
+            let (lx, ly) = (fx - (tx * TILE) as f64, fy - (ty * TILE) as f64);
+            let (i, j) = ((lx as usize).min(TILE as usize - 1), (ly as usize).min(TILE as usize - 1));
+            let d = &slot.data;
+            let (a, b, c, e) = (d[j * n + i], d[j * n + i + 1], d[(j + 1) * n + i], d[(j + 1) * n + i + 1]);
+            if a == 0 || b == 0 || c == 0 || e == 0 {
+                continue;
+            }
+            let (u, v) = ((lx - i as f64) as f32, (ly - j as f64) as f32);
+            let q = |k: u16| k as f32 - 1.0;
+            let top = q(a) + (q(b) - q(a)) * u;
+            let bot = q(c) + (q(e) - q(c)) * u;
+            return Some(self.index.zmin + (top + (bot - top) * v) * self.index.step);
+        }
+        None
     }
 
     /// The range of a 1-ft level for a view (see `LodConfig`). Never so near
@@ -293,6 +325,16 @@ impl Ground {
     }
 }
 
+/// The resident ground as the camera rig sees it, with the vertical scale the
+/// view is drawn at.
+pub struct Scaled<'a>(pub &'a Ground, pub f32);
+
+impl crate::rig::Surface for Scaled<'_> {
+    fn height(&self, x: f64, y: f64) -> Option<f64> {
+        self.0.height_at(x, y).map(|h| (h * self.1) as f64)
+    }
+}
+
 #[inline]
 fn dist2_to_aabb(p: Vec3, lo: Vec3, hi: Vec3) -> f32 {
     let d = (lo - p).max(p - hi).max(Vec3::ZERO);
@@ -361,7 +403,6 @@ mod tests {
             azimuth: az,
             elevation: el,
             range,
-            fov_y: 0.96,
             aspect: 1.6,
             viewport_h: 900.0,
         }
@@ -482,6 +523,30 @@ mod tests {
             rounds += 1;
             assert!(rounds < 8, "streaming did not converge");
         }
+    }
+
+    #[test]
+    fn a_height_asked_of_the_ground_is_the_finest_resident_tile_s() {
+        let tiles = all_tiles();
+        let mut g = ground(&tiles, 64);
+        let top = make_tile(Z_HI, 0, 0);
+        g.insert(&top);
+        // a node of the coarse level, and a point between nodes
+        let at = |g: &Ground, x: f64, y: f64| g.height_at(ORIGIN[0] + x, ORIGIN[1] + y);
+        assert_eq!(at(&g, 800.0, 640.0), Some(g.index.decode(rule(ORIGIN[0] + 800.0, ORIGIN[1] + 640.0, Z_HI))));
+        let mid = at(&g, 804.0, 640.0).unwrap();
+        let (a, b) = (at(&g, 800.0, 640.0).unwrap(), at(&g, 808.0, 640.0).unwrap());
+        assert!((mid - 0.5 * (a + b)).abs() < 1e-3, "bilinear between nodes");
+        assert_eq!(at(&g, -5.0, 10.0), None);
+        assert_eq!(at(&g, 5000.0, 10.0), None);
+        // with the 1-ft tile resident, a point inside its window reads from it
+        let fine = tiles.iter().find(|t| t.z == 0 && t.x == 2 && t.y == 1).unwrap();
+        g.insert(fine);
+        let (x, y) = (700.5, 300.0);
+        let (a, b) = (rule(ORIGIN[0] + 700.0, ORIGIN[1] + y, 0), rule(ORIGIN[0] + 701.0, ORIGIN[1] + y, 0));
+        assert!(a != 0 && b != 0);
+        let want = 0.5 * (g.index.decode(a) + g.index.decode(b));
+        assert!((at(&g, x, y).unwrap() - want).abs() < 1e-3);
     }
 
     #[test]

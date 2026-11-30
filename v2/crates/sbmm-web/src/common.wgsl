@@ -1,0 +1,43 @@
+// What every pass shares: the frame's globals, and the sky.
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,   // xyz relative to the pack origin; w = visibility range of a 1-ft level
+    hq: vec4<f32>,    // x = zmin; y = step; z = morph start (0..1); w = vertical scale
+    sun: vec4<f32>,   // xyz = towards the sun now; w = share of the light that is ambient
+    sun0: vec4<f32>,  // xyz = towards the sun in the photograph; w = 1 to relight
+    misc: vec4<f32>,  // x = coarsest height level; y = 1 when the target is not sRGB; z = tint by level; w = 1 when imagery is on
+    img: vec4<f32>,   // x = finest image level; y = levels in the table; z = table side at the finest level; w = anisotropy (1 = off)
+    cam_r: vec4<f32>, // xyz = the camera's right, scaled to the edge of the view
+    cam_u: vec4<f32>, // xyz = its up, scaled to the top of the view
+    cam_f: vec4<f32>, // xyz = forward; w = eye to target, feet
+    fog: vec4<f32>,   // x = 1 / (feet over which haze builds beyond the target), 0 = none
+}
+
+@group(0) @binding(0) var<uniform> G: Globals;
+
+const DEEP: vec3<f32> = vec3<f32>(0.030, 0.043, 0.058);
+
+// the colour of the air at the horizon: what distance fades into
+fn haze() -> vec3<f32> {
+    let day = clamp(G.sun.z * 3.0 + 0.2, 0.0, 1.0);
+    let warm = clamp(G.sun.z * 2.5, 0.0, 1.0);
+    return mix(vec3<f32>(0.78, 0.52, 0.36), vec3<f32>(0.60, 0.73, 0.86), warm) * (0.25 + 0.75 * day);
+}
+
+// the sky along a direction (unit vector, z up)
+fn sky(d: vec3<f32>) -> vec3<f32> {
+    let day = clamp(G.sun.z * 3.0 + 0.2, 0.0, 1.0);
+    let zenith = vec3<f32>(0.09, 0.22, 0.52) * day;
+    var c = mix(haze(), zenith, pow(clamp(d.z, 0.0, 1.0), 0.5));
+    let s = max(dot(d, G.sun.xyz), 0.0);
+    c += vec3<f32>(1.0, 0.90, 0.74) * (pow(s, 700.0) * 5.0 + pow(s, 14.0) * 0.16);
+    // below the horizon the haze thins into the dark beyond the survey
+    let down = clamp(-d.z * 5.0, 0.0, 1.0);
+    return mix(c, DEEP, down * down * (3.0 - 2.0 * down));
+}
+
+fn encode(c: vec3<f32>) -> vec3<f32> {
+    if (G.misc.y > 0.5) { return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)); }
+    return c;
+}

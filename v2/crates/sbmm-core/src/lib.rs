@@ -13,6 +13,7 @@
 pub mod camera;
 pub mod pack;
 pub mod pages;
+pub mod rig;
 pub mod terrain;
 
 pub use glam;

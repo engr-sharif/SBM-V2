@@ -7,3 +7,6 @@ spike/pkg/
 spike/*.png
 spike/run.log
 pack/
+app/src/pkg/
+app/test/shots/
+app/test/run.log

@@ -15,18 +15,8 @@
 // which is exactly 1 until the sun is moved.
 //
 // Written to the subset both backends take (WebGPU, and WebGL2 through naga).
+// `common.wgsl` is prepended: the frame's globals and the sky.
 
-struct Globals {
-    view_proj: mat4x4<f32>,
-    eye: vec4<f32>,   // xyz relative to the pack origin; w = visibility range of a 1-ft level
-    hq: vec4<f32>,    // x = zmin; y = step; z = morph start (0..1); w = vertical scale
-    sun: vec4<f32>,   // xyz = towards the sun now; w = share of the light that is ambient
-    sun0: vec4<f32>,  // xyz = towards the sun in the photograph; w = 1 to relight
-    misc: vec4<f32>,  // x = coarsest height level; y = 1 when the target is not sRGB; z = tint by level; w = 1 when imagery is on
-    img: vec4<f32>,   // x = finest image level; y = levels in the table; z = table side at the finest level; w = anisotropy (1 = off)
-}
-
-@group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var H: texture_2d_array<u32>;
 @group(0) @binding(2) var P: texture_2d_array<f32>;
 @group(0) @binding(3) var P_s: sampler;
@@ -45,7 +35,8 @@ struct VOut {
 }
 
 @vertex
-fn vs(@location(0) uv: vec2<f32>, @location(1) tile: vec2<f32>, @location(2) inst: vec4<u32>) -> VOut {
+fn vs(@location(0) uvs: vec3<f32>, @location(1) tile: vec2<f32>, @location(2) inst: vec4<u32>) -> VOut {
+    let uv = uvs.xy;
     let level = inst.z;
     let layer = inst.w;
     let cell = exp2(f32(level));
@@ -66,7 +57,10 @@ fn vs(@location(0) uv: vec2<f32>, @location(1) tile: vec2<f32>, @location(2) ins
     let f = nm - vec2<f32>(b);
     let h = mix(mix(f32(hq(b, layer)), f32(hq(b + vec2<i32>(1, 0), layer)), f.x),
                 mix(f32(hq(b + vec2<i32>(0, 1), layer)), f32(hq(b + vec2<i32>(1, 1), layer)), f.x), f.y);
-    let p = vec3<f32>(tile + nm * cell, (G.hq.x + (h - 1.0) * G.hq.y) * G.hq.w);
+    var p = vec3<f32>(tile + nm * cell, (G.hq.x + (h - 1.0) * G.hq.y) * G.hq.w);
+    // the skirt: a rim hanging under the patch's edge, so that where two levels meet
+    // without a morph (a tile still on its way, the edge of the 1-ft window) no sky shows
+    p.z -= uvs.z * (4.0 * cell + 4.0) * G.hq.w;
 
     var o: VOut;
     o.pos = G.view_proj * vec4<f32>(p, 1.0);
@@ -155,6 +149,8 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
         let t = fract((f32(level) + i.morph) * 0.5);
         col = mix(col, vec3<f32>(t * 2.0, 0.4, 1.0 - t), 0.35);
     }
-    if (G.misc.y > 0.5) { col = pow(col, vec3<f32>(1.0 / 2.2)); }
-    return vec4<f32>(col, 1.0);
+    // haze builds with distance BEYOND the target, so a plan view has none
+    let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
+    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    return vec4<f32>(encode(col), 1.0);
 }

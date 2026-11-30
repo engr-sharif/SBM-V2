@@ -1,0 +1,94 @@
+// The hand: pointer, wheel, touch and keys, turned into the rig's gestures.
+//
+// Every gesture is timed by the EVENT's own clock (`timeStamp`), never by when
+// it was handled: a slow frame between two events must not change how fast the
+// hand was moving when it let go.
+
+import type { Engine } from "./pkg/sbmm_web.js";
+
+const GRAB = 0, DRAG = 1, RELEASE = 2, ORBIT = 3, ORBIT_DRAG = 4;
+
+export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () => void): void {
+  const at = (e: { clientX: number; clientY: number }): [number, number] => {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+  const touches = new Map<number, [number, number]>();
+  let mode: "none" | "pan" | "orbit" | "pinch" = "none";
+
+  const pinchNow = (): [number, number, number, number] => {
+    const [a, b] = [...touches.values()] as [[number, number], [number, number]];
+    return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(b[0] - a[0], b[1] - a[1]), Math.atan2(b[1] - a[1], b[0] - a[0])];
+  };
+
+  canvas.addEventListener("pointerdown", e => {
+    canvas.setPointerCapture(e.pointerId);
+    const [x, y] = at(e);
+    if (e.pointerType === "touch") {
+      touches.set(e.pointerId, [x, y]);
+      if (touches.size === 2) {
+        if (mode !== "none") engine.pointer(RELEASE, x, y, e.timeStamp);
+        mode = "pinch";
+        engine.pinch(true, ...pinchNow());
+        kick();
+        return;
+      }
+      if (touches.size > 2) return;
+    }
+    const orbit = e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || e.shiftKey));
+    mode = orbit ? "orbit" : "pan";
+    engine.pointer(orbit ? ORBIT : GRAB, x, y, e.timeStamp);
+    canvas.classList.toggle("orbiting", orbit);
+    canvas.classList.toggle("grabbing", !orbit);
+    kick();
+  });
+
+  canvas.addEventListener("pointermove", e => {
+    const [x, y] = at(e);
+    if (e.pointerType === "touch" && touches.has(e.pointerId)) touches.set(e.pointerId, [x, y]);
+    if (mode === "pinch" && touches.size === 2) engine.pinch(false, ...pinchNow());
+    else if (mode === "pan") engine.pointer(DRAG, x, y, e.timeStamp);
+    else if (mode === "orbit") engine.pointer(ORBIT_DRAG, x, y, e.timeStamp);
+    else return;
+    kick();
+  });
+
+  const up = (e: PointerEvent) => {
+    touches.delete(e.pointerId);
+    if (mode === "none") return;
+    const [x, y] = at(e);
+    engine.pointer(RELEASE, x, y, e.timeStamp);
+    mode = "none";
+    // one finger left on the glass carries on as a pan
+    if (touches.size === 1) {
+      const [p] = [...touches.values()] as [[number, number]];
+      mode = "pan";
+      engine.pointer(GRAB, p[0], p[1], e.timeStamp);
+    }
+    canvas.classList.remove("orbiting", "grabbing");
+    kick();
+  };
+  canvas.addEventListener("pointerup", up);
+  canvas.addEventListener("pointercancel", up);
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+  canvas.addEventListener(
+    "wheel",
+    e => {
+      e.preventDefault();
+      const [x, y] = at(e);
+      // a line is ~16 px; ctrl+wheel is a trackpad pinch, which reports small deltas
+      const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      const amount = Math.max(-0.7, Math.min(0.7, px * (e.ctrlKey ? 0.012 : 0.0018)));
+      engine.zoom(x, y, amount);
+      kick();
+    },
+    { passive: false },
+  );
+
+  canvas.addEventListener("dblclick", e => {
+    const [x, y] = at(e);
+    engine.zoom(x, y, e.shiftKey ? 0.9 : -0.9);
+    kick();
+  });
+}

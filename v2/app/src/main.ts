@@ -1,0 +1,155 @@
+// SBMM Site Explorer V2 — the page.
+//
+// The engine (Rust, in `pkg/`) owns the view: the camera, the ground, what to
+// draw and what data it wants. This file starts it, feeds it, passes it the
+// hand, and draws a frame only when something changed.
+
+import init, { Engine } from "./pkg/sbmm_web.js";
+import { attachHud, type Hud } from "./hud.ts";
+import { attachInput } from "./input.ts";
+import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
+import { Stream } from "./stream.ts";
+
+const q = new URLSearchParams(location.search);
+const T: Record<string, number> = {};
+const t00 = performance.now();
+let tLast = t00;
+const mark = (k: string) => { const n = performance.now(); T[k] = +(n - tLast).toFixed(1); tLast = n; };
+
+/** Milliseconds a frame may spend uploading what has arrived. */
+const FEED_BUDGET_MS = 3;
+
+function fatal(what: string, detail: unknown): void {
+  const el = document.getElementById("fatal")!;
+  el.hidden = false;
+  el.innerHTML = `<div><h1>${what}</h1><p>The view needs WebGL2 or WebGPU. Any browser from 2018 on has one; a locked-down or very old one may not.</p><code></code></div>`;
+  el.querySelector("code")!.textContent = String(detail instanceof Error ? detail.message : detail);
+}
+
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+
+/** WebGPU does not hand the engine its adapter's name; the page can ask. */
+async function softwareGpu(): Promise<boolean> {
+  type Info = { vendor?: string; architecture?: string; device?: string; description?: string; isFallbackAdapter?: boolean };
+  type Gpu = { requestAdapter(): Promise<{ info?: Info; isFallbackAdapter?: boolean } | null> };
+  try {
+    const a = await (navigator as unknown as { gpu?: Gpu }).gpu?.requestAdapter();
+    const i = a?.info;
+    return !!(a?.isFallbackAdapter || i?.isFallbackAdapter) || SOFTWARE.test(`${i?.vendor} ${i?.architecture} ${i?.device} ${i?.description}`);
+  } catch {
+    return false;
+  }
+}
+
+/** True when the canvas shows anything at all: a backend that starts and then draws nothing is no backend. */
+function drew(canvas: HTMLCanvasElement): boolean {
+  const c = document.createElement("canvas");
+  c.width = c.height = 8;
+  const g = c.getContext("2d", { willReadFrequently: true })!;
+  g.drawImage(canvas, 0, 0, 8, 8);
+  return g.getImageData(0, 0, 8, 8).data.some((v, i) => i % 4 !== 3 && v > 0);
+}
+
+async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Uint8Array, forceGl: boolean, dpr: number, kick: () => void) {
+  const engine = await Engine.create(canvas, canvas.clientWidth, canvas.clientHeight, dpr, forceGl);
+  const entries = Engine.bundle_entries(boot) as (string | Uint8Array)[];
+  engine.set_manifest(new TextDecoder().decode(entries[1] as Uint8Array));
+  const software = SOFTWARE.test(engine.backend()) || (/WebGpu/.test(engine.backend()) && (await softwareGpu()));
+  engine.set_options(Number(q.get("px")) || (software ? 3 : 2), Number(q.get("z")) || 1, q.has("tint"), !q.has("noimg"));
+  engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
+  const stream = new Stream(engine, transport, kick);
+  const taking: Promise<void>[] = [];
+  for (let i = 2; i < entries.length; i += 2) taking.push(stream.take(entries[i] as string, entries[i + 1] as Uint8Array));
+  await Promise.all(taking);
+  stream.feed(Infinity);
+  engine.frame(performance.now());
+  return { engine, stream };
+}
+
+async function start(): Promise<void> {
+  let canvas = document.getElementById("view") as HTMLCanvasElement;
+  const dpr = Math.min(Number(q.get("dpr")) || devicePixelRatio || 1, 2);
+  const size = () => { canvas.width = Math.round(canvas.clientWidth * dpr); canvas.height = Math.round(canvas.clientHeight * dpr); };
+  size();
+
+  if (__PORTABLE__) await init({ module_or_path: fromBase64((globalThis as unknown as { __sbwasm: string }).__sbwasm) });
+  else await init();
+  mark("wasm");
+
+  const transport = __PORTABLE__ ? scriptTransport("./pack/") : httpTransport(q.get("pack") ?? "./pack/");
+  const boot = await transport.boot();
+  mark("boot");
+
+  // a frame is drawn when something asks for one, and never otherwise
+  let scheduled = false;
+  let tick: (t: number) => void = () => {};
+  const kick = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(tick); } };
+
+  let up = await bringUp(canvas, transport, boot, q.has("gl"), dpr, kick);
+  if (!q.has("gl") && !drew(canvas)) {
+    // WebGPU answered and drew nothing: start again on WebGL2, on a fresh canvas
+    const fresh = canvas.cloneNode() as HTMLCanvasElement;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    size();
+    up = await bringUp(canvas, transport, boot, true, dpr, kick);
+    T["fallback"] = 1;
+  }
+  const { engine, stream } = up;
+  mark("first frame");
+  T["total"] = +(performance.now() - t00).toFixed(1);
+  T["bootBytes"] = boot.length;
+
+  const backend = engine.backend();
+  attachInput(canvas, engine, kick);
+  const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
+
+  let frames = 0;
+  let lastDrawn = 0;
+  let stats: number[] = Array.from(engine.frame(performance.now()));
+  tick = t => {
+    scheduled = false;
+    const fed = stream.feed(FEED_BUDGET_MS);
+    stats = Array.from(engine.frame(t));
+    if (stats[11]) {
+      frames++;
+      hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
+      lastDrawn = t;
+      stream.request();
+    } else {
+      lastDrawn = 0;
+      hud.idle();
+    }
+    if (stats[10] || fed || stream.waiting) kick();
+  };
+
+  new ResizeObserver(() => {
+    size();
+    engine.resize(canvas.clientWidth, canvas.clientHeight, dpr);
+    kick();
+  }).observe(canvas);
+  stream.request();
+  kick();
+
+  // for the harness and the console
+  (globalThis as Record<string, unknown>)["SBV2"] = {
+    engine, stream, timings: T, backend, canvas,
+    kick,
+    get frames() { return frames; },
+    get stats() { return stats; },
+    /** Resolves once the view is still: nothing moving, nothing wanted, nothing on its way. */
+    async settled(maxMs = 60000): Promise<boolean> {
+      const t0 = performance.now();
+      let calm = 0;
+      while (performance.now() - t0 < maxMs) {
+        await new Promise(r => setTimeout(r, 60));
+        const quiet = !scheduled && !stats[10] && !stats[8] && !stream.inFlight && !stream.waiting;
+        calm = quiet ? calm + 1 : 0;
+        if (calm >= 3) return true;
+      }
+      return false;
+    },
+  };
+}
+
+start().catch(e => { console.error(e); fatal("The view could not start", e); });
