@@ -237,3 +237,25 @@ fn a_window_asked_after_a_small_one_is_whole() {
     }
     println!("small {}x{} at {},{}; big {}x{} at {},{}: {wrong} nodes differ from the raster", small.sw, small.sh, small.i0, small.j0, big.sw, big.sh, big.i0, big.j0);
 }
+
+#[test]
+fn the_golden_number_from_the_pack_s_tiles() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    // Pile 1 as traced from Fig 2: 278.4 cu yd of fill and -48.1 net in the current app (within 10)
+    let piles = support::read_json("data/piles.json");
+    let pile = piles.as_array().unwrap().iter().find(|p| p["name"] == "Pile 1 (Fig 2)").expect("Pile 1 (Fig 2)");
+    let ring = support::pts2(&pile["ring"]);
+    let (r, files) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": ring }).to_string());
+    let (fill, net) = (r["fill_yd3"].as_f64().unwrap(), r["net_yd3"].as_f64().unwrap());
+    assert!((fill - 278.4).abs() < 10.0 && (net + 48.1).abs() < 10.0, "{fill} fill, {net} net");
+    // and it is the kernels' own answer over the whole rasters, to the last figure: the same nodes
+    let built = sbmm_kernels::job::build_volume_job(support::stack(), &ring, sbmm_kernels::job::BaseMode::Tin, 1.0).unwrap();
+    let whole = sbmm_kernels::volume::volume(&built.job);
+    assert_eq!((fill, r["cut_yd3"].as_f64().unwrap()), (whole.fill / 27.0, whole.cut / 27.0), "from the pack's tiles and from the rasters");
+    assert_eq!((r["grid"].as_str(), r["step"].as_f64(), r["rows"][0][1].as_str()), (Some("dem_abp"), Some(1.0), Some("280 cu yd")));
+    println!("Pile 1 (Fig 2): {fill:.3} fill, {net:.3} net, from {files} files");
+    assert!(h.start(r#"{"kind":"volume","ring":[[0,0],[1,1]]}"#).is_err());
+    let off = h.start(r#"{"kind":"volume","ring":[[6360000,2120000],[6360100,2120000],[6360100,2120100]]}"#).unwrap();
+    assert_eq!(h.step(off), Step::Fail("outside the surveyed ground".into()));
+}

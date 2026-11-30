@@ -178,11 +178,12 @@ Since then (same phase):
   rewritten, no unsafe code, and run beside the JavaScript reference on the
   same jobs with every value identical. The first one is wired in: any area —
   a pile, a decision unit, one the user draws — has its volume on its card,
-  worked out on ONE of the survey's grids (the finest covering the footprint)
-  from that grid's own nodes, which are streamed for it if the view does not
-  have them. **The golden number holds in the running app: Pile 1 (Fig 2) is
-  278.5 cu yd of fill and -48.3 net** (278.4 / -48.1 in the current app), in
-  3 ms once its tiles are in;
+  worked out in the worker on ONE of the survey's grids (the finest covering
+  the footprint) from that grid's own nodes, fetched for it. **The golden
+  number holds: Pile 1 (Fig 2) is 278.470 cu yd of fill and -48.409 net from
+  the pack's tiles, the kernels' answer over the whole rasters to the last
+  figure** (278.4 / -48.1 in the current app; 278.5 / -48.3 in the running
+  app, whose outline is the pack's, kept to 1/128 ft);
 - **places and notes are names and nothing else**: a class of a layer may
   draw no geometry at all and only write. The lake, the impoundment, the
   ponds, the operable units and the stockpiles are named in their own type
@@ -254,7 +255,7 @@ worker buys nothing that can be measured here, and would cost every call from
 the page its answer in the same task; it stays in the plan (§2) for when a
 real GPU's numbers say the page's thread is what limits a frame.
 
-128 native tests cover the rules. Known and not yet done: the photograph is
+129 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

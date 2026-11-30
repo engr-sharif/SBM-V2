@@ -9,6 +9,7 @@ import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
 import type { Tools } from "./tools.ts";
 import { STYLES } from "./labels.ts";
+import type { Compute } from "./compute.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
@@ -47,7 +48,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, kick: () => void, tools: Tools): { render(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools): { render(): void } {
   const panel = document.getElementById("layers")!;
   const body = panel.querySelector<HTMLElement>(".body")!;
   const toggle = document.getElementById("layersBtn")!;
@@ -321,19 +322,21 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const b = el("button", "", "Volume");
     b.title = "The ground standing above, and lying below, the surface across its own edge";
     const note = el("p", "note");
-    b.onclick = () => {
+    b.onclick = async () => {
       b.disabled = true;
-      const ask = () => {
-        if (turn !== showing) return;
-        const r = JSON.parse(engine.volume(f.layer, f.feature)) as { state: string; why?: string; have?: number; of?: number; rows?: [string, string][]; note?: string };
-        if (r.state === "wait") { b.textContent = `Fetching the survey… ${r.have} of ${r.of}`; kick(); setTimeout(ask, 120); return; }
-        b.remove();
-        if (r.state !== "done") { note.textContent = `No volume: ${r.why}.`; table.after(note); return; }
-        for (const [k, v] of r.rows!) table.append(el("dt", "", k), el("dd", "", v));
-        note.textContent = r.note!;
-        table.after(note);
-      };
-      ask();
+      b.textContent = "Working it out…";
+      // a job for the worker: the survey's own nodes under the area, fetched for it
+      const flat = engine.ring(f.layer, f.feature);
+      const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
+      let r: { rows: [string, string][]; note: string } | null = null;
+      let why = "";
+      try { r = await compute.run<{ rows: [string, string][]; note: string }>({ kind: "volume", ring }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      if (turn !== showing) return;
+      b.remove();
+      if (!r) { note.textContent = `No volume: ${why}.`; table.after(note); return; }
+      for (const [k, v] of r.rows) table.append(el("dt", "", k), el("dd", "", v));
+      note.textContent = r.note;
+      table.after(note);
     };
     acts.append(b);
   };

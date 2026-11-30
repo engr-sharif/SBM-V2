@@ -261,17 +261,17 @@ for (const mode of modes) {
     await S(() => { const e = SBV2.engine; for (const f of JSON.parse(e.work())) if (f.kind === "raindrop") e.work_remove(f.id); localStorage.setItem("sbv2.work.v1", e.work_json()); e.home(); SBV2.kick(); return SBV2.settled(); });
 
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
-    // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
-    // survey's 1-ft nodes, which are streamed for it if the view does not have them.
+    // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out in the worker by the moved
+    // kernels on the 1-ft survey's own nodes, fetched for it.
     const gold = await S(async () => {
       const e = SBV2.engine, L = "framework/piles";
       const i = JSON.parse(e.feature_names(L)).indexOf("Pile 1 (Fig 2)");
+      const flat = Array.from(e.ring(L, i));
+      const ring = Array.from({ length: flat.length / 2 }, (_, k) => [flat[k * 2], flat[k * 2 + 1]]);
       const t0 = performance.now();
-      let r, waited = 0;
-      for (;;) { r = JSON.parse(e.volume(L, i)); if (r.state !== "wait" || performance.now() - t0 > 60000) break; waited++; SBV2.kick(); await new Promise(q => setTimeout(q, 80)); }
-      return { i, waited, ...r };
+      try { return { i, n: ring.length, ms: performance.now() - t0, ...(await SBV2.compute.run({ kind: "volume", ring })) }; } catch (err) { return { i, why: String(err) }; }
     });
-    check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", gold.state === "done" && Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 1, gold.state === "done" ? `${gold.fill_yd3.toFixed(1)} fill, ${gold.net_yd3.toFixed(1)} net on ${gold.grid} at ${gold.step} ft (asked ${gold.waited + 1} times); reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
+    check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 1, gold.rows ? `${gold.fill_yd3.toFixed(3)} fill, ${gold.net_yd3.toFixed(3)} net on ${gold.grid} at ${gold.step} ft; reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
 
     // ---- the tools: a click is a point on the ground, and the engine says what the points measure
     const made = () => S(() => JSON.parse(SBV2.engine.work()));

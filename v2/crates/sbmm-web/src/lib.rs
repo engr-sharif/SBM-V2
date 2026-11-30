@@ -100,8 +100,6 @@ struct World {
     names: HashMap<String, String>,
     /// what the last frame asked for, most wanted first: `"<key> <name>"`
     wanted: Vec<String>,
-    /// The survey's own grids, finest first (what an analysis is worked out on).
-    grids: Vec<pack::SourceGrid>,
     /// World feet to WGS84, if the pack says how.
     lonlat: Option<pack::LonLat>,
 }
@@ -138,9 +136,6 @@ pub struct Engine {
     snap: bool,
     snapped: Option<[f64; 2]>,
     snap_name: Option<String>,
-    /// The survey's tiles an analysis is waiting for or using, and until when they are held.
-    needed: Vec<TileId>,
-    needed_until: f64,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -375,8 +370,6 @@ impl Engine {
             snap: true,
             snapped: None,
             snap_name: None,
-            needed: Vec::new(),
-            needed_until: 0.0,
             surface,
             device,
             queue,
@@ -489,7 +482,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), grids: m.grids.clone(), lonlat: m.lonlat });
+        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), lonlat: m.lonlat });
         Ok(())
     }
 
@@ -1038,18 +1031,6 @@ impl Engine {
             }
             // heights before pictures, the survey before the country
             w.wanted.clear();
-            // what an analysis is waiting for goes first, and what it has is kept
-            if now() > self.needed_until {
-                self.needed.clear();
-            }
-            for &id in &self.needed {
-                let s = &mut w.sources[0];
-                if s.ground.is_resident(id) {
-                    s.ground.hold(id);
-                } else if let Some(file) = w.names.get(&pack::tile_key(&s.heights_name, id.z, id.x, id.y)) {
-                    w.wanted.push(format!("{} {file}", pack::tile_key(&s.heights_name, id.z, id.x, id.y)));
-                }
-            }
             for key in self.layers.wanted() {
                 if let Some(file) = w.names.get(key) {
                     w.wanted.push(format!("{key} {file}"));

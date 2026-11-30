@@ -15,6 +15,8 @@ pub mod storm;
 
 use sbmm_core::pack::Manifest;
 use sbmm_core::survey::{Survey, Window};
+use sbmm_core::work::coord_text;
+use sbmm_kernels::job::{build_volume_job, BaseMode};
 use sbmm_kernels::network::Network;
 use sbmm_kernels::trace::{Trace, TraceOptions, Tracer, HALF_COARSE, HALF_FINE};
 use sbmm_kernels::Grid;
@@ -55,6 +57,29 @@ enum Job {
     /// window, through the storm drains if they are taken to work. `broken`
     /// names conduits taken not to. The trace is begun once the network is here.
     Drop { x: f64, y: f64, storm: bool, broken: Vec<String>, tracer: Option<Box<Tracer>> },
+    /// The ground standing above (fill) and lying below (cut) the surface
+    /// stretched across an area's own edge: the memo method of the current app.
+    Volume { ring: Vec<[f64; 2]> },
+}
+
+/// Feet of ground kept round a footprint, for the kernels' own reach.
+const AROUND: f64 = 24.0;
+/// A footprint of more nodes than this is not worked out here.
+const MOST_NODES: f64 = 40.0e6;
+
+/// Two significant figures, as a volume is reported: a planning-level number.
+fn two_figures(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return "0".into();
+    }
+    let mag = 10f64.powf(v.abs().log10().floor() - 1.0);
+    let r = (v / mag).round() * mag;
+    let s = coord_text(r.abs());
+    if r < 0.0 {
+        format!("-{s}")
+    } else {
+        s
+    }
 }
 
 /// Feet a pipe's drawn line may end from where the water goes in or comes out
@@ -163,6 +188,13 @@ impl Host {
                 broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
                 tracer: None,
             },
+            Some("volume") => {
+                let ring: Vec<[f64; 2]> = j["ring"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
+                if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
+                    return Err("the job has no ring of three points or more".into());
+                }
+                Job::Volume { ring }
+            }
             other => return Err(format!("no such job: {other:?}")),
         };
         let h = self.next;
@@ -242,6 +274,46 @@ impl Host {
                     Some((g, z)) => json!({ "z": z, "cell": g.cell }),
                     None => json!({ "z": null }),
                 })
+            }
+            Job::Volume { ring } => {
+                let (mut b0, mut b1) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for p in ring.iter() {
+                    b0 = [b0[0].min(p[0]), b0[1].min(p[1])];
+                    b1 = [b1[0].max(p[0]), b1[1].max(p[1])];
+                }
+                let foot = [b0[0], b0[1], b1[0], b1[1]];
+                // ONE grid: the finest that covers the whole footprint; and the coarser ones under
+                // it, for a place on the edge where the finer has no ground
+                let Some(first) = self.survey.grids.iter().position(|g| g.covers(foot)) else { return Step::Fail("outside the surveyed ground".into()) };
+                let g = self.survey.grids[first].clone();
+                if (foot[2] - foot[0]) * (foot[3] - foot[1]) / (g.cell * g.cell) > MOST_NODES {
+                    return Step::Fail("too large an area to work out here".into());
+                }
+                let around = [foot[0] - AROUND, foot[1] - AROUND, foot[2] + AROUND, foot[3] + AROUND];
+                let (mut stack, mut lacking) = (Vec::new(), Vec::new());
+                for k in first..self.survey.grids.len() {
+                    match self.survey.window(k, around, 2) {
+                        Ok(w) => stack.extend(w.map(grid_of)),
+                        Err(mut files) => lacking.append(&mut files),
+                    }
+                }
+                if !lacking.is_empty() {
+                    return Step::Need(lacking);
+                }
+                let Some(built) = build_volume_job(&stack, ring, BaseMode::Tin, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
+                let r = sbmm_kernels::volume::volume(&built.job);
+                let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
+                let rows = vec![
+                    ["Standing above its edge".to_string(), format!("{} cu yd", two_figures(fill))],
+                    ["Lying below its edge".to_string(), format!("{} cu yd", two_figures(cut))],
+                    ["Net".to_string(), format!("{} cu yd", two_figures(fill - cut))],
+                ];
+                let note = format!("against the surface across its own edge · {} lidar, {}-ft step · planning-level, 2 significant figures", g.name.replace("dem_", "").replace('_', " "), built.step);
+                Step::Done(json!({
+                    "rows": rows, "note": note,
+                    "fill_yd3": fill, "cut_yd3": cut, "net_yd3": fill - cut,
+                    "area_ft2": r.n as f64 * built.step * built.step, "step": built.step, "grid": g.name, "perimeter_samples": built.n_perim,
+                }))
             }
             Job::Drop { x, y, storm, broken, tracer } => {
                 if *storm {
