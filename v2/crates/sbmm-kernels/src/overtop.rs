@@ -813,53 +813,74 @@ pub fn conduits_for(net: &Network, bbox: [f64; 4], broken: &[usize]) -> Vec<Over
 /// ("outside the surveyed terrain"). The refusals the app then toasts
 /// (`noseed`, no spill) are left to the caller: they are in the result.
 pub fn analyse(stack: &[Grid], seed: &Seed, opts: &AnalyseOptions) -> Option<Analysis> {
-    if stack.is_empty() { return None; }
     let mut pad = PAD_FT;
     let mut out: Option<Analysis> = None;
     for attempt in 0..ATTEMPTS {
-        let b = match seed {
-            Seed::Ring(r) => {
-                let (mut bx0, mut by0, mut bx1, mut by1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-                for p in r {
-                    if p[0] < bx0 { bx0 = p[0]; }
-                    if p[0] > bx1 { bx1 = p[0]; }
-                    if p[1] < by0 { by0 = p[1]; }
-                    if p[1] > by1 { by1 = p[1]; }
-                }
-                [bx0, by0, bx1, by1]
-            }
-            Seed::Point(p) => [p[0], p[1], p[0], p[1]],
-        };
-        let bbox = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
-        // `SBMM.demForBox(bbox) || SBMM.demSite`
-        let dem_ix = stack.iter()
-            .position(|d| d.inside(bbox[0], bbox[1]) && d.inside(bbox[2], bbox[3]))
-            .unwrap_or(stack.len() - 1);
-        let grid = grid_spec(&stack[dem_ix], Some(bbox), 0)?;
-        let mut job = OvertopJob::new(&grid);
-        if let (Some(net), true) = (opts.network, opts.storm) {
-            job.conduits = conduits_for(net, bbox, &opts.broken);
-            if !job.conduits.is_empty() { job.capture_ft = net.capture_ft; }
-        }
-        let mut survey_applied = false;
-        match seed {
-            Seed::Ring(r) => {
-                job.seed_ring = Some(r.clone());
-                if let Some(f) = opts.survey.as_ref().filter(|f| facts_apply(r, f)) {
-                    survey_applied = true;
-                    if f.water_level.is_some() { job.z0_override = f.water_level; }
-                    job.levels = [f.pipe_invert, f.wall_crest].into_iter().flatten().collect();
-                }
-            }
-            Seed::Point(p) => job.seed_point = Some(*p),
-        }
-        let result = overtop(&job);
-        let window = result.reason == OvertopReason::Window;
-        out = Some(Analysis { result, bbox, pad, attempts: attempt + 1, dem: dem_ix,
-                              conduits: job.conduits.clone(), z0_override: job.z0_override,
-                              levels: job.levels.clone(), survey_applied });
+        let a = attempt_at(stack, seed, opts, pad, attempt + 1)?;
+        let window = a.result.reason == OvertopReason::Window;
+        out = Some(a);
         if window && attempt < ATTEMPTS - 1 { pad += PAD_FT; continue; }
         break;
     }
     out
+}
+
+/// The box one attempt of [`analyse`] reads: the seed's own box, `pad` feet
+/// wider all round.
+pub fn window_of(seed: &Seed, pad: f64) -> [f64; 4] {
+    let b = match seed {
+        Seed::Ring(r) => {
+            let (mut bx0, mut by0, mut bx1, mut by1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for p in r {
+                if p[0] < bx0 { bx0 = p[0]; }
+                if p[0] > bx1 { bx1 = p[0]; }
+                if p[1] < by0 { by0 = p[1]; }
+                if p[1] > by1 { by1 = p[1]; }
+            }
+            [bx0, by0, bx1, by1]
+        }
+        Seed::Point(p) => [p[0], p[1], p[0], p[1]],
+    };
+    [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]
+}
+
+/// Which grid of the stack an attempt over a box reads: the finest that holds
+/// all of it, else the coarsest (`SBMM.demForBox(bbox) || SBMM.demSite`). It
+/// asks the grids' extents only, so a caller that holds no heights yet can
+/// ask which heights to fetch.
+pub fn grid_for(stack: &[Grid], bbox: [f64; 4]) -> Option<usize> {
+    if stack.is_empty() { return None; }
+    Some(stack.iter().position(|d| d.inside(bbox[0], bbox[1]) && d.inside(bbox[2], bbox[3])).unwrap_or(stack.len() - 1))
+}
+
+/// ONE attempt of [`analyse`], with the pad it is to use: what a caller that
+/// fetches the ground a window at a time drives itself (it must hold the
+/// heights of [`grid_for`]`(stack, `[`window_of`]`(seed, pad))` over that box;
+/// an answer of `window` means: ask again with [`PAD_FT`] more, up to
+/// [`ATTEMPTS`] times). `attempt` is only recorded in the answer.
+pub fn attempt_at(stack: &[Grid], seed: &Seed, opts: &AnalyseOptions, pad: f64, attempt: usize) -> Option<Analysis> {
+    let bbox = window_of(seed, pad);
+    let dem_ix = grid_for(stack, bbox)?;
+    let grid = grid_spec(&stack[dem_ix], Some(bbox), 0)?;
+    let mut job = OvertopJob::new(&grid);
+    if let (Some(net), true) = (opts.network, opts.storm) {
+        job.conduits = conduits_for(net, bbox, &opts.broken);
+        if !job.conduits.is_empty() { job.capture_ft = net.capture_ft; }
+    }
+    let mut survey_applied = false;
+    match seed {
+        Seed::Ring(r) => {
+            job.seed_ring = Some(r.clone());
+            if let Some(f) = opts.survey.as_ref().filter(|f| facts_apply(r, f)) {
+                survey_applied = true;
+                if f.water_level.is_some() { job.z0_override = f.water_level; }
+                job.levels = [f.pipe_invert, f.wall_crest].into_iter().flatten().collect();
+            }
+        }
+        Seed::Point(p) => job.seed_point = Some(*p),
+    }
+    let result = overtop(&job);
+    Some(Analysis { result, bbox, pad, attempts: attempt, dem: dem_ix,
+                    conduits: job.conduits.clone(), z0_override: job.z0_override,
+                    levels: job.levels.clone(), survey_applied })
 }
