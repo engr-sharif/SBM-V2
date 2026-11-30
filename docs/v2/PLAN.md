@@ -359,7 +359,8 @@ them (1,336.45 surveyed; the pipes at 1,341.55, +5.10 ft, 109.2 ac-ft; the
 sandbag crest at 1,343.54; the rim at 1,343.84, 160.7 ac-ft), and a slider
 that raises the water on the view through the 44 rows of the stage table with
 each way out marked, and a button that sets a raindrop down at the first way
-out and keeps its route. Not yet: the rim band, the rim's own overflow route.
+out and keeps its route. The rim band is on the view with it (below). Not yet:
+the rim's own overflow route.
 
 **Water that moves.** A line's stroke can say it is water moving, and how
 fast: the shader then runs the line's own pattern the way its points run —
@@ -507,8 +508,8 @@ picture is read now comes from how far the ground is, not from how the
 picture's place changes between neighbouring pixels: at the edge of a tree in
 front of the ground that change is a jump, the size it picked was a few
 pixels standing for the whole picture, and for a grid those are a solid
-colour — every tree was outlined in it. The runoff depth, an isopach and a
-TEM slice are the same kind of thing and will arrive the same way.
+colour — every tree was outlined in it. The TEM slice arrives the same way
+(below); the runoff depth and an isopach are the same kind of thing and will.
 
 **The design storm.** How much water, over the drainage map's own catchments.
 The kernel is in the library to the bit, with the level-pool routing of a pond
@@ -543,13 +544,58 @@ the worker; the runoff depth as a map; a report sheet.
 **The keys, to look up.** A *?* beside the name opens what the keys and the
 gestures do — one panel, put away by a press anywhere else.
 
+**The TEM geophysics.** The contractor's 1,032 soundings — each an inverted
+model of the ground's resistivity in 20 layers to 394 ft — are in the pack as
+they were measured: a point a sounding, and the models themselves as one chunk
+(`g/tem`, 155 kB). A sounding's card leads with its own model, resistivity by
+depth, a step a layer. The four kernels that work from them are in the library
+to the bit (`tem`, `temmap`, `temwaste`, `temseep`: 977,201 values against the
+JavaScript, none different — every method of gridding, the derived maps, the
+base of waste and the conductive route as the current app builds their jobs).
+The first of them on the page is the SLICE: the ground's resistivity at one
+depth, or at one elevation. Its layer is declared by the pack and has nothing
+in it (`worked: "tem"`); switching it on is what asks. The worker fetches the
+soundings, grids them once — kriging on a 20-ft grid, the contractor's own
+settings with their lengths in feet, 3,305 nodes within 60 ft of a sounding —
+and KEEPS the grid, so every slice after the first is a pass over a layer or
+two: the depth slider is answered in a few milliseconds, with no file and no
+gridding. The slice comes back as numbers and is handed to the engine like the
+rim band: drawn on the ground in the colours of a resistivity (4 to 48 Ω·m,
+the 2nd and 98th percentile of every measured value, along a logarithm), read
+under the pointer between its nodes, marked on its scale. A depth between two
+layers' middles reads part of each, as the current app blends them; a level
+slice reads each node at the model's own ground less the elevation, and holds
+nothing above the ground. Where a sounding stands the slice says what the
+sounding measured, to 0.03 in the logarithm at the middle of the 1,032. A
+number that was worked out is said under the pointer as itself ("9.27 Ω·m"),
+not as a step of a scale ("≈ 9.3").
+
+![the TEM slice 30 ft below ground, the soundings over it, WebGPU](img/tem_slice_webgpu.png)
+
+A second layer is the maps a slice cannot be, DERIVED from the same kept grid
+by the `temmap` kernel: an INTERVAL — the layers between two depths, or two
+elevations, as one value a node: their geometric mean, the resistivity along
+the layers and across them, the conductance in siemens, the anisotropy — and
+THE TOP OF THE CONDUCTOR, how far down the model first goes below a
+resistivity, its elevation there, how thick it is. Each is on the scale the
+current app gives it (a resistivity on the slice's own colours, value for
+value; a conductance on the same colours turned round, so conductive is the
+same end; a depth bright where it is shallow), with the sentence that says
+what it found, and the recorded numbers hold: the top 30 ft is 14.9 Ω·m at
+the median and 0.64 S, anisotropy 1.04; ground below 10 Ω·m lies under 3,186
+of the 3,305 nodes, its top 23.7 ft down and 26.8 ft thick at the median, 947
+of them at the surface. The map follows the slice's own way of gridding, and
+a map that cannot be made (nothing below 0.01 Ω·m) says so in words. Not yet:
+the ground cut open to the slice, sections, the base of waste and the
+conductive route as layers, the probe's card, the exports.
+
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something
 the sheet now covers, the view moves it — up or down only, at the scale it
 had — into the part still showing; with nothing across the view, or for
 something whose middle is not on the view at all, nothing moves.
 
-About 180 native tests cover the rules. Known and not yet done: the photograph is
+About 260 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

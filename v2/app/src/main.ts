@@ -203,6 +203,7 @@ async function start(): Promise<void> {
     gate: g,
     engine, stream, compute, tools, ground, sun, locate, section, storm, timings: T, backend, canvas,
     kick,
+    get tem() { return panel?.tem; },
     get frames() { return frames; },
     get stats() { return stats; },
     /** Resolves once the view is still: nothing moving, nothing wanted, nothing on its way. */

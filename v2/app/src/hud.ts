@@ -9,9 +9,12 @@ const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const n1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 /** A value read off a layer's scale is good to two figures. */
 export const sig2 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
+/** A number that was worked out, as it is said: three figures, and every figure of a whole number. */
+const sig3 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
+export const exactly = (v: number): string => (Math.abs(v) >= 100 ? n0.format(v) : sig3.format(v));
 /** What a layer of values says under the pointer: sent to the page each time the pointer is read (`[]` for nothing). */
 export const READ = "sbv2:read";
-export type Reading = { layer: string; label: string; value: number; unit: string; along: number; /** What kind of thing, for a layer of kinds (land cover); `null` for an amount. */ name: string | null };
+export type Reading = { layer: string; label: string; value: number; unit: string; along: number; /** What kind of thing, for a layer of kinds (land cover); `null` for an amount. */ name: string | null; /** The value is the number itself (an analysis's answer), not a step of the layer's scale. */ exact: boolean };
 
 const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
@@ -65,7 +68,7 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     const said = p.length ? engine.values_at(p[0]!, p[1]!) : "";
     const vals = (said ? JSON.parse(said) : []) as Reading[];
     document.dispatchEvent(new CustomEvent<Reading[]>(READ, { detail: vals }));
-    const also = vals.map(v => (v.name !== null ? `  ·  ${v.name}` : `  ·  ${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} <b>${sig2.format(v.value)}</b> ${v.unit}`)).join("");
+    const also = vals.map(v => (v.name !== null ? `  ·  ${v.name}` : v.exact ? `  ·  <b>${exactly(v.value)}</b> ${v.unit}` : `  ·  ${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} <b>${sig2.format(v.value)}</b> ${v.unit}`)).join("");
     coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${also}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
   };
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(read); } };

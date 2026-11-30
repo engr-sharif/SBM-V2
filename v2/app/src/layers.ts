@@ -16,11 +16,12 @@ import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
 import { STORM } from "./storm.ts";
 import type { Compute } from "./compute.ts";
+import { attachTem, MAP, SLICE, soundingAt, soundingChart, type Models, type Tem } from "./tem.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
@@ -50,10 +51,20 @@ function scaleOf(id: string, s: Scale): HTMLElement {
   // the values named along it: each power of ten of a log scale, five even steps of any other
   const ticks = el("div", "ticks");
   const at: number[] = [];
-  if (s.log) for (let d = Math.ceil(Math.log10(s.lo) - 1e-9); d <= Math.log10(s.hi) + 1e-9; d++) at.push(10 ** d);
+  if (s.log) {
+    for (let d = Math.ceil(Math.log10(s.lo) - 1e-9); d <= Math.log10(s.hi) + 1e-9; d++) at.push(10 ** d);
+    // a scale of a decade or so has too few of those to be read by: 1, 2 and 5 of each power as well
+    if (at.length < 3) {
+      at.length = 0;
+      for (let d = Math.floor(Math.log10(s.lo)); d <= Math.log10(s.hi); d++) for (const m of [1, 2, 5]) if (m * 10 ** d >= s.lo * (1 - 1e-9) && m * 10 ** d <= s.hi * (1 + 1e-9)) at.push(m * 10 ** d);
+    }
+  }
   else for (let k = 0; k <= 4; k++) at.push(s.lo + ((s.hi - s.lo) * k) / 4);
+  // an even scale's values are said to the place its steps differ in (an elevation is not rounded to two figures)
+  const step = (s.hi - s.lo) / 4;
+  const places = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
   for (const v of at) {
-    const t = el("span", "", v >= 1000 ? `${sig2.format(v / 1000)}k` : sig2.format(v));
+    const t = el("span", "", !s.log ? v.toLocaleString("en-US", { maximumFractionDigits: places }) : v >= 1000 ? `${sig2.format(v / 1000)}k` : sig2.format(v));
     t.style.left = `${(along(s, v) * 100).toFixed(1)}%`;
     ticks.append(t);
   }
@@ -84,7 +95,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void; table: Table } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void; table: Table; tem: Tem } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -111,6 +122,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     kick();
   };
+
+  // a layer that is worked out when it is switched on: the TEM slice
+  const tem = attachTem(engine, compute, kick, () => render());
 
   const find = el("div", "find");
   const q = el("input");
@@ -168,6 +182,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     toggle.hidden = tree.layers.length === 0;
     const onCount = tree.layers.filter(l => l.on).length;
     toggle.querySelector("b")!.textContent = String(onCount);
+    const slice = tree.layers.find(l => l.id === SLICE);
+    if (slice) tem.sync(slice.on, !!tree.layers.find(l => l.id === MAP)?.on);
     body.replaceChildren();
     const words = query.split(/\s+/).filter(Boolean);
     let shown = 0;
@@ -230,7 +246,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           if (l.provenance) row.title = l.provenance;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1)) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === MAP && tem.map.why())))) row.append(el("i", "wait"));
+          else if (l.worked) { /* worked out, not counted */ }
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
           else if (l.features !== null && l.picture === null && l.values === null) row.append(el("em", "", String(l.features)));
@@ -344,6 +361,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           }
           // a layer of values shows its scale, and on it what the pointer is over
           if (l.on && l.values && !l.values.names.length) sec.append(scaleOf(l.id, l.values));
+          // and one that is worked out has what it is worked out by under it: where the slice is cut
+          if (l.on && l.id === SLICE) sec.append(tem.controls());
+          if (l.on && l.id === MAP) sec.append(tem.map.controls());
         }
       }
       body.append(sec);
@@ -562,6 +582,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (!t || !r) return "";
     return "intervals" in r ? holeHtml(f.name, r, t.levels) : sampleHtml(f.name, r, t.levels);
   };
+  /** The model measured at a sounding, where the feature's layer is the rows of a table of them. */
+  let models: Promise<Models | null> | null = null;
+  const modelFor = async (f: Found): Promise<Models | null> => {
+    const key = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.model;
+    if (!key) return null;
+    models ??= stream.fetchChunk(key).then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Models) : null)).catch(() => null);
+    return models;
+  };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
   const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement) => {
     for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
@@ -654,8 +682,17 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     volumeOf(f, acts, table, turn);
     overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
-    const [log, lab, p] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature)]);
+    const [log, lab, p, model] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature), modelFor(f)]);
     if (turn !== showing) return;
+    // a sounding's card leads with what was measured there: its model, resistivity by depth
+    if (model && model.id[f.feature] === f.name) {
+      const mark = tem.depthUnder(model.z[f.feature]!);
+      const fig = el("figure", "sounding");
+      fig.innerHTML = soundingChart(model, f.feature, 300, 190, mark);
+      card.insertBefore(fig, table);
+      const here = mark === null ? null : soundingAt(model, f.feature, mark);
+      if (mark !== null && here !== null) table.append(el("dt", "", "At the slice"), el("dd", "", `${here >= 100 ? here.toFixed(0) : here >= 10 ? here.toFixed(1) : here.toFixed(2)} Ω·m measured here, ${mark.toFixed(0)} ft down`));
+    }
     // the log is the record; the dataset's row, which was made from it, folds away under it
     let rows: HTMLElement[] | null = null;
     if (log) {
@@ -716,5 +753,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render, table };
+  return { render, table, tem };
 }

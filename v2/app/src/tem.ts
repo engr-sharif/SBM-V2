@@ -1,0 +1,388 @@
+// The TEM geophysics: a slice through the ground's resistivity, and a
+// sounding's own model.
+//
+// The pack carries the soundings as they were measured (`g/tem`). A map of
+// them at one depth is interpolated, and that is a job for the worker: it
+// grids the soundings once (kriging, as the contractor's own viewer does),
+// keeps the grid, and reads a slice off it for every depth asked — so the
+// slider here is answered between two frames. The slice comes back as numbers
+// on a grid and is handed to the engine like any layer of values: drawn on
+// the ground in its scale's colours, read at the pointer, marked on its scale.
+//
+// The layer itself (`invest/tem_slice`) is declared by the pack and has
+// nothing in it: switching it on is what asks for the slice.
+
+import type { Compute } from "./compute.ts";
+import type { Engine } from "./pkg/sbmm_web.js";
+
+/** The layer a slice is drawn on, and the one a derived map is. */
+export const SLICE = "invest/tem_slice";
+export const MAP = "invest/tem_map";
+const STORE = "sbv2.tem.v1";
+const MAP_STORE = "sbv2.temmap.v1";
+
+/** What the worker answers. */
+export type Slice = {
+  values: unknown;
+  /** The slice as resistivity, 32-bit floats, the north row first (base64). */
+  cells: string;
+  said: string;
+  have: number;
+  median: number | null;
+  rows: [string, string][];
+  note: string;
+  model: { method: string; nodes: number };
+  depths: { top_ft: number[]; bot_ft: number[]; deepest_ft: number };
+  elev: [number, number];
+  range: [number, number];
+  soundings: number;
+};
+/** The measured models as the pack has them (`g/tem`). */
+export type Models = { n: number; nl: number; id: string[]; x: number[]; y: number[]; z: number[]; top_ft: number[]; bot_ft: number[]; r: number[]; unit: string };
+/** Where the slice is cut and how the model is gridded: what the controls set. */
+export type Setting = { datum: "depth" | "elev"; depth: number; elev: number | null; blend: boolean; method: "krig" | "idw" | "nn" | "mc" };
+/** A map derived from the same grid: an interval of the model as one value a node, or the top of its conductor. */
+export type MapSetting = { what: "interval" | "top"; datum: "depth" | "elev"; top: number; bot: number; ztop: number; zbot: number; ishow: "rhoG" | "rhoL" | "rhoT" | "cond" | "aniso"; thr: number; dir: "below" | "above"; from: number; tshow: "depth" | "elev" | "thick" };
+/** What the worker answers for one. */
+export type Derived = { values: unknown; cells: string; what: string; title: string; said: string; have: number; rows: [string, string][]; note: string };
+export type Tem = {
+  /** A layer was switched on or off, or the panel was drawn again. */
+  sync(on: boolean, mapOn: boolean): void;
+  /** The slice's controls: one element, kept, so a slider being dragged stays itself. */
+  controls(): HTMLElement;
+  setting(): Setting;
+  /** Cut somewhere else, or grid another way. Answers once the view shows it. */
+  set(change: Partial<Setting>): Promise<void>;
+  /** The slice on the view, as the worker answered it. */
+  shown(): Slice | null;
+  /** The slice's depth below ground under ground at an elevation: for a mark on a sounding's profile. */
+  depthUnder(ground: number): number | null;
+  /** The derived map: its controls, its setting, and the map on the view. */
+  map: { controls(): HTMLElement; setting(): MapSetting; set(change: Partial<MapSetting>): Promise<void>; shown(): Derived | null; why(): string };
+};
+
+const METHODS: [Setting["method"], string][] = [["krig", "Kriging"], ["idw", "Inverse distance"], ["nn", "Nearest sounding"], ["mc", "Minimum curvature"]];
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+};
+
+/** The job a setting asks of the worker. */
+export function jobOf(s: Setting): Record<string, unknown> {
+  return { kind: "tem", method: s.method, blend: s.blend, at: s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth } };
+}
+
+/** A setting as it was kept, or the current app's own (`DEF`: 30 ft below ground, blended, kriged). */
+export function settingFrom(text: string | null): Setting {
+  const d: Setting = { datum: "depth", depth: 30, elev: null, blend: true, method: "krig" };
+  let was: Partial<Setting> = {};
+  try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<Setting>; } catch { return d; }
+  return {
+    datum: was.datum === "elev" && typeof was.elev === "number" && Number.isFinite(was.elev) ? "elev" : "depth",
+    depth: typeof was.depth === "number" && was.depth >= 0 && was.depth <= 2000 ? was.depth : d.depth,
+    elev: typeof was.elev === "number" && Number.isFinite(was.elev) ? was.elev : null,
+    blend: typeof was.blend === "boolean" ? was.blend : d.blend,
+    method: METHODS.some(m => m[0] === was.method) ? was.method! : d.method,
+  };
+}
+
+/** The job a derived map asks: the map's own settings, on the grid the slice's setting names. */
+export function mapJobOf(m: MapSetting, s: Setting): Record<string, unknown> {
+  const grid = { kind: "temmap", method: s.method, blend: s.blend };
+  if (m.what === "top") return { ...grid, what: "top", thr: m.thr, dir: m.dir, from: m.from, show: m.tshow };
+  return { ...grid, what: "interval", datum: m.datum, a: m.datum === "elev" ? m.ztop : m.top, b: m.datum === "elev" ? m.zbot : m.bot, show: m.ishow };
+}
+
+/** A map's setting as it was kept, or the current app's own (`DEF`: the top 30 ft as its geometric mean; the top of what is below 10 Ω·m). */
+export function mapSettingFrom(text: string | null): MapSetting {
+  const d: MapSetting = { what: "interval", datum: "depth", top: 0, bot: 30, ztop: 1330, zbot: 1300, ishow: "rhoG", thr: 10, dir: "below", from: 0, tshow: "depth" };
+  let was: Partial<MapSetting> = {};
+  try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<MapSetting>; } catch { return d; }
+  const num = (v: unknown, ok: (n: number) => boolean, or: number) => (typeof v === "number" && Number.isFinite(v) && ok(v) ? v : or);
+  const one = <T extends string>(v: unknown, of: readonly T[], or: T): T => (of.includes(v as T) ? (v as T) : or);
+  const out: MapSetting = {
+    what: one(was.what, ["interval", "top"] as const, d.what),
+    datum: one(was.datum, ["depth", "elev"] as const, d.datum),
+    top: num(was.top, n => n >= 0, d.top), bot: num(was.bot, n => n > 0, d.bot),
+    ztop: num(was.ztop, () => true, d.ztop), zbot: num(was.zbot, () => true, d.zbot),
+    ishow: one(was.ishow, ["rhoG", "rhoL", "rhoT", "cond", "aniso"] as const, d.ishow),
+    thr: num(was.thr, n => n > 0, d.thr), dir: one(was.dir, ["below", "above"] as const, d.dir), from: num(was.from, n => n >= 0, d.from),
+    tshow: one(was.tshow, ["depth", "elev", "thick"] as const, d.tshow),
+  };
+  // an interval runs down: one kept upside down is the default's
+  if (!(out.bot > out.top)) { out.top = d.top; out.bot = d.bot; }
+  if (!(out.ztop > out.zbot)) { out.ztop = d.ztop; out.zbot = d.zbot; }
+  return out;
+}
+
+/** A resistivity as it is said: three figures. */
+const ohm = (v: number): string => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2));
+const esc = (s: string): string => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+
+/**
+ * A sounding's own model as a chart: resistivity (along, on a logarithm) by
+ * depth (down), a step a layer — what was measured there, nothing
+ * interpolated. `mark` is a depth to rule across it (the slice's).
+ */
+export function soundingChart(m: Models, k: number, w: number, h: number, mark: number | null): string {
+  const r = m.r.slice(k * m.nl, (k + 1) * m.nl);
+  if (r.length !== m.nl || !m.nl) return "";
+  const [L, R, T, B] = [34, 10, 16, 8];
+  const deep = m.bot_ft[m.nl - 1]!;
+  // whole powers of ten round what this sounding reads
+  const lo = Math.floor(Math.log10(Math.min(...r)) - 1e-9), hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...r)) + 1e-9));
+  const x = (v: number) => L + ((w - L - R) * (Math.log10(v) - lo)) / (hi - lo);
+  const y = (d: number) => T + ((h - T - B) * d) / deep;
+  let s = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="The model measured at ${esc(m.id[k] ?? "")}: resistivity by depth">`;
+  for (let d = lo; d <= hi; d++) {
+    const v = 10 ** d;
+    s += `<line x1="${x(v).toFixed(1)}" x2="${x(v).toFixed(1)}" y1="${T}" y2="${h - B}" stroke="rgba(255,255,255,0.12)"/><text x="${x(v).toFixed(1)}" y="${T - 5}" text-anchor="middle">${v >= 1 ? v.toFixed(0) : v}</text>`;
+  }
+  const every = deep > 250 ? 100 : deep > 100 ? 50 : 20;
+  for (let d = 0; d <= deep + 1e-9; d += every) s += `<line x1="${L - 3}" x2="${L}" y1="${y(d).toFixed(1)}" y2="${y(d).toFixed(1)}" stroke="rgba(255,255,255,0.35)"/><text x="${L - 6}" y="${(y(d) + 3.5).toFixed(1)}" text-anchor="end">${d}</text>`;
+  s += `<text x="${w - R}" y="${T - 5}" text-anchor="end" class="u">Ω·m</text><text x="${L - 6}" y="${h - 1}" text-anchor="end" class="u">ft</text>`;
+  // the model: down each layer at its resistivity, across at each boundary
+  let d = "";
+  for (let l = 0; l < m.nl; l++) d += `${l ? "L" : "M"}${x(r[l]!).toFixed(1)} ${y(m.top_ft[l]!).toFixed(1)}L${x(r[l]!).toFixed(1)} ${y(m.bot_ft[l]!).toFixed(1)}`;
+  s += `<path d="${d}" fill="none" stroke="#7FD8C9" stroke-width="1.6" stroke-linejoin="round"><title>${esc(m.id[k] ?? "")}: ${ohm(Math.min(...r))} to ${ohm(Math.max(...r))} Ω·m</title></path>`;
+  if (mark !== null && mark >= 0 && mark <= deep) s += `<line class="at" x1="${L}" x2="${w - R}" y1="${y(mark).toFixed(1)}" y2="${y(mark).toFixed(1)}" stroke="#F2F5F7" stroke-dasharray="4 3"/>`;
+  return s + "</svg>";
+}
+
+/** A sounding's model at a depth: its layer's value (the layer whose bottom is below the depth). */
+export function soundingAt(m: Models, k: number, depth: number): number | null {
+  if (depth < 0 || depth > m.bot_ft[m.nl - 1]!) return null;
+  let l = 0;
+  while (l < m.nl - 1 && depth >= m.bot_ft[l]!) l++;
+  return m.r[k * m.nl + l] ?? null;
+}
+
+/**
+ * A layer that is worked out: a setting, the job it asks, and the answer on
+ * the view. One job at a time; a setting changed while one runs is asked
+ * next, and only the latest. The answer's grid goes to the engine.
+ */
+function worked<S extends object, A extends { values: unknown; cells: string }>(o: { engine: Engine; compute: Compute; kick: () => void; redraw: () => void; layer: string; store: string; first: S; key: (s: S) => string; job: (s: S) => Record<string, unknown>; paint: () => void }) {
+  const w = {
+    set: o.first,
+    shown: null as A | null,
+    /** The setting the view shows (or was refused for), whether a job is running, whether the layer is on, and why the last was refused. */
+    has: "",
+    busy: false,
+    on: false,
+    why: "",
+    waiting: [] as (() => void)[],
+    /** The answer on the view, if it is the setting's. */
+    current: (): A | null => (w.has === o.key(w.set) && !w.why ? w.shown : null),
+    async work(): Promise<void> {
+      if (w.busy || !w.on) return;
+      const want = o.key(w.set);
+      if (want === w.has) { for (const f of w.waiting.splice(0)) f(); return; }
+      w.busy = true;
+      o.paint();
+      let r: A | null = null;
+      let why = "";
+      try { r = await o.compute.run<A>(o.job(w.set)); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      w.busy = false;
+      w.has = want;
+      w.why = r ? "" : why || "no answer";
+      if (r) {
+        const first = !w.shown;
+        const bytes = Uint8Array.from(atob(r.cells), c => c.charCodeAt(0));
+        o.engine.put_grid_exact(o.layer, JSON.stringify(r.values), new Float32Array(bytes.buffer));
+        w.shown = r;
+        o.kick();
+        // the layer has a scale from now on, or another one: the panel draws it
+        if (first || JSON.stringify(r.values) !== w.scale) o.redraw();
+        w.scale = JSON.stringify(r.values);
+      }
+      o.paint();
+      if (o.key(w.set) !== w.has) void w.work();
+      else for (const f of w.waiting.splice(0)) f();
+    },
+    scale: "",
+    change(c: Partial<S>): Promise<void> {
+      w.set = { ...w.set, ...c };
+      try { localStorage.setItem(o.store, JSON.stringify(w.set)); } catch { /* a full or private store: the layer still works */ }
+      o.paint();
+      return new Promise<void>(done => {
+        if (!w.on) { done(); return; }
+        w.waiting.push(done);
+        void w.work();
+      });
+    },
+    sync(on: boolean): void {
+      w.on = on;
+      if (on) void w.work();
+    },
+  };
+  return w;
+}
+
+const kept = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
+
+export function attachTem(engine: Engine, compute: Compute, kick: () => void, redraw: () => void): Tem {
+  // ---- the slice
+  const box = el("div", "worked");
+  box.dataset.layer = SLICE;
+  const seg = el("div", "seg");
+  const byDepth = el("button", "", "Depth");
+  const byElev = el("button", "", "Elevation");
+  byDepth.title = "A slice so many feet below the ground, everywhere";
+  byElev.title = "A level slice, at one elevation";
+  seg.append(byDepth, byElev);
+  const range = el("input");
+  range.type = "range";
+  range.step = "1";
+  const said = el("output");
+  const blend = el("input");
+  blend.type = "checkbox";
+  const blendRow = el("label", "opt");
+  blendRow.append(blend, "Blend between layers");
+  blendRow.title = "Between two layers' middles, read part of each; off, a depth reads its own layer alone";
+  const method = el("select");
+  method.setAttribute("aria-label", "How the soundings are gridded");
+  for (const [v, name] of METHODS) { const o = el("option", "", name); o.value = v; method.append(o); }
+  const opts = el("div", "opts");
+  opts.append(blendRow, method);
+  const note = el("p", "note");
+  box.append(seg, range, said, opts, note);
+
+  /** The controls say what is set; the slider's ends come from the model once one has been answered. */
+  const paint = () => {
+    const { set, shown, busy } = S;
+    const elev = set.datum === "elev";
+    byDepth.setAttribute("aria-pressed", String(!elev));
+    byElev.setAttribute("aria-pressed", String(elev));
+    byElev.disabled = !shown;
+    range.disabled = !shown;
+    if (shown) {
+      const [lo, hi] = elev ? shown.elev : [0, Math.ceil(shown.depths.deepest_ft)];
+      range.min = String(lo);
+      range.max = String(hi);
+      range.value = String(elev ? set.elev ?? hi : set.depth);
+      range.setAttribute("aria-label", elev ? "Elevation of the slice, ft" : "Depth of the slice below ground, ft");
+    }
+    blend.checked = set.blend;
+    method.value = set.method;
+    box.classList.toggle("busy", busy);
+    const now = S.current();
+    if (now) {
+      said.textContent = now.said;
+      note.textContent = `${now.rows[1]?.[1] ?? ""} · ${now.rows[2]?.[1] ?? ""} · ${now.note}`;
+    } else if (S.why && !busy) said.textContent = `No slice: ${S.why}.`;
+    else if (!shown) {
+      said.textContent = busy ? "Gridding the soundings…" : "";
+      note.textContent = "";
+    }
+  };
+  const S = worked<Setting, Slice>({ engine, compute, kick, redraw, layer: SLICE, store: STORE, first: settingFrom(kept(STORE)), key: s => JSON.stringify(s), job: jobOf, paint: () => paint() });
+  /** The grid a derived map reads is the slice's: a change of it is a change of the map. */
+  const change = (c: Partial<Setting>): Promise<void> => {
+    const done = S.change(c);
+    if ("method" in c || "blend" in c) { paintMap(); void M.work(); }
+    return done;
+  };
+  byDepth.onclick = () => void change({ datum: "depth" });
+  byElev.onclick = () => {
+    const shown = S.shown;
+    if (!shown) return;
+    // a level slice opens under the top of the ground, about as far down as the depth slice was
+    const [lo, hi] = shown.elev;
+    void change({ datum: "elev", elev: S.set.elev ?? Math.round(Math.min(hi, Math.max(lo, hi - shown.depths.deepest_ft / 4 - S.set.depth))) });
+  };
+  range.oninput = () => void change(S.set.datum === "elev" ? { elev: Number(range.value) } : { depth: Number(range.value) });
+  blend.onchange = () => void change({ blend: blend.checked });
+  method.onchange = () => void change({ method: method.value as Setting["method"] });
+
+  // ---- the derived map
+  const mbox = el("div", "worked");
+  mbox.dataset.layer = MAP;
+  const mseg = el("div", "seg");
+  const asInterval = el("button", "", "An interval");
+  const asTop = el("button", "", "Top of the conductor");
+  asInterval.title = "The layers between two depths, or two elevations, as one value at each node";
+  asTop.title = "How far down the model first crosses a resistivity";
+  mseg.append(asInterval, asTop);
+  const num = (label: string, step: string) => { const i = el("input"); i.type = "number"; i.step = step; i.setAttribute("aria-label", label); return i; };
+  const pick = <T extends string>(label: string, of: [T, string][]) => { const s = el("select"); s.setAttribute("aria-label", label); for (const [v, name] of of) { const o = el("option", "", name); o.value = v; s.append(o); } return s; };
+  // an interval: from, to, measured how, shown as what
+  const iFrom = num("From, ft", "1"), iTo = num("To, ft", "1");
+  const iDatum = pick<MapSetting["datum"]>("Measured", [["depth", "ft below ground"], ["elev", "ft elevation"]]);
+  const iShow = pick<MapSetting["ishow"]>("Shown as", [["rhoG", "Geometric mean"], ["rhoL", "Along the layers"], ["rhoT", "Across the layers"], ["cond", "Conductance"], ["aniso", "Anisotropy"]]);
+  const iRow = el("div", "ask");
+  iRow.append(iFrom, "to", iTo, iDatum);
+  // a top: which side of what resistivity, shown as what
+  const tDir = pick<MapSetting["dir"]>("Which side", [["below", "below"], ["above", "above"]]);
+  const tThr = num("Resistivity, Ω·m", "any");
+  const tShow = pick<MapSetting["tshow"]>("Shown as", [["depth", "Depth"], ["elev", "Elevation"], ["thick", "Thickness"]]);
+  const tRow = el("div", "ask");
+  tRow.append("first", tDir, tThr, "Ω·m");
+  const showRow = el("div", "ask");
+  showRow.append("shown as", iShow, tShow);
+  const msaid = el("output");
+  const mnote = el("p", "note");
+  mbox.append(mseg, iRow, tRow, showRow, msaid, mnote);
+  const paintMap = () => {
+    const { set, busy } = M;
+    const top = set.what === "top";
+    asInterval.setAttribute("aria-pressed", String(!top));
+    asTop.setAttribute("aria-pressed", String(top));
+    iRow.hidden = top;
+    tRow.hidden = !top;
+    iShow.hidden = top;
+    tShow.hidden = !top;
+    const elev = set.datum === "elev";
+    // a field being typed in is left alone
+    const put = (i: HTMLInputElement, v: number) => { if (document.activeElement !== i) i.value = String(v); };
+    put(iFrom, elev ? set.ztop : set.top);
+    put(iTo, elev ? set.zbot : set.bot);
+    put(tThr, set.thr);
+    iDatum.value = set.datum;
+    iShow.value = set.ishow;
+    tDir.value = set.dir;
+    tShow.value = set.tshow;
+    mbox.classList.toggle("busy", busy);
+    const now = M.current();
+    if (now) { msaid.textContent = now.said; mnote.textContent = now.note; }
+    else if (M.why && !busy) { msaid.textContent = `No map: ${M.why}.`; mnote.textContent = ""; }
+    else if (!M.shown) { msaid.textContent = busy ? "Working it out…" : ""; mnote.textContent = ""; }
+  };
+  const M = worked<MapSetting, Derived>({ engine, compute, kick, redraw, layer: MAP, store: MAP_STORE, first: mapSettingFrom(kept(MAP_STORE)), key: m => JSON.stringify(mapJobOf(m, S.set)), job: m => mapJobOf(m, S.set), paint: () => paintMap() });
+  asInterval.onclick = () => void M.change({ what: "interval" });
+  asTop.onclick = () => void M.change({ what: "top" });
+  // an end typed in is taken when it is a number that leaves the interval running down
+  const ends = () => {
+    const [a, b] = [Number(iFrom.value), Number(iTo.value)];
+    if (iFrom.value === "" || iTo.value === "" || !Number.isFinite(a) || !Number.isFinite(b)) return;
+    if (M.set.datum === "elev") { if (a > b) void M.change({ ztop: a, zbot: b }); }
+    else if (a >= 0 && b > a) void M.change({ top: a, bot: b });
+  };
+  iFrom.onchange = ends;
+  iTo.onchange = ends;
+  iDatum.onchange = () => void M.change({ datum: iDatum.value as MapSetting["datum"] });
+  iShow.onchange = () => void M.change({ ishow: iShow.value as MapSetting["ishow"] });
+  tDir.onchange = () => void M.change({ dir: tDir.value as MapSetting["dir"] });
+  tThr.onchange = () => { const v = Number(tThr.value); if (v > 0 && Number.isFinite(v)) void M.change({ thr: v }); };
+  tShow.onchange = () => void M.change({ tshow: tShow.value as MapSetting["tshow"] });
+  paint();
+  paintMap();
+
+  return {
+    sync(on, mapOn) {
+      S.sync(on);
+      M.sync(mapOn);
+    },
+    controls: () => box,
+    setting: () => ({ ...S.set }),
+    set: change,
+    shown: () => S.current(),
+    depthUnder(ground) {
+      if (!S.on || !S.shown) return null;
+      return S.set.datum === "elev" && S.set.elev !== null ? ground - S.set.elev : S.set.depth;
+    },
+    map: { controls: () => mbox, setting: () => ({ ...M.set }), set: c => M.change(c), shown: () => M.current(), why: () => M.why },
+  };
+}

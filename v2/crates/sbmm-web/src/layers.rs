@@ -281,6 +281,7 @@ fn own_layers() -> Vec<LayerDecl> {
         metals: None,
         values: None,
         model: None,
+        worked: None,
         opacity: None,
         max_ft_per_px: None,
         label_max_ft_per_px: None,
@@ -838,18 +839,19 @@ impl Layers {
         true
     }
 
-    /// What the layers of values that are on say at a point of the ground: `(layer, value)` (a kind's value is its step).
-    pub fn values_at(&self, x: f64, y: f64) -> Vec<(usize, f64)> {
+    /// What the layers of values that are on say at a point of the ground: `(layer, value, whether it is the
+    /// number itself and not a step of the scale)` (a kind's value is its step).
+    pub fn values_at(&self, x: f64, y: f64) -> Vec<(usize, f64, bool)> {
         self.list
             .iter()
             .enumerate()
             .filter(|(_, l)| l.on && l.opacity > 0.0)
             .filter_map(|(i, l)| {
                 let (v, p) = (l.decl.values.as_ref()?, l.pic.as_ref()?);
-                Some((i, match &p.exact {
-                    Some(e) => v.read(e, x, y)?,
-                    None => v.value_of(v.step_at(p.steps.as_ref()?, x, y)?)?,
-                }))
+                Some(match &p.exact {
+                    Some(e) => (i, v.read(e, x, y)?, true),
+                    None => (i, v.value_of(v.step_at(p.steps.as_ref()?, x, y)?)?, false),
+                })
             })
             .collect()
     }

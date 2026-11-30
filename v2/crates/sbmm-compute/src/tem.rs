@@ -1,0 +1,710 @@
+//! The TEM model, worked out here and kept (js/geophys.js).
+//!
+//! The pack carries the soundings as they were measured (`g/tem`: 1,032
+//! inverted models of the ground's resistivity, 20 layers each). A map of
+//! them at a depth is interpolated: the `tem` kernel grids every layer —
+//! kriging by default, as the contractor's own viewer does — and a SLICE is
+//! read off that grid.
+//!
+//! The gridding is the long part (a second or so) and depends only on how it
+//! is done: the method, the variogram's model, the cell, the blanking
+//! distance. So the grid is kept by the host under those, and a slice at
+//! another depth costs a pass over one layer or two: the slider on the page
+//! is answered at once.
+//!
+//! Everything a slice says is the current app's own arithmetic, moved:
+//! `jobFor` (the job), `layerAt` / `baseAt` (a depth's value: its layer's, or
+//! a blend between the layers' middles), `fieldNow` (by elevation, a node's
+//! depth is the model's own ground there less the elevation), `autoRange`
+//! (the colours' two ends: the 2nd and 98th percentile of every measured
+//! value).
+
+use base64::Engine;
+use sbmm_core::catalog::{Stop, Values};
+use sbmm_kernels::geom::js_pow;
+use sbmm_kernels::tem::{TemJob, TemMethod, TemResult, VgType};
+use sbmm_kernels::temmap::{temmap, TemDatum, TemDir, TemMapJob, TemMapResult, TemMapWhat, TemStats};
+use sbmm_kernels::{js_round, js_to_fixed};
+use serde_json::{json, Value};
+
+/// The pack's key for the measured models.
+pub const CHUNK: &str = "g/tem";
+/// A metre in US survey feet (js/geophys.js `FT`): the contractor's lengths, in the app's unit.
+pub const FT: f64 = 3937.0 / 1200.0;
+/// js/geophys.js `CMAPS.hydro`: the colours of a resistivity, least to most.
+pub const HYDRO: [&str; 11] = ["#1b2a8f", "#1f5fc9", "#27a0e3", "#3ec8b4", "#7fd857", "#d9e23a", "#f6b42c", "#ec6a1f", "#c8232a", "#9e1068", "#6f2a8c"];
+/// How strongly a slice is laid over the ground: the photograph still reads through it.
+const SLICE_ALPHA: &str = "D9";
+
+/// The soundings as the pack has them.
+pub struct Soundings {
+    pub n: usize,
+    pub nl: usize,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub z: Vec<f64>,
+    pub top_ft: Vec<f64>,
+    pub bot_ft: Vec<f64>,
+    /// `n * nl`, a sounding at a time, the shallowest layer first.
+    pub r: Vec<f64>,
+}
+
+impl Soundings {
+    pub fn from_json(text: &str) -> Result<Soundings, String> {
+        let d: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let nums = |k: &str| -> Vec<f64> { d[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default() };
+        let s = Soundings { n: d["n"].as_u64().unwrap_or(0) as usize, nl: d["nl"].as_u64().unwrap_or(0) as usize, x: nums("x"), y: nums("y"), z: nums("z"), top_ft: nums("top_ft"), bot_ft: nums("bot_ft"), r: nums("r") };
+        let whole = s.n > 0 && s.nl > 0 && [s.x.len(), s.y.len(), s.z.len()].iter().all(|k| *k == s.n) && s.top_ft.len() == s.nl && s.bot_ft.len() == s.nl && s.r.len() == s.n * s.nl;
+        if !whole || s.r.iter().chain(&s.x).chain(&s.y).chain(&s.z).any(|v| !v.is_finite()) {
+            return Err("its soundings, layers and resistivities do not match".into());
+        }
+        Ok(s)
+    }
+    /// The middle of a layer, feet below ground (`midFt`).
+    pub fn mid(&self, l: usize) -> f64 {
+        (self.top_ft[l] + self.bot_ft[l]) / 2.0
+    }
+    /// The bottom of the deepest layer (`dmax`).
+    pub fn deepest(&self) -> f64 {
+        self.bot_ft[self.nl - 1]
+    }
+    /// The elevations a slice can sit at: the highest ground down to the deepest layer under the lowest (`elevRange`).
+    pub fn elev_range(&self) -> [f64; 2] {
+        let (lo, hi) = self.z.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(*z), hi.max(*z)));
+        [(lo - self.deepest()).floor(), hi.ceil()]
+    }
+    /// The layer a depth is in (`layerAt`).
+    pub fn layer_at(&self, d: f64) -> usize {
+        let mut l = 0;
+        while l < self.nl - 1 && d >= self.bot_ft[l] {
+            l += 1;
+        }
+        l
+    }
+    /// Which two layers a depth is read from, and how far from the first to
+    /// the second (`blendOf`): its own layer alone, or between the middles of
+    /// the two it lies between.
+    pub fn blend_of(&self, depth: f64, blend: bool) -> (usize, usize, f64) {
+        let nl = self.nl;
+        if !blend {
+            let l = self.layer_at(depth);
+            return (l, l, 0.0);
+        }
+        if depth <= self.mid(0) {
+            return (0, 0, 0.0);
+        }
+        if depth >= self.mid(nl - 1) {
+            return (nl - 1, nl - 1, 0.0);
+        }
+        let mut l = 0;
+        while l < nl - 2 && depth >= self.mid(l + 1) {
+            l += 1;
+        }
+        (l, l + 1, (depth - self.mid(l)) / (self.mid(l + 1) - self.mid(l)))
+    }
+    /// The two ends of the colours (`autoRange`, for resistivity): the 2nd and
+    /// 98th percentile of every measured value, each rounded to a number a
+    /// legend can carry (`nice`).
+    pub fn range(&self) -> [f64; 2] {
+        let mut v: Vec<f64> = self.r.iter().map(|r| js_pow(10.0, sbmm_kernels::geom::js_log10(r.max(1e-3)))).filter(|v| v.is_finite()).collect();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let pct = |p: f64| -> f64 {
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            let i = js_round(p * (v.len() - 1) as f64).max(0.0) as usize;
+            v[i.min(v.len() - 1)]
+        };
+        let (lo, hi) = (pct(0.02), pct(0.98));
+        if !(hi > lo) {
+            return [0.0, 1.0];
+        }
+        [nice(lo), nice(hi)]
+    }
+}
+
+/// A number to `figures` significant figures (`Number.prototype.toPrecision`, read back).
+fn to_precision(v: f64, figures: usize) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    format!("{:.*e}", figures - 1, v).parse().unwrap_or(v)
+}
+
+/// js/geophys.js `nice`: a range's end to the nearest tenth of its own power of ten.
+pub fn nice(v: f64) -> f64 {
+    if !(v > 0.0) {
+        return to_precision(v, 2);
+    }
+    let e = js_pow(10.0, sbmm_kernels::geom::js_log10(v).floor());
+    to_precision(js_round(v / e * 10.0) / 10.0 * e, 3)
+}
+
+/// How the model is gridded: what a kept grid is kept under.
+#[derive(Clone, Debug, PartialEq)]
+pub struct How {
+    pub method: TemMethod,
+    pub vg: VgType,
+    /// A variogram fitted to each layer, not one shared by all.
+    pub per: bool,
+    /// The grid's cell, and how far from a sounding the model is drawn, feet.
+    pub cell: f64,
+    pub blank: f64,
+}
+
+impl Default for How {
+    /// js/geophys.js `DEF`.
+    fn default() -> How {
+        How { method: TemMethod::Krig, vg: VgType::Sph, per: false, cell: 20.0, blank: 60.0 }
+    }
+}
+
+impl How {
+    /// From a job's own words; anything it leaves out is the default.
+    pub fn from_json(j: &Value) -> Result<How, String> {
+        let d = How::default();
+        let method = match j["method"].as_str() {
+            None | Some("krig") => TemMethod::Krig,
+            Some("mc") => TemMethod::Mc,
+            Some("idw") => TemMethod::Idw,
+            Some("nn") => TemMethod::Nn,
+            Some(other) => return Err(format!("no such way of gridding: {other}")),
+        };
+        let vg = match j["vg"].as_str() {
+            None | Some("sph") => VgType::Sph,
+            Some("exp") => VgType::Exp,
+            Some("gau") => VgType::Gau,
+            Some(other) => return Err(format!("no such variogram: {other}")),
+        };
+        let num = |k: &str, d: f64, lo: f64, hi: f64| -> Result<f64, String> {
+            match j[k].as_f64() {
+                None => Ok(d),
+                Some(v) if (lo..=hi).contains(&v) => Ok(v),
+                Some(v) => Err(format!("{k} {v}: between {lo} and {hi} ft")),
+            }
+        };
+        // the card's own limits: a cell of 10 to 50 ft, drawn 20 to 200 ft from a sounding
+        Ok(How { method, vg, per: j["per"].as_bool().unwrap_or(d.per), cell: num("cell", d.cell, 10.0, 50.0)?, blank: num("blank", d.blank, 20.0, 200.0)? })
+    }
+    /// js/geophys.js `jobFor`: the contractor's own settings, their lengths in feet.
+    pub fn job<'a>(&self, s: &'a Soundings) -> TemJob<'a> {
+        let mut j = TemJob::new(&s.x, &s.y, &s.z, &s.r, s.nl);
+        j.method = self.method;
+        j.cell = self.cell;
+        j.blank = self.blank;
+        j.vg.kind = self.vg;
+        j.vg.fit = true;
+        j.vg.k = 16;
+        j.vg.per = self.per;
+        j.vg.lag = 8.0 * FT;
+        j.vg.nb = 20;
+        j.vg.rmin = 10.0 * FT;
+        j.vg.rmax = 400.0 * FT;
+        j.vg.rstep = 5.0 * FT;
+        j.mc.t = Some(0.35);
+        j.mc.it = 300;
+        j.idw.p = 2.0;
+        j.idw.k = 12;
+        j
+    }
+    fn method_said(&self) -> &'static str {
+        match self.method {
+            TemMethod::Krig => "kriging",
+            TemMethod::Mc => "minimum curvature",
+            TemMethod::Idw => "inverse distance",
+            TemMethod::Nn => "nearest sounding",
+        }
+    }
+}
+
+/// Where a slice is cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    /// So many feet below the ground, everywhere.
+    Depth(f64),
+    /// Level, at an elevation.
+    Elev(f64),
+}
+
+/// A depth's value at a node (`baseAt`): log10 of the resistivity.
+pub fn base_at(s: &Soundings, log: &[f32], id: usize, n: usize, depth: f64, blend: bool) -> f64 {
+    let (l0, l1, f) = s.blend_of(depth, blend);
+    if l0 == l1 {
+        return log[l0 * n + id] as f64;
+    }
+    log[l0 * n + id] as f64 * (1.0 - f) + log[l1 * n + id] as f64 * f
+}
+
+/// A slice through a gridded model (`field` / `fieldNow`): log10 of the
+/// resistivity at every node, in the grid's own order (the south row first);
+/// NaN where the model does not reach — beyond the blanking distance, and,
+/// for a level slice, above the ground or below the deepest layer.
+pub fn slice(s: &Soundings, r: &TemResult, at: At, blend: bool) -> Vec<f32> {
+    let n = r.nx * r.ny;
+    let dm = s.deepest();
+    (0..n)
+        .map(|i| {
+            if r.mask[i] == 0 {
+                return f32::NAN;
+            }
+            match at {
+                At::Depth(d) => base_at(s, &r.log, i, n, d, blend) as f32,
+                At::Elev(e) => {
+                    let d = r.surf[i] as f64 - e;
+                    if d >= 0.0 && d <= dm {
+                        base_at(s, &r.log, i, n, d, blend) as f32
+                    } else {
+                        f32::NAN
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+/// The grid a slice is drawn on, as the engine takes one: a cell round every
+/// node, the colours of a resistivity along the logarithm between the range's
+/// two ends.
+pub fn values(r: &TemResult, range: [f64; 2]) -> Values {
+    scaled(r, range[0], range[1], true, "Ω·m", HYDRO.iter().copied())
+}
+
+/// A grid over the model's nodes on any scale: `ramp`'s colours evenly along
+/// it (along its logarithm, on a log scale), least value first.
+pub fn scaled<'a>(r: &TemResult, lo: f64, hi: f64, log: bool, unit: &str, ramp: impl ExactSizeIterator<Item = &'a str>) -> Values {
+    let h = r.dx / 2.0;
+    let n = ramp.len();
+    let stops = ramp
+        .enumerate()
+        .map(|(k, c)| {
+            let t = k as f64 / (n - 1) as f64;
+            Stop { at: if log { lo * js_pow(hi / lo, t) } else { lo + (hi - lo) * t }, color: format!("{}{SLICE_ALPHA}", c.to_uppercase()) }
+        })
+        .collect();
+    Values { chunk: String::new(), rect: [r.x0 - h, r.y0 - h, r.x0 + (r.nx - 1) as f64 * r.dx + h, r.y0 + (r.ny - 1) as f64 * r.dx + h], size: [r.nx as u32, r.ny as u32], lo, hi, log, unit: unit.into(), stops, names: Vec::new(), least: false }
+}
+
+/// A slice as resistivity, the north row first: what the engine draws and the pointer reads.
+pub fn cells(r: &TemResult, log: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(log.len());
+    for row in (0..r.ny).rev() {
+        out.extend(log[row * r.nx..(row + 1) * r.nx].iter().map(|b| if b.is_nan() { f32::NAN } else { js_pow(10.0, *b as f64) as f32 }));
+    }
+    out
+}
+
+fn thousands(v: f64, places: usize) -> String {
+    let s = format!("{:.*}", places, v.abs());
+    let (whole, frac) = s.split_once('.').unwrap_or((&s, ""));
+    let mut w = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            w.push(',');
+        }
+        w.push(c);
+    }
+    format!("{}{w}{}{frac}", if v < 0.0 { "-" } else { "" }, if places > 0 { "." } else { "" })
+}
+
+/// A resistivity as it is said: three figures, no more decimals than that.
+pub fn ohm(v: f64) -> String {
+    if !v.is_finite() {
+        return "—".into();
+    }
+    let places = if v >= 100.0 { 0 } else if v >= 10.0 { 1 } else { 2 };
+    thousands(v, places)
+}
+
+/// A slice as the page takes it: the grid for the engine, and what to say of it.
+pub fn slice_json(s: &Soundings, how: &How, r: &TemResult, at: At, blend: bool) -> Value {
+    let log = slice(s, r, at, blend);
+    let range = s.range();
+    let cells = cells(r, &log);
+    let mut have: Vec<f64> = cells.iter().filter(|c| !c.is_nan()).map(|c| *c as f64).collect();
+    have.sort_by(|a, b| a.total_cmp(b));
+    let pct = |p: f64| if have.is_empty() { f64::NAN } else { have[((have.len() - 1) as f64 * p).round() as usize] };
+    let bytes: Vec<u8> = cells.iter().flat_map(|c| c.to_le_bytes()).collect();
+    // what the slice is, in words
+    let (said, layers) = match at {
+        At::Depth(d) => {
+            let (l0, l1, f) = s.blend_of(d, blend);
+            let l = s.layer_at(d);
+            (
+                format!("{} ft below ground · layer {} of {} ({}–{} ft)", thousands(d, if d.fract() == 0.0 { 0 } else { 1 }), l + 1, s.nl, thousands(s.top_ft[l], 1), thousands(s.bot_ft[l], 1)),
+                json!({ "in": l, "from": l0, "to": l1, "share": js_to_fixed(f, 3) }),
+            )
+        }
+        At::Elev(e) => {
+            // how far under the ground a level slice runs, over the nodes it holds
+            let under = (0..r.nx * r.ny).filter(|i| !log[*i].is_nan()).map(|i| r.surf[i] as f64 - e).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            let depth = if under.0 <= under.1 { format!(" · {} to {} ft below ground", thousands(under.0, 0), thousands(under.1, 0)) } else { String::new() };
+            (format!("elevation {} ft{depth}", thousands(e, if e.fract() == 0.0 { 0 } else { 1 })), Value::Null)
+        }
+    };
+    let vg = match how.method {
+        TemMethod::Krig if how.per => format!(" · a {} variogram fitted to each layer", vg_said(r.vg.kind)),
+        TemMethod::Krig => format!(" · {} variogram, range {} ft, nugget {} %", vg_said(r.vg.kind), thousands(r.vg.range, 0), thousands(r.vg.nug * 100.0, 0)),
+        _ => String::new(),
+    };
+    let rows = vec![
+        ["Slice".to_string(), said.clone()],
+        ["Resistivity".to_string(), if have.is_empty() { "the model does not reach this slice".to_string() } else { format!("{} Ω·m at the middle · {} to {} for most of it", ohm(pct(0.5)), ohm(pct(0.1)), ohm(pct(0.9))) }],
+        ["Model".to_string(), format!("{}{vg} · {}-ft grid · {} nodes within {} ft of a sounding", how.method_said(), thousands(how.cell, 0), thousands(r.nodes as f64, 0), thousands(how.blank, 0))],
+    ];
+    json!({
+        "values": values(r, range),
+        "cells": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "at": match at { At::Depth(d) => json!({ "depth": d }), At::Elev(e) => json!({ "elev": e }) },
+        "blend": blend,
+        "said": said,
+        "layers": layers,
+        "have": have.len(),
+        "median": if have.is_empty() { Value::Null } else { json!(pct(0.5)) },
+        "rows": rows,
+        "note": format!("interpolated from {} soundings · the deepest layers are the least constrained · interpreted, planning-level", thousands(s.n as f64, 0)),
+        "model": {
+            "method": how.method.as_str(), "vg": how.vg.as_str(), "per": how.per, "cell": how.cell, "blank": how.blank,
+            "nx": r.nx, "ny": r.ny, "nodes": r.nodes, "fitted": r.fitted,
+            "variogram": { "kind": r.vg.kind.as_str(), "range_ft": r.vg.range, "nugget": r.vg.nug, "sill": r.vg.sill },
+        },
+        "depths": { "top_ft": s.top_ft, "bot_ft": s.bot_ft, "deepest_ft": s.deepest() },
+        "elev": s.elev_range(),
+        "range": range,
+        "soundings": s.n,
+    })
+}
+
+// ------------------------------------------------------------ derived maps --
+
+/// js/temmaps.js: a depth map is bright where it is shallow; a thickness; an anisotropy.
+pub const RAMP_D: [&str; 7] = ["#FFF3B0", "#F9C74F", "#F08A4B", "#C8553D", "#8A3F66", "#4A3470", "#1E2550"];
+pub const RAMP_K: [&str; 7] = ["#E8F6F3", "#B5E2DB", "#7CC8C0", "#45A9A6", "#1F8587", "#0F5F68", "#083F4A"];
+pub const RAMP_A: [&str; 7] = ["#F4F1EA", "#E3D3B8", "#D1AE7F", "#BF8750", "#A45F33", "#7F3F22", "#562715"];
+
+/// What an interval is reduced to on the map (js/temmaps.js `SHOW_I`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IShow {
+    /// The thickness-weighted mean of the logarithm: the middle of the three means.
+    RhoG,
+    /// Thickness over conductance: what current running along the layers meets.
+    RhoL,
+    /// What current crossing the layers meets.
+    RhoT,
+    /// Thickness over resistivity, summed: siemens.
+    Cond,
+    /// The square root of across over along: 1 is one material.
+    Aniso,
+}
+
+/// What a top map shows (`SHOW_T`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TShow {
+    Depth,
+    Elev,
+    Thick,
+}
+
+/// A map derived from the gridded model (js/temmaps.js): what a slice cannot say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Map {
+    /// The layers between two depths below ground (`a < b`), or two elevations (`a > b`), as one value a node.
+    Interval { datum: TemDatum, a: f64, b: f64, show: IShow },
+    /// Where the model first crosses a resistivity going down from `from`: the top of the conductor (or of the resistor).
+    Top { thr: f64, dir: TemDir, from: f64, show: TShow },
+}
+
+impl Map {
+    /// From a job's own words; what it leaves out is the current app's own (`DEF`:
+    /// the top 30 ft as its geometric mean; the top of what is below 10 ohm-m).
+    pub fn from_json(j: &Value) -> Result<Map, String> {
+        let num = |k: &str, d: f64| -> Result<f64, String> {
+            match &j[k] {
+                Value::Null => Ok(d),
+                v => v.as_f64().filter(|v| v.is_finite()).ok_or(format!("{k} is not a number")),
+            }
+        };
+        match j["what"].as_str() {
+            None | Some("interval") => {
+                let datum = match j["datum"].as_str() {
+                    None | Some("depth") => TemDatum::Depth,
+                    Some("elev") => TemDatum::Elev,
+                    Some(other) => return Err(format!("an interval is between depths or elevations, not {other}")),
+                };
+                let (a, b) = if datum == TemDatum::Depth { (num("a", 0.0)?, num("b", 30.0)?) } else { (num("a", 1330.0)?, num("b", 1300.0)?) };
+                let ok = if datum == TemDatum::Depth { a >= 0.0 && b > a } else { a > b };
+                if !ok {
+                    return Err("an interval runs down: from a depth to a greater one, or from an elevation to a lower one".into());
+                }
+                let show = match j["show"].as_str() {
+                    None | Some("rhoG") => IShow::RhoG,
+                    Some("rhoL") => IShow::RhoL,
+                    Some("rhoT") => IShow::RhoT,
+                    Some("cond") => IShow::Cond,
+                    Some("aniso") => IShow::Aniso,
+                    Some(other) => return Err(format!("an interval is not shown as {other}")),
+                };
+                Ok(Map::Interval { datum, a, b, show })
+            }
+            Some("top") => {
+                let thr = num("thr", 10.0)?;
+                let from = num("from", 0.0)?;
+                if !(thr > 0.0) || from < 0.0 {
+                    return Err("the top of a conductor is looked for under a resistivity above zero, from a depth of zero or more".into());
+                }
+                let dir = match j["dir"].as_str() {
+                    None | Some("below") => TemDir::Below,
+                    Some("above") => TemDir::Above,
+                    Some(other) => return Err(format!("a resistivity is crossed going below or above, not {other}")),
+                };
+                let show = match j["show"].as_str() {
+                    None | Some("depth") => TShow::Depth,
+                    Some("elev") => TShow::Elev,
+                    Some("thick") => TShow::Thick,
+                    Some(other) => return Err(format!("a top is not shown as {other}")),
+                };
+                Ok(Map::Top { thr, dir, from, show })
+            }
+            Some(other) => Err(format!("no such map: {other}")),
+        }
+    }
+}
+
+/// `up5`: up to a whole step, and at least one.
+fn up5(v: f64, s: f64) -> f64 {
+    s.max((v / s).ceil() * s)
+}
+fn pct_of(n: usize, d: usize) -> f64 {
+    if d > 0 {
+        js_round(100.0 * n as f64 / d as f64)
+    } else {
+        0.0
+    }
+}
+fn acres(ft2: f64) -> String {
+    thousands(ft2 / 43560.0, 1)
+}
+fn north_first(r: &TemResult, a: &[f32]) -> Vec<f32> {
+    (0..r.ny).rev().flat_map(|row| a[row * r.nx..(row + 1) * r.nx].iter().copied()).collect()
+}
+
+/// A derived map as the page takes it: the grid for the engine on its own
+/// scale (js/temmaps.js `scaleNow`), the rows of its card (`rowsNow`), and the
+/// one sentence that says what it found (`finding`).
+pub fn map_json(s: &Soundings, how: &How, r: &TemResult, map: &Map, blend: bool) -> Result<Value, String> {
+    let model = r.model(&s.top_ft, &s.bot_ft);
+    let (values, cells, rows, said, title, kind): (Values, Vec<f32>, Vec<[String; 2]>, String, String, &str) = match map {
+        Map::Interval { datum, a, b, show } => {
+            let mut job = TemMapJob::new(model, TemMapWhat::Interval);
+            (job.datum, job.a, job.b, job.min_cover) = (*datum, *a, *b, 0.5);
+            let TemMapResult::Interval(m) = temmap(&job).map_err(|e| e.0)? else { return Err("the kernel answered another map".into()) };
+            let words = if *datum == TemDatum::Elev { format!("{}–{} ft elevation", thousands(*b, 0), thousands(*a, 0)) } else { format!("{}–{} ft below ground", thousands(*a, 0), thousands(*b, 0)) };
+            let st = &m.stats;
+            if st.rho_g.n == 0 {
+                return Err(format!("the model holds none of {words}"));
+            }
+            let (arr, stat, long): (&[f32], &TemStats, &str) = match show {
+                IShow::RhoG => (&m.rho_g, &st.rho_g, "geometric-mean resistivity"),
+                IShow::RhoL => (&m.rho_l, &st.rho_l, "resistivity along the layers"),
+                IShow::RhoT => (&m.rho_t, &st.rho_t, "resistivity across the layers"),
+                IShow::Cond => (&m.cond, &st.cond, "conductance"),
+                IShow::Aniso => (&m.aniso, &st.aniso, "anisotropy"),
+            };
+            let values = match show {
+                IShow::Aniso => scaled(r, 1.0, 1.1f64.max(up5(stat.p98, 0.05)), false, "anisotropy", RAMP_A.iter().copied()),
+                IShow::Cond => {
+                    let (mut lo, mut hi) = (nice(stat.p02), nice(stat.p98));
+                    if !(hi > lo) {
+                        (lo, hi) = (stat.min * 0.9, stat.max * 1.1);
+                    }
+                    // conductive is the same end of the colours as on the slice
+                    scaled(r, lo, hi, true, "S", HYDRO.iter().rev().copied())
+                }
+                // a resistivity is on the slice's own colours, value for value
+                _ => values(r, s.range()),
+            };
+            let q = |k: IShow| -> [String; 2] {
+                match k {
+                    IShow::RhoG => ["Geometric mean, median".into(), format!("{} Ω·m · {}–{}", ohm(st.rho_g.p50), ohm(st.rho_g.p10), ohm(st.rho_g.p90))],
+                    IShow::RhoL => ["Along the layers, median".into(), format!("{} Ω·m · {}–{}", ohm(st.rho_l.p50), ohm(st.rho_l.p10), ohm(st.rho_l.p90))],
+                    IShow::RhoT => ["Across the layers, median".into(), format!("{} Ω·m · {}–{}", ohm(st.rho_t.p50), ohm(st.rho_t.p10), ohm(st.rho_t.p90))],
+                    IShow::Cond => ["Conductance, median".into(), format!("{} S · {}–{}", ohm(st.cond.p50), ohm(st.cond.p10), ohm(st.cond.p90))],
+                    IShow::Aniso => ["Anisotropy, median · 98 %".into(), format!("{:.2} · {:.2}", st.aniso.p50, st.aniso.p98)],
+                }
+            };
+            // the quantity on the map leads
+            let mut rows = vec![q(*show), ["Interval".into(), words.clone()]];
+            rows.extend([IShow::RhoG, IShow::RhoL, IShow::RhoT, IShow::Cond, IShow::Aniso].into_iter().filter(|k| k != show).map(q));
+            rows.push(["Mapped".into(), format!("{} nodes · {} ac{}", thousands(m.n as f64, 0), acres(m.area_ft2), if m.partial > 0 { format!(" · {} left out, holding less than half of it", thousands(m.partial as f64, 0)) } else { String::new() })]);
+            let an = st.aniso.p50;
+            let lay = if an < 1.05 { "close to one material" } else if an < 1.2 { "mildly layered" } else { "strongly layered" };
+            let said = format!("{words}: {} Ω·m at the median ({}–{} across the middle 80 %), {} S of conductance. Anisotropy {an:.2} — {lay}.", ohm(st.rho_g.p50), ohm(st.rho_g.p10), ohm(st.rho_g.p90), ohm(st.cond.p50));
+            (values, north_first(r, arr), rows, said, format!("{words}, {long}"), "interval")
+        }
+        Map::Top { thr, dir, from, show } => {
+            let mut job = TemMapJob::new(model, TemMapWhat::Top);
+            (job.thr, job.dir, job.from, job.blend) = (*thr, *dir, *from, blend);
+            let TemMapResult::Top(m) = temmap(&job).map_err(|e| e.0)? else { return Err("the kernel answered another map".into()) };
+            let above = *dir == TemDir::Above;
+            let what = if above { "resistor" } else { "conductor" };
+            let words = format!("{} {} Ω·m{}", if above { "above" } else { "below" }, ohm(*thr), if *from > 0.0 { format!(", from {} ft down", thousands(*from, 0)) } else { String::new() });
+            if m.found == 0 {
+                return Err(format!("nothing {words} anywhere in the model"));
+            }
+            let all = m.found + m.never;
+            let (arr, values): (&[f32], Values) = match show {
+                TShow::Elev => {
+                    let (lo, hi) = m.elev.iter().filter(|v| !v.is_nan()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v as f64), hi.max(*v as f64)));
+                    if !(lo <= hi) {
+                        return Err("the model has no ground to give the top an elevation".into());
+                    }
+                    let lo = (lo / 10.0).floor() * 10.0;
+                    (&m.elev, scaled(r, lo, (lo + 10.0).max((hi / 10.0).ceil() * 10.0), false, "ft elevation", RAMP_D.iter().rev().copied()))
+                }
+                TShow::Depth => (&m.depth, scaled(r, 0.0, up5(m.stats.depth.p98.max(5.0), 5.0), false, "ft below ground", RAMP_D.iter().copied())),
+                TShow::Thick => (&m.thick, scaled(r, 0.0, up5(m.stats.thick.p98.max(5.0), 5.0), false, "ft thick", RAMP_K.iter().copied())),
+            };
+            let st = &m.stats;
+            let d_row = ["Depth, median".to_string(), format!("{} ft · {}–{}", thousands(st.depth.p50, 1), thousands(st.depth.p10, 0), thousands(st.depth.p90, 0))];
+            let k_row = ["Thickness, median".to_string(), format!("{} ft · {}–{}", thousands(st.thick.p50, 1), thousands(st.thick.p10, 0), thousands(st.thick.p90, 0))];
+            let thick = *show == TShow::Thick;
+            let start = if *from > 0.0 { "already so at the start depth" } else { "at the surface" };
+            let rows = vec![
+                if thick { k_row.clone() } else { d_row.clone() },
+                ["Looking for".into(), words.clone()],
+                ["Found".into(), format!("{} of {} nodes · {} ac ({} %)", thousands(m.found as f64, 0), thousands(all as f64, 0), acres(m.area_ft2), pct_of(m.found, all))],
+                if thick { d_row } else { k_row },
+                [if *from > 0.0 { "Already so at the start".into() } else { "At the surface".into() }, format!("{} nodes ({} %)", thousands(m.at_start_n as f64, 0), pct_of(m.at_start_n, m.found))],
+                ["To the end of the record".into(), format!("{} nodes ({} %)", thousands(m.open_n as f64, 0), pct_of(m.open_n, m.found))],
+            ];
+            let said = format!("Ground {words} under {} % of the survey ({} ac): the top of the {what} at {} ft at the median, {} ft thick; {} % of it {start}.", pct_of(m.found, all), acres(m.area_ft2), thousands(st.depth.p50, 0), thousands(st.thick.p50, 0), pct_of(m.at_start_n, m.found));
+            (values, north_first(r, arr), rows, said, format!("top of the {what}"), "top")
+        }
+    };
+    let have = cells.iter().filter(|c| !c.is_nan()).count();
+    let bytes: Vec<u8> = cells.iter().flat_map(|c| c.to_le_bytes()).collect();
+    Ok(json!({
+        "values": values,
+        "cells": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "what": kind,
+        "title": title,
+        "said": said,
+        "have": have,
+        "rows": rows,
+        "note": format!("thickness-weighted over the model's layers · {} · interpolated from {} soundings · interpreted, planning-level", how.method_said(), thousands(s.n as f64, 0)),
+        "depths": { "top_ft": s.top_ft, "bot_ft": s.bot_ft, "deepest_ft": s.deepest() },
+        "elev": s.elev_range(),
+    }))
+}
+
+fn vg_said(k: VgType) -> &'static str {
+    match k {
+        VgType::Sph => "spherical",
+        VgType::Exp => "exponential",
+        VgType::Gau => "Gaussian",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Four soundings on a square, three layers; the second layer ten times the first, the third a hundred.
+    fn small() -> Soundings {
+        let (x, y) = (vec![0.0, 100.0, 0.0, 100.0], vec![0.0, 0.0, 100.0, 100.0]);
+        let r = (0..4).flat_map(|k| [10.0 + k as f64, 100.0, 1000.0]).collect();
+        Soundings { n: 4, nl: 3, x, y, z: vec![1300.0, 1310.0, 1320.0, 1330.0], top_ft: vec![0.0, 10.0, 30.0], bot_ft: vec![10.0, 30.0, 90.0], r }
+    }
+
+    #[test]
+    fn a_depth_is_in_the_layer_whose_bottom_is_below_it() {
+        let s = small();
+        assert_eq!([s.layer_at(0.0), s.layer_at(9.99), s.layer_at(10.0), s.layer_at(29.0), s.layer_at(30.0), s.layer_at(500.0)], [0, 0, 1, 1, 2, 2]);
+        assert_eq!(s.deepest(), 90.0);
+        assert_eq!(s.elev_range(), [1210.0, 1330.0]);
+    }
+
+    #[test]
+    fn between_two_layers_middles_a_depth_is_a_blend_of_them() {
+        let s = small();
+        // middles at 5, 20 and 60 ft
+        assert_eq!(s.blend_of(3.0, true), (0, 0, 0.0));
+        assert_eq!(s.blend_of(5.0, true), (0, 0, 0.0));
+        assert_eq!(s.blend_of(12.5, true), (0, 1, 0.5));
+        assert_eq!(s.blend_of(20.0, true), (1, 2, 0.0));
+        assert_eq!(s.blend_of(50.0, true), (1, 2, 0.75));
+        assert_eq!(s.blend_of(60.0, true), (2, 2, 0.0));
+        assert_eq!(s.blend_of(80.0, true), (2, 2, 0.0));
+        // and without the blend it is its own layer's
+        assert_eq!(s.blend_of(12.5, false), (1, 1, 0.0));
+    }
+
+    #[test]
+    fn a_slice_is_the_model_s_own_values_and_a_level_one_stops_at_the_ground() {
+        let s = small();
+        let how = How { method: TemMethod::Idw, cell: 50.0, blank: 200.0, ..How::default() };
+        let r = sbmm_kernels::tem(&how.job(&s)).unwrap();
+        let n = r.nx * r.ny;
+        assert_eq!(r.nodes, n, "every node is within reach of a sounding");
+        // by depth: a layer's own values, then half way (in the logarithm) to the next
+        let a = slice(&s, &r, At::Depth(3.0), true);
+        assert_eq!(a, r.log[..n]);
+        let b = slice(&s, &r, At::Depth(12.5), true);
+        for i in 0..n {
+            assert!((b[i] as f64 - (r.log[i] as f64 + r.log[n + i] as f64) / 2.0).abs() < 1e-6);
+        }
+        assert_eq!(slice(&s, &r, At::Depth(12.5), false), r.log[n..2 * n]);
+        // level at 1,305 ft: under ground at 1,300 there is none of it; under 1,330 it is 25 ft down
+        let e = slice(&s, &r, At::Elev(1305.0), true);
+        for i in 0..n {
+            let d = r.surf[i] as f64 - 1305.0;
+            if d < 0.0 {
+                assert!(e[i].is_nan(), "node {i}: {d} ft ABOVE the ground");
+            } else {
+                assert_eq!(e[i] as f64, base_at(&s, &r.log, i, n, d, true) as f32 as f64);
+            }
+        }
+        assert!(e.iter().any(|v| v.is_nan()) && e.iter().any(|v| !v.is_nan()));
+        // a level far below every layer holds nothing
+        assert!(slice(&s, &r, At::Elev(1000.0), true).iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn the_engine_s_grid_is_resistivity_north_row_first_a_cell_round_each_node() {
+        let s = small();
+        let how = How { method: TemMethod::Nn, cell: 50.0, blank: 200.0, ..How::default() };
+        let r = sbmm_kernels::tem(&how.job(&s)).unwrap();
+        let v = values(&r, [10.0, 1000.0]);
+        v.check().unwrap();
+        assert_eq!(v.size, [r.nx as u32, r.ny as u32]);
+        assert_eq!([v.rect[0], v.rect[1]], [r.x0 - 25.0, r.y0 - 25.0]);
+        assert_eq!(v.stops.len(), 11);
+        assert!((v.stops[5].at - 100.0).abs() < 1e-9, "half way along the logarithm of 10 to 1,000 is 100");
+        let c = cells(&r, &slice(&s, &r, At::Depth(3.0), false));
+        // the nearest sounding to the grid's north-west node is the third (0, 100): 12 ohm-m
+        let nw = v.read(&c, r.x0, r.y0 + (r.ny - 1) as f64 * r.dx).unwrap();
+        assert!((nw - 12.0).abs() < 1e-5, "{nw}");
+        let se = v.read(&c, r.x0 + (r.nx - 1) as f64 * r.dx, r.y0).unwrap();
+        assert!((se - 11.0).abs() < 1e-5, "{se}");
+    }
+
+    #[test]
+    fn a_range_s_end_is_rounded_as_the_current_app_rounds_it() {
+        assert_eq!([nice(3.1415), nice(31.415), nice(0.0271), nice(187.4), nice(96.0)], [3.1, 31.0, 0.027, 190.0, 96.0]);
+        let s = small();
+        let [lo, hi] = s.range();
+        assert_eq!([lo, hi], [10.0, 1000.0]);
+    }
+
+    #[test]
+    fn a_job_names_how_the_model_is_gridded_and_refuses_what_it_cannot_be() {
+        let h = How::from_json(&json!({})).unwrap();
+        assert_eq!(h, How::default());
+        let h = How::from_json(&json!({ "method": "idw", "cell": 40, "blank": 100, "vg": "exp", "per": true })).unwrap();
+        assert_eq!(h, How { method: TemMethod::Idw, vg: VgType::Exp, per: true, cell: 40.0, blank: 100.0 });
+        assert!(How::from_json(&json!({ "method": "spline" })).is_err());
+        assert!(How::from_json(&json!({ "cell": 2 })).is_err());
+        assert_eq!(ohm(1234.6), "1,235");
+        assert_eq!(ohm(14.26), "14.3");
+        assert_eq!(ohm(3.456), "3.46");
+    }
+}

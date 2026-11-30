@@ -725,6 +725,147 @@ for (const mode of modes) {
     check(mode, "the design storm opens across the foot of the view on the 25-year storm, with the recorded numbers: catchments, ponds, where the water goes, hydrographs", design.button && design.first.storm === "25:24" && /356\.7 ac-ft runs off/.test(design.first.sum) && /1,035 cfs/.test(design.first.sum) && /978\.49 ac · CN 82\.2/.test(design.first.sum) && /6\.40 in in 24 h/.test(design.first.what) && /provisional/.test(design.first.what) && design.first.cats.length === 3 && /Clear Lake — direct overland403\.0382\.04\.36146\.554\.6439/.test(design.first.cats[0]) && design.first.ponds.some(p => /^Herman Impoundment.*1,336\.451,337\.270\.82held, 4\.28 ft to spare$/.test(p)) && design.first.ponds.some(p => /^Frog Pond.*out through pond culvert$/.test(p)) && design.first.goes === 4 && design.first.lines === 4 && design.fetched === 1 && design.inside, JSON.stringify(design.first).slice(0, 700));
     check(mode, "another storm is another answer from the same chunk; drawers take turns", /502\.7 ac-ft/.test(design.big.sum) && design.big.storm === "100:24" && /1\.05 in in 1 h/.test(design.hour.what) && design.hour.sum !== design.big.sum && design.turned && design.again.shown === "25:24" && design.again.files <= 1 && design.closed, JSON.stringify({ big: design.big.sum, hour: design.hour.sum, hourWhat: design.hour.what, turned: design.turned, again: design.again }));
 
+    // ---- the TEM geophysics: a slice through the ground's resistivity is worked out when its layer is switched on —
+    // the worker grids the soundings once and reads every slice off that grid — and is a layer of values like any other
+    const tem = await S(async () => {
+      const { engine: E, tem: T, compute: C, stream } = SBV2;
+      const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
+      localStorage.removeItem("sbv2.tem.v1");
+      const out = { declared: { worked: layer("invest/tem_slice")?.worked, values: layer("invest/tem_slice")?.values, on: layer("invest/tem_slice")?.on }, before: C.net.files };
+      // its group is opened, and its box ticked: that is the whole of asking
+      if (!row()) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+      row()?.querySelector("input").click();
+      out.answered = await until(() => T.shown() && layer("invest/tem_slice").values?.arrived);
+      const s = T.shown(), v = layer("invest/tem_slice").values;
+      out.first = { said: s?.said, have: s?.have, nodes: s?.model.nodes, method: s?.model.method, soundings: s?.soundings, unit: v?.unit, log: v?.log, lo: v?.lo, hi: v?.hi, stops: v?.stops.length, files: C.net.files - out.before };
+      out.ticks = [...document.querySelectorAll('#layers .scale[data-layer="invest/tem_slice"] .ticks span')].map(t => t.textContent).join(" ");
+      const box = document.querySelector("#layers .worked");
+      out.controls = { said: box?.querySelector("output")?.textContent, max: box?.querySelector("input[type=range]")?.max, value: box?.querySelector("input[type=range]")?.value, depth: box?.querySelector(".seg button")?.getAttribute("aria-pressed"), note: box?.querySelector(".note")?.textContent };
+      // what the slice says where a sounding stands, against what that sounding measured: the middle of all of them
+      const m = JSON.parse(new TextDecoder().decode(await stream.fetchChunk("g/tem")));
+      const mid = l => (m.top_ft[l] + m.bot_ft[l]) / 2;
+      const own = (k, d) => { let l = 0; while (l < m.nl - 2 && d >= mid(l + 1)) l++; if (d <= mid(0)) return m.r[k * m.nl]; const f = Math.min(1, (d - mid(l)) / (mid(l + 1) - mid(l))); return 10 ** (Math.log10(m.r[k * m.nl + l]) * (1 - f) + Math.log10(m.r[k * m.nl + l + 1]) * f); };
+      const off = d => { const a = []; for (let k = 0; k < m.n; k++) { const r = E.values_at(m.x[k], m.y[k]); const mine = r ? JSON.parse(r).find(x => x.layer === "invest/tem_slice") : null; if (mine) a.push(Math.abs(Math.log10(mine.value) - Math.log10(own(k, d)))); } a.sort((p, q) => p - q); return { n: a.length, mid: +a[a.length >> 1]?.toFixed(4) }; };
+      out.near30 = off(30);
+      const at = (k = 500) => { const r = E.values_at(m.x[k], m.y[k]); return r ? JSON.parse(r).find(x => x.layer === "invest/tem_slice")?.value : null; };
+      out.at30 = at();
+      // another depth: the slider is moved, and the answer comes off the kept grid — no file, no gridding, a few milliseconds
+      const range = box.querySelector("input[type=range]");
+      const files = C.net.files;
+      const t0 = performance.now();
+      range.value = "120";
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+      out.moved = await until(() => /^120 ft below ground/.test(T.shown()?.said ?? ""));
+      out.deep = { ms: Math.round(performance.now() - t0), said: T.shown()?.said, files: C.net.files - files, at: at(), near: off(120), same: document.querySelector("#layers .worked input[type=range]") === range, kept: JSON.parse(localStorage.getItem("sbv2.tem.v1") ?? "{}").depth };
+      // a level slice: at one elevation, the model wherever that is in the ground
+      box.querySelectorAll(".seg button")[1].click();
+      out.levelled = await until(() => /^elevation/.test(T.shown()?.said ?? ""));
+      const lev = T.setting().elev;
+      out.level = { said: T.shown()?.said, elev: lev, have: T.shown()?.have, min: +range.min, max: +range.max, value: +range.value, pressed: box.querySelectorAll(".seg button")[1].getAttribute("aria-pressed") };
+      // above the highest ground there is no slice to draw
+      await T.set({ elev: +range.max });
+      out.top = { have: T.shown()?.have, row: T.shown()?.rows[1][1] };
+      // back to a depth; off, the layer says nothing at a point; on again, it is there without being asked for anew
+      await T.set({ datum: "depth", depth: 30 });
+      out.back = { said: T.shown()?.said, at: at() };
+      row().querySelector("input").click();
+      out.off = { on: layer("invest/tem_slice").on, at: at() ?? null, controls: !!document.querySelector("#layers .worked") };
+      const jobs = C.net.files;
+      row().querySelector("input").click();
+      await until(() => !!document.querySelector("#layers .worked"));
+      out.on = { at: at(), files: C.net.files - jobs, controls: !!document.querySelector("#layers .worked") };
+      return out;
+    });
+    const t1 = tem.first;
+    check(mode, "the TEM slice is worked out when its layer is switched on: 1,032 soundings kriged on a 20-ft grid in the worker, 30 ft below ground, drawn on its scale and saying what each sounding measured where it stands", tem.declared.worked === "tem" && tem.declared.values === null && !tem.declared.on && tem.answered && /^30 ft below ground · layer 7 of 20 \(29\.6–37\.6 ft\)$/.test(t1.said) && t1.have === 3305 && t1.nodes === 3305 && t1.method === "krig" && t1.soundings === 1032 && t1.unit === "Ω·m" && t1.log && t1.lo === 4 && t1.hi === 48 && t1.stops === 11 && t1.files === 1 && tem.ticks === "5 10 20" && tem.controls.said === t1.said && tem.controls.max === "394" && tem.controls.value === "30" && tem.controls.depth === "true" && /kriging · spherical variogram/.test(tem.controls.note) && tem.near30.n === 1032 && tem.near30.mid < 0.05, `${t1.said} · ${t1.have} nodes · ${t1.lo}–${t1.hi} ${t1.unit} · ticks ${tem.ticks} · ${t1.files} file · median |slice − sounding| ${tem.near30.mid} log10 over ${tem.near30.n}`);
+    check(mode, "another depth is read off the kept grid: the slider moves, no file is fetched, and the slice is the model there; a level slice is cut at an elevation", tem.moved && /^120 ft below ground · layer 13 of 20/.test(tem.deep.said) && tem.deep.files === 0 && tem.deep.same && tem.deep.kept === 120 && tem.deep.at !== tem.at30 && tem.deep.near.mid < 0.05 && tem.levelled && /^elevation [\d,]+ ft/.test(tem.level.said) && tem.level.pressed === "true" && tem.level.min === 935 && tem.level.max === 1404 && tem.level.value === tem.level.elev && tem.level.have > 0 && tem.top.have === 0 && /does not reach/.test(tem.top.row) && /^30 ft below ground/.test(tem.back.said) && tem.back.at === tem.at30 && !tem.off.on && tem.off.at === null && !tem.off.controls && tem.on.at === tem.at30 && tem.on.files === 0 && tem.on.controls, `120 ft in ${tem.deep.ms} ms, ${tem.deep.files} files, ${tem.at30?.toFixed(2)} → ${tem.deep.at?.toFixed(2)} Ω·m at ID501 · ${tem.level.said} (${tem.level.have} nodes; ${tem.level.min}–${tem.level.max}) · above the ground ${tem.top.have} · off ${tem.off.at} · on again ${tem.on.at?.toFixed(2)}`);
+
+    // maps derived from the same grid: an interval of the model as one value a node, and the top of its conductor
+    const dmap = await S(async () => {
+      const { engine: E, tem: T, compute: C } = SBV2;
+      const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /an interval, or the top/.test(r.textContent));
+      const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
+      localStorage.removeItem("sbv2.temmap.v1");
+      const files = C.net.files;
+      const out = { declared: layer("invest/tem_map")?.worked };
+      row()?.querySelector("input").click();
+      out.answered = await until(() => T.map.shown() && layer("invest/tem_map").values?.arrived);
+      const box = document.querySelector('#layers .worked[data-layer="invest/tem_map"]');
+      const rows = () => Object.fromEntries(T.map.shown()?.rows ?? []);
+      const scale = () => { const v = layer("invest/tem_map").values; return v ? { lo: v.lo, hi: v.hi, log: v.log, unit: v.unit } : null; };
+      out.interval = { said: T.map.shown()?.said, lead: T.map.shown()?.rows[0][0], g: rows()["Geometric mean, median"], cond: rows()["Conductance, median"], scale: scale(), shown: box?.querySelector("output")?.textContent, from: box?.querySelector('input[aria-label="From, ft"]')?.value, to: box?.querySelector('input[aria-label="To, ft"]')?.value, files: C.net.files - files };
+      // the same interval shown as its conductance: another scale, in siemens
+      const show = box.querySelector('select[aria-label="Shown as"]:not([hidden])');
+      show.value = "cond";
+      show.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => T.map.shown()?.rows[0][0] === "Conductance, median");
+      out.cond = { scale: scale(), ticks: [...document.querySelectorAll('#layers .scale[data-layer="invest/tem_map"] .ticks span')].map(t => t.textContent).join(" "), lead: T.map.shown()?.rows[0][0] };
+      // the top of the conductor: how far down the model first goes below 10 ohm-m
+      [...box.querySelectorAll(".seg button")][1].click();
+      await until(() => T.map.shown()?.what === "top");
+      out.top = { said: T.map.shown()?.said, found: rows()["Found"], depth: rows()["Depth, median"], thick: rows()["Thickness, median"], surface: rows()["At the surface"], scale: scale(), have: T.map.shown()?.have, thr: box.querySelector('input[aria-label="Resistivity, Ω·m"]')?.value, hiddenInterval: box.querySelector(".ask").hidden };
+      // read under the pointer like any layer of values: where the top is found, feet below ground
+      const m = JSON.parse(new TextDecoder().decode(await SBV2.stream.fetchChunk("g/tem")));
+      const reads = []; for (let k = 0; k < m.n; k += 7) { const r = E.values_at(m.x[k], m.y[k]); const mine = r ? JSON.parse(r).find(x => x.layer === "invest/tem_map") : null; if (mine) reads.push(mine); }
+      out.read = { n: reads.length, unit: reads[0]?.unit, least: Math.min(...reads.map(r => r.value)), most: Math.max(...reads.map(r => r.value)) };
+      // a resistivity nothing in the model is below: refused in words, and the row does not wait for ever
+      await T.map.set({ thr: 0.01 });
+      await until(() => !!T.map.why());
+      out.none = { why: T.map.why(), said: box.querySelector("output")?.textContent, shown: T.map.shown() };
+      await T.map.set({ thr: 10, what: "interval", ishow: "rhoG" });
+      out.back = { lead: T.map.shown()?.rows[0][0], kept: JSON.parse(localStorage.getItem("sbv2.temmap.v1") ?? "{}").what };
+      // the grid is the slice's: gridded another way, the map is another map
+      const before = T.map.shown()?.rows[0][1];
+      await T.set({ method: "idw" });
+      await until(() => /inverse distance/.test(T.map.shown()?.note ?? ""));
+      out.idw = { note: T.map.shown()?.note, differs: T.map.shown()?.rows[0][1] !== before, slice: T.shown()?.model.method };
+      await T.set({ method: "krig" });
+      await until(() => /kriging/.test(T.map.shown()?.note ?? ""));
+      out.krig = T.map.shown()?.rows[0][1] === before;
+      row().querySelector("input").click();
+      out.off = { on: layer("invest/tem_map").on, controls: !!document.querySelector('#layers .worked[data-layer="invest/tem_map"]') };
+      return out;
+    });
+    check(mode, "maps derived from the same grid, with the current app's recorded numbers: the top 30 ft as one value a node (14.9 Ω·m, 0.64 S), and the top of the conductor (below 10 Ω·m at 3,186 of 3,305 nodes, 23.7 ft down, 26.8 ft thick, 947 at the surface)", dmap.declared === "temmap" && dmap.answered && dmap.interval.lead === "Geometric mean, median" && /^14\.9 Ω·m/.test(dmap.interval.g) && /^0\.64 S/.test(dmap.interval.cond) && /^0–30 ft below ground: 14\.9 Ω·m at the median/.test(dmap.interval.said) && dmap.interval.shown === dmap.interval.said && dmap.interval.from === "0" && dmap.interval.to === "30" && dmap.interval.files === 0 && dmap.interval.scale.lo === 4 && dmap.interval.scale.hi === 48 && dmap.interval.scale.unit === "Ω·m" && dmap.cond.lead === "Conductance, median" && dmap.cond.scale.unit === "S" && dmap.cond.scale.log && dmap.cond.scale.lo !== 4 && dmap.cond.ticks.length > 0 && /^3,186 of 3,305 nodes/.test(dmap.top.found) && /^23\.7 ft/.test(dmap.top.depth) && /^26\.8 ft/.test(dmap.top.thick) && /^947 nodes/.test(dmap.top.surface) && dmap.top.have === 3186 && dmap.top.scale.unit === "ft below ground" && dmap.top.scale.lo === 0 && !dmap.top.scale.log && dmap.top.thr === "10" && dmap.top.hiddenInterval && dmap.read.n > 100 && dmap.read.unit === "ft below ground" && dmap.read.least >= 0 && dmap.read.most < 394, `${dmap.interval.said} · conductance ${dmap.cond.scale.lo}–${dmap.cond.scale.hi} S (${dmap.cond.ticks}) · ${dmap.top.said} · read at ${dmap.read.n} soundings: ${dmap.read.least?.toFixed(1)} to ${dmap.read.most?.toFixed(1)} ft`);
+    check(mode, "a map that cannot be made says why; the map follows the slice's own grid; off, its controls go", /nothing below 0\.01 Ω·m/.test(dmap.none.why) && /^No map: nothing below/.test(dmap.none.said) && dmap.none.shown === null && dmap.back.lead === "Geometric mean, median" && dmap.back.kept === "interval" && /inverse distance/.test(dmap.idw.note) && dmap.idw.differs && dmap.idw.slice === "idw" && dmap.krig && !dmap.off.on && !dmap.off.controls, `${dmap.none.said} · gridded by ${dmap.idw.slice}: ${dmap.idw.differs ? "another map" : "the same"} · back ${dmap.krig}`);
+
+    await S(async () => { SBV2.engine.set_layer("invest/tem_soundings", true, 1); SBV2.kick(); for (let k = 0; k < 200 && !SBV2.engine.fly_to_layer("invest/tem_soundings", -1); k++) await new Promise(r => setTimeout(r, 100)); SBV2.kick(); return SBV2.settled(60000); });
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_tem.png`) });
+    // under the pointer the slice is read as the number it is, and marked on its scale
+    const spot = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); for (let y = 200; y < r.height - 200; y += 40) for (let x = 400; x < r.width - 200; x += 40) { const p = E.pick(x, y); const v = p.length ? E.values_at(p[0], p[1]) : ""; if (v && JSON.parse(v).some(q => q.layer === "invest/tem_slice")) return [x + r.left, y + r.top]; } return null; });
+    if (spot) await page.mouse.move(spot[0], spot[1]);
+    await page.waitForFunction(() => /Ω·m/.test(document.getElementById("coords").textContent), null, { timeout: 20000 }).catch(() => {});
+    const hov = await S(() => ({ text: document.getElementById("coords").textContent, mark: document.querySelector('#layers .scale[data-layer="invest/tem_slice"] .mark')?.hidden === false }));
+    check(mode, "under the pointer the slice says its resistivity, the number itself, and its scale carries a mark there", !!spot && /·\s+[\d.]+ Ω·m/.test(hov.text) && !/[≈≤≥] [\d.]+ Ω·m/.test(hov.text) && hov.mark, hov.text);
+    await page.mouse.move(700, 430);
+    // a sounding's card leads with what was measured there: its own model, resistivity by depth, the slice ruled across it
+    await page.keyboard.press("/");
+    await page.keyboard.type("ID501");
+    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
+    const snd = await S(async () => {
+      const card = document.getElementById("card");
+      const svg = card.querySelector(".sounding svg");
+      const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
+      const m = JSON.parse(new TextDecoder().decode(await SBV2.stream.fetchChunk("g/tem")));
+      const k = m.id.indexOf("ID501");
+      let l = 0; while (l < m.nl - 1 && 30 >= m.bot_ft[l]) l++;
+      const d = svg?.querySelector("path")?.getAttribute("d") ?? "";
+      const out = { head: card.querySelector("header")?.textContent ?? "", steps: (d.match(/[ML]/g) ?? []).length, layers: m.nl, mark: !!svg?.querySelector("line.at"), at: pairs["At the slice"] ?? "", own: m.r[k * m.nl + l], least: pairs["least ohm m"], wide: svg?.getBoundingClientRect().width ?? 0, room: card.clientWidth, on: JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === "invest/tem_soundings").on };
+      // back as it was
+      const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
+      card.hidden = true;
+      for (const id of ["invest/tem_slice", "invest/tem_soundings"]) SBV2.engine.set_layer(id, false, 1);
+      SBV2.engine.home(); SBV2.kick();
+      return out;
+    });
+    check(mode, "a TEM sounding is found by name and its card leads with the model measured there: a step a layer, the slice's depth ruled across it, and what it measured at that depth", /ID501/.test(snd.head) && snd.on && snd.steps === snd.layers * 2 && snd.layers === 20 && snd.mark && snd.at.startsWith(`${snd.own >= 100 ? snd.own.toFixed(0) : snd.own >= 10 ? snd.own.toFixed(1) : snd.own.toFixed(2)} Ω·m measured here, 30 ft down`) && snd.wide > 200 && snd.wide <= snd.room, `${snd.head} · ${snd.steps} steps of ${snd.layers} layers · ${snd.at}`);
+    await S(() => SBV2.settled(60000));
+
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them
     await page.mouse.move(700, 430);

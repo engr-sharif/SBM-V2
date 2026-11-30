@@ -1,0 +1,62 @@
+// The TEM slice's page side, in node: node test/tem.test.mjs
+//
+// The slice itself is the worker's (the kernels, tested natively). What the
+// page decides is small and is checked here: the job a setting asks for, a
+// kept setting read back (and a spoiled one refused), and a sounding's own
+// model as a chart — on the soundings the repository has, and on one made by
+// hand. Prints PASS/FAIL lines; any FAIL exits 1.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { jobOf, mapJobOf, mapSettingFrom, settingFrom, soundingAt, soundingChart } from "../src/tem.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+let bad = 0;
+const check = (what, ok, note = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${what}${note ? `  ${note}` : ""}`); if (!ok) bad++; };
+
+// ---- a setting, and the job it asks for
+const def = settingFrom(null);
+check("with nothing kept, the slice is the current app's own: 30 ft below ground, blended, kriged", JSON.stringify(def) === JSON.stringify({ datum: "depth", depth: 30, elev: null, blend: true, method: "krig" }), JSON.stringify(def));
+check("a kept setting is read back", JSON.stringify(settingFrom(JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw" }))) === JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw" }));
+const spoiled = settingFrom(JSON.stringify({ datum: "elev", depth: -4, elev: "high", blend: "yes", method: "spline" }));
+check("a spoiled one falls back, value by value: a level slice with no elevation is a depth slice", JSON.stringify(spoiled) === JSON.stringify(def), JSON.stringify(spoiled));
+check("and what is not JSON at all is the default", JSON.stringify(settingFrom("{nonsense")) === JSON.stringify(def) && JSON.stringify(settingFrom("null")) === JSON.stringify(def));
+check("a depth slice asks for a depth, a level slice for an elevation", JSON.stringify(jobOf(def)) === JSON.stringify({ kind: "tem", method: "krig", blend: true, at: { depth: 30 } }) && JSON.stringify(jobOf({ ...def, datum: "elev", elev: 1250, method: "nn" }).at) === JSON.stringify({ elev: 1250 }) && JSON.stringify(jobOf({ ...def, datum: "elev" }).at) === JSON.stringify({ depth: 30 }), JSON.stringify(jobOf(def)));
+
+// ---- a derived map's setting, and its job on the slice's grid
+const mdef = mapSettingFrom(null);
+check("with nothing kept, a derived map is the current app's own: the top 30 ft as its geometric mean", JSON.stringify(mapJobOf(mdef, def)) === JSON.stringify({ kind: "temmap", method: "krig", blend: true, what: "interval", datum: "depth", a: 0, b: 30, show: "rhoG" }), JSON.stringify(mapJobOf(mdef, def)));
+check("the top of the conductor is looked for below 10 ohm-m from the surface, on the grid the slice is read off", JSON.stringify(mapJobOf({ ...mdef, what: "top" }, { ...def, method: "idw", blend: false })) === JSON.stringify({ kind: "temmap", method: "idw", blend: false, what: "top", thr: 10, dir: "below", from: 0, show: "depth" }));
+check("an interval between elevations names them, the higher first", JSON.stringify(mapJobOf({ ...mdef, datum: "elev" }, def)).includes('"datum":"elev","a":1330,"b":1300'));
+const mbad = mapSettingFrom(JSON.stringify({ what: "bottom", datum: "elev", top: 50, bot: 20, ztop: 1200, zbot: 1250, ishow: "mean", thr: -3, dir: "sideways", from: -1, tshow: "depth" }));
+check("a spoiled map setting falls back value by value, and an interval kept upside down is the default's", JSON.stringify(mbad) === JSON.stringify({ ...mdef, datum: "elev" }), JSON.stringify(mbad));
+check("a kept one is read back", JSON.stringify(mapSettingFrom(JSON.stringify({ ...mdef, what: "top", thr: 25, dir: "above", from: 12, tshow: "thick" }))) === JSON.stringify({ ...mdef, what: "top", thr: 25, dir: "above", from: 12, tshow: "thick" }));
+
+// ---- a sounding made by hand: three layers, 20 / 5 / 200 ohm-m
+const m = { n: 2, nl: 3, id: ["A", "B<1>"], x: [0, 10], y: [0, 0], z: [1300, 1310], top_ft: [0, 10, 30], bot_ft: [10, 30, 90], r: [20, 5, 200, 7, 7, 7], unit: "ohm-m" };
+check("a sounding's model at a depth is its layer's: the layer whose bottom is below it", [0, 9.9, 10, 29, 30, 90].map(d => soundingAt(m, 0, d)).join() === "20,20,5,5,200,200" && soundingAt(m, 0, -1) === null && soundingAt(m, 0, 90.1) === null);
+const svg = soundingChart(m, 0, 300, 190, 20);
+const d = /<path d="([^"]+)"/.exec(svg)?.[1] ?? "";
+const pts = [...d.matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map(p => [Number(p[1]), Number(p[2])]);
+check("its chart is a step a layer: down each layer at its resistivity, across at each boundary", pts.length === 6 && pts[0][0] === pts[1][0] && pts[2][0] === pts[3][0] && pts[4][0] === pts[5][0] && pts[1][1] === pts[2][1] && pts[3][1] === pts[4][1] && pts[2][0] < pts[0][0] && pts[4][0] > pts[0][0] && pts[0][1] < pts[5][1], d);
+check("on a logarithm of whole powers of ten round what it reads (1 to 1,000 here), with the slice's depth ruled across", />1<\/text>/.test(svg) && />1000<\/text>/.test(svg) && !/>10000<\/text>/.test(svg) && /<line class="at"/.test(svg));
+check("a mark outside the model is not drawn, nor is none", !/class="at"/.test(soundingChart(m, 0, 300, 190, 120)) && !/class="at"/.test(soundingChart(m, 0, 300, 190, null)) && !/class="at"/.test(soundingChart(m, 0, 300, 190, -2)));
+check("a sounding of one resistivity still has an axis, and its name is escaped", soundingChart(m, 1, 300, 190, null).includes("B&lt;1&gt;") && />1<\/text>/.test(soundingChart(m, 1, 300, 190, null)) && />10<\/text>/.test(soundingChart(m, 1, 300, 190, null)));
+check("and a sounding that is not there is nothing", soundingChart(m, 5, 300, 190, null) === "");
+
+// ---- the repository's own soundings
+const src = path.resolve(HERE, "../../../data/tem2026.json");
+if (fs.existsSync(src)) {
+  const t = JSON.parse(fs.readFileSync(src, "utf8"));
+  let made = 0, finite = true;
+  for (let k = 0; k < t.n; k++) {
+    const s = soundingChart(t, k, 300, 190, 30);
+    if (s.includes("<path ") && (s.match(/[ML][\d.]+ [\d.]+/g) ?? []).length === t.nl * 2) made++;
+    if (/NaN|Infinity/.test(s)) finite = false;
+  }
+  check("every sounding of the survey makes a chart of its own layers, with no number that is not one", made === t.n && finite, `${made} of ${t.n}`);
+  check("a sounding at 30 ft reads its seventh layer", soundingAt(t, 500, 30) === t.r[500 * t.nl + 6], `${soundingAt(t, 500, 30)} ohm-m at ${t.id[500]}`);
+} else console.log("(no data/tem2026.json here: the survey's own soundings are not read)");
+
+process.exit(bad ? 1 : 0);

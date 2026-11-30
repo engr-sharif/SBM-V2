@@ -12,6 +12,7 @@
 //! wasm face at the bottom is a few lines over it.
 
 pub mod storm;
+pub mod tem;
 
 use sbmm_core::pack::Manifest;
 use sbmm_core::survey::{Survey, Window};
@@ -67,6 +68,13 @@ enum Job {
     /// outline. One window of ground an attempt; an answer that the water ran
     /// to the window's edge asks for a wider one.
     Overtop { ring: Vec<[f64; 2]>, storm: bool, broken: Vec<String>, pad: f64, attempt: usize },
+    /// A slice through the TEM model: the soundings gridded (`how`), read at a
+    /// depth below ground or at an elevation. The grid is kept, so a slice
+    /// elsewhere through the same grid costs only the reading.
+    Tem { how: tem::How, at: tem::At, blend: bool },
+    /// A map derived from the same gridded model: an interval of it reduced to
+    /// one value a node, or the top of its conductor.
+    TemMap { how: tem::How, map: tem::Map, blend: bool },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -301,6 +309,12 @@ pub struct Host {
     network: Option<Option<Network>>,
     /// What the August-2026 survey measured at the impoundment, which travels with the network.
     facts: Option<SurveyFacts>,
+    /// The TEM soundings, once a job has needed them (`Some(None)`: the pack has none),
+    /// and the model gridded from them last, with how it was gridded.
+    soundings: Option<Option<tem::Soundings>>,
+    model: Option<(tem::How, sbmm_kernels::TemResult)>,
+    /// How many times the soundings have been gridded.
+    gridded: u32,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -317,7 +331,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, gridded: 0, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -353,6 +367,15 @@ impl Host {
                     attempt: 1,
                 }
             }
+            Some("tem") => {
+                let at = match (j["at"]["depth"].as_f64(), j["at"]["elev"].as_f64()) {
+                    (Some(d), None) if d.is_finite() && d >= 0.0 => tem::At::Depth(d),
+                    (None, Some(e)) if e.is_finite() => tem::At::Elev(e),
+                    _ => return Err("the job says no depth below ground, nor an elevation, to slice at".into()),
+                };
+                Job::Tem { how: tem::How::from_json(&j)?, at, blend: j["blend"].as_bool().unwrap_or(true) }
+            }
+            Some("temmap") => Job::TemMap { how: tem::How::from_json(&j)?, map: tem::Map::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true) },
             other => return Err(format!("no such job: {other:?}")),
         };
         let h = self.next;
@@ -370,6 +393,11 @@ impl Host {
             }
             None => self.survey.put(file, bytes).map(|_| ()).map_err(|e| format!("{file}: {e}")),
         }
+    }
+
+    /// How many times the TEM soundings have been gridded: once for each way of gridding asked for in turn.
+    pub fn gridded(&self) -> u32 {
+        self.gridded
     }
 
     /// Forget a job (done with, or given up).
@@ -409,6 +437,40 @@ impl Host {
             }
             None => Err(Step::Need(self.ask(storm::CHUNK).into_iter().collect())),
         }
+    }
+
+    /// The TEM soundings, from their chunk: `Err` with the file to fetch first.
+    fn soundings(&mut self) -> Result<(), Step> {
+        if self.soundings.is_some() {
+            return Ok(());
+        }
+        if !self.chunks.contains_key(tem::CHUNK) {
+            self.soundings = Some(None);
+            return Ok(());
+        }
+        match self.got.remove(tem::CHUNK) {
+            Some(bytes) => {
+                let text = std::str::from_utf8(&bytes).map_err(|e| Step::Fail(format!("the TEM soundings: {e}")))?;
+                self.soundings = Some(Some(tem::Soundings::from_json(text).map_err(|e| Step::Fail(format!("the TEM soundings: {e}")))?));
+                Ok(())
+            }
+            None => Err(Step::Need(self.ask(tem::CHUNK).into_iter().collect())),
+        }
+    }
+
+    /// The TEM model gridded the way a job asks: `Err` with what to do first —
+    /// fetch the soundings, or step again (the gridding is the long part: it is
+    /// done once for a way of gridding, and the job gives way after it).
+    fn gridded_as(&mut self, how: &tem::How) -> Result<(), Step> {
+        self.soundings()?;
+        let Some(s) = self.soundings.as_ref().and_then(|s| s.as_ref()) else { return Err(Step::Fail("this pack has no TEM soundings".into())) };
+        if self.model.as_ref().is_some_and(|(h, _)| h == how) {
+            return Ok(());
+        }
+        let r = sbmm_kernels::tem(&how.job(s)).map_err(|e| Step::Fail(e.0))?;
+        self.model = Some((how.clone(), r));
+        self.gridded += 1;
+        Err(Step::More)
     }
 
     /// Go as far as the tiles in hand allow.
@@ -508,6 +570,23 @@ impl Host {
                     OvertopReason::NoSeed => Step::Fail("no flat water there on the lidar to rise from".into()),
                     OvertopReason::NoSpill => Step::Fail("the water finds no way out on the surveyed ground".into()),
                     OvertopReason::Ok => Step::Done(overtop_json(&a, net, self.facts.as_ref().filter(|_| a.survey_applied), &name)),
+                }
+            }
+            Job::Tem { how, at, blend } => {
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                Step::Done(tem::slice_json(s, how, r, *at, *blend))
+            }
+            Job::TemMap { how, map, blend } => {
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                match tem::map_json(s, how, r, map, *blend) {
+                    Ok(v) => Step::Done(v),
+                    Err(why) => Step::Fail(why),
                 }
             }
             Job::Drop { x, y, storm, broken, tracer } => {

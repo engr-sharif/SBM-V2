@@ -327,6 +327,7 @@ impl Layer {
                 metals: None,
                 values: None,
                 model: None,
+                worked: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -552,6 +553,13 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     for l in &layers {
         // a layer's own key: its geometry's, or — for one that has none — its table's or its mesh's
         let own = l.decl.trees.clone().or(l.decl.solids.clone()).unwrap_or(l.decl.chunk.clone());
+        // a layer that is worked out has nothing in the pack to name
+        if l.decl.worked.is_some() {
+            if !l.decl.chunk.is_empty() || l.decl.props.is_some() || l.picture.is_some() || !l.geom.features.is_empty() {
+                return Err(format!("layer {} is worked out, and has something in the pack as well", l.decl.id));
+            }
+            continue;
+        }
         if !names.insert(own) || l.decl.picture.as_ref().is_some_and(|p| !names.insert(p.chunk.clone())) {
             return Err(format!("two layers share the chunk key {}", l.decl.chunk));
         }
@@ -574,6 +582,9 @@ impl Built {
             // a table of trees is its layer's whole content: no geometry, no attributes
             if let (Some(key), Some(bytes)) = (l.decl.trees.as_ref().or(l.decl.solids.as_ref()), &l.picture) {
                 out.push((key.clone(), bytes.clone()));
+                continue;
+            }
+            if l.decl.worked.is_some() {
                 continue;
             }
             out.push((l.decl.chunk.clone(), l.geom.to_bytes(origin)));
@@ -2447,6 +2458,11 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
                     println!("{:<44} FAIL {why}", d.id);
                 }
             }
+            continue;
+        }
+        // a layer that is worked out has nothing in the pack: its analysis is checked where it is run
+        if let Some(by) = &d.worked {
+            println!("{:<44} worked out when it is switched on ({by})", d.id);
             continue;
         }
         let vb = file(&d.chunk)?;

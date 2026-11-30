@@ -27,6 +27,13 @@ use std::path::Path;
 pub const SOUNDINGS: &str = "invest/tem_soundings";
 /// The measured models in the pack.
 pub const MODEL: &str = "g/tem";
+/// A slice through the model gridded from the soundings: worked out on the page.
+pub const SLICE: &str = "invest/tem_slice";
+/// The analysis that works it out (the worker's job of this name).
+pub const JOB: &str = "tem";
+/// A map derived from the same gridded model, and its job.
+pub const DERIVED: &str = "invest/tem_map";
+pub const DERIVED_JOB: &str = "temmap";
 /// js/geophys.js `SUB`.
 pub const SUB: &str = "Geophysics — TEM 2026";
 /// js/geophys.js `PTS_COL`'s place: a dot that reads over the photograph.
@@ -133,6 +140,40 @@ pub fn layer(t: &Tem) -> Layer {
     l
 }
 
+/// The slice's layer: a name in the layer tree and nothing in the pack. What
+/// it shows is gridded from the models when it is switched on.
+pub fn slice_layer(t: &Tem) -> Layer {
+    let deepest = t.bot_ft.last().copied().unwrap_or(0.0);
+    let mut l = Layer::new(
+        SLICE,
+        Some(SUB),
+        "Resistivity — a slice at a depth",
+        false,
+        vec![class("", None, Some(col("#27A0E3", 0.85)), None)],
+        Some(format!("The ground's resistivity at one depth below ground, or at one elevation, anywhere from the surface to {} ft: read off a model gridded from the {} soundings (kriging on a 20-ft grid, drawn within 60 ft of a sounding, as the contractor's own viewer grids them). Worked out when the layer is switched on, not stored. Interpolated and interpreted: the measured models are the soundings' own.", crate::layers::js_num(deepest), crate::layers::js_num(t.n as f64))),
+    );
+    l.decl.chunk = String::new();
+    l.decl.props = None;
+    l.decl.worked = Some(JOB.into());
+    l
+}
+
+/// The derived map's layer: what a slice cannot say, worked out the same way.
+pub fn derived_layer(t: &Tem) -> Layer {
+    let mut l = Layer::new(
+        DERIVED,
+        Some(SUB),
+        "Resistivity — an interval, or the top of the conductor",
+        false,
+        vec![class("", None, Some(col("#F08A4B", 0.85)), None)],
+        Some(format!("Two maps read off the same model gridded from the {} soundings. An INTERVAL: the layers between two depths below ground, or two elevations, as one value at each node — their geometric mean, the resistivity along the layers (thickness over conductance) and across them, the conductance in siemens, the anisotropy. THE TOP OF THE CONDUCTOR: how far down the model first goes below a resistivity (or above one), its elevation there, and how thick it is to the next crossing back. Worked out when the layer is switched on, not stored. Interpolated and interpreted.", crate::layers::js_num(t.n as f64))),
+    );
+    l.decl.chunk = String::new();
+    l.decl.props = None;
+    l.decl.worked = Some(DERIVED_JOB.into());
+    l
+}
+
 pub fn layers(repo: &Path) -> R<Vec<Layer>> {
     let Some(t) = Tem::read(repo)? else {
         println!("layers: no {SOURCE}: the TEM soundings are not packed");
@@ -140,7 +181,8 @@ pub fn layers(repo: &Path) -> R<Vec<Layer>> {
     };
     let l = layer(&t);
     println!("layers: tem_soundings: {} soundings of {} layers to {} ft; the models travel as {} bytes", t.n, t.nl, t.bot_ft.last().copied().unwrap_or(0.0), l.more[0].1.len());
-    Ok(vec![l])
+    let (slice, derived) = (slice_layer(&t), derived_layer(&t));
+    Ok(vec![l, slice, derived])
 }
 
 /// The layer table's reference: a point a sounding, from the source.
@@ -180,6 +222,16 @@ pub fn check(repo: &Path, file: &dyn Fn(&str) -> R<Vec<u8>>, cat: &Catalog) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_layers_that_are_worked_out_have_nothing_in_the_pack_and_name_their_jobs() {
+        let t = two();
+        for (l, job) in [(slice_layer(&t), "tem"), (derived_layer(&t), "temmap")] {
+            assert_eq!(l.decl.worked.as_deref(), Some(job));
+            assert!(l.decl.chunk.is_empty() && l.decl.props.is_none() && l.picture.is_none() && l.geom.features.is_empty() && !l.decl.on);
+            assert_eq!(l.decl.sub.as_deref(), Some(SUB));
+        }
+    }
 
     fn two() -> Tem {
         Tem {

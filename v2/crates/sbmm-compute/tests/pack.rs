@@ -367,3 +367,147 @@ fn overtopping_from_the_pack_s_tiles_is_the_analysis_of_the_whole_rasters() {
     println!("a ring on dry ground: {said}");
     assert!(!said.is_empty());
 }
+
+/// The TEM slice through the real pack: the soundings come from their chunk,
+/// are gridded once, and every slice after that is read off the kept grid.
+#[test]
+fn a_tem_slice_is_read_off_a_model_gridded_once() {
+    use base64::Engine;
+    use sbmm_compute::tem::{self, At, How, Soundings};
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let cells = |r: &serde_json::Value| -> Vec<f32> {
+        let b = base64::engine::general_purpose::STANDARD.decode(r["cells"].as_str().unwrap()).unwrap();
+        b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    };
+    let (r, files) = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":30}}"#);
+    assert_eq!((files, h.gridded()), (1, 1), "the soundings' chunk, and one gridding");
+    let v: sbmm_core::catalog::Values = serde_json::from_value(r["values"].clone()).unwrap();
+    v.check().unwrap();
+    let c = cells(&r);
+    assert_eq!(c.len(), (v.size[0] * v.size[1]) as usize);
+    // the model the current app grids (test/kernels.mjs §16: kriging at 20 ft reaches 3,305 nodes)
+    assert_eq!((r["model"]["nodes"].as_u64(), r["model"]["method"].as_str(), r["model"]["cell"].as_f64(), r["soundings"].as_u64()), (Some(3305), Some("krig"), Some(20.0), Some(1032)));
+    assert_eq!(r["have"].as_u64(), Some(3305), "a slice by depth holds every node the model reaches");
+    assert_eq!(c.iter().filter(|x| !x.is_nan()).count(), 3305);
+    // against the kernel run here on the repository's own soundings, by the current app's own rule
+    let s = Soundings::from_json(&std::fs::read_to_string(support::repo().join("data/tem2026.json")).unwrap()).unwrap();
+    let m = sbmm_kernels::tem(&How::default().job(&s)).unwrap();
+    let n = m.nx * m.ny;
+    assert_eq!(v.size, [m.nx as u32, m.ny as u32]);
+    assert_eq!(v.rect, [m.x0 - 10.0, m.y0 - 10.0, m.x0 + (m.nx - 1) as f64 * 20.0 + 10.0, m.y0 + (m.ny - 1) as f64 * 20.0 + 10.0]);
+    // 30 ft is between two layers' middles: the value is the blend of the two, in the logarithm
+    let (l0, l1, f) = s.blend_of(30.0, true);
+    assert!(l1 == l0 + 1 && f > 0.0 && f < 1.0, "30 ft lies between the middles of layers {l0} and {l1}");
+    assert_eq!((r["layers"]["from"].as_u64(), r["layers"]["to"].as_u64()), (Some(l0 as u64), Some(l1 as u64)));
+    let mut worst = 0.0f64;
+    for row in 0..m.ny {
+        for i in 0..m.nx {
+            let (id, got) = (row * m.nx + i, c[(m.ny - 1 - row) * m.nx + i]);
+            if m.mask[id] == 0 {
+                assert!(got.is_nan());
+                continue;
+            }
+            let want = m.log[l0 * n + id] as f64 * (1.0 - f) + m.log[l1 * n + id] as f64 * f;
+            worst = worst.max(((got as f64).log10() - want).abs());
+        }
+    }
+    assert!(worst < 2e-6, "the slice is the model's own values ({worst} in the logarithm)");
+    // and where a sounding stands, the slice says about what the sounding measured
+    let mut off: Vec<f64> = (0..s.n)
+        .filter_map(|k| {
+            let own = s.r[k * s.nl + l0].log10() * (1.0 - f) + s.r[k * s.nl + l1].log10() * f;
+            Some((v.read(&c, s.x[k], s.y[k])?.log10() - own).abs())
+        })
+        .collect();
+    off.sort_by(|a, b| a.total_cmp(b));
+    assert_eq!(off.len(), s.n, "every sounding is on the slice");
+    assert!(off[off.len() / 2] < 0.05, "median |slice − sounding| {} in the logarithm", off[off.len() / 2]);
+    // the colours' two ends: the 2nd and 98th percentile of every measured value, as the current app rounds them
+    let range = s.range();
+    assert_eq!([v.lo, v.hi], range);
+    assert!(v.log && v.unit == "Ω·m" && v.stops.len() == tem::HYDRO.len());
+    println!("TEM slice at 30 ft: {} x {} nodes, {} hold a value, median {:.2} Ω·m, colours {} to {} Ω·m; median |slice − sounding| {:.4} log10; {}", v.size[0], v.size[1], r["have"], r["median"].as_f64().unwrap(), v.lo, v.hi, off[off.len() / 2], r["rows"][2][1].as_str().unwrap());
+
+    // another depth, and a level slice: no file, no gridding
+    let (deep, files) = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":200},"blend":false}"#);
+    assert_eq!((files, h.gridded()), (0, 1));
+    let l = s.layer_at(200.0);
+    let dc = cells(&deep);
+    let id = (0..n).find(|i| m.mask[*i] == 1).unwrap();
+    let got = dc[(m.ny - 1 - id / m.nx) * m.nx + id % m.nx] as f64;
+    assert!((got.log10() - m.log[l * n + id] as f64).abs() < 2e-6, "without the blend a depth is its own layer's value");
+    let [e0, e1] = s.elev_range();
+    let level = ((e0 + e1) / 2.0).round();
+    let (lev, files) = run(&mut h, &pack, &serde_json::json!({ "kind": "tem", "at": { "elev": level } }).to_string());
+    assert_eq!((files, h.gridded()), (0, 1));
+    let lc = cells(&lev);
+    let want = tem::cells(&m, &tem::slice(&s, &m, At::Elev(level), true));
+    assert!(lc.iter().zip(&want).all(|(a, b)| (a.is_nan() && b.is_nan()) || a == b), "a level slice is the model at (ground − elevation), node for node");
+    for (id, w) in m.surf.iter().enumerate() {
+        let d = *w as f64 - level;
+        let held = !lc[(m.ny - 1 - id / m.nx) * m.nx + id % m.nx].is_nan();
+        assert_eq!(held, m.mask[id] == 1 && d >= 0.0 && d <= s.deepest(), "node {id}: {d} ft under the ground");
+    }
+    println!("TEM level slice at {level} ft: {} of {} nodes; the elevations a slice can sit at: {e0} to {e1} ft", lev["have"], m.nodes);
+    // another way of gridding is another model
+    let (idw, _) = run(&mut h, &pack, r#"{"kind":"tem","method":"idw","at":{"depth":30}}"#);
+    assert_eq!((h.gridded(), idw["model"]["method"].as_str()), (2, Some("idw")));
+    // and a job that says nowhere to slice is refused
+    assert!(h.start(r#"{"kind":"tem"}"#).is_err() && h.start(r#"{"kind":"tem","at":{"depth":-3}}"#).is_err());
+}
+
+/// The maps derived from the same grid, with the numbers the current app
+/// records for them (its handover file, v54: kriging at 20 ft).
+#[test]
+fn a_tem_map_is_derived_from_the_same_grid_with_the_recorded_numbers() {
+    use base64::Engine;
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let cells = |r: &serde_json::Value| -> Vec<f32> {
+        let b = base64::engine::general_purpose::STANDARD.decode(r["cells"].as_str().unwrap()).unwrap();
+        b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    };
+    let row = |r: &serde_json::Value, k: &str| r["rows"].as_array().unwrap().iter().find(|x| x[0] == k).map(|x| x[1].as_str().unwrap().to_string()).unwrap_or_default();
+    // the top 30 ft as one value a node: 14.93 ohm-m at the median, 0.643 S, anisotropy 1.037
+    let (i, files) = run(&mut h, &pack, r#"{"kind":"temmap"}"#);
+    assert_eq!((files, h.gridded()), (1, 1));
+    assert!(row(&i, "Geometric mean, median").starts_with("14.9 Ω·m"), "{}", row(&i, "Geometric mean, median"));
+    assert!(row(&i, "Conductance, median").starts_with("0.64 S"), "{}", row(&i, "Conductance, median"));
+    assert!(row(&i, "Anisotropy, median · 98 %").starts_with("1.04 "), "{}", row(&i, "Anisotropy, median · 98 %"));
+    assert_eq!(row(&i, "Interval"), "0–30 ft below ground");
+    assert_eq!(i["rows"][0][0], "Geometric mean, median", "the quantity on the map leads");
+    let v: sbmm_core::catalog::Values = serde_json::from_value(i["values"].clone()).unwrap();
+    v.check().unwrap();
+    // a resistivity is on the slice's own colours
+    let (slice, _) = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":30}}"#);
+    assert_eq!(i["values"], slice["values"]);
+    assert_eq!(h.gridded(), 1, "the slice and the map read one grid");
+    let c = cells(&i);
+    assert_eq!((c.len(), c.iter().filter(|x| !x.is_nan()).count() as u64), ((v.size[0] * v.size[1]) as usize, i["have"].as_u64().unwrap()));
+    // along the layers ≤ the geometric mean ≤ across them, at every node
+    let (along, _) = run(&mut h, &pack, r#"{"kind":"temmap","show":"rhoL"}"#);
+    let (across, _) = run(&mut h, &pack, r#"{"kind":"temmap","show":"rhoT"}"#);
+    let (l, t) = (cells(&along), cells(&across));
+    assert!(c.iter().zip(&l).zip(&t).all(|((g, l), t)| g.is_nan() || (*l <= g * 1.00001 && *g <= t * 1.00001)), "along ≤ geometric ≤ across");
+    assert_eq!(along["rows"][0][0], "Along the layers, median");
+    // conductance: siemens, on a scale of its own, the conductive end the slice's conductive end
+    let (cond, _) = run(&mut h, &pack, r#"{"kind":"temmap","show":"cond"}"#);
+    let cv: sbmm_core::catalog::Values = serde_json::from_value(cond["values"].clone()).unwrap();
+    assert!(cv.log && cv.unit == "S" && cv.stops[0].color == slice["values"]["stops"][10]["color"].as_str().unwrap());
+    // the top of what is below 10 ohm-m: found at 3,186 of 3,305 nodes, 23.7 ft down and 26.8 ft thick at the median, 947 from the surface
+    let (top, _) = run(&mut h, &pack, r#"{"kind":"temmap","what":"top"}"#);
+    assert!(row(&top, "Found").starts_with("3,186 of 3,305 nodes"), "{}", row(&top, "Found"));
+    assert!(row(&top, "Depth, median").starts_with("23.7 ft"), "{}", row(&top, "Depth, median"));
+    assert!(row(&top, "Thickness, median").starts_with("26.8 ft"), "{}", row(&top, "Thickness, median"));
+    assert!(row(&top, "At the surface").starts_with("947 nodes"), "{}", row(&top, "At the surface"));
+    assert_eq!(top["have"].as_u64(), Some(3186));
+    let tv: sbmm_core::catalog::Values = serde_json::from_value(top["values"].clone()).unwrap();
+    assert!(!tv.log && tv.lo == 0.0 && tv.unit == "ft below ground");
+    println!("TEM interval: {}", i["said"].as_str().unwrap());
+    println!("TEM top: {} · scale 0 to {} ft", top["said"].as_str().unwrap(), tv.hi);
+    // refusals, in words
+    assert!(h.start(r#"{"kind":"temmap","a":40,"b":10}"#).is_err() && h.start(r#"{"kind":"temmap","what":"top","thr":0}"#).is_err() && h.start(r#"{"kind":"temmap","what":"bottom"}"#).is_err());
+    let id = h.start(r#"{"kind":"temmap","what":"top","thr":0.01}"#).unwrap();
+    assert!(matches!(h.step(id), Step::Fail(why) if why.contains("nothing below")));
+}

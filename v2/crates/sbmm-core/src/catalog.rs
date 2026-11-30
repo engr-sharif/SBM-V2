@@ -79,6 +79,12 @@ pub struct LayerDecl {
     /// Read only when a feature is asked about, or an analysis starts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The layer has nothing of its own in the pack: what it shows is worked
+    /// out when it is switched on, by the analysis of this name (`"tem"`: a
+    /// slice through the model interpolated from the soundings), and handed to
+    /// the engine as a grid of values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked: Option<String>,
     /// How strongly the layer is drawn when the app is first opened, where
     /// that is not fully (a sheet over a photograph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,8 +507,8 @@ impl Catalog {
                 }
                 v.check().map_err(|why| format!("layer {}: {why}", l.id))?;
             }
-            if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none()) {
-                return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/", l.id));
+            if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none() && l.worked.is_none()) {
+                return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/, or is worked out", l.id));
             }
             if l.logs.as_ref().is_some_and(|k| !k.starts_with("l/")) {
                 return Err(format!("layer {}: its features' logs have keys under l/", l.id));
@@ -558,6 +564,7 @@ mod tests {
                 metals: None,
                 values: None,
                 model: None,
+                worked: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
