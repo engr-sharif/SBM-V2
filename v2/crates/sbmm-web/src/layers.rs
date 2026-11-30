@@ -342,6 +342,8 @@ struct Pic {
     bind: Option<wgpu::BindGroup>,
     /// For a layer of values (`decl.values`): its steps as they arrived, to be read at a point.
     steps: Option<Vec<u8>>,
+    /// For a grid handed over as numbers (an analysis's answer): the numbers themselves, read in preference to the steps.
+    exact: Option<Vec<f32>>,
 }
 
 /// `Pic` in picture.wgsl.
@@ -623,7 +625,7 @@ impl Layers {
             // a picture, or a grid of values the engine paints into one: either lies on the ground the same way
             let pic = decl.picture.as_ref().map(|p| p.rect).or(decl.values.as_ref().map(|v| v.rect)).map(|r| {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
-                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None }
+                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
             });
             self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
@@ -765,6 +767,20 @@ impl Layers {
         if size != v.size {
             return Err(format!("{key}: {} x {} cells, declared {} x {}", size[0], size[1], v.size[0], v.size[1]));
         }
+        let view = Self::paint(device, queue, &v, &steps);
+        let p = self.list[i].pic.as_mut().expect("a layer of values lies on the ground as a picture does");
+        p.view = Some(view);
+        p.steps = Some(steps);
+        let bind = self.bind_picture(device, globals, depth, self.list[i].pic.as_ref().unwrap());
+        self.list[i].pic.as_mut().unwrap().bind = Some(bind);
+        Ok(true)
+    }
+
+    /// A grid of steps as the picture it is drawn as: its colours at every
+    /// size it will be seen at, each half the last by the grid's own rule
+    /// (`Values::smaller`).
+    fn paint(device: &wgpu::Device, queue: &wgpu::Queue, v: &sbmm_core::catalog::Values, steps: &[u8]) -> wgpu::TextureView {
+        let size = v.size;
         let levels = 32 - size[0].max(size[1]).leading_zeros();
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("values"),
@@ -776,7 +792,7 @@ impl Layers {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let (mut cur, mut w, mut h) = (steps.clone(), size[0] as usize, size[1] as usize);
+        let (mut cur, mut w, mut h) = (steps.to_vec(), size[0] as usize, size[1] as usize);
         for k in 0..levels {
             // the texture's own sizes halve rounding down, as these do
             queue.write_texture(
@@ -785,14 +801,40 @@ impl Layers {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
                 wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
             );
-            (cur, w, h) = if v.kinds() { sbmm_core::catalog::Values::halve_kinds(&cur, w, h) } else { sbmm_core::catalog::Values::halve(&cur, w, h) };
+            (cur, w, h) = v.smaller(&cur, w, h);
         }
-        let p = self.list[i].pic.as_mut().expect("a layer of values lies on the ground as a picture does");
-        p.view = Some(tex.create_view(&Default::default()));
-        p.steps = Some(steps);
-        let bind = self.bind_picture(device, globals, depth, self.list[i].pic.as_ref().unwrap());
-        self.list[i].pic.as_mut().unwrap().bind = Some(bind);
+        tex.create_view(&Default::default())
+    }
+
+    /// Hand a layer a grid that was worked out, not fetched — an analysis's
+    /// answer: what it is (`v`: where it lies, its scale, its colours) and its
+    /// cells, as steps of that scale or as the numbers themselves (which are
+    /// then what the pointer reads, between the cells' middles). It replaces
+    /// any grid the layer had. False if there is no such layer, or it is one
+    /// whose picture is the pack's.
+    pub fn put_grid(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, id: &str, v: sbmm_core::catalog::Values, steps: Vec<u8>, exact: Option<Vec<f32>>) -> Result<bool, String> {
+        let Some(i) = self.list.iter().position(|l| l.decl.id == id && l.decl.picture.is_none()) else { return Ok(false) };
+        v.check().map_err(|why| format!("{id}: {why}"))?;
+        if steps.len() != (v.size[0] * v.size[1]) as usize || exact.as_ref().is_some_and(|e| e.len() != steps.len()) {
+            return Err(format!("{id}: a grid that is not a cell for each of its {} x {}", v.size[0], v.size[1]));
+        }
+        let o = self.origin;
+        let rect = [(v.rect[0] - o[0]) as f32, (v.rect[1] - o[1]) as f32, (v.rect[2] - o[0]) as f32, (v.rect[3] - o[1]) as f32];
+        let opacity = self.list[i].opacity;
+        let view = Self::paint(device, queue, &v, &steps);
+        let mut pic = Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: Some(view), bind: None, steps: Some(steps), exact };
+        pic.bind = Some(self.bind_picture(device, globals, depth, &pic));
+        self.list[i].pic = Some(pic);
+        self.list[i].decl.values = Some(v);
         Ok(true)
+    }
+
+    /// Take a layer's worked-out grid away again. False if it had none.
+    pub fn clear_grid(&mut self, id: &str) -> bool {
+        let Some(l) = self.list.iter_mut().find(|l| l.decl.id == id && l.decl.picture.is_none() && l.decl.values.as_ref().is_some_and(|v| v.chunk.is_empty())) else { return false };
+        l.pic = None;
+        l.decl.values = None;
+        true
     }
 
     /// What the layers of values that are on say at a point of the ground: `(layer, value)` (a kind's value is its step).
@@ -802,8 +844,11 @@ impl Layers {
             .enumerate()
             .filter(|(_, l)| l.on && l.opacity > 0.0)
             .filter_map(|(i, l)| {
-                let v = l.decl.values.as_ref()?;
-                Some((i, v.value_of(v.step_at(l.pic.as_ref()?.steps.as_ref()?, x, y)?)?))
+                let (v, p) = (l.decl.values.as_ref()?, l.pic.as_ref()?);
+                Some((i, match &p.exact {
+                    Some(e) => v.read(e, x, y)?,
+                    None => v.value_of(v.step_at(p.steps.as_ref()?, x, y)?)?,
+                }))
             })
             .collect()
     }

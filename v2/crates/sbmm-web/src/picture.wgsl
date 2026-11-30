@@ -41,8 +41,19 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     let ndc = i.clip.xy / i.clip.w;
     let p = G.eye.xyz + (G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y) * vz;
     let uv = (p.xy - P.rect.xy) / (P.rect.zw - P.rect.xy);
-    // sampled before anything is thrown away: the level it is read at comes from its neighbours
-    let c = textureSample(T, T_s, vec2<f32>(uv.x, 1.0 - uv.y));
+    // WHICH SIZE OF THE PICTURE IS READ COMES FROM HOW FAR THE GROUND IS, not from how the picture's place
+    // changes from one pixel to the next. At the edge of anything that stands in front of the ground — a tree, a
+    // roof — the ground jumps from one pixel to its neighbour, and a level chosen from that jump is the smallest
+    // there is: a few pixels standing for the whole picture. For a photograph of a drawing those are nearly
+    // clear and nothing shows; for a grid of values, whose small sizes keep the greatest (or the least) of what
+    // they stand for, they are a solid colour, and every tree in front of it was outlined in it.
+    // A pixel at this depth is this many feet of ground across, and more along the view where the ground is seen
+    // at a slant (the two are met half way: the picture is read at one size, not stretched along the slant).
+    let ray = G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y;
+    let slant = max(abs(ray.z) / length(ray), 0.05);
+    let ft = max(vz, 0.0) * length(G.cam_r.xyz) * abs(dpdx(ndc.x)) / sqrt(slant);
+    let per = vec2<f32>(ft, ft) / (P.rect.zw - P.rect.xy);
+    let c = textureSampleGrad(T, T_s, vec2<f32>(uv.x, 1.0 - uv.y), vec2<f32>(per.x, 0.0), vec2<f32>(0.0, per.y));
     if (vz <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || c.a < 0.004) { discard; }
     let rgb = pow(c.rgb / c.a, vec3<f32>(2.2));
     let k = c.a * P.opts.x;

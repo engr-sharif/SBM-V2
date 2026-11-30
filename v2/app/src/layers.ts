@@ -32,6 +32,9 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   return e;
 };
 
+/** The engine's own layer an analysis's water is drawn on: its rim band is that layer's grid. */
+const BAND = "mywork/water";
+
 /** How far along a scale a value is, 0 to 1 (the engine's own rule: `Values::along`). */
 const along = (s: Scale, v: number) => Math.min(1, Math.max(0, s.log ? Math.log(Math.max(v, s.lo) / s.lo) / Math.log(s.hi / s.lo) : (v - s.lo) / (s.hi - s.lo)));
 
@@ -452,14 +455,22 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
 
   /** An overtopping analysis as the worker answers it. */
   type Stage = { level: number; area_ft2: number; storage_ft3: number; extra: boolean; via: string | null; rings: number[][][] };
-  type Overtop = { rows: [string, string][]; note: string; stage: Stage[]; marks: { kind: string; level: number; x: number; y: number; name: string }[]; z0: number; rim: number | null; conduit: { stage_level: number } | null };
+  type Overtop = { rows: [string, string][]; note: string; stage: Stage[]; marks: { kind: string; level: number; x: number; y: number; name: string }[]; z0: number; rim: number | null; conduit: { stage_level: number } | null; /** The rim band as a grid the engine takes: how far above the rim's low point each flooded cell near it is. */ band: { values: unknown; grid: string } | null };
   const n1 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const n2 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   /** The water of the analysis on the view, at one row of its table; `null` takes it away. */
   let staged = false;
+  /** The analysis whose rim band is on the view (it does not change with the level: it is where the water gets out). */
+  let banded: Overtop | null = null;
   const stageOn = (r: Overtop | null, row?: Stage) => {
     if (!r && !staged) return;
     staged = !!(r && row);
+    const on = staged ? r : null;
+    if (on !== banded) {
+      banded = on;
+      if (on?.band) engine.put_grid(BAND, JSON.stringify(on.band.values), Uint8Array.from(atob(on.band.grid), c => c.charCodeAt(0)));
+      else engine.clear_grid(BAND);
+    }
     engine.set_stage(r && row ? JSON.stringify({ rings: row.rings, label: `${n2(row.level)} ft`, marks: r.marks.map(m => ({ x: m.x, y: m.y, name: `${m.name} · ${n2(m.level)} ft` })) }) : "");
     named();
     kick();

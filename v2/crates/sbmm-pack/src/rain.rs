@@ -183,6 +183,7 @@ impl Cover {
             unit: String::new(),
             stops: kinds.iter().enumerate().map(|(k, c)| Stop { at: (k + 1) as f64, color: hex(c.rgb) }).collect(),
             names: kinds.iter().map(|c| said(c)).collect(),
+            least: false,
         }
     }
 

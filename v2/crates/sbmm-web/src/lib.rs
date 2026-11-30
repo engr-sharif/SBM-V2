@@ -707,6 +707,38 @@ impl Engine {
         self.layers.put(&self.device, key, bytes).map_err(js_err)
     }
 
+    /// Hand a layer a grid that was worked out on the page — an analysis's
+    /// answer — to be drawn and read like any layer of values. `values` is
+    /// the grid's declaration (`catalog::Values` as JSON: its rectangle, size,
+    /// scale and colours; its `chunk` is empty). `grid` is the cells as they
+    /// travel in a pack (`Values::encode`: steps of the scale). False if no
+    /// layer of that name can take one.
+    pub fn put_grid(&mut self, id: &str, values: &str, grid: &[u8]) -> Result<bool, JsValue> {
+        let v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        let (size, steps) = sbmm_core::catalog::Values::decode(grid).map_err(js_err)?;
+        if size != v.size {
+            return Err(js_err(format!("{id}: {} x {} cells, declared {} x {}", size[0], size[1], v.size[0], v.size[1])));
+        }
+        self.dirty = true;
+        self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, None).map_err(js_err)
+    }
+
+    /// The same, with the cells as numbers (the north row first; NaN where
+    /// there is none): they are painted as steps of the scale, and the
+    /// numbers themselves are what the pointer reads.
+    pub fn put_grid_exact(&mut self, id: &str, values: &str, cells: &[f32]) -> Result<bool, JsValue> {
+        let v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        let steps = cells.iter().map(|c| v.step_of(*c as f64)).collect();
+        self.dirty = true;
+        self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, Some(cells.to_vec())).map_err(js_err)
+    }
+
+    /// Take a layer's worked-out grid away. False if it had none.
+    pub fn clear_grid(&mut self, id: &str) -> bool {
+        self.dirty = true;
+        self.layers.clear_grid(id)
+    }
+
     /// What the layers of values that are on say at a point of the ground
     /// (world feet): `[{"layer": id, "label", "value": number, "unit", "along":
     /// how far along the layer's scale, 0 to 1, "name": what kind of thing,

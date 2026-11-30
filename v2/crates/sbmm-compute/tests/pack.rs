@@ -305,6 +305,42 @@ fn overtopping_from_the_pack_s_tiles_is_the_analysis_of_the_whole_rasters() {
         if rows > 0 {
             assert_eq!(stage.len(), rows, "{name}: the table the current app records");
         }
+        // the rim band travels as a grid the engine can be handed: every flooded cell near the rim, cut down to the
+        // cells that hold a value, as steps of its own scale; read at the rim's low point it is nothing above it
+        {
+            use base64::Engine as _;
+            use sbmm_core::catalog::Values;
+            let band = w.band.as_ref().expect("an analysis that found a rim has a band");
+            let v: Values = serde_json::from_value(r["band"]["values"].clone()).expect("the band's declaration");
+            v.check().unwrap();
+            let (size, steps) = Values::decode(&base64::engine::general_purpose::STANDARD.decode(r["band"]["grid"].as_str().unwrap()).unwrap()).unwrap();
+            assert_eq!(size, v.size);
+            // (the spill cells themselves are the low point: in the grid whether or not the band holds them)
+            let spilt = |k: usize| w.spill_mask.as_ref().is_some_and(|m| m.v[k] != 0);
+            let held = band.v.iter().enumerate().filter(|(k, x)| !x.is_nan() || spilt(*k)).count();
+            assert_eq!(steps.iter().filter(|s| **s > 0).count(), held, "{name}: a step for every cell of the band and every spill cell, and for no other");
+            assert!((v.size[0] as usize) <= band.nx && (v.size[1] as usize) <= band.ny && v.least && v.chunk.is_empty());
+            // each cell of the band, where the engine will read it, to half a step
+            let half = (v.hi - v.lo) / 254.0 / 2.0 + 1e-6;
+            let mut worst = 0.0f64;
+            for j in 0..band.ny {
+                for i in 0..band.nx {
+                    let x = band.v[j * band.nx + i] as f64;
+                    let spill = spilt(j * band.nx + i);
+                    if x.is_nan() && !spill {
+                        continue;
+                    }
+                    let got = v.step_at(&steps, band.bx0 + (i as f64 + 0.5) * band.cell, band.by0 + (j as f64 + 0.5) * band.cell).and_then(|s| v.value_of(s)).expect("a cell of the band is on the grid");
+                    worst = worst.max((got - if spill { 0.0 } else { x }).abs());
+                }
+            }
+            assert!(worst <= half, "{name}: the band read back within half a step ({worst} ft of {half})");
+            let p = w.primary.as_ref().unwrap();
+            // (the kernel names a cell by its middle)
+            let low = v.step_at(&steps, p.x, p.y).and_then(|s| v.value_of(s));
+            assert_eq!(low, Some(0.0), "{name}: nothing above the rim's low point at the rim's low point");
+            println!("{name}: rim band {} x {} of {} x {}, {held} cells, {} bytes as it travels", v.size[0], v.size[1], band.nx, band.ny, r["band"]["grid"].as_str().unwrap().len());
+        }
         let said: Vec<String> = r["rows"].as_array().unwrap().iter().map(|x| format!("{}: {}", x[0].as_str().unwrap(), x[1].as_str().unwrap())).collect();
         println!("{name}, drains {}: {files} files; {}", if storm { "working" } else { "left out" }, said.join(" | "));
     }

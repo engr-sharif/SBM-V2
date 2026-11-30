@@ -141,6 +141,11 @@ pub struct Values {
     /// (`lo` 1, `hi` the number of kinds) is only their order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// Seen from far off, a cell stands for the LEAST of the cells it covers,
+    /// not the greatest: for a grid whose low values are what matters (the
+    /// height above a rim's low point, where the water gets out).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub least: bool,
 }
 
 /// A value and the colour there (`#RRGGBB` or `#RRGGBBAA`: how strongly it is laid on the ground).
@@ -158,6 +163,54 @@ impl Values {
     pub fn along(&self, v: f64) -> f64 {
         let t = if self.log { (v.max(self.lo) / self.lo).ln() / (self.hi / self.lo).ln() } else { (v - self.lo) / (self.hi - self.lo) };
         if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
+    }
+    /// What a builder — or a page handing over an analysis's answer — must get
+    /// right, whatever key the grid travels under.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let ordered = self.stops.windows(2).all(|w| w[1].at >= w[0].at) && self.stops.iter().all(|s| colour(&s.color).is_some());
+        if !(self.rect[2] > self.rect[0] && self.rect[3] > self.rect[1]) || self.size.contains(&0) || !(self.hi > self.lo) || (self.log && !(self.lo > 0.0)) || self.stops.len() < 2 || !ordered {
+            return Err("its values have no extent, no size, no scale, or no colours along it");
+        }
+        if self.kinds() && (self.names.len() != self.stops.len() || self.names.len() > 255 || self.log) {
+            return Err("its kinds are not a name and a colour each");
+        }
+        Ok(())
+    }
+    /// The grid at half the size, by the rule that suits what it holds: the
+    /// kind most of the four cells are, or the least of them, or the greatest.
+    pub fn smaller(&self, steps: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+        if self.kinds() {
+            Values::halve_kinds(steps, w, h)
+        } else if self.least {
+            Values::halve_by(steps, w, h, |m, s| s != 0 && (m == 0 || s < m))
+        } else {
+            Values::halve(steps, w, h)
+        }
+    }
+    /// A grid kept as numbers (an analysis's answer, not steps), read at a
+    /// point of the ground: between the four cell middles round it, evenly —
+    /// what the colours on the view are — or, where one of the four holds
+    /// nothing, the cell the point is in. None outside the grid or on a cell
+    /// that holds nothing. (Kinds are never blended.)
+    pub fn read(&self, data: &[f32], x: f64, y: f64) -> Option<f64> {
+        let (w, h) = (self.size[0] as usize, self.size[1] as usize);
+        let (u, v) = ((x - self.rect[0]) / (self.rect[2] - self.rect[0]) * w as f64, (self.rect[3] - y) / (self.rect[3] - self.rect[1]) * h as f64);
+        if !(0.0..w as f64).contains(&u) || !(0.0..h as f64).contains(&v) || data.len() != w * h {
+            return None;
+        }
+        let own = data[v as usize * w + u as usize] as f64;
+        if own.is_nan() {
+            return None;
+        }
+        let (fu, fv) = ((u - 0.5).max(0.0), (v - 0.5).max(0.0));
+        let (i0, j0) = ((fu as usize).min(w - 1), (fv as usize).min(h - 1));
+        let (i1, j1) = ((i0 + 1).min(w - 1), (j0 + 1).min(h - 1));
+        let (a, b, c, d) = (data[j0 * w + i0] as f64, data[j0 * w + i1] as f64, data[j1 * w + i0] as f64, data[j1 * w + i1] as f64);
+        if self.kinds() || a.is_nan() || b.is_nan() || c.is_nan() || d.is_nan() {
+            return Some(own);
+        }
+        let (tu, tv) = (fu - i0 as f64, fv - j0 as f64);
+        Some((a * (1.0 - tu) + b * tu) * (1.0 - tv) + (c * (1.0 - tu) + d * tu) * tv)
     }
     /// Is the grid kinds of thing, not amounts?
     pub fn kinds(&self) -> bool {
@@ -248,6 +301,11 @@ impl Values {
     /// it at the first halving, where the greatest keeps it a cell wide at
     /// every size.
     pub fn halve(steps: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+        Values::halve_by(steps, w, h, |m, s| s > m)
+    }
+    /// A grid at half the size, each cell the one of those it stands for that
+    /// `better(kept so far, this one)` prefers (the first is kept against 0, nothing).
+    fn halve_by(steps: &[u8], w: usize, h: usize, better: impl Fn(u8, u8) -> bool) -> (Vec<u8>, usize, usize) {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let mut out = vec![0u8; nw * nh];
         for y in 0..nh {
@@ -257,7 +315,9 @@ impl Values {
                 let mut m = 0;
                 for yy in y0..=y1 {
                     for xx in x0..=x1 {
-                        m = m.max(steps[yy * w + xx]);
+                        if better(m, steps[yy * w + xx]) {
+                            m = steps[yy * w + xx];
+                        }
                     }
                 }
                 out[y * nw + x] = m;
@@ -431,13 +491,10 @@ impl Catalog {
                 }
             }
             if let Some(v) = &l.values {
-                let ordered = v.stops.windows(2).all(|w| w[1].at >= w[0].at) && v.stops.iter().all(|s| colour(&s.color).is_some());
-                if !v.chunk.starts_with("r/") || !(v.rect[2] > v.rect[0] && v.rect[3] > v.rect[1]) || v.size.contains(&0) || !(v.hi > v.lo) || (v.log && !(v.lo > 0.0)) || v.stops.len() < 2 || !ordered {
-                    return Err(format!("layer {}: its values have no key under r/, no extent, no size, no scale, or no colours along it", l.id));
+                if !v.chunk.starts_with("r/") {
+                    return Err(format!("layer {}: its values have no key under r/", l.id));
                 }
-                if v.kinds() && (v.names.len() != v.stops.len() || v.names.len() > 255 || v.log) {
-                    return Err(format!("layer {}: its kinds are not a name and a colour each", l.id));
-                }
+                v.check().map_err(|why| format!("layer {}: {why}", l.id))?;
             }
             if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none()) {
                 return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/", l.id));
@@ -529,7 +586,36 @@ mod tests {
             unit: "ac upstream".into(),
             stops: vec![Stop { at: 0.02, color: "#00000040".into() }, Stop { at: 2.0, color: "#64C80080".into() }, Stop { at: 200.0, color: "#FF0000".into() }],
             names: Vec::new(),
+            least: false,
         }
+    }
+
+    #[test]
+    fn a_grid_kept_as_numbers_is_read_between_its_cells_and_one_that_wants_its_least_keeps_it() {
+        // 4 x 3 cells of 10 ft from (100, 200); the north row first
+        let v = Values { log: false, lo: 0.0, hi: 3.0, ..acres() };
+        let n = f32::NAN;
+        let data = [0.0, 1.0, 2.0, 3.0, /**/ 1.0, 2.0, 3.0, n, /**/ 2.0, 3.0, n, n];
+        // at a cell's middle it is the cell's own number
+        assert_eq!(v.read(&data, 105.0, 225.0), Some(0.0));
+        assert_eq!(v.read(&data, 115.0, 215.0), Some(2.0));
+        // half way between two middles, half way between the two numbers; and between four
+        assert_eq!(v.read(&data, 110.0, 225.0), Some(0.5));
+        assert_eq!(v.read(&data, 110.0, 220.0), Some(1.0));
+        // beside a cell that holds nothing there is nothing to blend with: the cell's own
+        assert_eq!(v.read(&data, 126.0, 216.0), Some(3.0));
+        // on a cell that holds nothing, and off the grid: nothing
+        assert_eq!((v.read(&data, 135.0, 215.0), v.read(&data, 99.0, 215.0), v.read(&data, 120.0, 231.0)), (None, None, None));
+        // at the grid's edge the nearest middles are the edge's own
+        assert_eq!(v.read(&data, 100.5, 229.5), Some(0.0));
+        // halved by the least: the low value is what a far view keeps, and nothing never wins
+        let low = Values { least: true, ..v.clone() };
+        assert_eq!(low.smaller(&[9, 3, 0, 0, /**/ 7, 5, 0, 8], 4, 2), (vec![3, 8], 2, 1));
+        assert_eq!(v.smaller(&[9, 3, 0, 0, /**/ 7, 5, 0, 8], 4, 2), (vec![9, 8], 2, 1));
+        assert!(serde_json::to_string(&low).unwrap().contains("\"least\":true") && !serde_json::to_string(&v).unwrap().contains("least"));
+        // what a page may hand over is checked the same way, whatever its key
+        assert!(Values { chunk: String::new(), ..v.clone() }.check().is_ok());
+        assert!(Values { hi: 0.0, ..v.clone() }.check().is_err() && Values { stops: Vec::new(), ..v }.check().is_err());
     }
 
     #[test]

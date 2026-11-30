@@ -548,21 +548,33 @@ for (const mode of modes) {
       const range = card.querySelector(".stage input"), out = card.querySelector(".stage output");
       await SBV2.settled(60000);
       const atFirst = { said: out?.textContent, px: shot(), names: JSON.parse(E.labels()).map(l => l.name).filter(n => /ft$/.test(n)) };
+      // the rim band came with the answer: a grid on the water's own layer, read under the pointer as feet above the rim's low point
+      const reads = (x, y) => JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === "mywork/water") ?? null;
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
+      const band = { unit: null, found: 0, least: 9, at: null };
+      for (let j = 0.04; j < 1; j += 0.04) for (let i = 0.02; i < 1; i += 0.02) {
+        const p = E.pick(i * W, j * H);
+        const v = p.length ? reads(p[0], p[1]) : null;
+        if (v) { band.found++; band.unit = v.unit; if (v.value < band.least) { band.least = v.value; band.at = [p[0], p[1]]; } }
+      }
       range.value = range.max; range.dispatchEvent(new Event("input"));
       await SBV2.settled(60000);
-      const atTop = { said: out.textContent, px: shot() };
+      const atTop = { said: out.textContent, px: shot(), band: band.at ? reads(band.at[0], band.at[1])?.value ?? null : null };
       range.value = "0"; range.dispatchEvent(new Event("input"));
       await SBV2.settled(60000);
       const atLow = { said: out.textContent, px: shot() };
       card.querySelector("header .close").click();
       await SBV2.settled(60000);
       const gone = shot();
+      band.gone = !!band.at && reads(band.at[0], band.at[1]) === null;
+      band.kept = atTop.band;
       E.set_layer(ID, was.on, was.opacity);
       E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
-      return { title, button: true, rows, note: card.querySelector(".note")?.textContent, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
+      return { title, button: true, band, rows, note: card.querySelector(".note")?.textContent, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
         }, overAt.was);
     check(mode, "the impoundment's overtopping is asked from its card and answered with the survey's numbers, and a slider raises the water", over.button && over.title === "Herman Impoundment" && /^1,336\.45 ft · surveyed Aug 2026/.test(over.rows?.["Water level"] ?? "") && /^1,341\.55 ft · \+5\.10 ft · 109\.2 ac-ft · through /.test(over.rows["First discharge"] ?? "") && /^1,343\.54 ft/.test(over.rows["Sandbag crest"] ?? "") && /^1,343\.84 ft · \+7\.39 ft · 160\.7 ac-ft/.test(over.rows["Rim spill"] ?? "") && /planning-level/.test(over.note ?? "") && over.steps === 44 && /^1,341\.55 ft · 22\.2 ac · 109\.2 ac-ft · leaving through /.test(over.first) && /over the rim$/.test(over.top) && /^1,336\.45 ft .* 5\.10 ft to go$/.test(over.low) && over.raised > 0.01 && over.more > 0.002 && over.less > 0.002 && over.gone < 0.01, `${over.title}; ${JSON.stringify(over.rows)}; ${over.steps} levels; "${over.first}" / "${over.top}" / "${over.low}"; view changed ${over.raised}, ${over.more}, ${over.less}; after closing ${over.gone}; names ${over.names?.join(" | ")}`);
+    check(mode, "the analysis's rim band is on the view with it: where the water gets out, read under the pointer in feet above the rim's low point, and gone with the card", over.band && over.band.unit === "ft above the rim's low point" && over.band.found > 10 && over.band.least < 1.5 && over.band.kept === over.band.least && over.band.gone, JSON.stringify(over.band));
 
     // a drawing sheet lies on the ground where it was registered: a picture layer, fetched when switched on,
     // drawn under the linework, inside its rectangle and nowhere else, and gone again when switched off

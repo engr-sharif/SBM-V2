@@ -157,7 +157,7 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
         None => format!("{lidar} · static, no inflow · planning-level"),
     };
     json!({
-        "rows": rows, "note": note, "marks": marks, "stage": stage,
+        "rows": rows, "note": note, "marks": marks, "stage": stage, "band": rim_band(r),
         "z0": r.z0, "z0_lidar": r.z0_lidar, "surveyed": facts.is_some(),
         "rim": rim, "conduit": r.conduit_spill.as_ref().map(|c| json!({ "id": c.id, "level": c.level, "stage_level": c.stage_level })),
         "freeboard_ft": r.freeboard_ft, "freeboard_conduit_ft": r.freeboard_conduit_ft,
@@ -165,6 +165,65 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
         "cell": r.cell, "grid": grid, "pad": a.pad, "attempts": a.attempts,
     })
 }
+
+/// The rim band as a grid the engine can be handed (`put_grid`): how far above
+/// the rim's low point each flooded cell near it is — where the water gets
+/// out first is the red end — as steps of a scale from 0 to the band's own
+/// range, cut down to the cells that hold a value. The exact spill cells are
+/// 0: the low point itself. `{"values": catalog::Values, "grid": base64 of
+/// Values::encode}`, or null when the analysis found no band.
+fn rim_band(r: &overtop::OvertopResult) -> Value {
+    use base64::Engine as _;
+    use sbmm_core::catalog::{Stop, Values};
+    let Some(b) = r.band.as_ref() else { return Value::Null };
+    let mut v = b.v.clone();
+    if let Some(s) = r.spill_mask.as_ref().filter(|s| (s.nx, s.ny) == (b.nx, b.ny)) {
+        for (k, on) in s.v.iter().enumerate() {
+            if *on != 0 {
+                v[k] = 0.0;
+            }
+        }
+    }
+    // the cells that hold a value: the band is a ribbon round the shore, and most of its window is empty
+    let (mut i0, mut j0, mut i1, mut j1) = (b.nx, b.ny, 0usize, 0usize);
+    for j in 0..b.ny {
+        for i in 0..b.nx {
+            if !v[j * b.nx + i].is_nan() {
+                (i0, j0, i1, j1) = (i0.min(i), j0.min(j), i1.max(i), j1.max(j));
+            }
+        }
+    }
+    if i1 < i0 {
+        return Value::Null;
+    }
+    let (w, h) = (i1 - i0 + 1, j1 - j0 + 1);
+    let top = v.iter().cloned().filter(|x| !x.is_nan()).fold(0.0f32, f32::max).max(BAND_STOPS[BAND_STOPS.len() - 1].0 as f32) as f64;
+    // js/water.js `BAND_STOPS` and `paintBand`: red at the low point and laid on strongly, fading to almost nothing at the top of the band
+    let stops = BAND_STOPS.iter().map(|(at, c)| Stop { at: *at, color: format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], (255.0 * (0.92 + (0.10 - 0.92) * (at / top).clamp(0.0, 1.0))).round() as u8) }).collect();
+    let values = Values {
+        chunk: String::new(),
+        rect: [b.bx0 + i0 as f64 * b.cell, b.by0 + j0 as f64 * b.cell, b.bx0 + (i1 + 1) as f64 * b.cell, b.by0 + (j1 + 1) as f64 * b.cell],
+        size: [w as u32, h as u32],
+        lo: 0.0,
+        hi: top,
+        log: false,
+        unit: "ft above the rim's low point".into(),
+        stops,
+        names: Vec::new(),
+        least: true,
+    };
+    // the band's rows run south to north; a grid's first row is its north one
+    let mut steps = Vec::with_capacity(w * h);
+    for j in (j0..=j1).rev() {
+        for i in i0..=i1 {
+            steps.push(values.step_of(v[j * b.nx + i] as f64));
+        }
+    }
+    json!({ "values": values, "grid": base64::engine::general_purpose::STANDARD.encode(values.encode(&steps)) })
+}
+
+/// js/water.js `BAND_STOPS`: feet above the rim's low point, and the colour there.
+const BAND_STOPS: [(f64, [u8; 3]); 4] = [(0.0, [255, 77, 61]), (0.5, [255, 138, 61]), (1.5, [255, 209, 102]), (3.0, [255, 243, 176])];
 
 /// Feet a pipe's drawn line may end from where the water goes in or comes out
 /// before the two are drawn as separate points (js/water.js `LEG_SNAP_FT`).

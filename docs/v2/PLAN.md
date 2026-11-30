@@ -496,8 +496,19 @@ number someone will quote is on a feature's row. Flow accumulation is the
 first such layer (half a megabyte for 5.4 million cells). On a pond of the
 drainage map every cell reads the pond's value — what passes through it —
 where the kernel's own raster is a fan of stripes along the flood's forest.
-The runoff depth, an isopach and a TEM slice are the same kind of thing and
-will arrive the same way.
+A grid need not come from the pack: an analysis's answer is handed to the
+engine at run time, as steps or as the numbers themselves (which the pointer
+then reads between the cells' middles), and drawn and read the same way. The
+overtopping analysis's RIM BAND is the first — every flooded cell within 3 ft
+of the rim's low point, red where the water gets out, 29 kB as it travels for
+the impoundment — and because what matters in it is its LOW values, its
+smaller sizes keep the least of their cells, not the greatest. Which size of a
+picture is read now comes from how far the ground is, not from how the
+picture's place changes between neighbouring pixels: at the edge of a tree in
+front of the ground that change is a jump, the size it picked was a few
+pixels standing for the whole picture, and for a grid those are a solid
+colour — every tree was outlined in it. The runoff depth, an isopach and a
+TEM slice are the same kind of thing and will arrive the same way.
 
 **The design storm.** How much water, over the drainage map's own catchments.
 The kernel is in the library to the bit, with the level-pool routing of a pond

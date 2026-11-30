@@ -112,7 +112,7 @@ pub fn scale(r: &AccumResult) -> Values {
     let (k, u) = (RAMP.len() - 2, (knee - RAMP[RAMP.len() - 2].0.log10()) / (RAMP[RAMP.len() - 1].0 / RAMP[RAMP.len() - 2].0).log10());
     let (a, b) = (rgb(k), rgb(k + 1));
     stops.insert(k + 1, Stop { at: 10f64.powf(knee), color: hex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u], knee) });
-    Values { chunk: GRID.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32], lo: RAMP[0].0, hi: SCALE_TOP_AC, log: true, unit: "ac upstream".into(), stops, names: Vec::new() }
+    Values { chunk: GRID.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32], lo: RAMP[0].0, hi: SCALE_TOP_AC, log: true, unit: "ac upstream".into(), stops, names: Vec::new(), least: false }
 }
 
 /// The raster as steps of that scale, the north row first.
