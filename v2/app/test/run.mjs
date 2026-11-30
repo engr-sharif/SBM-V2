@@ -262,6 +262,51 @@ for (const mode of modes) {
       check(mode, "a fence is cut differently as one edit, undone; and its drawer goes with it", tall.ve === 5 && tall.h > fence.said.h * 1.5 && back.ve === 2 && Math.abs(back.h - fence.said.h) < 2 && /^Undid: recut Fence 1/.test(back.said) && gone.hidden && gone.shown === null && !gone.body, `heights ${fence.said.h} -> ${tall.h} -> ${back.h} px · "${back.said}"`);
     } else check(mode, "a fence drawn through three borings snaps to each and is kept as their section: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 units matched", false, `the holes were not found on the view: ${JSON.stringify(span.pts)}`);
 
+    // ---- a layer's attributes as a table: sorted by a column, narrowed by a word, a row goes to its feature
+    const tab = await S(async () => {
+      const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+      const l = JSON.parse(E.layers()).layers.find(l => l.logs);
+      const cam = Array.from(E.camera());
+      E.set_layer(l.id, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !JSON.parse(E.layers()).layers.find(x => x.id === l.id).loaded; k++) await wait(50);
+      await wait(200);
+      const row = [...document.querySelectorAll("#layers .row")].find(r => r.textContent.includes("Soil borings (2025"));
+      row.querySelector(".more").click();
+      await wait(100);
+      const button = [...document.querySelectorAll("#layers .strip button")].find(b => b.textContent === "Table");
+      button?.click();
+      for (let k = 0; k < 400 && !document.querySelector("#table tbody tr"); k++) await wait(50);
+      const t = document.getElementById("table"), head = n => [...t.querySelectorAll("th")].find(h => h.textContent.startsWith(n));
+      const ids = () => [...t.querySelectorAll("tbody tr")].map(r => r.children[0].textContent);
+      const out = { button: !!button, what: t.querySelector(".what").textContent, cols: t.querySelectorAll("th").length, asIs: ids().slice(0, 3) };
+      head("Total depth").click(); out.up = ids().slice(0, 2);
+      head("Total depth").click(); out.down = ids().slice(0, 3); out.sort = head("Total depth").getAttribute("aria-sort");
+      const q = t.querySelector("input"); q.value = "sonic 2025-10-2"; q.dispatchEvent(new Event("input"));
+      await wait(300);
+      out.narrowed = { what: t.querySelector(".what").textContent, n: ids().length, all: [...t.querySelectorAll("tbody tr")].every(r => /sonic/i.test(r.textContent) && /2025-10-2/.test(r.textContent)) };
+      q.value = ""; q.dispatchEvent(new Event("input"));
+      await wait(300);
+      const r = t.getBoundingClientRect();
+      out.box = [r.left, r.top, r.right, r.bottom]; out.view = [innerWidth, innerHeight];
+      t.querySelector("tbody tr").click();
+      for (let k = 0; k < 600 && !document.querySelector("#card dd.log svg"); k++) await wait(50);
+      await SBV2.settled();
+      out.card = document.querySelector("#card header")?.textContent ?? "";
+      out.at = [...t.querySelectorAll("tr.at")].map(r => r.children[0].textContent);
+      // the hole is in sight above the drawer
+      const tr = t.getBoundingClientRect();
+      out.under = JSON.parse(E.pick_features(innerWidth / 2, tr.top / 2)).map(o => o.name);
+      t.querySelector(".close").click();
+      out.closed = t.hidden && !document.body.classList.contains("sectioned");
+      document.getElementById("card").hidden = true;
+      row.querySelector(".more")?.click();
+      E.set_layer(l.id, false, 1);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled();
+      return out;
+    });
+    check(mode, "a layer's table: its rows sorted by a column and narrowed by words, and a row goes to its feature, framed above the drawer", tab.button && tab.what === "44 rows" && tab.cols > 10 && tab.asIs.join() === "SB-1,SB-2,SB-3" && tab.down.join() === "SB-10,SB-18,SB-17" && tab.sort === "descending" && tab.up[0] !== "SB-10" && /^\d+ of 44 rows$/.test(tab.narrowed.what) && tab.narrowed.n > 0 && tab.narrowed.n < 44 && tab.narrowed.all && tab.box[0] >= 0 && tab.box[2] <= tab.view[0] && tab.box[3] <= tab.view[1] && /^SB-10/.test(tab.card) && tab.at.join() === "SB-10" && tab.under.includes("SB-10") && tab.closed, `${tab.what} · ${tab.cols} columns · deepest ${tab.down.join(", ")} · ${tab.narrowed.what} · a row: ${tab.card.slice(0, 5)}`);
+
     // ---- a pond too small to name from far is found by name, framed, and named there
     await page.keyboard.press("/");
     await page.keyboard.type("green pond");

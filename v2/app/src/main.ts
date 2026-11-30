@@ -136,7 +136,7 @@ async function start(): Promise<void> {
   attachInput(canvas, engine, kick);
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
   // what the user makes: its names are drawn again and its list shown again whenever it changes
-  let panel: { render(): void } | undefined;
+  let panel: ReturnType<typeof attachLayers> | undefined;
   let section: Section | null = null;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); });
   section = attachSection(engine, stream, tools, kick);
@@ -146,7 +146,7 @@ async function start(): Promise<void> {
   const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #table")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();

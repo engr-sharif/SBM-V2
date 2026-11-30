@@ -433,6 +433,15 @@ exactly, the drawing element for element (18,828 of them) except where the
 current app prints one text over another, which it does 70 times; there the
 later text goes to its line's tooltip.
 
+**A layer's table.** Any layer with attributes opens as a table in the same
+drawer: a row a feature, sorted by any column (numbers by size, words by the
+alphabet with the numbers in them, so SB-9 comes before SB-10), narrowed by
+words, out as CSV in the order shown. A row goes to its feature — its layer on,
+the view on it above the drawer, its card open. The 44 borings with their two
+contact statements side by side are one click away; so are the 140 sample
+results. Drawers take turns: the table and a fence's section share the foot of
+the view.
+
 **The fence, on the view.** *Fence* is a tool like Distance: a line is drawn
 along the borings (a click near a hole snaps to it, so a fence can be drawn
 through them) and kept as a feature of its own kind — the line, and how its

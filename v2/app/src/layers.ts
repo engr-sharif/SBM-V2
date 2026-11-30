@@ -6,6 +6,7 @@
 
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
+import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
@@ -51,7 +52,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void; table: Table } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -109,6 +110,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     render();
   };
   /** Go to a place: its layer on, the view on it, its card open. */
+  // a row of a layer's table goes to its feature, as a place found by name does
+  const table: Table = attachTable(engine, stream, kick, (layer, _label, feature, name) => {
+    const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === layer);
+    if (l) goTo({ layer, i: feature, name }, l);
+  });
   const goTo = (p: { layer: string; i: number; name: string }, l: Layer) => {
     // on a phone the panel is over the place being gone to: it steps aside
     if (phone.matches && !panel.hidden) toggle.click();
@@ -207,6 +213,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             zoom.disabled = !l.loaded;
             zoom.onclick = () => { if (engine.fly_to_layer(l.id, -1)) kick(); };
             strip.append(range, pct, zoom);
+            // its attributes as a table, where it has any
+            if (l.props) {
+              const tab = el("button", "", "Table");
+              tab.title = "Its attributes as a table: sort by a column, narrow by a word, a row goes to its feature";
+              tab.onclick = () => void table.open(l.id, l.label, l.props!);
+              strip.append(tab);
+            }
             sec.append(strip);
           }
           // what the user has made is listed under its layer
@@ -629,5 +642,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render };
+  return { render, table };
 }

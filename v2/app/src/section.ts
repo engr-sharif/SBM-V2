@@ -15,6 +15,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import type { Tools } from "./tools.ts";
 import type { Hole } from "./borelog.ts";
+import { DRAWER } from "./table.ts";
 import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Fence, type FenceRow, type XY } from "./fence.ts";
 
 const WORK = "mywork/features";
@@ -169,6 +170,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     const i = list.findIndex(m => m.id === id && m.kind === "fence");
     if (i < 0) return;
     const fresh = shown !== id;
+    document.dispatchEvent(new CustomEvent(DRAWER, { detail: "section" }));
     shown = id;
     el.hidden = false;
     document.body.classList.add("sectioned");
@@ -195,6 +197,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   let sized = 0;
   new ResizeObserver(() => { clearTimeout(sized); sized = window.setTimeout(() => { if (shown !== null && last && Math.abs(last.w - Math.max(NARROWEST, room())) > 8) void paint(); }, 150); }).observe(draw);
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) close(); });
+  document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "section") close(); });
 
   return {
     open,
