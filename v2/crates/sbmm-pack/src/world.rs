@@ -28,9 +28,10 @@ pub const MAX_Z: i32 = 9;
 /// World tiles at this level and coarser travel in the boot bundle.
 pub const BOOT_WORLD_Z: i32 = 8;
 const JPEG_Q: u8 = 85;
-/// The grade is applied half-way: enough to take the edge off the seam with
-/// the survey photograph, not enough to repaint the country in winter.
-pub const GRADE_BLEND: f64 = 0.5;
+/// How far the public imagery is graded towards the survey's photograph. At
+/// half the survey read as a green patch laid on a brown country; at 0.85 it
+/// sits in it, and the country still looks like its own summer photograph.
+pub const GRADE_BLEND: f64 = 0.85;
 
 // ------------------------------------------------------------------ sources
 

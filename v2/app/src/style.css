@@ -62,7 +62,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #layersBtn[hidden] { display: none; }
 #layersBtn b { font: 600 11px/1 var(--mono); color: var(--bg); background: var(--accent); border-radius: 99px; padding: 2px 6px; }
 #layersBtn[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-#layers { position: absolute; left: 14px; top: 100px; bottom: 58px; width: 276px; display: flex; flex-direction: column; overflow: hidden; }
+#layers { position: absolute; left: 14px; top: 100px; max-height: calc(100% - 158px); width: 276px; display: flex; flex-direction: column; overflow: hidden; }
 #layers[hidden] { display: none; }
 #layers > header, #card > header { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line); font-weight: 600; }
 #layers > header span { flex: 1; }
