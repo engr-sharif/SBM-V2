@@ -105,7 +105,7 @@ for (const mode of modes) {
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
     const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 2, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
+    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 3, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
@@ -123,8 +123,25 @@ for (const mode of modes) {
     const names0 = await S(() => { SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()); });
     const duNames = names0.filter(l => l.layer === "framework/dus").map(l => l.name);
     // light letters where a name is, read off the canvas
-    const ink = await S(L => { const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const k = c.width / SBV2.canvas.clientWidth; return L.map(l => { const [x, y, w, h] = l.box; const d = g.getImageData(Math.round((x - w / 2) * k), Math.round((y - h / 2) * k), Math.round(w * k), Math.round(h * k)).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) n++; return n; }); }, names0);
+    const ink = await S(L => { const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const k = c.width / SBV2.canvas.clientWidth; return L.map(l => { const [x, y, w, h] = l.box; const d = g.getImageData(Math.round((x - w / 2) * k), Math.round((y - h / 2) * k), Math.round(w * k), Math.round(h * k)).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) n++; return n; }); }, names0.filter(l => l.layer === "framework/dus"));
     check(mode, "the decision units are named on the view, each name where no other is", duNames.length >= 3 && duNames.every(n => /^DU/.test(n)) && overlap(names0) === 0 && ink.every(n => n > 12), `${names0.length} names: ${duNames.join(", ")}; light pixels ${Math.min(...ink)}..${Math.max(...ink)}`);
+    // the places: names and nothing else, each shown once the thing it names is big enough on the view
+    const PLACES = "base/place_names";
+    const places0 = names0.filter(l => l.layer === PLACES);
+    const said = places0.map(l => l.name);
+    check(mode, "the lake, the impoundment and the mine area are named, and a pond too small to see is not", ["Clear Lake", "Herman Impoundment", "Mine area · OU-1"].every(n => said.includes(n)) && !said.includes("Terminal Pond") && !said.includes("Green Pond"), said.join(", "));
+    const herman = places0.find(l => l.name === "Herman Impoundment");
+    if (herman) {
+      // a name is picked by the name itself: anywhere on it, and nowhere off it
+      const [hx, hy, hw, hh] = herman.box;
+      const at = await S(([x, y, w, h]) => { const of = (px, py) => JSON.parse(SBV2.engine.pick_features(px, py)).filter(f => f.layer === "base/place_names").map(f => f.name); return { mid: of(x, y), end: of(x + w / 2 - 3, y), off: of(x, y + h / 2 + 14) }; }, herman.box);
+      check(mode, "a place is picked by its name on the view, end to end, and not beside it", at.mid[0] === "Herman Impoundment" && at.end[0] === "Herman Impoundment" && at.off.length === 0, JSON.stringify(at));
+      await page.mouse.click(hx + hw / 2 - 4, hy);
+      await page.waitForFunction(() => /Herman/.test(document.querySelector("#card header")?.textContent ?? "") && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
+      const pc = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", text: document.getElementById("card").textContent }));
+      check(mode, "a click on the name opens the place's card", /Herman Impoundment/.test(pc.head) && /Water body/.test(pc.text), pc.head);
+      await page.keyboard.press("Escape");
+    }
     // find a decision unit under the pointer, hover its edge, click its inside
     const hit = await S(() => { for (let y = 120; y < 800; y += 8) for (let x = 320; x < 1300; x += 8) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); if (d && d.inside) return { x, y, name: d.name, n: f.length }; } return null; });
     check(mode, "the pick finds a decision unit under the pointer", !!hit && /^DU/.test(hit.name), JSON.stringify(hit));
@@ -154,6 +171,30 @@ for (const mode of modes) {
     check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", offered.length >= 1 && offered.every(n => /MW-32/i.test(n)) && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
     // back as it was
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+
+    // ---- a pond too small to name from far is found by name, framed, and named there
+    await page.keyboard.press("/");
+    await page.keyboard.type("green pond");
+    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /Green Pond/.test(document.querySelector("#card header")?.textContent ?? ""), null, { timeout: 60000 }).catch(() => {});
+    await S(() => SBV2.settled());
+    const pond = await S(() => { SBV2.engine.frame(performance.now()); const c = SBV2.engine.camera(); const n = JSON.parse(SBV2.engine.labels()).find(l => l.layer === "base/place_names" && l.name === "Green Pond"); return { head: document.querySelector("#card header")?.textContent ?? "", ftPx: c[6], box: n?.box ?? null, w: SBV2.canvas.clientWidth, h: SBV2.canvas.clientHeight }; });
+    check(mode, "a pond is found by name, framed by its own size, and named where it is", /Green Pond/.test(pond.head) && pond.ftPx < 1 && !!pond.box && Math.abs(pond.box[0] - pond.w / 2) < 80 && Math.abs(pond.box[1] - pond.h / 2) < 80, `${pond.ftPx.toFixed(2)} ft/px; name at ${pond.box?.slice(0, 2).map(v => v.toFixed(0))}`);
+    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; });
+
+    // ---- what EA wrote on the drawing is written on the view, from close
+    const NOTES = "design/cad_anno";
+    await S(L => { SBV2.engine.set_layer(L, true, 1); SBV2.kick(); }, NOTES);
+    await page.waitForFunction(L => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === L).loaded, NOTES, { timeout: 60000 }).catch(() => {});
+    const lot = await S(L => { const i = JSON.parse(SBV2.engine.feature_names(L)).findIndex(n => /^LOT \d+ · [\d,]+ SF$/.test(n)); if (i >= 0) { SBV2.engine.fly_to_layer(L, i); SBV2.kick(); } return i; }, NOTES);
+    await S(() => SBV2.settled());
+    await page.waitForFunction(L => { SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()).some(l => l.layer === L); }, NOTES, { timeout: 30000 }).catch(() => {});
+    const near = await S(L => ({ ftPx: SBV2.engine.camera()[6], names: JSON.parse(SBV2.engine.labels()).filter(l => l.layer === L).map(l => l.name) }), NOTES);
+    await S(() => { SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+    const far = await S(L => { SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()).filter(l => l.layer === L).length; }, NOTES);
+    check(mode, "EA's notes are written where EA wrote them from close, and not from across the site", lot >= 0 && near.ftPx <= 2 && near.names.some(n => /^LOT \d+ · [\d,]+ SF$/.test(n)) && far === 0, `${near.names.length} notes at ${near.ftPx.toFixed(2)} ft/px (${near.names.slice(0, 3).join("; ")}); ${far} from home`);
+    await S(L => { SBV2.engine.set_layer(L, false, 1); SBV2.kick(); return SBV2.settled(); }, NOTES);
 
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the

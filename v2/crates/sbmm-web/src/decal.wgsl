@@ -242,7 +242,8 @@ fn point_vs(@location(0) corner: vec2<f32>, @location(1) at: vec4<f32>, @locatio
     let half = (S.pt[c].x * 0.5 + 3.0) * G.misc.x;   // room for the halo
     var o: PointOut;
     o.pos = centre + vec4<f32>(corner * half * 2.0 / G.fog.zw * centre.w, 0.0, 0.0);
-    if (at.z < -1.0e8) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }   // no ground under it
+    // no ground under it, or a class with no symbol (a place that is only a name): not drawn
+    if (at.z < -1.0e8 || S.pt[c].x <= 0.0) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     o.uv = vec2<f32>(corner.x, -corner.y) * half;
     let vz = dot(world - G.eye.xyz, G.cam_f.xyz);
     o.info = vec3<f32>(f32(c), vz, vz * px_ft());

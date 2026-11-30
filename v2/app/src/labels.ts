@@ -9,7 +9,18 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 
-const FONT = "600 11.5px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+const FACE = "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+/** How a name is set, by the style its class asks for (`catalog::Naming::style`):
+ *  the plain names of features; the lake, spaced capitals; water, italic; the
+ *  areas of the site; a note written on a drawing. */
+type Style = { font: string; fill: string; spacing?: number; upper?: boolean };
+export const STYLES: Record<string, Style> = {
+  "": { font: `600 11.5px ${FACE}`, fill: "#f4f7f9" },
+  lake: { font: `italic 500 13.5px ${FACE}`, fill: "#a8d3e2", spacing: 3, upper: true },
+  water: { font: `italic 600 12px ${FACE}`, fill: "#bfe6f5" },
+  area: { font: `600 12.5px ${FACE}`, fill: "#eaf1f4", spacing: 0.3 },
+  note: { font: `500 10.5px ${FACE}`, fill: "#d5dee4" },
+};
 /** CSS pixels: the halo's reach, and the width a picture is wrapped at. */
 const HALO = 2.5;
 const WRAP = 1024;
@@ -25,7 +36,7 @@ export function nameLayers(engine: Engine, scale: number, kick: () => void): voi
   const tree = JSON.parse(engine.layers()) as { layers: { id: string; loaded: boolean }[] };
   for (const l of tree.layers) {
     if (!l.loaded || drawing.has(l.id)) continue;
-    const texts = JSON.parse(engine.label_texts(l.id)) as string[];
+    const texts = JSON.parse(engine.label_texts(l.id)) as [string, string][];
     if (!texts.length) continue;
     drawing.add(l.id);
     void draw(texts, scale)
@@ -34,17 +45,26 @@ export function nameLayers(engine: Engine, scale: number, kick: () => void): voi
   }
 }
 
-async function draw(texts: string[], scale: number): Promise<{ picture: ImageBitmap; rects: Float32Array } | null> {
+/** Set the context to a style; answers the text as that style writes it. */
+function set(g: CanvasRenderingContext2D, name: [string, string]): string {
+  const t = STYLES[name[1]] ?? STYLES[""]!;
+  g.font = t.font;
+  g.fillStyle = t.fill;
+  // (where a browser cannot space letters the name is only a little narrower)
+  if ("letterSpacing" in g) g.letterSpacing = `${t.spacing ?? 0}px`;
+  return t.upper ? name[0].toUpperCase() : name[0];
+}
+
+async function draw(texts: [string, string][], scale: number): Promise<{ picture: ImageBitmap; rects: Float32Array } | null> {
   const probe = document.createElement("canvas").getContext("2d");
   if (!probe) return null;
-  probe.font = FONT;
   // lay the names out in rows, each in a box a whole number of the picture's pixels across
   const pad = Math.ceil(HALO + 1);
   const rects = new Float32Array(texts.length * 4);
   let [x, y] = [0, 0];
   const h = Math.ceil(LINE * scale);
   for (let i = 0; i < texts.length; i++) {
-    const w = Math.ceil((probe.measureText(texts[i]!).width + pad * 2) * scale);
+    const w = Math.ceil((probe.measureText(set(probe, texts[i]!)).width + pad * 2) * scale);
     if (x + w > WRAP * scale && x > 0) { x = 0; y += h; }
     rects.set([x, y, w, h], i * 4);
     x += w;
@@ -56,16 +76,15 @@ async function draw(texts: string[], scale: number): Promise<{ picture: ImageBit
   if (c.height > 4096) return null;
   const g = c.getContext("2d")!;
   g.scale(scale, scale);
-  g.font = FONT;
   g.textBaseline = "middle";
   g.lineJoin = "round";
   g.lineWidth = HALO * 2;
   g.strokeStyle = "rgba(8, 13, 18, 0.9)";
-  g.fillStyle = "#f4f7f9";
   for (let i = 0; i < texts.length; i++) {
     const [tx, ty] = [rects[i * 4]! / scale + pad, rects[i * 4 + 1]! / scale + LINE / 2 + 0.5];
-    g.strokeText(texts[i]!, tx, ty);
-    g.fillText(texts[i]!, tx, ty);
+    const t = set(g, texts[i]!);
+    g.strokeText(t, tx, ty);
+    g.fillText(t, tx, ty);
   }
   return { picture: await createImageBitmap(c, { premultiplyAlpha: "none", colorSpaceConversion: "none" }), rects };
 }

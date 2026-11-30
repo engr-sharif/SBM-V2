@@ -95,7 +95,7 @@ struct Loaded {
     fills: Option<Batch<FillInst>>,
     points: Option<Batch<PointInst>>,
     /// The layer's distinct names, and for each named feature `(feature, name, anchor)`.
-    texts: Vec<String>,
+    texts: Vec<(String, String)>,
     named: Vec<(u32, u32, [f64; 2])>,
     /// The ground under each anchor (unscaled feet), and whether it must be found again.
     named_z: Vec<Option<f32>>,
@@ -243,6 +243,7 @@ fn own_layers() -> Vec<LayerDecl> {
         fill: fill.map(String::from),
         point: point.map(|(shape, size)| Symbol { shape: shape.into(), size, color: color.into(), outline: Some("#0D1215".into()) }),
         labelled,
+        naming: None,
     };
     let decl = |id: &str, label: &str, classes: Vec<Class>, priority: f32| LayerDecl {
         id: id.into(),
@@ -543,15 +544,15 @@ impl Layers {
         let index = Index::new(&vector);
         // the features that are named: their distinct names, and where each name goes
         let decl = &self.list[i].decl;
-        let (mut texts, mut named): (Vec<String>, Vec<(u32, u32, [f64; 2])>) = (Vec::new(), Vec::new());
+        let (mut texts, mut named): (Vec<(String, String)>, Vec<(u32, u32, [f64; 2])>) = (Vec::new(), Vec::new());
         let mut seen = std::collections::HashMap::new();
         for (fi, f) in vector.features.iter().enumerate() {
-            if f.label.is_empty() || !decl.classes.get(f.class as usize).is_some_and(|c| c.labelled) {
-                continue;
-            }
+            let Some(class) = decl.classes.get(f.class as usize).filter(|c| c.labelled && !f.label.is_empty()) else { continue };
             let Some(at) = vector.anchor(f) else { continue };
-            let t = *seen.entry(f.label.clone()).or_insert_with(|| {
-                texts.push(f.label.clone());
+            // a name is a text set in a style: the same word in two styles is two pictures
+            let key = (f.label.clone(), class.naming.as_ref().map(|n| n.style.clone()).unwrap_or_default());
+            let t = *seen.entry(key.clone()).or_insert_with(|| {
+                texts.push(key);
                 texts.len() as u32 - 1
             });
             named.push((fi as u32, t, at));
@@ -700,12 +701,31 @@ impl Layers {
     /// What is at a point of the ground: everything within `reach` feet in the
     /// layers that are on: what the point is nearest first, then what it is only
     /// inside, the topmost layer first among equals.
-    pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Vec<Found> {
+    /// A point whose class has no symbol: a place that is only a name. There is
+    /// nothing of it on the view but the name, so the name is what is picked,
+    /// and nothing snaps to it.
+    fn only_a_name(&self, li: usize, feature: u32) -> bool {
+        let l = &self.list[li];
+        l.loaded.as_ref().and_then(|x| x.vector.features.get(feature as usize)).is_some_and(|f| f.kind == sbmm_core::vector::Kind::Point && l.decl.classes.get(f.class as usize).is_none_or(|c| c.point.is_none()))
+    }
+
+    /// `at` is the pointer on the view, in the pixels names are placed in.
+    pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64, at: [f32; 2]) -> Vec<Found> {
         let mut out = Vec::new();
         for (li, l) in self.list.iter().enumerate().rev() {
             let (Some(x_), true) = (l.loaded.as_ref(), l.on && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
             for h in x_.index.near(&x_.vector, x, y, reach) {
+                if self.only_a_name(li, h.feature) {
+                    continue;
+                }
                 out.push(Found { layer: li, feature: h.feature, label: x_.vector.features[h.feature as usize].label.clone(), distance: h.distance, inside: h.inside });
+            }
+        }
+        // the names on the view that are all there is of their place
+        for (li, k, b) in &self.label_last {
+            let Some(n) = self.list[*li].loaded.as_ref().and_then(|x| x.named.get(*k as usize).map(|n| (n.0, x.vector.features[n.0 as usize].label.clone()))) else { continue };
+            if self.only_a_name(*li, n.0) && (at[0] - b[0]).abs() <= b[2] * 0.5 && (at[1] - b[1]).abs() <= b[3] * 0.5 {
+                out.push(Found { layer: *li, feature: n.0, label: n.1, distance: 0.0, inside: false });
             }
         }
         out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -714,18 +734,22 @@ impl Layers {
 
     /// A vertex to snap to: the nearest vertex, within `reach` feet of a point,
     /// of anything drawn (the sketch aside), and whose it is.
-    pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Option<([f64; 2], String)> {
-        let mut best: Option<([f64; 2], f64, String)> = None;
-        for l in self.list.iter().filter(|l| l.on && l.opacity > 0.0 && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
+    /// The vertex of what is drawn nearest a point, within `reach`: where it is,
+    /// what it belongs to by name, and — when it is one of the user's own
+    /// features — which (the store knows what that one is called).
+    pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Option<([f64; 2], String, Option<u32>)> {
+        let mut best: Option<([f64; 2], f64, String, Option<u32>)> = None;
+        for (li, l) in self.list.iter().enumerate().filter(|(_, l)| l.on && l.opacity > 0.0 && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
             let Some(v) = l.loaded.as_ref() else { continue };
-            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite()) {
+            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && !self.only_a_name(li, h.feature)) {
                 if let Some((p, d)) = v.vector.nearest_vertex(h.feature, x, y).filter(|n| n.1 <= reach && best.as_ref().is_none_or(|b| n.1 < b.1)) {
                     let name = &v.vector.features[h.feature as usize].label;
-                    best = Some((p, d, if name.is_empty() || l.decl.id == WORK { l.decl.label.clone() } else { name.clone() }));
+                    let own = (l.decl.id == WORK).then_some(h.feature);
+                    best = Some((p, d, if name.is_empty() || own.is_some() { l.decl.label.clone() } else { name.clone() }, own));
                 }
             }
         }
-        best.map(|b| (b.0, b.2))
+        best.map(|b| (b.0, b.2, b.3))
     }
 
     /// The names of a loaded layer's features, in feature order.
@@ -749,14 +773,21 @@ impl Layers {
             b = [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[2]), b[3].max(x[3])];
         };
         match feature {
-            Some(f) => grow(v.features.get(f as usize)?),
+            Some(f) => {
+                let f = v.features.get(f as usize)?;
+                grow(f);
+                // a place is as big as the thing it names: going to "Herman Impoundment" frames the impoundment
+                let half = f.extent as f64 * 0.5;
+                b = [b[0] - half, b[1] - half, b[2] + half, b[3] + half];
+            }
             None => v.features.iter().for_each(&mut grow),
         }
         b[0].is_finite().then_some(b)
     }
 
-    /// The names a loaded layer wants drawn, if it has no picture of them yet.
-    pub fn label_texts(&self, i: usize) -> Option<&[String]> {
+    /// The names a loaded layer wants drawn, each with the style it is set in,
+    /// if it has no picture of them yet.
+    pub fn label_texts(&self, i: usize) -> Option<&[(String, String)]> {
         let l = self.list[i].loaded.as_ref()?;
         (l.atlas.is_none() && !l.texts.is_empty()).then_some(&l.texts[..])
     }
@@ -811,13 +842,24 @@ impl Layers {
             if l.decl.label_max_ft_per_px.is_some_and(|m| ft_per_px > m) || l.decl.max_ft_per_px.is_some_and(|m| ft_per_px > m) {
                 continue;
             }
-            // a point's name stands beside its symbol; a line's or a polygon's is centred on its anchor
-            let sym = l.decl.classes.iter().filter_map(|c| c.point.as_ref()).map(|p| p.size).fold(0.0f32, f32::max);
+            // a point's name stands beside its symbol; a line's or a polygon's, and that of a point
+            // with no symbol (a place that is only a name), is centred on its anchor
             for (k, n) in x.named.iter().enumerate() {
                 let (Some(z), Some(r)) = (x.named_z.get(k).copied().flatten(), rects.get(n.1 as usize)) else { continue };
-                let point = x.vector.features[n.0 as usize].kind == sbmm_core::vector::Kind::Point;
-                let gap = if point { sym * 0.5 + 4.0 } else { 0.0 };
-                cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority });
+                let f = &x.vector.features[n.0 as usize];
+                let class = l.decl.classes.get(f.class as usize);
+                // the class's own rules: big enough on the view to be named, and not a
+                // name for the whole of something the view is now inside
+                let naming = class.and_then(|c| c.naming.as_ref());
+                if naming.is_some_and(|n| ft_per_px < n.min_ft_per_px || (n.min_px > 0.0 && x.vector.across(f) < n.min_px as f64 * ft_per_px)) {
+                    continue;
+                }
+                let sym = class.and_then(|c| c.point.as_ref()).map(|p| p.size);
+                let gap = match (f.kind == sbmm_core::vector::Kind::Point, sym) {
+                    (true, Some(size)) => size * 0.5 + 4.0,
+                    _ => 0.0,
+                };
+                cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority + naming.map_or(0.0, |n| n.priority) });
                 of.push((li, k));
             }
         }
@@ -844,7 +886,7 @@ impl Layers {
             let x = self.list[li].loaded.as_ref().unwrap();
             let r = &x.atlas.as_ref().unwrap().1[x.named[k].1 as usize];
             inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [1.0, 1.0, 1.0, self.list[li].opacity] }));
-            self.label_last.push((li, x.named[k].1, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
+            self.label_last.push((li, k as u32, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
         }
         inst.sort_by_key(|i| i.0);
         self.label_runs.clear();
@@ -868,9 +910,10 @@ impl Layers {
         let out: Vec<_> = self
             .label_last
             .iter()
-            .filter_map(|(li, t, b)| {
+            .filter_map(|(li, k, b)| {
                 let l = &self.list[*li];
-                Some(serde_json::json!({ "layer": l.decl.id, "name": l.loaded.as_ref()?.texts.get(*t as usize)?, "box": b }))
+                let x = l.loaded.as_ref()?;
+                Some(serde_json::json!({ "layer": l.decl.id, "name": x.texts.get(x.named.get(*k as usize)?.1 as usize)?.0, "box": b }))
             })
             .collect();
         serde_json::Value::Array(out).to_string()

@@ -634,7 +634,8 @@ impl Engine {
     }
 
     /// The names a layer wants drawn and has no picture of yet, as a JSON array
-    /// (empty when there is nothing to do). The page draws them and answers with
+    /// of `[name, style]` (empty when there is nothing to do; the styles are
+    /// `catalog::Naming`'s). The page draws them and answers with
     /// `put_label_atlas`.
     pub fn label_texts(&self, id: &str) -> String {
         let texts = self.layers.find(id).and_then(|i| self.layers.label_texts(i)).unwrap_or(&[]);
@@ -704,7 +705,7 @@ impl Engine {
         // feet across one pointer pixel where the ray lands
         let depth = (p - o).dot(cam.basis()[2]);
         let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
-        let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale);
+        let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
         let out: Vec<serde_json::Value> = found
             .iter()
             .map(|f| {

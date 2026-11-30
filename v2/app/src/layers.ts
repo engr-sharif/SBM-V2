@@ -8,10 +8,11 @@ import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
 import type { Tools } from "./tools.ts";
+import { STYLES } from "./labels.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
-type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean };
+type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
@@ -26,6 +27,11 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
 /** A small picture of how a class is drawn. */
 function swatch(c: Class): string {
   const s = c.stroke, p = c.point;
+  // a class that is only names: a letter set the way its names are
+  if (!s && !p && !c.fill) {
+    const t = STYLES[c.naming?.style ?? ""] ?? STYLES[""]!;
+    return `<svg viewBox="0 0 20 20" width="18" height="18"><text x="10" y="14.5" text-anchor="middle" font-size="12" font-weight="600"${t.font.startsWith("italic") ? ` font-style="italic"` : ""} fill="${t.fill}">A</text></svg>`;
+  }
   if (p) {
     const o = p.outline ?? "#10161a";
     const shape = p.shape === "square" || p.shape === "boring" ? `<rect x="5" y="5" width="10" height="10"` : p.shape === "triangle" ? `<path d="M10 4 16 15H4Z"` : p.shape === "diamond" ? `<path d="M10 3 17 10 10 17 3 10Z"` : `<circle cx="10" cy="10" r="5.5"`;

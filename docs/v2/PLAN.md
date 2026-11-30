@@ -183,6 +183,15 @@ Since then (same phase):
   have them. **The golden number holds in the running app: Pile 1 (Fig 2) is
   278.5 cu yd of fill and -48.3 net** (278.4 / -48.1 in the current app), in
   3 ms once its tiles are in;
+- **places and notes are names and nothing else**: a class of a layer may
+  draw no geometry at all and only write. The lake, the impoundment, the
+  ponds, the operable units and the stockpiles are named in their own type
+  styles, each once the thing it names is forty pixels across on the view
+  (a point in the pack carries how big the thing it stands for is), and the
+  1,668 text entities of EA's CAD — contour elevations, lot areas, road
+  names — are written where EA wrote them from two feet to the pixel and
+  closer. Such a name is picked by the name itself, end to end; nothing
+  snaps to it; a search that goes to one frames the thing by its size;
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 
@@ -191,6 +200,8 @@ Since then (same phase):
 ![names in plan: decision units, site areas, wells and borings](img/names_plan_webgl2.png)
 
 ![a distance, an area and a point, measured in plan and seen in 3D](img/measure_3d_webgl2.png)
+
+![EA's notes, road names and contour elevations over the lots](img/notes_plan_webgl2.png)
 
 Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
 portable folder over `file://`): first frame from a **1.10 MB** bundle; a
@@ -204,10 +215,10 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-101 native tests cover the rules. Known and not yet done: the engine still
+103 native tests cover the rules. Known and not yet done: the engine still
 runs on the page's thread (the first use of a level of a very large layer is
-one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
-angles only on a real GPU.
+one frame of up to 0.1 s); the photograph is sharpened at grazing angles only
+on a real GPU.
 
 ## 4. The scoreboard
 

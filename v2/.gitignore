@@ -5,5 +5,5 @@ pkg/
 pack/
 app/src/pkg/
 app/test/shots/
-app/test/run.log
+app/test/run*.log
 !app/package-lock.json

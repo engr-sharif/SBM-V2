@@ -10,7 +10,8 @@
 //!
 //! In the pack (`SBV1`) coordinates are integers of 1/128 ft from the pack's
 //! origin, each a difference from the one before, as varints, deflated. A
-//! polygon ring is stored WITHOUT its closing vertex.
+//! polygon ring is stored WITHOUT its closing vertex. A point may carry the
+//! size of the thing it stands for (`Feature::extent`), in whole feet.
 //!
 //! What the engine derives, all tested below:
 //!   * `segments`  — every line and polygon edge, with the distance along its
@@ -22,6 +23,8 @@ use crate::pack::PackError;
 
 /// Coordinates are kept to 1/128 ft in the pack: finer than any survey here.
 pub const UNITS_PER_FT: f64 = 128.0;
+/// The bit of a feature's kind byte that says a size follows (`Feature::extent`).
+const SIZED: u8 = 0x80;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +44,9 @@ pub struct Feature {
     pub parts: u32,
     /// What it is called (empty = unnamed).
     pub label: String,
+    /// For a point that stands for something with a size — a pond's name, a
+    /// stockpile's — how far across that thing is, feet. 0 for a plain point.
+    pub extent: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +87,14 @@ impl VectorLayer {
     pub fn push_point(&mut self, class: u16, label: &str, at: [f64; 2]) {
         self.push(Kind::Point, class, label, &[(&[at][..], false)]);
     }
+    /// Add a point that stands for something `across` feet wide: where the name
+    /// of a pond goes, say. It is a point in every other way.
+    pub fn push_place(&mut self, class: u16, label: &str, at: [f64; 2], across: f64) {
+        self.push_point(class, label, at);
+        if let Some(f) = self.features.last_mut() {
+            f.extent = across.max(0.0).round() as f32;
+        }
+    }
     /// Add a line of one or more runs.
     pub fn push_line(&mut self, class: u16, label: &str, runs: &[&[[f64; 2]]]) {
         let parts: Vec<(&[[f64; 2]], bool)> = runs.iter().map(|r| (*r, false)).collect();
@@ -112,7 +126,7 @@ impl VectorLayer {
         }
         let parts = self.parts.len() as u32 - part0;
         if parts > 0 {
-            self.features.push(Feature { kind, class, part0, parts, label: label.to_string() });
+            self.features.push(Feature { kind, class, part0, parts, label: label.to_string(), extent: 0.0 });
         }
     }
 
@@ -125,6 +139,16 @@ impl VectorLayer {
             }
         }
         b
+    }
+
+    /// How far across a feature is, feet: what a point stands for (`extent`), or
+    /// the longer side of a line's or a polygon's box.
+    pub fn across(&self, f: &Feature) -> f64 {
+        if f.kind == Kind::Point {
+            return f.extent as f64;
+        }
+        let b = self.bbox(f);
+        (b[2] - b[0]).max(b[3] - b[1]).max(0.0)
     }
 
     /// The vertex of a feature nearest a point, and how far it is.
@@ -284,7 +308,12 @@ impl VectorLayer {
         let mut raw = Vec::new();
         varint(&mut raw, self.features.len() as u64);
         for f in &self.features {
-            raw.push(f.kind as u8);
+            // a point that stands for something with a size says so in the kind's top bit
+            let sized = f.kind == Kind::Point && f.extent > 0.0;
+            raw.push(f.kind as u8 | if sized { SIZED } else { 0 });
+            if sized {
+                varint(&mut raw, f.extent as u64);
+            }
             varint(&mut raw, f.class as u64);
             varint(&mut raw, f.parts as u64);
             varint(&mut raw, f.label.len() as u64);
@@ -320,17 +349,19 @@ impl VectorLayer {
         let nf = r.varint()? as usize;
         let mut part0 = 0u32;
         for _ in 0..nf {
-            let kind = match r.byte()? {
+            let k = r.byte()?;
+            let kind = match k & !SIZED {
                 0 => Kind::Point,
                 1 => Kind::Line,
                 2 => Kind::Polygon,
                 _ => return Err(BAD),
             };
+            let extent = if k & SIZED != 0 { r.varint()? as f32 } else { 0.0 };
             let class = r.varint()? as u16;
             let parts = r.varint()? as u32;
             let len = r.varint()? as usize;
             let label = std::str::from_utf8(r.take(len)?).map_err(|_| BAD)?.to_string();
-            out.features.push(Feature { kind, class, part0, parts, label });
+            out.features.push(Feature { kind, class, part0, parts, label, extent });
             part0 = part0.checked_add(parts).ok_or(BAD)?;
         }
         let np = r.varint()? as usize;
@@ -720,6 +751,22 @@ mod tests {
         assert_eq!(back.coords[l.parts[3].start as usize], at(300.0, 30.25), "a quarter of a foot is exact");
         assert!(VectorLayer::from_bytes(&bytes[..bytes.len() - 3], O).is_err());
         assert!(VectorLayer::from_bytes(b"nope", O).is_err());
+    }
+
+    #[test]
+    fn a_place_carries_how_far_across_the_thing_it_names_is() {
+        let mut l = sample();
+        l.push_place(1, "Herman Impoundment", at(500.0, 500.0), 953.4);
+        l.push_place(1, "a plain point after all", at(600.0, 500.0), 0.0);
+        let back = VectorLayer::from_bytes(&l.to_bytes(O), O).unwrap();
+        assert_eq!(back.features, l.features);
+        let n = back.features.len();
+        assert_eq!((back.features[n - 2].kind, back.features[n - 2].extent, back.features[n - 1].extent), (Kind::Point, 953.0, 0.0));
+        assert_eq!(back.across(&back.features[n - 2]), 953.0);
+        // a line or a polygon is as far across as the longer side of its box
+        let poly = back.features.iter().find(|f| f.kind == Kind::Polygon).unwrap();
+        let b = back.bbox(poly);
+        assert_eq!(back.across(poly), (b[2] - b[0]).max(b[3] - b[1]));
     }
 
     #[test]

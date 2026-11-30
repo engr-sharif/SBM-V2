@@ -135,7 +135,8 @@ impl Engine {
         }
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
         match self.layers.snap(p[0], p[1], SNAP_PX * ft_px, ft_px) {
-            Some((v, whose)) => Some((v, Some(whose))),
+            // one of the user's own is named as they named it (the layer's features are the store's, in its order)
+            Some((v, whose, own)) => Some((v, Some(own.and_then(|i| self.work.features().get(i as usize)).map_or(whose, |f| f.name.clone())))),
             None => Some((p, None)),
         }
     }

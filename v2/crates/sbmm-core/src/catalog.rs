@@ -79,6 +79,31 @@ pub struct Class {
     /// Whether the feature's label is drawn on the view.
     #[serde(default)]
     pub labelled: bool,
+    /// How and when this class's names are drawn, where that differs from the
+    /// layer's plain names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming: Option<Naming>,
+}
+
+/// A class's own rules for its names. A class may be NOTHING BUT names — no
+/// stroke, fill or symbol: a place name, a note on a drawing.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Naming {
+    /// Which of the page's type styles the names are set in: `""` (plain),
+    /// `"lake"`, `"water"`, `"area"` or `"note"`.
+    #[serde(default)]
+    pub style: String,
+    /// A name is drawn once the thing it names is at least this many pixels
+    /// across on the view (0: whatever its size).
+    #[serde(default)]
+    pub min_px: f32,
+    /// A name for the whole of something goes when the view is inside it: not
+    /// drawn while a screen pixel at the target is less than this many feet.
+    #[serde(default)]
+    pub min_ft_per_px: f64,
+    /// Added to the layer's `label_priority`.
+    #[serde(default)]
+    pub priority: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -151,7 +176,8 @@ impl Catalog {
                         return Err(format!("layer {}: {col:?} is not a colour", l.id));
                     }
                 }
-                if !any {
+                // a class that is only names draws no geometry, and that is allowed
+                if !any && !c.labelled {
                     return Err(format!("layer {}: class {:?} draws nothing", l.id, c.name));
                 }
             }
@@ -175,7 +201,7 @@ mod tests {
                 on: true,
                 chunk: "v/dus".into(),
                 props: Some("p/dus".into()),
-                classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true }],
+                classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true, naming: None }],
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
                 label_priority: 0.0,
@@ -189,7 +215,7 @@ mod tests {
         let c = sample();
         let j = c.to_json();
         assert_eq!(Catalog::from_json(&j).unwrap(), c);
-        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\""));
+        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\"") && !j.contains("naming"));
     }
 
     #[test]
@@ -209,5 +235,9 @@ mod tests {
         let mut c = sample();
         c.layers[0].classes[0] = Class::default();
         assert!(c.check().unwrap_err().contains("draws nothing"));
+        // but a class that is only names is a class: a place name, a note on a drawing
+        c.layers[0].classes[0] = Class { labelled: true, naming: Some(Naming { style: "water".into(), min_px: 40.0, ..Default::default() }), ..Default::default() };
+        c.check().unwrap();
+        assert_eq!(Catalog::from_json(&c.to_json()).unwrap(), c);
     }
 }

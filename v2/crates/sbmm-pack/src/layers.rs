@@ -16,7 +16,7 @@
 //! word itself, turns up in any chunk this module wrote.
 
 use crate::{Grid, R};
-use sbmm_core::catalog::{Catalog, Class, Group, LayerDecl, Stroke, Symbol};
+use sbmm_core::catalog::{Catalog, Class, Group, LayerDecl, Naming, Stroke, Symbol};
 use sbmm_core::vector::{Kind, VectorLayer, UNITS_PER_FT};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -289,7 +289,11 @@ fn sym(shape: &str, size: f32, color: String, outline: Option<String>) -> Option
     Some(Symbol { shape: shape.into(), size, color, outline })
 }
 fn class(name: &str, stroke: Option<Stroke>, fill: Option<String>, point: Option<Symbol>) -> Class {
-    Class { name: name.into(), stroke, fill, point, labelled: false }
+    Class { name: name.into(), stroke, fill, point, labelled: false, naming: None }
+}
+/// A class that is nothing but names, set in one of the page's type styles.
+fn names(name: &str, style: &str, min_px: f32, min_ft_per_px: f64, priority: f32) -> Class {
+    Class { name: name.into(), stroke: None, fill: None, point: None, labelled: true, naming: Some(Naming { style: style.into(), min_px, min_ft_per_px, priority }) }
 }
 
 /// One layer as it goes into the pack.
@@ -378,7 +382,7 @@ const NAMED: [(&str, Option<f64>, f32); 9] = [
 ];
 
 /// The layers that are on the first time the app is opened (see `build`).
-const FIRST_VISIT_ON: [&str; 2] = ["framework/dus", "framework/piles"];
+const FIRST_VISIT_ON: [&str; 3] = ["base/place_names", "framework/dus", "framework/piles"];
 
 pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     let skip = |what: &str, rel: &str| println!("layers: no {rel}: {what} not built");
@@ -394,6 +398,11 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             None => skip(label, &format!("data/{key}.json")),
         }
     }
+    let gis = read(repo, "data/design_gis.json")?;
+    // the names of the places (js/home.js `placeSpecs`): Base, after the contours
+    if let Some(d) = &gis {
+        base.push(places(d, stack, origin));
+    }
     // Site framework: decision units, piles, then the storm network
     match read(repo, "data/dus.json")? {
         Some(d) => framework.push(dus(&d)),
@@ -408,8 +417,8 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         None => skip("storm drainage", "data/storm_network.json"),
     }
     // Residential design: EA's geodatabase and CAD
-    match read(repo, "data/design_gis.json")? {
-        Some(d) => design.extend(design_gis(&d, read(repo, "data/design/surfaces.json")?.as_ref())),
+    match &gis {
+        Some(d) => design.extend(design_gis(d, read(repo, "data/design/surfaces.json")?.as_ref())),
         None => skip("EA design GIS", "data/design_gis.json"),
     }
     match read_cad(repo)? {
@@ -417,7 +426,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             let (cad, reports) = cad_layers(&core, &feats);
             for r in &reports {
                 let text: usize = r.text.iter().map(|t| t.1).sum();
-                println!("layers: cad_{}: {} in the payload, {} suppressed, {} text not packed, {} hatch boundaries and {} block inserts packed", r.key, r.source, r.suppressed, text, r.hatch, r.block);
+                println!("layers: cad_{}: {} in the payload, {} suppressed, {} of {} text packed as names, {} hatch boundaries and {} block inserts packed", r.key, r.source, r.suppressed, r.named, text, r.hatch, r.block);
                 for (c, m) in &r.merged {
                     println!("layers: cad_{}: class {c:?} draws {}", r.key, m.join(", "));
                 }
@@ -520,7 +529,7 @@ impl Built {
         for l in &self.layers {
             let names: Vec<String> = l.geom.features.iter().map(|f| f.label.clone()).collect();
             let distinct: HashSet<&str> = names.iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
-            if l.decl.group != "base" && !distinct.is_empty() && distinct.len() * 2 >= names.len() {
+            if !distinct.is_empty() && distinct.len() * 2 >= names.len() {
                 out.insert(l.decl.id.clone(), names);
             }
         }
@@ -536,6 +545,117 @@ impl Built {
 }
 
 // ------------------------------------------------------------ the layers
+
+fn ring_area(r: &[[f64; 2]]) -> f64 {
+    (0..r.len()).map(|i| r[i][0] * r[(i + 1) % r.len()][1] - r[(i + 1) % r.len()][0] * r[i][1]).sum::<f64>().abs() / 2.0
+}
+fn in_ring(r: &[[f64; 2]], x: f64, y: f64) -> bool {
+    let mut c = false;
+    let mut j = r.len() - 1;
+    for i in 0..r.len() {
+        if (r[i][1] > y) != (r[j][1] > y) && x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0] {
+            c = !c;
+        }
+        j = i;
+    }
+    c
+}
+/// Where a ring's name goes (js/home.js `labelPoint`): its centroid when that
+/// is inside it, else the middle of the widest chord through the centroid's row.
+pub fn name_point(r: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let c = ring_centroid(r)?;
+    if in_ring(r, c[0], c[1]) {
+        return Some(c);
+    }
+    let mut xs: Vec<f64> = (0..r.len()).filter_map(|i| {
+        let (p, q) = (r[i], r[(i + 1) % r.len()]);
+        ((p[1] > c[1]) != (q[1] > c[1])).then(|| p[0] + (c[1] - p[1]) * (q[0] - p[0]) / (q[1] - p[1]))
+    }).collect();
+    xs.sort_by(f64::total_cmp);
+    Some(xs.chunks_exact(2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))).map(|w| [(w[0] + w[1]) / 2.0, c[1]]).unwrap_or(c))
+}
+
+/// What the place-name layer names, from EA's geodatabase: `(layer key, what
+/// the card calls it)`.
+const PLACE_KINDS: [(&str, &str); 3] = [("water", "Water body"), ("ou", "Operable unit"), ("repo", "Repository / stockpile")];
+/// A place is named once it is this many pixels across (js/home.js: 40).
+pub const PLACE_MIN_PX: f32 = 40.0;
+
+/// The names of the places — the lake, the impoundment and the ponds, the
+/// operable units, the repository and the stockpiles, the residential lots as
+/// one name — each a point that is nothing but its name, carrying how far
+/// across the thing it names is so the view can tell when it is big enough to
+/// be named (js/home.js `placeSpecs`; the piles are named by their own layer).
+fn places(d: &J, stack: &[Grid], origin: [f64; 2]) -> Layer {
+    let classes = vec![
+        names("Clear Lake", "lake", 0.0, 0.0, 4.0),
+        names("Water", "water", PLACE_MIN_PX, 0.0, 3.0),
+        names("Areas", "area", PLACE_MIN_PX, 0.0, 0.0),
+        // a name for all the lots goes once the view is among them (zoom 1: half a foot to the pixel)
+        names("Residential lots", "area", 0.0, 0.5, 1.0),
+    ];
+    let prov = "Names from EA's geodatabase (data/design_gis.json: water bodies, operable units, repository and stockpiles), each placed inside the largest outline of that name.";
+    let mut l = Layer::new("base/place_names", None, "Place names", true, classes, Some(prov.into()));
+    l.decl.label_priority = 8.5;
+    // the biggest outline of each name
+    let mut best: Vec<(usize, String, Vec<[f64; 2]>)> = Vec::new();
+    for f in d.get("features").arr() {
+        let p = f.get("properties");
+        let (Some(kind), Some(name)) = (PLACE_KINDS.iter().position(|k| Some(k.0) == p.get("layer").s()), p.get("name").s()) else { continue };
+        if name.is_empty() || name.starts_with("Unnamed") {
+            continue;
+        }
+        let g = f.get("geometry");
+        let rings: Vec<Vec<[f64; 2]>> = match g.get("type").s() {
+            Some("Polygon") => vec![path(g.get("coordinates").at(0))],
+            Some("MultiPolygon") => g.get("coordinates").arr().iter().map(|q| path(q.at(0))).collect(),
+            _ => continue,
+        };
+        let Some(big) = rings.into_iter().filter(|r| r.len() >= 3).max_by(|a, b| ring_area(a).total_cmp(&ring_area(b))) else { continue };
+        match best.iter_mut().find(|b| b.0 == kind && b.1 == name) {
+            Some(b) => {
+                if ring_area(&big) > ring_area(&b.2) {
+                    b.2 = big;
+                }
+            }
+            None => best.push((kind, name.to_string(), big)),
+        }
+    }
+    // the middle of the surveyed ground: the lake is named where it meets the site
+    let site = stack.iter().max_by_key(|g| g.w * g.cell * g.h).map(|g| [origin[0] + (g.ox + g.w * g.cell / 2) as f64, origin[1] + (g.oy + g.h * g.cell / 2) as f64]);
+    for (kind, name, ring) in &best {
+        let area = ring_area(ring);
+        let lake = name == "Clear Lake";
+        let at = match (lake, site) {
+            // the lake's outline is the whole lake and its middle is miles away: the vertex
+            // nearest the site, 500 ft further out into the water (js/home.js `lakePoint`)
+            (true, Some(c)) => ring.iter().copied().min_by(|a, b| (a[0] - c[0]).hypot(a[1] - c[1]).total_cmp(&(b[0] - c[0]).hypot(b[1] - c[1]))).map(|v| {
+                let far = (v[0] - c[0]).hypot(v[1] - c[1]).max(1.0);
+                let out = [v[0] + (v[0] - c[0]) / far * 500.0, v[1] + (v[1] - c[1]) / far * 500.0];
+                if in_ring(ring, out[0], out[1]) { out } else { v }
+            }),
+            _ => name_point(ring),
+        };
+        let Some(at) = at else { continue };
+        let shown = if *kind == 1 && name == "OU-1" { "Mine area · OU-1".to_string() } else { name.clone() };
+        let p = obj(vec![("name", st(name)), ("kind", st(PLACE_KINDS[*kind].1)), ("acres", num((area / 43560.0 * 100.0).round() / 100.0)), ("source", st("EA geodatabase"))]);
+        let class = if lake { 0 } else if *kind == 0 { 1 } else { 2 };
+        l.geom.push_place(class, &shown, at, if lake { 0.0 } else { area.sqrt() });
+        l.props.push(p);
+    }
+    // the residential lots as one name, on the lot nearest the middle of them all
+    // (the box of the lots falls in the lake: they stand in an L round the shore)
+    let lots: Vec<[f64; 2]> = d.get("features").arr().iter().filter(|f| f.get("properties").get("layer").s() == Some("lots") && f.get("geometry").get("type").s() == Some("Polygon")).filter_map(|f| ring_centroid(&path(f.get("geometry").get("coordinates").at(0)))).collect();
+    if !lots.is_empty() {
+        let n = lots.len() as f64;
+        let mean = [lots.iter().map(|c| c[0]).sum::<f64>() / n, lots.iter().map(|c| c[1]).sum::<f64>() / n];
+        let at = lots.iter().copied().min_by(|a, b| (a[0] - mean[0]).hypot(a[1] - mean[1]).total_cmp(&(b[0] - mean[0]).hypot(b[1] - mean[1]))).unwrap();
+        let exc = d.get("features").arr().iter().filter(|f| f.get("properties").get("layer").s() == Some("exc")).count();
+        l.geom.push_place(3, "Residential lots", at, 0.0);
+        l.props.push(obj(vec![("name", st("Residential lots")), ("lots", num(lots.len() as f64)), ("excavation_limits", num(exc as f64)), ("source", st("EA geodatabase"))]));
+    }
+    l
+}
 
 /// `(key, label, colour, on, index interval)` of js/layers.js: the 10-ft site
 /// set is on and draws every 50 ft heavier; the 2-ft ABP set is off, gated to
@@ -1092,8 +1212,10 @@ pub struct CadReport {
     /// Features the payload files under this group (what the app draws for it).
     pub source: usize,
     pub suppressed: usize,
-    /// Text entities, per CAD layer, not packed.
+    /// Text entities, per CAD layer.
     pub text: Vec<(String, usize)>,
+    /// Those of them that say something and have a place: packed, as names.
+    pub named: usize,
     pub hatch: usize,
     pub block: usize,
     /// Kinds the app does not draw.
@@ -1118,6 +1240,7 @@ pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
         let mut rep = CadReport { key: key.into(), ..Default::default() };
         let mut by_layer: Vec<(String, Vec<&J>)> = Vec::new();
         let mut kept: Vec<&J> = Vec::new();
+        let mut notes: Vec<(&J, [f64; 2], String)> = Vec::new();
         for f in feats.iter().filter(|f| f.get("group").s() == Some(key)) {
             rep.source += 1;
             let name = f.get("layer").s().unwrap_or("").to_string();
@@ -1130,6 +1253,10 @@ pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
                     match rep.text.iter_mut().find(|t| t.0 == name) {
                         Some(t) => t.1 += 1,
                         None => rep.text.push((name, 1)),
+                    }
+                    // what it says, where it is written: a name on the view and nothing else
+                    if let (Some(t), Some(at)) = (cad_text(f), xy(f.get("coords"))) {
+                        notes.push((f, at, t));
                     }
                     continue;
                 }
@@ -1147,12 +1274,13 @@ pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
                 None => by_layer.push((name, vec![f])),
             }
         }
-        if by_layer.is_empty() {
+        if by_layer.is_empty() && notes.is_empty() {
             reports.push(rep);
             continue;
         }
+        rep.named = notes.len();
         let styles: Vec<(String, CadStyle, usize)> = by_layer.iter().map(|(n, fs)| (n.clone(), cad_style(key, fs), fs.len())).collect();
-        let classes = cad_merge(&styles, MAX_CLASSES);
+        let classes = cad_merge(&styles, MAX_CLASSES - !notes.is_empty() as usize);
         for c in classes.iter().filter(|c| c.members.len() > 1) {
             rep.merged.push((c.name.clone(), c.members.iter().map(|&i| styles[i].0.clone()).collect()));
         }
@@ -1166,12 +1294,21 @@ pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
         let label = format!("{label} ({})", jstr(spec.get("count")));
         let text: usize = rep.text.iter().map(|t| t.1).sum();
         let prov = format!(
-            "{} — native CAD, group \"{key}\" (datajs/d_cad_native.js and its deferred half). One class per EA CAD layer, coloured as EA drew it (ByLayer resolved). Closed outlines and hatch boundaries are drawn as lines, unfilled, as the current app draws them; {text} text entities are not packed; {} features on {} are left out as paper annotation.",
+            "{} — native CAD, group \"{key}\" (datajs/d_cad_native.js and its deferred half). One class per EA CAD layer, coloured as EA drew it (ByLayer resolved). Closed outlines and hatch boundaries are drawn as lines, unfilled, as the current app draws them; {} of its {text} text entities say something and are written where EA wrote them, from {CAD_TEXT_FT_PER_PX} ft to the pixel and closer; {} features on {} are left out as paper annotation.",
             jstr(meta.get("source")),
+            notes.len(),
             rep.suppressed,
             CAD_SUPPRESSED.join(", ")
         );
-        let mut l = Layer::new(&format!("design/cad_{key}"), Some(CAD_SUB), &label, false, classes.iter().map(|c| c.style.class(&c.name)).collect(), Some(prov));
+        let mut decls: Vec<Class> = classes.iter().map(|c| c.style.class(&c.name)).collect();
+        if !notes.is_empty() {
+            decls.push(names(CAD_TEXT, "note", 0.0, 0.0, 0.0));
+        }
+        let mut l = Layer::new(&format!("design/cad_{key}"), Some(CAD_SUB), &label, false, decls, Some(prov));
+        if !notes.is_empty() {
+            l.decl.label_max_ft_per_px = Some(CAD_TEXT_FT_PER_PX);
+            l.decl.label_priority = 0.5;
+        }
         for (name, fs) in &by_layer {
             let ci = class_of[name.as_str()];
             let want = &classes[ci as usize].style.color;
@@ -1194,10 +1331,27 @@ pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
                 _ => l.line(ci, name, &[cad_run(f)], p),
             }
         }
+        // the text after everything drawn, so the drawn features keep the payload's order
+        for (f, at, t) in notes {
+            let p = J::Obj(CAD_POPUP.iter().filter(|k| !matches!(f.get(k), J::Null)).map(|k| (k.to_string(), f.get(k).clone())).collect());
+            l.point(classes.len() as u16, &t, at, p);
+        }
         layers.push(l);
         reports.push(rep);
     }
     (layers, reports)
+}
+
+/// The class EA's text is in, in each CAD layer that has any.
+pub const CAD_TEXT: &str = "Text";
+/// EA's text is 4 to 5 ft tall on the drawing: it is written on the view from
+/// two feet to the pixel and closer.
+pub const CAD_TEXT_FT_PER_PX: f64 = 2.0;
+
+/// What a CAD text entity says, on one line: its lines joined, or nothing if it says nothing.
+pub fn cad_text(f: &J) -> Option<String> {
+    let t: Vec<&str> = f.get("text").s()?.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    (!t.is_empty()).then(|| t.join(" · "))
 }
 
 /// A CAD line's vertices, closed by repeating the first when the entity is
@@ -1798,6 +1952,8 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
                 let by_colour = decl.classes.iter().position(|c| c.name != "other" && c.stroke.as_ref().is_some_and(|s| s.color == top.0));
                 by_colour.or_else(|| decl.classes.iter().position(|c| c.name == "other")).unwrap_or(usize::MAX) as u16
             };
+            let text_class = decl.classes.iter().position(|c| c.name == CAD_TEXT && c.stroke.is_none()).unwrap_or(usize::MAX) as u16;
+            let said = feats.iter().filter(|f| f["group"] == key).filter_map(cad_named).filter_map(|(t, at)| RefF::new(Kind::Point, text_class, t, vec![(vec![at], false)]));
             let out = mine
                 .iter()
                 .filter_map(|f| {
@@ -1814,12 +1970,113 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
                         }
                     }
                 })
+                .chain(said)
                 .collect();
             m.insert(decl.id.clone(), out);
         }
     }
+    // the names of the places: the biggest outline of each name in EA's water, operable-unit
+    // and repository layers, then the lots as one name. Where a name stands is checked apart
+    // from this (it is inside the outline it names), so the point is `name_point`'s here too.
+    if let Some(d) = vread(repo, "data/design_gis.json") {
+        let feats = arr(&d["features"]);
+        let outer = |g: &V| -> Vec<Vec<[f64; 2]>> {
+            match g["type"].as_str() {
+                Some("Polygon") => vec![vpath(&g["coordinates"][0])],
+                Some("MultiPolygon") => arr(&g["coordinates"]).iter().map(|q| vpath(&q[0])).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let mut seen: Vec<(String, String, Vec<[f64; 2]>)> = Vec::new();
+        for f in &feats {
+            let (layer, name) = (vs(&f["properties"]["layer"]), vs(&f["properties"]["name"]));
+            if !["water", "ou", "repo"].contains(&layer.as_str()) || name.is_empty() || name.starts_with("Unnamed") {
+                continue;
+            }
+            for r in outer(&f["geometry"]).into_iter().filter(|r| r.len() >= 3) {
+                match seen.iter_mut().find(|e| e.0 == layer && e.1 == name) {
+                    Some(e) => {
+                        if shoelace(&r).abs() > shoelace(&e.2).abs() {
+                            e.2 = r;
+                        }
+                    }
+                    None => seen.push((layer.clone(), name.clone(), r)),
+                }
+            }
+        }
+        let mut out: Vec<RefF> = Vec::new();
+        for (layer, name, ring) in &seen {
+            let (class, label) = match (layer.as_str(), name.as_str()) {
+                (_, "Clear Lake") => (0, name.clone()),
+                ("water", _) => (1, name.clone()),
+                ("ou", "OU-1") => (2, "Mine area · OU-1".to_string()),
+                _ => (2, name.clone()),
+            };
+            // the lake's name is not at `name_point`: any point of the layer's is taken for it below
+            let at = if class == 0 { PLACE_LAKE } else { name_point(ring).unwrap_or(ring[0]) };
+            out.extend(RefF::new(Kind::Point, class, label, vec![(vec![at], false)]));
+        }
+        if feats.iter().any(|f| f["properties"]["layer"] == "lots" && f["geometry"]["type"] == "Polygon") {
+            out.extend(RefF::new(Kind::Point, 3, "Residential lots".into(), vec![(vec![PLACE_LAKE], false)]));
+        }
+        m.insert("base/place_names".into(), out);
+    }
     m
 }
+
+/// Where the names of the places stand, against EA's outlines read again: each
+/// inside an outline of its own name and carrying that outline's size (the
+/// square root of the biggest one's area); the lake's inside the lake and
+/// sizeless; the lots' on a lot.
+fn places_stand(repo: &Path, v: &VectorLayer) -> Vec<String> {
+    let mut bad = Vec::new();
+    let Some(d) = vread(repo, "data/design_gis.json") else { return vec!["data/design_gis.json not read".into()] };
+    let empty = Vec::new();
+    let feats = d["features"].as_array().unwrap_or(&empty);
+    let rings = |f: &serde_json::Value| -> Vec<Vec<[f64; 2]>> {
+        let g = &f["geometry"];
+        match g["type"].as_str() {
+            Some("Polygon") => vec![vpath(&g["coordinates"][0])],
+            Some("MultiPolygon") => g["coordinates"].as_array().map(|a| a.iter().map(|q| vpath(&q[0])).collect()).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    };
+    // winding number, not the crossing rule the builder uses
+    let inside = |r: &[[f64; 2]], p: [f64; 2]| -> bool {
+        let mut w = 0i32;
+        for i in 0..r.len() {
+            let (a, b) = (r[i], r[(i + 1) % r.len()]);
+            let left = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+            if a[1] <= p[1] && b[1] > p[1] && left > 0.0 {
+                w += 1;
+            } else if a[1] > p[1] && b[1] <= p[1] && left < 0.0 {
+                w -= 1;
+            }
+        }
+        w != 0
+    };
+    for f in &v.features {
+        let at = v.part(&v.parts_of(f)[0])[0];
+        let (layer, name): (&[&str], &str) = match f.class {
+            3 => (&["lots"], ""),
+            _ if f.label == "Mine area · OU-1" => (&["ou"], "OU-1"),
+            _ => (&["water", "ou", "repo"], f.label.as_str()),
+        };
+        let own: Vec<Vec<[f64; 2]>> = feats.iter().filter(|g| layer.contains(&g["properties"]["layer"].as_str().unwrap_or("")) && (name.is_empty() || g["properties"]["name"] == name)).flat_map(rings).filter(|r| r.len() >= 3).collect();
+        if !own.iter().any(|r| inside(r, at)) {
+            bad.push(format!("{:?} does not stand inside an outline of that name", f.label));
+        }
+        let across = if f.class == 0 || f.class == 3 { 0.0 } else { own.iter().map(|r| shoelace(r).abs()).fold(0.0, f64::max).sqrt().round() };
+        if f.extent as f64 != across {
+            bad.push(format!("{:?} is {} ft across, its outline {across}", f.label, f.extent));
+        }
+    }
+    bad
+}
+
+/// In the reference, a place whose point is not restated (the lake's name, the
+/// lots' one name): `verify` checks those where they stand instead.
+const PLACE_LAKE: [f64; 2] = [f64::NAN, f64::NAN];
 
 /// Both halves of EA's CAD payload read again as serde_json values: the UI
 /// groups the core declares, and the features — the core's, then the deferred
@@ -1853,9 +2110,18 @@ fn cad_drawn(f: &serde_json::Value) -> bool {
     !CAD_SUPPRESSED.contains(&f["layer"].as_str().unwrap_or("")) && matches!(f["kind"].as_str(), Some("line" | "leader" | "hatch" | "point" | "block"))
 }
 
-/// Per CAD group: `[features, on a suppressed layer, text, carried]`.
-fn cad_tally<'a>(feats: impl Iterator<Item = &'a serde_json::Value>) -> HashMap<String, [usize; 4]> {
-    let mut m: HashMap<String, [usize; 4]> = HashMap::new();
+/// A text entity the pack writes on the view: not suppressed, saying something, at a place.
+fn cad_named(f: &serde_json::Value) -> Option<(String, [f64; 2])> {
+    if CAD_SUPPRESSED.contains(&f["layer"].as_str().unwrap_or("")) || f["kind"] != "text" {
+        return None;
+    }
+    let said: Vec<&str> = f["text"].as_str()?.split('\n').map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    (!said.is_empty()).then_some(())?;
+    Some((said.join(" · "), vpt(&f["coords"])?))
+}
+/// Per CAD group: `[features, on a suppressed layer, text, drawn, text written as names]`.
+fn cad_tally<'a>(feats: impl Iterator<Item = &'a serde_json::Value>) -> HashMap<String, [usize; 5]> {
+    let mut m: HashMap<String, [usize; 5]> = HashMap::new();
     for f in feats {
         let t = m.entry(vs(&f["group"])).or_default();
         t[0] += 1;
@@ -1866,6 +2132,9 @@ fn cad_tally<'a>(feats: impl Iterator<Item = &'a serde_json::Value>) -> HashMap<
         }
         if cad_drawn(f) {
             t[3] += 1;
+        }
+        if cad_named(f).is_some() {
+            t[4] += 1;
         }
     }
     m
@@ -1945,6 +2214,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
                         continue;
                     }
                     for (p, (rp, hole)) in parts.iter().zip(&rf.parts) {
+                        // (a reference point that is not a number is one this table does not restate)
                         let c = v.part(p);
                         if p.hole != *hole || c.len() != rp.len() || c.iter().zip(rp).any(|(a, b)| (a[0] - b[0]).abs() > tol || (a[1] - b[1]).abs() > tol) {
                             bad.push(format!("feature {fi}: a part's vertices differ"));
@@ -1952,8 +2222,11 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
                         }
                     }
                 }
-                if d.classes.iter().any(|c| c.stroke.is_none() && c.fill.is_none() && c.point.is_none()) {
+                if d.classes.iter().any(|c| c.stroke.is_none() && c.fill.is_none() && c.point.is_none() && !c.labelled) {
                     bad.push("a class draws nothing".into());
+                }
+                if d.id == "base/place_names" {
+                    bad.extend(places_stand(repo, &v));
                 }
                 // the area check: triangles from the chunk against the shoelace of the source rings
                 if v.features.iter().any(|f| f.kind == Kind::Polygon) {
@@ -1989,9 +2262,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     // again from the plain JSON the builder writes beside it (data/design/cad_native.json)
     if !cad_rows.is_empty() || cad.is_some() {
         let pay = cad.as_ref().map(|c| cad_tally(c.1.iter())).unwrap_or_default();
-        let json: HashMap<String, [usize; 4]> = vread(repo, "data/design/cad_native.json").and_then(|j| j["features"].as_array().map(|a| cad_tally(a.iter()))).unwrap_or_default();
-        println!("\nEA native CAD: payload features, less the suppressed layers ({}) and text, against the chunk", CAD_SUPPRESSED.join(", "));
-        println!("{:<22} {:>7} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  check", "layer", "payload", "supp", "text", "expect", "packed", "vertices", "geom B", "attr B");
+        let json: HashMap<String, [usize; 5]> = vread(repo, "data/design/cad_native.json").and_then(|j| j["features"].as_array().map(|a| cad_tally(a.iter()))).unwrap_or_default();
+        println!("\nEA native CAD: payload features, less the suppressed layers ({}) and the text that says nothing, against the chunk", CAD_SUPPRESSED.join(", "));
+        println!("{:<22} {:>7} {:>6} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  check", "layer", "payload", "supp", "text", "names", "expect", "packed", "vertices", "geom B", "attr B");
         let (mut tf, mut tv, mut tb) = (0usize, 0usize, 0usize);
         for (id, nf, nv, gb, ab) in &cad_rows {
             let key = &id["design/cad_".len()..];
@@ -2000,21 +2273,21 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             if t[3] != t[0] - t[1] - t[2] {
                 bad.push(format!("{} features of kinds the app does not draw", t[0] - t[1] - t[2] - t[3]));
             }
-            if *nf != t[3] {
-                bad.push(format!("{nf} packed, payload says {}", t[3]));
+            if *nf != t[3] + t[4] {
+                bad.push(format!("{nf} packed, payload says {}", t[3] + t[4]));
             }
             if !json.is_empty() && json.get(key).copied().unwrap_or_default() != t {
                 bad.push(format!("data/design/cad_native.json says {:?}", json.get(key)));
             }
-            println!("{:<22} {:>7} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  {}", id, t[0], t[1], t[2], t[3], nf, nv, gb, ab, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
+            println!("{:<22} {:>7} {:>6} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  {}", id, t[0], t[1], t[2], t[4], t[3] + t[4], nf, nv, gb, ab, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
             ok &= bad.is_empty();
             (tf, tv, tb) = (tf + nf, tv + nv, tb + gb + ab);
         }
         // every declared group with anything to carry has its layer
         for key in cad.as_ref().map(|c| &c.0[..]).unwrap_or_default() {
             let t = pay.get(key).copied().unwrap_or_default();
-            if t[3] > 0 && !cad_rows.iter().any(|r| r.0 == format!("design/cad_{key}")) {
-                println!("design/cad_{key}: {} features to carry and no layer", t[3]);
+            if t[3] + t[4] > 0 && !cad_rows.iter().any(|r| r.0 == format!("design/cad_{key}")) {
+                println!("design/cad_{key}: {} features to carry and no layer", t[3] + t[4]);
                 ok = false;
             }
         }
@@ -2232,7 +2505,7 @@ mod tests {
         let feats: Vec<J> = serde_json::from_str(r##"[
             {"group":"anno","layer":"D-NOTE","kind":"line","type":"LWPOLYLINE","color":"#A55200","closed":true,"coords":[[0,0],[10,0],[10,10]],"file":"C-BASE","handle":"1A","aci":31,"lineweight":35,"linetype":"Continuous"},
             {"group":"anno","layer":"G-ANNO-SYMB","kind":"line","type":"LWPOLYLINE","color":"#00FF00","closed":true,"coords":[[0,0],[5,0],[5,5],[0,0]]},
-            {"group":"anno","layer":"D-NOTE","kind":"text","type":"MTEXT","color":"#A55200","text":"NOTE","coords":[1,1]},
+            {"group":"anno","layer":"D-NOTE","kind":"text","type":"MTEXT","color":"#A55200","text":"LOT 15\n29,361 SF\n ","coords":[1,1]},
             {"group":"anno","layer":"V-SITE-MISC","kind":"block","type":"INSERT","block":"SITE UNKNOWN","color":"#7F1F00","coords":[2,3],"z":1336.0},
             {"group":"anno","layer":"D-NOTE","kind":"leader","type":"MULTILEADER","color":"#A55200","closed":false,"coords":[[0,0,9],[3,4,9]]},
             {"group":"exc","layer":"X","kind":"hatch","type":"HATCH","color":"#0000FF","closed":true,"pattern":"ANSI31","coords":[[0,0],[4,0],[4,4],[0,0]]},
@@ -2241,17 +2514,30 @@ mod tests {
         assert_eq!(layers.len(), 2, "a group left with nothing to draw has no layer");
         let a = &layers[0];
         assert_eq!((a.decl.id.as_str(), a.decl.label.as_str(), a.decl.sub.as_deref(), a.decl.on), ("design/cad_anno", "Annotation and labels (5)", Some(CAD_SUB), false));
-        assert_eq!(a.decl.classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["D-NOTE", "V-SITE-MISC"]);
-        assert_eq!(a.geom.features.iter().map(|f| (f.kind, f.class, f.label.as_str())).collect::<Vec<_>>(), [(Kind::Line, 0, "D-NOTE"), (Kind::Point, 1, "V-SITE-MISC"), (Kind::Line, 0, "D-NOTE")]);
+        assert_eq!(a.decl.classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["D-NOTE", "V-SITE-MISC", CAD_TEXT]);
+        assert_eq!(a.geom.features.iter().map(|f| (f.kind, f.class, f.label.as_str())).collect::<Vec<_>>(), [(Kind::Line, 0, "D-NOTE"), (Kind::Point, 1, "V-SITE-MISC"), (Kind::Line, 0, "D-NOTE"), (Kind::Point, 2, "LOT 15 · 29,361 SF")], "what is drawn in the payload's order, then what is written");
+        let text = &a.decl.classes[2];
+        assert!(text.labelled && text.stroke.is_none() && text.point.is_none() && text.naming.as_ref().unwrap().style == "note", "the text is a class that is only names");
+        assert_eq!((a.decl.label_max_ft_per_px, a.props.len()), (Some(CAD_TEXT_FT_PER_PX), 4));
         assert_eq!(a.geom.parts[0].len, 4, "a closed outline is a closed line: its first vertex repeated");
         assert_eq!(serde_json::to_string(&a.props[0]).unwrap(), r#"{"layer":"D-NOTE","type":"LWPOLYLINE","linetype":"Continuous","lineweight":35,"file":"C-BASE","handle":"1A"}"#, "what the popup shows, in its order");
         assert_eq!(serde_json::to_string(&a.props[1]).unwrap(), r#"{"layer":"V-SITE-MISC","type":"INSERT","block":"SITE UNKNOWN","z":1336.0}"#);
-        assert_eq!((reps[0].source, reps[0].suppressed, reps[0].text.clone(), reps[0].block), (5, 1, vec![("D-NOTE".to_string(), 1)], 1));
+        assert_eq!((reps[0].source, reps[0].suppressed, reps[0].text.clone(), reps[0].named, reps[0].block), (5, 1, vec![("D-NOTE".to_string(), 1)], 1, 1));
         let x = &layers[1];
         assert_eq!(x.decl.label, "Limits of excavation — CAD linework (1)");
         assert_eq!((x.geom.features[0].kind, x.geom.parts[0].len, reps[1].hatch), (Kind::Line, 4, 1), "a hatch is its boundary, unfilled");
         assert_eq!(x.decl.classes[0].stroke.as_ref().unwrap().width, 2.0);
-        assert_eq!(reps[2].text, vec![("T".to_string(), 1)]);
+        assert_eq!((reps[2].text.clone(), reps[2].named), (vec![("T".to_string(), 1)], 0), "text that says nothing is not packed, and makes no layer");
+    }
+
+    #[test]
+    fn a_name_stands_inside_what_it_names() {
+        // a square: its middle
+        assert_eq!(name_point(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]), Some([5.0, 5.0]));
+        // a C open to the east: its centroid is in the gap, so the name moves onto the spine
+        let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [2.0, 2.0], [2.0, 8.0], [10.0, 8.0], [10.0, 10.0], [0.0, 10.0]];
+        let at = name_point(&c).unwrap();
+        assert!(in_ring(&c, at[0], at[1]) && at[0] < 2.0, "{at:?}");
     }
 
     fn repo() -> std::path::PathBuf {
