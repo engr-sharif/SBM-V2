@@ -753,6 +753,7 @@ dependencies = [
  "glam",
  "js-sys",
  "sbmm-core",
+ "sbmm-kernels",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

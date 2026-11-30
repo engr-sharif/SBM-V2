@@ -166,6 +166,17 @@ Since then (same phase):
   hand are two layers of the engine's own — draped, named and picked by the
   same code as every other — so drawing is the same in plan and in 3D, and a
   drag still moves the view in the middle of a sketch;
+- **kernels (phase 4, begun)**: the current app's Rust kernels — volume,
+  contours, the fill, the flow path with its conduits, the drainage map, the
+  simplifier — are a library of the workspace (`sbmm-kernels`): moved, not
+  rewritten, no unsafe code, and run beside the JavaScript reference on the
+  same jobs with every value identical. The first one is wired in: any area —
+  a pile, a decision unit, one the user draws — has its volume on its card,
+  worked out on ONE of the survey's grids (the finest covering the footprint)
+  from that grid's own nodes, which are streamed for it if the view does not
+  have them. **The golden number holds in the running app: Pile 1 (Fig 2) is
+  278.5 cu yd of fill and -48.3 net** (278.4 / -48.1 in the current app), in
+  3 ms once its tiles are in;
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 
@@ -187,7 +198,7 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-86 native tests cover the rules. Known and not yet done: the engine still
+97 native tests cover the rules. Known and not yet done: the engine still
 runs on the page's thread (the first use of a level of a very large layer is
 one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
 angles only on a real GPU.

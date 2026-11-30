@@ -712,6 +712,18 @@ impl Layers {
         out
     }
 
+    /// The names of a loaded layer's features, in feature order.
+    pub fn feature_names(&self, i: usize) -> Option<Vec<&str>> {
+        Some(self.list[i].loaded.as_ref()?.vector.features.iter().map(|f| f.label.as_str()).collect())
+    }
+
+    /// A polygon feature's outer ring (its first, if it has several parts), world feet.
+    pub fn outer_ring(&self, i: usize, feature: u32) -> Option<Vec<[f64; 2]>> {
+        let v = &self.list[i].loaded.as_ref()?.vector;
+        let f = v.features.get(feature as usize).filter(|f| f.kind == sbmm_core::vector::Kind::Polygon)?;
+        v.parts_of(f).iter().find(|p| !p.hole).map(|p| v.part(p).to_vec())
+    }
+
     /// The box around a loaded layer, or around one of its features: `[x0, y0, x1, y1]`.
     pub fn extent(&self, i: usize, feature: Option<u32>) -> Option<[f64; 4]> {
         let v = &self.list[i].loaded.as_ref()?.vector;

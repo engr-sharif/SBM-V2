@@ -219,6 +219,21 @@ impl Ground {
         Some(layer)
     }
 
+    /// A resident tile's own integers: 257 x 257 nodes, row 0 south, 0 = no
+    /// ground (`TileIndex::decode` turns one into feet). For an analysis, which
+    /// reads the survey's nodes as they are.
+    pub fn nodes(&self, id: TileId) -> Option<&[u16]> {
+        self.slots.get(&id).map(|s| &s.data[..])
+    }
+
+    /// Keep a tile through this frame's evictions: something other than the
+    /// view is using it.
+    pub fn hold(&mut self, id: TileId) {
+        if let Some(s) = self.slots.get_mut(&id) {
+            s.used = self.frame;
+        }
+    }
+
     /// The ground's elevation at a point, feet: bilinear inside the cell, from
     /// the finest resident tile that has ground at all four corners of it.
     pub fn height_at(&self, x: f64, y: f64) -> Option<f32> {

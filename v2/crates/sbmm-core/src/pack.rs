@@ -253,6 +253,30 @@ pub struct Manifest {
     /// The box that holds every surveyed node: `[x0, y0, x1, y1]`, world feet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extent: Option<[f64; 4]>,
+    /// The survey's own grids, finest first, in the order an analysis prefers
+    /// them: a quantity is worked out on ONE grid, the finest that covers its
+    /// whole footprint, never half on one and half on another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<SourceGrid>,
+}
+
+/// Where one of the survey's grids is: its south-west node (world feet), its
+/// node spacing and how many nodes it has each way.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SourceGrid {
+    pub name: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub cell: f64,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl SourceGrid {
+    /// Is the box `[x0, y0, x1, y1]` wholly within the grid's nodes?
+    pub fn covers(&self, b: [f64; 4]) -> bool {
+        b[0] >= self.x0 && b[1] >= self.y0 && b[2] <= self.x0 + (self.w - 1) as f64 * self.cell && b[3] <= self.y0 + (self.h - 1) as f64 * self.cell
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -404,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_manifest_round_trips_as_json() {
-        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]) };
+        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]), grids: Vec::new() };
         let mut lv = BTreeMap::new();
         lv.insert(-1, Level { cell: 0.5, partial: true, tiles: vec![TileRef(3, 4, 1200, "abcd".into())] });
         m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv, origin: None, water: None });

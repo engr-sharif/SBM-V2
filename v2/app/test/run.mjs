@@ -142,6 +142,19 @@ for (const mode of modes) {
     check(mode, "a layer switched on streams its geometry and is drawn", storm.loaded && storm.features === 44 && changed(again, await grid()) > 0.0002, `${storm.features} structures`);
     await S(() => SBV2.settled());
 
+    // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
+    // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
+    // survey's 1-ft nodes, which are streamed for it if the view does not have them.
+    const gold = await S(async () => {
+      const e = SBV2.engine, L = "framework/piles";
+      const i = JSON.parse(e.feature_names(L)).indexOf("Pile 1 (Fig 2)");
+      const t0 = performance.now();
+      let r, waited = 0;
+      for (;;) { r = JSON.parse(e.volume(L, i)); if (r.state !== "wait" || performance.now() - t0 > 60000) break; waited++; SBV2.kick(); await new Promise(q => setTimeout(q, 80)); }
+      return { i, waited, ...r };
+    });
+    check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", gold.state === "done" && Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 1, gold.state === "done" ? `${gold.fill_yd3.toFixed(1)} fill, ${gold.net_yd3.toFixed(1)} net on ${gold.grid} at ${gold.step} ft (asked ${gold.waited + 1} times); reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
+
     // ---- the tools: a click is a point on the ground, and the engine says what the points measure
     const made = () => S(() => JSON.parse(SBV2.engine.work()));
     const ftPx0 = (await S(() => Array.from(SBV2.engine.camera())))[6];
@@ -168,6 +181,14 @@ for (const mode of modes) {
     const m2 = await made();
     const ac = parseFloat(m2[1]?.rows[0]?.[1] ?? ""), wantAc = (200 * ftPx0) ** 2 / 43560;
     check(mode, "an area drawn with clicks and finished with a double-click is its area on the ground", m2.length === 2 && m2[1].kind === "area" && Math.abs(ac - wantAc) < wantAc * 0.01 + 0.002, `${ac} ac for ${wantAc.toFixed(3)} ac`);
+    await page.keyboard.press("Escape");
+    // its card has a Volume button, which says what the kernels say
+    await page.mouse.click(860, 500);
+    await page.waitForFunction(() => [...document.querySelectorAll("#card .acts button")].some(b => b.textContent === "Volume"), null, { timeout: 10000 }).catch(() => {});
+    await S(() => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Volume")?.click());
+    await page.waitForFunction(() => !!document.querySelector("#card .note"), null, { timeout: 60000 }).catch(() => {});
+    const vcard = await S(() => ({ rows: [...document.querySelectorAll("#card dt")].map(e => e.textContent), note: document.querySelector("#card .note")?.textContent ?? "" }));
+    check(mode, "an area's card works out its volume when asked", vcard.rows.includes("Standing above its edge") && vcard.rows.includes("Net") && /planning-level/.test(vcard.note), vcard.note || vcard.rows.join(", "));
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => { SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()).some(l => l.layer === "mywork/features"); }, null, { timeout: 30000 }).catch(() => {});
     const written = (await S(() => JSON.parse(SBV2.engine.labels()))).filter(l => l.layer === "mywork/features").map(l => l.name);

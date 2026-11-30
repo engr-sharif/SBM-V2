@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 sbmm-core = { path = "../sbmm-core" }
+sbmm-kernels = { path = "../sbmm-kernels" }
 glam.workspace = true
 bytemuck.workspace = true
 serde_json.workspace = true

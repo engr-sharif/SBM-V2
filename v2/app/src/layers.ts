@@ -237,6 +237,30 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     return cache.get(key)![i] ?? null;
   };
   const fmt = (v: unknown): string => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })) : v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  /** The button that works out an area's volume, and where its answer goes. The survey's own
+   *  nodes under the area are fetched if they are not here: the engine says "wait" until they are. */
+  const volumeOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
+    if (!engine.is_area(f.layer, f.feature)) return;
+    const b = el("button", "", "Volume");
+    b.title = "The ground standing above, and lying below, the surface across its own edge";
+    const note = el("p", "note");
+    b.onclick = () => {
+      b.disabled = true;
+      const ask = () => {
+        if (turn !== showing) return;
+        const r = JSON.parse(engine.volume(f.layer, f.feature)) as { state: string; why?: string; have?: number; of?: number; rows?: [string, string][]; note?: string };
+        if (r.state === "wait") { b.textContent = `Fetching the survey… ${r.have} of ${r.of}`; kick(); setTimeout(ask, 120); return; }
+        b.remove();
+        if (r.state !== "done") { note.textContent = `No volume: ${r.why}.`; table.after(note); return; }
+        for (const [k, v] of r.rows!) table.append(el("dt", "", k), el("dd", "", v));
+        note.textContent = r.note!;
+        table.after(note);
+      };
+      ask();
+    };
+    acts.append(b);
+  };
+
   let showing = 0;
   async function show(found: Found[], which = 0): Promise<void> {
     const f = found[which];
@@ -278,9 +302,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const del = el("button", "del", "Delete");
       del.onclick = () => { tools.remove(m.id); card.hidden = true; };
       acts.append(ren, del);
+      volumeOf(f, acts, table, turn);
       card.insertBefore(acts, table.nextSibling);
       return;
     }
+    const acts = el("div", "acts");
+    volumeOf(f, acts, table, turn);
+    if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
     const p = await propsOf(f.props, f.feature);
     if (turn !== showing || !p) return;
     for (const [k, v] of Object.entries(p)) {

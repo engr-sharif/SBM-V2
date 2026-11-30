@@ -4,6 +4,7 @@
 //! so it can live in a worker) and draws the scene with wgpu: WebGPU where the
 //! browser has it, WebGL2 where it does not. The same shaders run on both.
 
+mod analysis;
 mod layers;
 mod work;
 
@@ -99,6 +100,8 @@ struct World {
     names: HashMap<String, String>,
     /// what the last frame asked for, most wanted first: `"<key> <name>"`
     wanted: Vec<String>,
+    /// The survey's own grids, finest first (what an analysis is worked out on).
+    grids: Vec<pack::SourceGrid>,
 }
 
 /// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
@@ -128,6 +131,9 @@ pub struct Engine {
     work: sbmm_core::work::Store,
     tool: Option<work::Tool>,
     marker: Option<[f64; 2]>,
+    /// The survey's tiles an analysis is waiting for or using, and until when they are held.
+    needed: Vec<TileId>,
+    needed_until: f64,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -356,6 +362,8 @@ impl Engine {
             work: Default::default(),
             tool: None,
             marker: None,
+            needed: Vec::new(),
+            needed_until: 0.0,
             surface,
             device,
             queue,
@@ -467,7 +475,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new() });
+        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), grids: m.grids.clone() });
         Ok(())
     }
 
@@ -605,6 +613,13 @@ impl Engine {
             return Ok(true);
         }
         self.layers.put(&self.device, key, bytes).map_err(js_err)
+    }
+
+    /// The names of a layer's features as a JSON array, in feature order; `[]`
+    /// until its geometry has arrived.
+    pub fn feature_names(&self, id: &str) -> String {
+        let names = self.layers.find(id).and_then(|i| self.layers.feature_names(i)).unwrap_or_default();
+        serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
     }
 
     /// The names a layer wants drawn and has no picture of yet, as a JSON array
@@ -987,6 +1002,18 @@ impl Engine {
             }
             // heights before pictures, the survey before the country
             w.wanted.clear();
+            // what an analysis is waiting for goes first, and what it has is kept
+            if now() > self.needed_until {
+                self.needed.clear();
+            }
+            for &id in &self.needed {
+                let s = &mut w.sources[0];
+                if s.ground.is_resident(id) {
+                    s.ground.hold(id);
+                } else if let Some(file) = w.names.get(&pack::tile_key(&s.heights_name, id.z, id.x, id.y)) {
+                    w.wanted.push(format!("{} {file}", pack::tile_key(&s.heights_name, id.z, id.x, id.y)));
+                }
+            }
             for key in self.layers.wanted() {
                 if let Some(file) = w.names.get(key) {
                     w.wanted.push(format!("{key} {file}"));

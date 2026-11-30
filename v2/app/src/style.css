@@ -94,6 +94,8 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card .profile .c line { stroke: #fff; stroke-opacity: 0.6; stroke-width: 1; }
 #card .profile .c circle { fill: #fff; }
 #card .profile p { margin: 2px 0 0; font: 11.5px/1.4 var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+#card .note { margin: 0; padding: 0 12px 10px; font-size: 11px; line-height: 1.4; color: var(--dim); }
+#card .acts button:disabled { opacity: 0.6; cursor: default; }
 #card .acts { display: flex; gap: 6px; padding: 0 12px 10px; }
 #card .acts button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #card .acts button:hover { background: rgba(255, 255, 255, 0.12); }
