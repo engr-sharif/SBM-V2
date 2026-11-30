@@ -635,6 +635,16 @@ the sheet now covers, the view moves it — up or down only, at the scale it
 had — into the part still showing; with nothing across the view, or for
 something whose middle is not on the view at all, nothing moves.
 
+**The shaders, as a WebGPU browser takes them.** The suite runs on WebGL2,
+where the shaders reach the browser translated; a WebGPU browser reads them
+as they are written and is stricter (a derivative taken inside a branch that
+depends on a varying is refused), and a page whose shaders it refuses goes on
+working on WebGL2, so nothing else would say. A short check
+(`v2/app/test/webgpu.mjs`, in CI) opens the built app on WebGPU's software
+adapter and holds that it is on WebGPU, that nothing was refused, and that
+the ground is drawn closed and cut open. It was written after the cut's
+shader was refused exactly so, and it fails on that shader.
+
 About 265 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 

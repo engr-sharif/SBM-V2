@@ -80,6 +80,12 @@ jobs:
         working-directory: v2/app
         run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs
 
+      # the suite runs on WebGL2, where the shaders reach the browser translated; a WebGPU
+      # browser reads them as written and is stricter (it passes, saying so, where there is no adapter)
+      - name: Browser, the shaders on WebGPU
+        working-directory: v2/app
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/webgpu.mjs
+
       - name: Upload the portable build
         if: always()
         continue-on-error: true
