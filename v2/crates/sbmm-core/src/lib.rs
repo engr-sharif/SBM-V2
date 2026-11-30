@@ -13,5 +13,6 @@
 pub mod camera;
 pub mod height;
 pub mod lod;
+pub mod pack;
 
 pub use glam;

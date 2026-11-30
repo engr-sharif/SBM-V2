@@ -6,3 +6,4 @@ spike/data/
 spike/pkg/
 spike/*.png
 spike/run.log
+pack/

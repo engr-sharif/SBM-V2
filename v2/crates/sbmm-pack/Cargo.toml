@@ -1,0 +1,17 @@
+[package]
+name = "sbmm-pack"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sbmm-pack"
+path = "src/main.rs"
+
+[dependencies]
+sbmm-core = { path = "../sbmm-core" }
+serde_json.workspace = true
+png = "0.17"
+sha2 = "0.10"
+base64 = "0.22"
+rayon = "1"
