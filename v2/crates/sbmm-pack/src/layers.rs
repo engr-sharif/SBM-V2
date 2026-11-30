@@ -466,6 +466,13 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         Some(d) => design.extend(design_gis(d, read(repo, "data/design/surfaces.json")?.as_ref())),
         None => skip("EA design GIS", "data/design_gis.json"),
     }
+    // the excavation against the lidar (js/isopach.js), worked out here once
+    if let Some(d) = &gis {
+        match crate::isopach::layers(repo, stack, origin, d)? {
+            Some(l) => design.push(l),
+            None => skip("the excavation isopach", "data/design/surfaces.json"),
+        }
+    }
     match read_cad(repo)? {
         Some((core, feats)) => {
             let (cad, reports) = cad_layers(&core, &feats);
@@ -937,7 +944,7 @@ fn piles(d: &J) -> Layer {
 }
 
 /// A value as a JS template string writes it.
-fn jstr(j: &J) -> String {
+pub(crate) fn jstr(j: &J) -> String {
     match j {
         J::Null => "null".into(),
         J::Bool(b) => b.to_string(),
@@ -959,7 +966,7 @@ const EXC_HALF: &str = "#FFA23E";
 /// The depth a limit of excavation is dug to: js/designgis.js `depthOf`, read
 /// from the design-surface manifest's `depth_polygons` by name and printed
 /// area; the sheet-note default 1.0 ft otherwise.
-fn depth_map(surfaces: Option<&J>) -> HashMap<String, f64> {
+pub(crate) fn depth_map(surfaces: Option<&J>) -> HashMap<String, f64> {
     let mut m = HashMap::new();
     if let Some(s) = surfaces {
         for x in s.get("surfaces").arr().iter().filter(|x| x.get("id").s() == Some("res_excbottom")) {
@@ -2440,6 +2447,10 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         refs.extend(d.refs());
     }
     refs.extend(crate::tem::refs(repo));
+    let iso = crate::isopach::Check::new(repo, stack, origin, &cat)?;
+    if iso.is_some() {
+        refs.extend(crate::isopach::refs(repo));
+    }
     let mut cad_rows: Vec<(String, usize, usize, usize, usize)> = Vec::new();
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
@@ -2486,6 +2497,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             let again = match d.id.as_str() {
                 crate::accum::RASTER => drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
                 crate::rain::COVER => drain.as_ref().and_then(|c| c.rain.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
+                crate::isopach::LAYER => iso.as_ref().is_some_and(|c| c.valued(g, &bytes)),
                 _ => false,
             };
             if !again {
@@ -2638,6 +2650,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             println!("\nTEM soundings: FAIL: {why}");
             ok = false;
         }
+    }
+    if let Some(c) = &iso {
+        ok &= c.check(&file, &cat)?;
     }
     if let Some(d) = &drain {
         ok &= d.check(&file, &cat, origin)?;

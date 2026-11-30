@@ -220,6 +220,12 @@ impl Survey {
         Ok(Some(Window { x0: g.x0, y0: g.y0, cell: g.cell, w: g.w as usize, h: g.h as usize, i0: i0 as usize, j0: j0 as usize, sw, sh, z: out }))
     }
 
+    /// The coarsest height step of the survey's grids: what a comparison with
+    /// another raster allows the ground (the current app's `zstepGround`).
+    pub fn zstep(&self) -> f64 {
+        self.grids.iter().map(|g| if g.step > 0.0 { g.step } else { self.step as f64 }).fold(0.0, f64::max)
+    }
+
     /// Every grid over a box, finest first, in one go: the windows, or all the
     /// files any of them lacks. A grid the box misses has no window.
     pub fn windows(&mut self, b: [f64; 4], pad: i64) -> Result<Vec<Option<Window>>, Vec<String>> {

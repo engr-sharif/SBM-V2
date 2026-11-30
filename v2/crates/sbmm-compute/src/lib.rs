@@ -15,6 +15,7 @@ pub mod storm;
 pub mod tem;
 
 use sbmm_core::pack::Manifest;
+use sbmm_core::surface::{Listed, Surface, INDEX};
 use sbmm_core::survey::{Survey, Window};
 use sbmm_core::work::coord_text;
 use sbmm_kernels::job::{build_volume_job, BaseMode};
@@ -328,6 +329,10 @@ pub struct Host {
     reference: Option<Option<tem::Reference>>,
     /// How many times the soundings have been gridded.
     gridded: u32,
+    /// The design surfaces the pack lists, once a job has needed them (none: an
+    /// empty list), and the heights of those a job has compared.
+    surfaces: Option<Vec<Listed>>,
+    heights: HashMap<String, Surface>,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -344,7 +349,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, reference: None, gridded: 0, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -468,6 +473,67 @@ impl Host {
         Ok(self.survey.windows(b, pad)?.into_iter().flatten().map(grid_of).collect())
     }
 
+    /// The list of the pack's design surfaces, from its chunk: `Err` with the file to fetch first.
+    fn surfaces(&mut self) -> Result<(), Step> {
+        if self.surfaces.is_some() {
+            return Ok(());
+        }
+        if !self.chunks.contains_key(INDEX) {
+            self.surfaces = Some(Vec::new());
+            return Ok(());
+        }
+        match self.got.remove(INDEX) {
+            Some(bytes) => {
+                self.surfaces = Some(serde_json::from_slice(&bytes).map_err(|e| Step::Fail(format!("the design surfaces: {e}")))?);
+                Ok(())
+            }
+            None => Err(Step::Need(self.ask(INDEX).into_iter().collect())),
+        }
+    }
+
+    /// One surface's heights, from their chunk: `Err` with the file to fetch first.
+    fn heights(&mut self, key: &str) -> Result<(), Step> {
+        if self.heights.contains_key(key) {
+            return Ok(());
+        }
+        match self.got.remove(key) {
+            Some(bytes) => {
+                self.heights.insert(key.to_string(), Surface::decode(&bytes).map_err(|e| Step::Fail(format!("{key}: {e}")))?);
+                Ok(())
+            }
+            None => match self.ask(key) {
+                Some(f) => Err(Step::Need(vec![f])),
+                None => Err(Step::Fail(format!("the pack lists a surface and has no {key}"))),
+            },
+        }
+    }
+
+    /// A design surface less the ground inside a ring (the current app's
+    /// "volume in polygon against a surface": the isopach kernel with the ring
+    /// as its limit, over every grid of the survey, finest first). None where
+    /// the ring holds nothing of the surface to compare; `Err` with the tiles
+    /// to fetch first.
+    fn against(&mut self, s: &Listed, ring: &[[f64; 2]], foot: [f64; 4]) -> Result<Option<Value>, Vec<String>> {
+        // the tolerance reads the ground a ground cell either side of a node
+        let reach = 2.0 * self.survey.grids.iter().map(|g| g.cell).fold(0.0, f64::max);
+        let stack = self.stack([foot[0] - reach, foot[1] - reach, foot[2] + reach, foot[3] + reach], 2)?;
+        let zstep = self.survey.zstep();
+        let Some(h) = self.heights.get(&s.chunk) else { return Ok(None) };
+        let Some((x0, y0, nx, ny, z)) = h.window(foot) else { return Ok(None) };
+        let d = sbmm_kernels::DesignRaster { x0, y0, cell: h.cell, nx, ny, z: &z };
+        let r = sbmm_kernels::isopach(&sbmm_kernels::IsopachJob { poly: Some(ring), ..sbmm_kernels::IsopachJob::new(d, &stack, h.zstep, zstep) });
+        if r.n == 0 {
+            return Ok(None);
+        }
+        let a = r.int_cell * r.int_cell;
+        Ok(Some(json!({
+            "id": s.id, "label": s.label, "note": s.note,
+            "cut_yd3": r.cut_ft3 / 27.0, "fill_yd3": r.fill_ft3 / 27.0,
+            "changed_ft2": r.n_changed as f64 * a, "compared_ft2": r.n as f64 * a,
+            "deepest_cut_ft": -r.lo, "deepest_fill_ft": r.hi, "cell": r.int_cell,
+        })))
+    }
+
     /// The storm network, from its chunk: `Err` with the file to fetch first.
     fn network(&mut self) -> Result<(), Step> {
         if self.network.is_some() {
@@ -573,6 +639,16 @@ impl Host {
                     b1 = [b1[0].max(p[0]), b1[1].max(p[1])];
                 }
                 let foot = [b0[0], b0[1], b1[0], b1[1]];
+                // the design surfaces the area lies on, where the pack has any: listed, then their heights
+                if let Err(step) = self.surfaces() {
+                    return step;
+                }
+                let under: Vec<Listed> = self.surfaces.iter().flatten().filter(|s| s.bbox[0] < foot[2] && s.bbox[2] > foot[0] && s.bbox[1] < foot[3] && s.bbox[3] > foot[1]).cloned().collect();
+                for s in &under {
+                    if let Err(step) = self.heights(&s.chunk) {
+                        return step;
+                    }
+                }
                 // ONE grid: the finest that covers the whole footprint; and the coarser ones under
                 // it, for a place on the edge where the finer has no ground
                 let Some(first) = self.survey.grids.iter().position(|g| g.covers(foot)) else { return Step::Fail("outside the surveyed ground".into()) };
@@ -594,16 +670,37 @@ impl Host {
                 let Some(built) = build_volume_job(&stack, ring, BaseMode::Tin, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
                 let r = sbmm_kernels::volume::volume(&built.job);
                 let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
-                let rows = vec![
+                let mut rows = vec![
                     ["Standing above its edge".to_string(), format!("{} cu yd", two_figures(fill))],
                     ["Lying below its edge".to_string(), format!("{} cu yd", two_figures(cut))],
                     ["Net".to_string(), format!("{} cu yd", two_figures(fill - cut))],
                 ];
-                let note = format!("against the surface across its own edge · {} lidar, {}-ft step · planning-level, 2 significant figures", g.name.replace("dem_", "").replace('_', " "), built.step);
+                let mut note = format!("against the surface across its own edge · {} lidar, {}-ft step · planning-level, 2 significant figures", g.name.replace("dem_", "").replace('_', " "), built.step);
+                let (step_ft, n_perim, n_in) = (built.step, built.n_perim, r.n);
+                // and against each design surface it lies on: what is dug, and filled, to reach it
+                let ring = ring.clone();
+                let mut design = Vec::new();
+                for s in &under {
+                    match self.against(s, &ring, foot) {
+                        Ok(Some(v)) => design.push(v),
+                        Ok(None) => {}
+                        Err(files) => return Step::Need(files),
+                    }
+                }
+                for v in &design {
+                    let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
+                    let name = v["label"].as_str().unwrap_or("design surface").to_lowercase();
+                    let over = |a: f64| format!("over {} sq ft", coord_text(a.round()));
+                    rows.push([format!("Cut to the {name}"), if f("cut_yd3") > 0.0 { format!("{} cu yd {}", two_figures(f("cut_yd3")), over(f("changed_ft2"))) } else { "none inside it".into() }]);
+                    if f("fill_yd3") >= 0.05 {
+                        rows.push([format!("Fill to the {name}"), format!("{} cu yd", two_figures(f("fill_yd3")))]);
+                    }
+                    note.push_str(&format!(" · {name}: {}, compared at {} ft", v["note"].as_str().unwrap_or(""), coord_text(f("cell"))));
+                }
                 Step::Done(json!({
-                    "rows": rows, "note": note,
+                    "rows": rows, "note": note, "design": design,
                     "fill_yd3": fill, "cut_yd3": cut, "net_yd3": fill - cut,
-                    "area_ft2": r.n as f64 * built.step * built.step, "step": built.step, "grid": g.name, "perimeter_samples": built.n_perim,
+                    "area_ft2": n_in as f64 * step_ft * step_ft, "step": step_ft, "grid": g.name, "perimeter_samples": n_perim,
                 }))
             }
             Job::Overtop { ring, storm, broken, pad, attempt } => {

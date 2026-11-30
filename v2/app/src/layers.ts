@@ -44,7 +44,10 @@ function scaleOf(id: string, s: Scale): HTMLElement {
   const box = el("div", "scale");
   box.dataset.layer = id;
   const bar = el("div", "bar");
-  bar.style.background = `linear-gradient(to right, ${s.stops.map(p => `${p.color.slice(0, 7)} ${(along(s, p.at) * 100).toFixed(1)}%`).join(", ")})`;
+  // a scale that runs two ways from a middle (two colours at one place) is drawn as strongly as it is laid on
+  // the ground, fading to the middle; any other in its colours alone
+  const twoWay = s.stops.some((p, k) => k > 0 && p.at === s.stops[k - 1]!.at);
+  bar.style.background = `linear-gradient(to right, ${s.stops.map(p => `${twoWay ? p.color : p.color.slice(0, 7)} ${(along(s, p.at) * 100).toFixed(1)}%`).join(", ")})`;
   const mark = el("i", "mark");
   mark.hidden = true;
   bar.append(mark);
@@ -459,7 +462,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const volumeOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
     if (!engine.is_area(f.layer, f.feature)) return;
     const b = el("button", "", "Volume");
-    b.title = "The ground standing above, and lying below, the surface across its own edge";
+    b.title = "The ground standing above, and lying below, the surface across its own edge; and, where it lies on a design surface, the cut to it";
     const note = el("p", "note");
     b.onclick = async () => {
       b.disabled = true;

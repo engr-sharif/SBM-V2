@@ -19,6 +19,7 @@ pub mod pack;
 pub mod pages;
 pub mod rig;
 pub mod solids;
+pub mod surface;
 pub mod survey;
 pub mod trees;
 pub mod terrain;

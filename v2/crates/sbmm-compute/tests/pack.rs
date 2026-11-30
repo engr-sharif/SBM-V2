@@ -239,6 +239,43 @@ fn a_window_asked_after_a_small_one_is_whole() {
 }
 
 #[test]
+fn an_area_on_the_excavation_says_the_cut_to_its_bottom() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    // Lot 13's limit of excavation as an area someone drew
+    let gis = support::read_json("data/design_gis.json");
+    let lot = gis["features"].as_array().unwrap().iter().find(|f| f["properties"]["layer"] == "exc" && f["properties"]["area"] == "Lot 13").expect("Lot 13's limit");
+    let ring = support::pts2(&lot["geometry"]["coordinates"][0]);
+    let (r, files) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": ring }).to_string());
+    let d = &r["design"][0];
+    // the kernel's own answer over the whole rasters and the source's surface, to the last figure
+    let s = support::surface("res_excbottom");
+    let b = ring.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let (x0, y0, nx, ny, z) = s.window(b);
+    let whole = sbmm_kernels::isopach(&sbmm_kernels::IsopachJob { poly: Some(&ring), ..sbmm_kernels::IsopachJob::new(sbmm_kernels::DesignRaster { x0, y0, cell: s.cell, nx, ny, z: &z }, support::stack(), s.zstep, 0.02) });
+    assert_eq!((d["cut_yd3"].as_f64(), d["fill_yd3"].as_f64(), d["changed_ft2"].as_f64(), d["compared_ft2"].as_f64()), (Some(whole.cut_ft3 / 27.0), Some(whole.fill_ft3 / 27.0), Some(whole.n_changed as f64), Some(whole.n as f64)), "from the pack and from the rasters");
+    // which is the pack's own row for that limit: 846.4 cu yd over 22,848 sq ft
+    assert!((whole.cut_ft3 / 27.0 - 846.4).abs() < 0.05 && whole.n_changed == 22_848, "{} cu yd over {}", whole.cut_ft3 / 27.0, whole.n_changed);
+    assert_eq!(d["id"], "res_excbottom");
+    let rows: Vec<(String, String)> = r["rows"].as_array().unwrap().iter().map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_str().unwrap().to_string())).collect();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[3], ("Cut to the residential excavation bottom".to_string(), "850 cu yd over 22,848 sq ft".to_string()));
+    assert!(r["note"].as_str().unwrap().contains("not an EA TIN"), "{}", r["note"]);
+    println!("Lot 13's limit as a drawn area: {} | {} ({files} files)", rows[3].0, rows[3].1);
+    // half of it is half of it, more or less: the kernel is asked inside the ring that is drawn
+    let mid = (b[0] + b[2]) / 2.0;
+    let west: Vec<[f64; 2]> = vec![[b[0], b[1]], [mid, b[1]], [mid, b[3]], [b[0], b[3]]];
+    let (w, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": west }).to_string());
+    let (cw, aw) = (w["design"][0]["cut_yd3"].as_f64().unwrap(), w["design"][0]["changed_ft2"].as_f64().unwrap());
+    assert!(cw > 100.0 && cw < whole.cut_ft3 / 27.0 - 100.0 && (cw * 27.0 / aw - 1.0).abs() < 0.02, "{cw} cu yd over {aw} sq ft: a foot deep");
+    // an area away from every surface is answered as it always was
+    let piles = support::read_json("data/piles.json");
+    let pile = piles.as_array().unwrap().iter().find(|p| p["name"] == "Pile 1 (Fig 2)").expect("Pile 1 (Fig 2)");
+    let (p, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": support::pts2(&pile["ring"]) }).to_string());
+    assert_eq!((p["design"].as_array().map(Vec::len), p["rows"].as_array().map(Vec::len)), (Some(0), Some(3)));
+}
+
+#[test]
 fn the_golden_number_from_the_pack_s_tiles() {
     let Some(pack) = pack() else { return };
     let mut h = host(&pack);

@@ -509,7 +509,8 @@ picture's place changes between neighbouring pixels: at the edge of a tree in
 front of the ground that change is a jump, the size it picked was a few
 pixels standing for the whole picture, and for a grid those are a solid
 colour — every tree was outlined in it. The TEM slice arrives the same way
-(below); the runoff depth and an isopach are the same kind of thing and will.
+(below), and the excavation's isopach is one baked into the pack; the runoff
+depth is the same kind of thing and will be.
 
 **The design storm.** How much water, over the drainage map's own catchments.
 The kernel is in the library to the bit, with the level-pool routing of a pond
@@ -653,6 +654,40 @@ against node's own.
 
 Not yet: sections standing alone, the model as a VTK block, a report sheet.
 
+**The excavation against the lidar.** EA's residential excavation bottom less
+the ground under it, worked out when the pack is built by the current app's
+isopach kernel, ported and held to the JavaScript's own numbers over the same
+job: 204,014.18 ft³ of cut (7,556.1 yd³), no fill, 203,975 of 642,710 cells
+changed, 13,021 left out at the raster's own edge, and the picture's checksum
+at two display budgets. The volumes are summed at the surface's 1-ft cell;
+the picture is every second cell, cut red and fill blue either side of no
+change, which is not drawn — a difference within the two rasters' height
+steps (and, where the ground is a coarser grid than the surface, twice its
+slope times the cell it cannot resolve) is none. The layer's features are
+EA's fifteen limits of excavation, each with the cut inside it by the same
+kernel with the limit as its ring, beside EA's own area times the depth: they
+agree to 0.3 % but for three limits where part of the polygon is not compared
+at all — no ground under it in the shipped grids, or the surface's own edge
+(Lot 25: 3,183 of 3,310 ft², 117.9 yd³ against 122.6) — and together they
+hold the whole cut. The surface is the ground less the depth
+the sheets call for, not an EA TIN — the layer says so.
+
+**The cut inside an area of one's own.** The surface travels in the pack as
+its own chunk (`g/surf_res_excbottom`, listed in `g/surfaces`: the raster's
+steps, deflated as differences along each row — 1,426 × 4,199 heights, read
+back step for step), so the same comparison can be asked inside any ring. An
+area's *Volume* — a drawn area's, or any polygon's on the view — answers as it
+did (the ground against the surface across its own edge) and, where the area
+lies on a design surface, adds the cut to it: the isopach kernel in the
+worker, the ring as its limit, over every grid of the survey finest first.
+Lot 13's limit asked this way is the pack's own row for it to the last
+figure (846.4 yd³ over 22,848 ft², said as "850 cu yd over 22,848 sq ft");
+half of it is half of it. An area away from every surface is answered as
+before, and the surface's heights are fetched only when an area first lies
+on it. Not yet: the other three recovered surfaces, a surface of one's own.
+
+![The excavation against the lidar](img/isopach_webgpu.png)
+
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something
 the sheet now covers, the view moves it — up or down only, at the scale it
@@ -669,7 +704,7 @@ adapter and holds that it is on WebGPU, that nothing was refused, and that
 the ground is drawn closed and cut open. It was written after the cut's
 shader was refused exactly so, and it fails on that shader.
 
-About 265 native tests cover the rules. Known and not yet done: the photograph is
+About 275 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard
@@ -725,7 +760,9 @@ point, a raindrop's run as it was traced, a fence as a fence; what V2 does not
 keep yet (dimensions, text, design surfaces, sections, photographs) is counted
 and said, never dropped in silence.
 
-**4 — Kernels.** All 23 compute kinds in Rust (4 are today, 7 partly), each
+**4 — Kernels.** All 23 compute kinds in Rust (12 are today: volume, isopach,
+contours, flowpath, overtop, drainage, accum, runoff and the four TEM kinds;
+the display rasters are the shader's), each
 proven natively against its golden; SIMD and threads where the browser allows;
 the shipped analyses baked at build time.
 

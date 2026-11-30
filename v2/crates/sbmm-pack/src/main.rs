@@ -14,6 +14,7 @@
 
 mod accum;
 mod drainage;
+mod isopach;
 mod rain;
 mod tem;
 mod layers;

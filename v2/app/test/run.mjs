@@ -725,6 +725,60 @@ for (const mode of modes) {
     check(mode, "the design storm opens across the foot of the view on the 25-year storm, with the recorded numbers: catchments, ponds, where the water goes, hydrographs", design.button && design.first.storm === "25:24" && /356\.7 ac-ft runs off/.test(design.first.sum) && /1,035 cfs/.test(design.first.sum) && /978\.49 ac · CN 82\.2/.test(design.first.sum) && /6\.40 in in 24 h/.test(design.first.what) && /provisional/.test(design.first.what) && design.first.cats.length === 3 && /Clear Lake — direct overland403\.0382\.04\.36146\.554\.6439/.test(design.first.cats[0]) && design.first.ponds.some(p => /^Herman Impoundment.*1,336\.451,337\.270\.82held, 4\.28 ft to spare$/.test(p)) && design.first.ponds.some(p => /^Frog Pond.*out through pond culvert$/.test(p)) && design.first.goes === 4 && design.first.lines === 4 && design.fetched === 1 && design.inside, JSON.stringify(design.first).slice(0, 700));
     check(mode, "another storm is another answer from the same chunk; drawers take turns", /502\.7 ac-ft/.test(design.big.sum) && design.big.storm === "100:24" && /1\.05 in in 1 h/.test(design.hour.what) && design.hour.sum !== design.big.sum && design.turned && design.again.shown === "25:24" && design.again.files <= 1 && design.closed, JSON.stringify({ big: design.big.sum, hour: design.hour.sum, hourWhat: design.hour.what, turned: design.turned, again: design.again }));
 
+    // ---- the excavation against the lidar: the design's excavation bottom less the ground, worked out when the
+    // pack was built — cut and fill either side of no change (which is not drawn), and each limit of excavation
+    // with the cut inside it
+    const iso = await S(async () => {
+      const E = SBV2.engine, cam = Array.from(E.camera()), wait = ms => new Promise(r => setTimeout(r, ms));
+      const ID = "design/isopach", LOT13 = [6370733.4, 2129540.6];
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const shot = () => { const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return g.getImageData(0, 0, 400, 250).data; };
+      const before = row();
+      E.fly(LOT13[0], LOT13[1], 0, 89, 700, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const bare = shot(), silent = E.values_at(LOT13[0], LOT13[1]);
+      E.set_layer(ID, true, before.opacity); SBV2.kick();
+      for (let k = 0; k < 400 && !(row().values.arrived && row().loaded); k++) await wait(50);
+      await SBV2.settled(60000);
+      const on = shot();
+      // redder where it is cut: the pixels that changed, and how much redder they are than they were
+      let n = 0, red = 0;
+      for (let i = 0; i < on.length; i += 4) if (Math.abs(on[i] - bare[i]) + Math.abs(on[i + 1] - bare[i + 1]) + Math.abs(on[i + 2] - bare[i + 2]) > 24) { n++; red += (on[i] - on[i + 2]) - (bare[i] - bare[i + 2]); }
+      // inside Lot 13's limit, and 45 ft outside any (the design is the ground there: nothing)
+      const cut = JSON.parse(E.values_at(LOT13[0], LOT13[1]) || "[]"), none = E.values_at(6370733, 2129400);
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+      SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
+      for (let k = 0; k < 200 && !/design less ground/.test(document.getElementById("coords").textContent); k++) await wait(50);
+      const box = document.querySelector(`#layers .scale[data-layer="${ID}"]`);
+      const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent, bar: box?.querySelector(".bar").style.background ?? "" };
+      const under = JSON.parse(E.pick_features(W / 2, H / 2)).filter(f => f.layer === ID).map(f => [f.name, f.inside]);
+      const l = row();
+      return { before: [before.on, before.values?.arrived ?? null, before.opacity.toFixed(2)], cam, features: l.features, scale: [l.values.lo, l.values.hi, l.values.log, l.values.unit, l.values.stops.length], provenance: l.provenance, changed: n / (on.length / 4), red: n ? red / n : 0, silent, cut, none, said, under, at: [r.left + W / 2, r.top + H / 2] };
+    });
+    await page.mouse.click(iso.at[0], iso.at[1]);
+    await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
+    // (whatever else lies under the pointer is offered beside it)
+    await S(() => { if (!/Lot 13/.test(document.querySelector("#card header")?.textContent ?? "")) [...document.querySelectorAll("#card footer button")].find(b => /Limit of excavation — Lot 13/.test(b.textContent))?.click(); });
+    await page.waitForFunction(() => /Lot 13/.test(document.querySelector("#card header")?.textContent ?? "") && [...document.querySelectorAll("#card dt")].some(d => d.textContent === "cut yd3"), null, { timeout: 30000 }).catch(() => {});
+    // a limit is an area: its card works out its volume, and — lying on the excavation's surface — the cut to it,
+    // by the same kernel inside its own ring (the ring as the pack holds it, to a 128th of a foot: a cell or two
+    // on its edge fall the other way from the source's own ring, which the native test holds to the last figure)
+    await S(() => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Volume")?.click());
+    await page.waitForFunction(() => !!document.querySelector("#card .note"), null, { timeout: 60000 }).catch(() => {});
+    const isoCard = await S(async cam => {
+      const E = SBV2.engine;
+      const out = { head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" };
+      document.querySelector("#card .close")?.click();
+      SBV2.canvas.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+      E.set_layer("design/isopach", false, 0.7);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return out;
+    }, iso.cam);
+    check(mode, "the excavation against the lidar is cut either side of no change: red where it is dug, nothing where the design is the ground, read back in feet", iso.before.join() === "false,false,0.70" && iso.features === 15 && iso.scale.join() === "-1.2,1.2,false,ft, design less ground,4" && /7,556 yd³ of cut over 203,975 ft², no fill/.test(iso.provenance) && iso.changed > 0.05 && iso.red > 25 && iso.silent === "" && iso.none === "" && iso.cut.length === 1 && iso.cut[0].layer === "design/isopach" && Math.abs(iso.cut[0].value + 1) < 0.03 && Math.abs(iso.cut[0].along - 0.2 / 2.4) < 0.02 && /≈ -1 ft, design less ground/.test(iso.said.status) && Math.abs(iso.said.mark - iso.cut[0].along * 100) < 0.2 && iso.said.ticks === "-1.2 -0.6 0 0.6 1.2" && /rgba\(228, 90, 74, 0\.93\).*rgba\(79, 140, 230, 0\.93\)/.test(iso.said.bar), JSON.stringify({ before: iso.before, features: iso.features, scale: iso.scale, changed: iso.changed, red: iso.red, cut: iso.cut, none: iso.none, said: iso.said }));
+    check(mode, "a limit of excavation says the cut inside it, beside EA's own area times its depth", iso.under.some(u => u[0] === "Limit of excavation — Lot 13" && u[1]) && /Lot 13/.test(isoCard.head) && isoCard.rows["cut yd3"] === "846.4" && isoCard.rows["ea area x depth yd3"] === "846.3" && isoCard.rows["depth ft"] === "1" && isoCard.rows["sheet"] === "C-103", JSON.stringify({ under: iso.under, card: isoCard }));
+    check(mode, "an area lying on the excavation says the cut to its bottom when its volume is asked: the kernel inside its own ring", /^850 cu yd over 22,84\d sq ft$/.test(isoCard.rows["Cut to the residential excavation bottom"] ?? "") && "Standing above its edge" in isoCard.rows && /residential excavation bottom: .*not an EA TIN, compared at 1 ft/.test(isoCard.note), `${isoCard.rows["Cut to the residential excavation bottom"]} · ${isoCard.note}`);
+
     // ---- the TEM geophysics: a slice through the ground's resistivity is worked out when its layer is switched on —
     // the worker grids the soundings once and reads every slice off that grid — and is a layer of values like any other
     const tem = await S(async () => {
