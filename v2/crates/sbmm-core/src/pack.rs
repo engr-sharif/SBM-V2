@@ -258,6 +258,22 @@ pub struct Manifest {
     /// whole footprint, never half on one and half on another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grids: Vec<SourceGrid>,
+    /// World feet to WGS84 by the site's own affine (good to about a foot
+    /// across it): `lon = a[0] x + a[1] y + a[2]`, and the same for `lat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lonlat: Option<LonLat>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LonLat {
+    pub lon: [f64; 3],
+    pub lat: [f64; 3],
+}
+
+impl LonLat {
+    pub fn of(&self, x: f64, y: f64) -> [f64; 2] {
+        [self.lon[0] * x + self.lon[1] * y + self.lon[2], self.lat[0] * x + self.lat[1] * y + self.lat[2]]
+    }
 }
 
 /// Where one of the survey's grids is: its south-west node (world feet), its
@@ -428,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_manifest_round_trips_as_json() {
-        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]), grids: Vec::new() };
+        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]), grids: Vec::new(), lonlat: None };
         let mut lv = BTreeMap::new();
         lv.insert(-1, Level { cell: 0.5, partial: true, tiles: vec![TileRef(3, 4, 1200, "abcd".into())] });
         m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv, origin: None, water: None });

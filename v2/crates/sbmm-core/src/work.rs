@@ -332,6 +332,88 @@ pub fn profile(pts: &[[f64; 2]], ground: &dyn Surface, most: usize) -> Vec<[f64;
     out
 }
 
+/// The features as GeoJSON, in the shape the current app writes and reads:
+/// a `name`, a `tool` (`point`, `distance`, `area`) and what each measures, in
+/// State Plane feet (`to_lonlat` absent: the file says so with a `crs`) or in
+/// WGS84 through the site's affine.
+pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dyn Fn(f64, f64) -> [f64; 2]>) -> String {
+    use serde_json::{json, Value};
+    // a file read by other programs: feet to the hundredth, degrees to the ninth place
+    let at = |p: &[f64; 2]| match to_lonlat {
+        Some(f) => {
+            let ll = f(p[0], p[1]);
+            json!([(ll[0] * 1e9).round() / 1e9, (ll[1] * 1e9).round() / 1e9])
+        }
+        None => json!([(p[0] * 100.0).round() / 100.0, (p[1] * 100.0).round() / 100.0]),
+    };
+    let r2 = |v: f64| (v * 100.0).round() / 100.0;
+    let feats: Vec<Value> = features
+        .iter()
+        .map(|f| {
+            let m = measure(f.kind, &f.pts, ground);
+            let mut p = serde_json::Map::new();
+            p.insert("name".into(), json!(f.name));
+            match f.kind {
+                Kind::Point => {
+                    p.insert("tool".into(), json!("point"));
+                    p.insert("easting_ft".into(), json!(r2(f.pts[0][0])));
+                    p.insert("northing_ft".into(), json!(r2(f.pts[0][1])));
+                    p.extend(m.z0.map(|z| ("ground_ft".to_string(), json!(r2(z)))));
+                }
+                Kind::Line => {
+                    p.insert("tool".into(), json!("distance"));
+                    p.insert("length_ft".into(), json!(r2(m.length)));
+                    p.extend(m.surface.map(|s| ("surface_length_ft".to_string(), json!(r2(s)))));
+                    p.extend(m.z0.map(|z| ("ground_start_ft".to_string(), json!(r2(z)))));
+                    p.extend(m.z1.map(|z| ("ground_end_ft".to_string(), json!(r2(z)))));
+                }
+                Kind::Area => {
+                    p.insert("tool".into(), json!("area"));
+                    p.insert("area_sqft".into(), json!(r2(m.area)));
+                    p.insert("area_acres".into(), json!((m.area / 43_560.0 * 1e4).round() / 1e4));
+                    p.insert("perimeter_ft".into(), json!(r2(m.length)));
+                }
+            }
+            p.extend(m.zmin.filter(|_| f.kind != Kind::Point).map(|z| ("ground_lowest_ft".to_string(), json!(r2(z)))));
+            p.extend(m.zmax.filter(|_| f.kind != Kind::Point).map(|z| ("ground_highest_ft".to_string(), json!(r2(z)))));
+            let geometry = match f.kind {
+                Kind::Point => json!({ "type": "Point", "coordinates": at(&f.pts[0]) }),
+                Kind::Line => json!({ "type": "LineString", "coordinates": f.pts.iter().map(&at).collect::<Vec<_>>() }),
+                // a GeoJSON ring is closed: its first position again at the end
+                Kind::Area => json!({ "type": "Polygon", "coordinates": [f.pts.iter().chain(f.pts.first()).map(&at).collect::<Vec<_>>()] }),
+            };
+            json!({ "type": "Feature", "properties": p, "geometry": geometry })
+        })
+        .collect();
+    let mut fc = json!({ "type": "FeatureCollection", "features": feats });
+    match to_lonlat {
+        None => fc["crs"] = json!({ "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::6418" } }),
+        Some(_) => fc["note"] = json!("WGS84 via local site affine (±1 ft). Feature measurements in properties are State-Plane-based."),
+    }
+    serde_json::to_string_pretty(&fc).expect("GeoJSON serialises")
+}
+
+/// The features as a table: a row a feature, what each measures. Commas in a
+/// name are kept by quoting it.
+pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
+    let mut out = String::from("name,kind,easting_ft,northing_ft,length_ft,surface_length_ft,area_sqft,area_acres,ground_start_ft,ground_end_ft,ground_lowest_ft,ground_highest_ft\n");
+    let n = |v: Option<f64>, dp: usize| v.map_or(String::new(), |v| format!("{v:.dp$}"));
+    for f in features {
+        let m = measure(f.kind, &f.pts, ground);
+        let name = if f.name.contains([',', '"', '\n']) { format!("\"{}\"", f.name.replace('"', "\"\"")) } else { f.name.clone() };
+        let (kind, len, area) = match f.kind {
+            Kind::Point => ("point", None, None),
+            Kind::Line => ("distance", Some(m.length), None),
+            Kind::Area => ("area", Some(m.length), Some(m.area)),
+        };
+        out += &format!(
+            "{name},{kind},{:.2},{:.2},{},{},{},{},{},{},{},{}\n",
+            f.pts[0][0], f.pts[0][1], n(len, 2), n(m.surface.filter(|_| f.kind == Kind::Line), 2), n(area, 1), n(area.map(|a| a / 43_560.0), 4), n(m.z0, 2), n(m.z1.filter(|_| f.kind == Kind::Line), 2), n(m.zmin, 2), n(m.zmax, 2)
+        );
+    }
+    out
+}
+
 /// A length as it is written: feet, and miles past five of them (the whole
 /// site is under two miles across, and a site is measured in feet).
 pub fn length_text(ft: f64) -> String {
@@ -513,5 +595,34 @@ mod tests {
         let off = profile(&[at(900.0, 0.0), at(1100.0, 0.0)], &Ramp, 10);
         assert!(off[0][1].is_finite() && off.last().unwrap()[1].is_nan());
         assert!(profile(&[at(0.0, 0.0)], &Ramp, 10).is_empty());
+    }
+
+    #[test]
+    fn the_work_goes_out_as_geojson_the_current_app_reads_and_as_a_table() {
+        let mut s = Store::default();
+        s.add(Kind::Point, "MW, north", &[at(50.0, 10.0)]);
+        s.add(Kind::Line, "", &[at(0.0, 0.0), at(300.0, 0.0)]);
+        s.add(Kind::Area, "", &[at(0.0, 0.0), at(100.0, 0.0), at(100.0, 100.0), at(0.0, 100.0)]);
+        // State Plane: says its CRS, a polygon's ring is closed, measurements are properties
+        let sp: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, None)).unwrap();
+        assert_eq!(sp["crs"]["properties"]["name"], "urn:ogc:def:crs:EPSG::6418");
+        let f = sp["features"].as_array().unwrap();
+        assert_eq!((f.len(), f[0]["geometry"]["type"].as_str(), f[1]["properties"]["tool"].as_str()), (3, Some("Point"), Some("distance")));
+        assert_eq!(f[0]["geometry"]["coordinates"], serde_json::json!([O[0] + 50.0, O[1] + 10.0]));
+        assert_eq!((f[1]["properties"]["length_ft"].as_f64(), f[1]["properties"]["ground_end_ft"].as_f64()), (Some(300.0), Some(1430.0)));
+        let ring = f[2]["geometry"]["coordinates"][0].as_array().unwrap();
+        assert!(ring.len() == 5 && ring[0] == ring[4]);
+        assert_eq!((f[2]["properties"]["area_sqft"].as_f64(), f[2]["properties"]["area_acres"].as_f64()), (Some(10_000.0), Some(0.2296)));
+        // WGS84: through the function given, and no CRS member (GeoJSON's own default)
+        let ll: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, Some(&|x, y| [-122.0 + (x - O[0]) * 1e-6, 39.0 + (y - O[1]) * 1e-6]))).unwrap();
+        assert!(ll.get("crs").is_none() && ll["note"].as_str().unwrap().contains("WGS84"));
+        assert_eq!(ll["features"][0]["geometry"]["coordinates"], serde_json::json!([-121.99995, 39.00001]));
+        // the table: a header and a row each, a name with a comma quoted
+        let t = csv(s.features(), &Ramp);
+        let rows: Vec<&str> = t.lines().collect();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[1].starts_with("\"MW, north\",point,") && rows[1].contains(",1405.00,"));
+        assert!(rows[2].starts_with("Distance 1,distance,") && rows[2].contains(",300.00,301.50,"));
+        assert!(rows[3].contains(",400.00,,10000.0,0.2296,"));
     }
 }

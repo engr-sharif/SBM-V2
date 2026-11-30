@@ -102,6 +102,8 @@ struct World {
     wanted: Vec<String>,
     /// The survey's own grids, finest first (what an analysis is worked out on).
     grids: Vec<pack::SourceGrid>,
+    /// World feet to WGS84, if the pack says how.
+    lonlat: Option<pack::LonLat>,
 }
 
 /// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
@@ -475,7 +477,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), grids: m.grids.clone() });
+        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), grids: m.grids.clone(), lonlat: m.lonlat });
         Ok(())
     }
 

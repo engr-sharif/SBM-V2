@@ -11,7 +11,7 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, elev_text, length_text, measure, profile, Feature, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, csv, elev_text, geojson, length_text, measure, profile, Feature, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -312,6 +312,21 @@ impl Engine {
     /// `[can undo, can redo]`, each 0 or 1.
     pub fn work_history(&self) -> Vec<u8> {
         vec![self.work.can_undo() as u8, self.work.can_redo() as u8]
+    }
+
+    /// What the user has made, as a file for another program: `"geojson"`
+    /// (WGS84, through the site's affine), `"geojson-6418"` (State Plane feet,
+    /// which is what the measurements are in) or `"csv"`. Empty when there is
+    /// nothing to write, or the pack does not say where the site is.
+    pub fn work_export(&self, what: &str) -> String {
+        let Some(w) = self.world.as_ref().filter(|_| !self.work.features().is_empty()) else { return String::new() };
+        let ground = Lands(&w.sources, 1.0);
+        match (what, w.lonlat) {
+            ("geojson", Some(ll)) => geojson(self.work.features(), &ground, Some(&|x, y| ll.of(x, y))),
+            ("geojson-6418", _) => geojson(self.work.features(), &ground, None),
+            ("csv", _) => csv(self.work.features(), &ground),
+            _ => String::new(),
+        }
     }
 
     /// The features as a session keeps them, and back. Loading replaces what

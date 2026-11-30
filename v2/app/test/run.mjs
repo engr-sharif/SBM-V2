@@ -211,6 +211,11 @@ for (const mode of modes) {
     const afterRedo = await made();
     const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.work.v1") ?? "[]").length);
     check(mode, "what was made is written on the view, undone and redone, and kept for the next visit", written.length >= 1 && /ft|ac/.test(written.join()) && afterUndo === 1 && afterRedo.length === 2 && afterRedo[1].id === m2[1].id && kept === 2, `on the view: ${written.join(", ")}; ${afterUndo} after undo, ${afterRedo.length} after redo, ${kept} kept`);
+    // out of the app: GeoJSON the current app reads (WGS84 and State Plane), and a table
+    const files = await S(() => ({ ll: SBV2.engine.work_export("geojson"), sp: SBV2.engine.work_export("geojson-6418"), csv: SBV2.engine.work_export("csv"), buttons: [...document.querySelectorAll("#layers .out button")].map(b => b.textContent) }));
+    const [gll, gsp] = [JSON.parse(files.ll || "{}"), JSON.parse(files.sp || "{}")];
+    const c0 = gll.features?.[0]?.geometry.coordinates[0] ?? [], s0 = gsp.features?.[0]?.geometry.coordinates[0] ?? [];
+    check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane) and as a table", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 3, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
     // a click on a measurement, with no tool in hand, opens its card
     await page.mouse.click(910, 300);
     await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});
