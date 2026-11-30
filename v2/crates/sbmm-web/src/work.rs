@@ -215,7 +215,10 @@ impl Engine {
         let v = self.work.layer(|f| label(f, &self.measured(f.kind, &f.pts)));
         self.layers.install(&self.device, i, v);
         if let Some(w) = self.layers.find(layers::WATER) {
-            let v = self.work.water(|g| format!("in pipe · {}", length_text(g.length_ft)), |p| format!("fills to {}", elev_text(p.level)));
+            let mut v = self.work.water(|g| format!("in pipe · {}", length_text(g.length_ft)), |p| format!("fills to {}", elev_text(p.level)));
+            if let Some(s) = &self.stage {
+                s.lay(&mut v);
+            }
             self.layers.install(&self.device, w, v);
         }
         self.dirty = true;
@@ -262,6 +265,48 @@ impl Engine {
         let mut pts = t.pts.clone();
         pts.extend(t.hover.filter(|h| t.pts.last().is_none_or(|p| (p[0] - h[0]).hypot(p[1] - h[1]) > SAME)));
         Some((t.kind, pts))
+    }
+}
+
+/// The water of an overtopping analysis at the level being looked at.
+pub(crate) struct Stage {
+    rings: Vec<Vec<[f64; 2]>>,
+    label: String,
+    /// Each way out: where, and what to call it.
+    marks: Vec<([f64; 2], String)>,
+}
+
+impl Stage {
+    fn from_json(json: &str) -> Option<Stage> {
+        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        let xy = |p: &serde_json::Value| Some([p[0].as_f64()?, p[1].as_f64()?]);
+        let rings = v["rings"].as_array()?.iter().map(|r| r.as_array().into_iter().flatten().filter_map(xy).collect()).collect();
+        let marks = v["marks"].as_array().into_iter().flatten().filter_map(|m| Some(([m["x"].as_f64()?, m["y"].as_f64()?], m["name"].as_str().unwrap_or("").to_string()))).collect();
+        Some(Stage { rings, label: v["label"].as_str().unwrap_or("").to_string(), marks })
+    }
+
+    /// Lay it into the water layer: the outline as a pond (class 1), each way out as a mark (class 3).
+    fn lay(&self, v: &mut VectorLayer) {
+        let rings: Vec<&Vec<[f64; 2]>> = self.rings.iter().filter(|r| r.len() >= 3 && r.iter().flatten().all(|c| c.is_finite())).collect();
+        // a ring inside an odd number of the others is an island
+        let inside = |r: &[[f64; 2]], x: f64, y: f64| {
+            let mut c = false;
+            let mut j = r.len() - 1;
+            for i in 0..r.len() {
+                if (r[i][1] > y) != (r[j][1] > y) && x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0] {
+                    c = !c;
+                }
+                j = i;
+            }
+            c
+        };
+        let parts: Vec<(&[[f64; 2]], bool)> = rings.iter().enumerate().map(|(k, r)| (&r[..], rings.iter().enumerate().filter(|(o, other)| *o != k && inside(other, r[0][0], r[0][1])).count() % 2 == 1)).collect();
+        if !parts.is_empty() {
+            v.push_polygon(1, &self.label, &parts);
+        }
+        for (at, name) in self.marks.iter().filter(|m| m.0.iter().all(|c| c.is_finite())) {
+            v.push_point(3, name, *at);
+        }
     }
 }
 
@@ -476,6 +521,21 @@ impl Engine {
             })
             .collect();
         serde_json::Value::Array(out).to_string()
+    }
+
+    /// Show the water of an analysis at one level: `{"rings": [[[x, y]…]…],
+    /// "label": "…", "marks": [{"x", "y", "name"}…]}` — the water's outline at
+    /// that level (rings inside rings are islands), what to call it, and the
+    /// ways out to mark. It is drawn with the raindrops' ponds, and is not kept:
+    /// an empty string takes it away. False for anything that is not one.
+    pub fn set_stage(&mut self, json: &str) -> bool {
+        let stage = if json.trim().is_empty() { None } else { Stage::from_json(json) };
+        let ok = json.trim().is_empty() || stage.is_some();
+        if ok {
+            self.stage = stage;
+            self.sync_work();
+        }
+        ok
     }
 
     /// Keep a raindrop's run: `{"pts": [[x, y]…], "flow": {…}}` as the trace

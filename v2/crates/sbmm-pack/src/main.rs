@@ -12,7 +12,9 @@
 //! map layers — vector chunks `v/…`, their attributes `p/…` and the `catalog`
 //! that declares them — are built in `layers.rs`.
 
+mod drainage;
 mod layers;
+mod trees;
 mod world;
 
 use base64::Engine;
@@ -727,7 +729,13 @@ fn run() -> R<()> {
             let net = sbmm_compute::storm::from_source(&d, &kernel_stack(&stack, origin))?;
             let moved: Vec<String> = net.nodes.iter().filter_map(|n| Some(format!("{} {:.1} ft", n.id, n.mouth.as_ref()?.moved_ft?))).collect();
             println!("storm network: {} structures, {} conduits; pipe mouths the lidar did not see, moved onto ground it did: {}", net.nodes.len(), net.links.len(), if moved.is_empty() { "none".into() } else { moved.join(", ") });
-            let b = sbmm_compute::storm::to_json(&net).into_bytes();
+            // and what the August-2026 survey measured at the impoundment, for the overtopping analysis
+            let facts = fs::read_to_string(repo.join("data/datasets/ds_survey_2026.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|d| sbmm_compute::storm::facts_from_dataset(&d));
+            match &facts {
+                Some(f) => println!("survey facts: water {:?} ft, pipe inverts {:?} ft, sandbag crest {:?} ft", f.water_level, f.pipe_invert, f.wall_crest),
+                None => println!("no data/datasets/ds_survey_2026.json with a water-level shot: the overtopping analysis is the lidar's alone"),
+            }
+            let b = sbmm_compute::storm::to_json_with(&net, facts.as_ref()).into_bytes();
             vchunks.push((sbmm_compute::storm::CHUNK.to_string(), chunk_name(&b), b));
         }
         Err(_) => println!("no data/storm_network.json: the storm network is not packed"),

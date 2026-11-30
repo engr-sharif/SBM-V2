@@ -443,5 +443,5 @@ String literals beginning `sbmm.` or `sbmm_` in modules that reference `localSto
 | SBMM.retriedScripts | gate.js, boot.js |
 
 Files in `js/` not in `index.html`'s script list: none.
-Files in `js/` not in the CLAUDE.md Code map: cadnative.js, cartography.js, home.js, layerpanel.js, legend.js, omni.js, terrain3d.js, tiles.js.
+Files in `js/` not in the handover file's code map: cadnative.js, cartography.js, home.js, layerpanel.js, legend.js, omni.js, terrain3d.js, tiles.js.
 

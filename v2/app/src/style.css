@@ -232,4 +232,32 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #ground .lg .t { display: flex; justify-content: space-between; margin-top: 3px; font: 400 10px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); }
 #ground .ct { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12px; cursor: pointer; }
 #ground .ct input { accent-color: var(--accent); margin: 0; }
+#ground .ct.mv { margin-top: 6px; }
 #ground .ct em { margin-left: auto; font: 400 11px/1 var(--mono); font-style: normal; color: var(--dim); }
+
+/* an analysis's water, raised through its table */
+#card .stage { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px 2px; }
+#card .stage input { width: 100%; accent-color: var(--accent); margin: 0; }
+#card .stage output { font: 400 11.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
+
+/* a boring's log on its card: the strip is drawn 300 px wide, so the card makes room for it */
+#card.haslog { width: 348px; max-width: calc(100% - 82px); }
+#card dd.log { grid-column: 1 / -1; text-align: left; padding: 6px 0 2px; }
+#card dd.log svg { display: block; max-width: 100%; height: auto; margin: 0 auto; overflow: visible; /* the depth drilled is written a few pixels left of the strip's own edge */ }
+#card dt.fold { grid-column: 1 / -1; padding-top: 4px; }
+#card dt.fold button { border: 0; background: none; color: var(--dim); font: inherit; padding: 0; cursor: pointer; text-decoration: underline dotted; }
+#card dt.fold button:hover { color: var(--text); }
+#card dl [hidden] { display: none; }
+
+/* where the sun is: the sky from above, north up */
+#ground .sun { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+#ground .dome { position: relative; flex: none; width: 46px; height: 46px; border-radius: 50%; border: 1px solid var(--line); background: radial-gradient(circle, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.02) 70%); cursor: grab; touch-action: none; }
+#ground .dome:active { cursor: grabbing; }
+#ground .dome:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#ground .dome::before { content: "N"; position: absolute; left: 50%; top: -1px; transform: translate(-50%, -50%); font: 600 8px/1 var(--sans); color: var(--dim); background: var(--panel, #171d21); padding: 0 2px; }
+#ground .dome i { position: absolute; width: 9px; height: 9px; margin: -4.5px; border-radius: 50%; background: #ffd166; box-shadow: 0 0 7px rgba(255, 209, 102, 0.9); pointer-events: none; }
+#ground .sun .st { min-width: 0; }
+#ground .sun b { display: block; font: 500 11.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
+#ground .sun button { border: 0; background: none; padding: 0; margin-top: 2px; font: inherit; font-size: 11px; color: var(--dim); text-decoration: underline dotted; cursor: pointer; }
+#ground .sun button:hover { color: var(--text); }
+#ground .sun button[hidden] { display: none; }

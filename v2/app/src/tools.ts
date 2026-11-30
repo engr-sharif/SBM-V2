@@ -30,6 +30,8 @@ export type Tools = {
   /** What a raindrop takes the storm drains to be: all of them working or not, and the conduits taken as broken. */
   water(): { storm: boolean; broken: string[] };
   setBroken(id: string, broken: boolean): void;
+  /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0. */
+  dropAt(x: number, y: number): Promise<number>;
   /** Called when a tool has made a feature by itself (a raindrop's run has landed). */
   onMade: (id: number) => void;
 };
@@ -137,6 +139,11 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const drop = async (x: number, y: number) => {
     const g = engine.pick(x, y);
     if (!g.length) { toast("No ground there."); return; }
+    await dropAt(g[0]!, g[1]!, true);
+  };
+  /** The same from a place on the ground (world feet). `show` opens the run's card when it lands. */
+  const dropAt = async (wx: number, wy: number, show: boolean): Promise<number> => {
+    const g = [wx, wy];
     tracing++;
     say();
     let landed = 0;
@@ -154,7 +161,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     }
     tracing--;
     after();
-    if (landed) api.onMade(landed);
+    if (landed && show) api.onMade(landed);
+    return landed;
   };
   const flipDrains = () => { water.storm = !water.storm; keepWater(); say(); toast(water.storm ? "Raindrops go through the storm drains." : "Raindrops run over the ground only."); };
   (mode.children[2] as HTMLElement).onclick = () => { if (tool === RAINDROP) flipDrains(); };
@@ -266,6 +274,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
+    dropAt: (x, y) => dropAt(x, y, false),
     open,
   };
   return api;

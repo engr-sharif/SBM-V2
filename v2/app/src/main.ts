@@ -10,6 +10,7 @@ import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
 import { nameLayers } from "./labels.ts";
 import { attachGround } from "./ground.ts";
+import { attachSun } from "./sun.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -67,6 +68,8 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   engine.set_options(Number(q.get("px")) || (software ? 3 : 2), Number(q.get("z")) || 1, q.has("tint"), !q.has("noimg"));
   engine.set_debug(Number(q.get("debug")) || 0);
   engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
+  // a renderer that counts triangles is given the trees' finer shapes over less ground
+  engine.set_tree_detail(Number(q.get("trees")) || (software ? 0.45 : 1));
   const stream = new Stream(engine, transport, heights, kick);
   // the catalog first: a layer's geometry means nothing until the layer is declared
   const taking: Promise<void>[] = [];
@@ -75,7 +78,7 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   await Promise.all(taking);
   stream.feed(Infinity);
   engine.frame(performance.now());
-  return { engine, stream, compute: new Compute(transport, manifest) };
+  return { engine, stream, compute: new Compute(transport, manifest), software };
 }
 
 async function start(): Promise<void> {
@@ -99,7 +102,18 @@ async function start(): Promise<void> {
   let scheduled = false;
   let tick: (t: number) => void = () => {};
   // `tick` is looked up when the frame comes, not when it is asked for: a kick before the loop exists must still reach it
-  const kick = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(t => tick(t)); } };
+  const kick = () => { paced = false; if (!scheduled) { scheduled = true; requestAnimationFrame(t => tick(t)); } };
+  // moving water asks for its own frames, every other one the screen offers: the view is at rest between them
+  // (`paced`: the frame on its way was asked for by nothing else)
+  let paced = false;
+  let beating = 0;
+  const beat = () => {
+    if (beating) return;
+    beating = window.setTimeout(() => {
+      beating = 0;
+      if (!scheduled) { scheduled = true; paced = true; requestAnimationFrame(t => tick(t)); }
+    }, 14);
+  };
 
   let up = await bringUp(canvas, transport, boot, q.has("gl"), dpr, kick);
   if (!q.has("gl") && !drew(canvas)) {
@@ -111,7 +125,7 @@ async function start(): Promise<void> {
     up = await bringUp(canvas, transport, boot, true, dpr, kick);
     T["fallback"] = 1;
   }
-  const { engine, stream, compute } = up;
+  const { engine, stream, compute, software } = up;
   mark("first frame");
   T["total"] = +(performance.now() - t00).toFixed(1);
   T["bootBytes"] = boot.length;
@@ -122,8 +136,9 @@ async function start(): Promise<void> {
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: { render(): void } | undefined;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools);
-  const ground = attachGround(engine, kick);
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick));
+  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
+  const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
   const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode")];
@@ -146,6 +161,7 @@ async function start(): Promise<void> {
   let stats: number[] = Array.from(engine.frame(performance.now()));
   tick = t => {
     scheduled = false;
+    paced = false;
     const fed = stream.feed(FEED_BUDGET_MS);
     if (fed) nameLayers(engine, dpr, kick);
     stats = Array.from(engine.frame(t));
@@ -160,6 +176,7 @@ async function start(): Promise<void> {
       hud.idle();
     }
     if (stats[10] || fed || stream.waiting) kick();
+    else if (engine.flowing()) beat();
   };
 
   new ResizeObserver(() => {
@@ -175,7 +192,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },
@@ -185,7 +202,7 @@ async function start(): Promise<void> {
       let calm = 0;
       while (performance.now() - t0 < maxMs) {
         await new Promise(r => setTimeout(r, 60));
-        const quiet = !scheduled && !stats[10] && !stats[8] && !stream.inFlight && !stream.waiting;
+        const quiet = (!scheduled || paced) && !stats[10] && !stats[8] && !stream.inFlight && !stream.waiting;
         calm = quiet ? calm + 1 : 0;
         if (calm >= 3) return true;
       }

@@ -4,6 +4,7 @@
 // Everything here is read from the engine: the catalog declares each layer
 // once, and the panel, the chip and the card are three views of it.
 
+import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
@@ -14,7 +15,7 @@ import type { Compute } from "./compute.ts";
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
 
@@ -48,7 +49,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools): { render(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void): { render(): void } {
   const panel = document.getElementById("layers")!;
   const body = panel.querySelector<HTMLElement>(".body")!;
   const toggle = document.getElementById("layersBtn")!;
@@ -173,7 +174,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           if (l.provenance) row.title = l.provenance;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false)) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.trees === -1 || l.solids === -1)) row.append(el("i", "wait"));
+          else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
+          else if (l.solids !== null) { /* a mesh has no count worth a number */ }
           else if (l.features !== null && l.picture === null) row.append(el("em", "", String(l.features)));
           if (l.on) {
             const more = el("button", "more", "⋯");
@@ -366,12 +369,121 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     acts.append(b);
   };
 
+  /** An overtopping analysis as the worker answers it. */
+  type Stage = { level: number; area_ft2: number; storage_ft3: number; extra: boolean; via: string | null; rings: number[][][] };
+  type Overtop = { rows: [string, string][]; note: string; stage: Stage[]; marks: { kind: string; level: number; x: number; y: number; name: string }[]; z0: number; rim: number | null; conduit: { stage_level: number } | null };
+  const n1 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const n2 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  /** The water of the analysis on the view, at one row of its table; `null` takes it away. */
+  let staged = false;
+  const stageOn = (r: Overtop | null, row?: Stage) => {
+    if (!r && !staged) return;
+    staged = !!(r && row);
+    engine.set_stage(r && row ? JSON.stringify({ rings: row.rings, label: `${n2(row.level)} ft`, marks: r.marks.map(m => ({ x: m.x, y: m.y, name: `${m.name} · ${n2(m.level)} ft` })) }) : "");
+    named();
+    kick();
+  };
+  // and goes when the card that asked for it does
+  new MutationObserver(() => { if (card.hidden) stageOn(null); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
+  /** The button that works out what it takes for a body of water to overtop, and where its
+   *  answer goes: the levels in the order the rising water meets them, and a slider that
+   *  raises the water on the view through the table's rows. */
+  const overtopOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
+    if (!/\/gis_water$/.test(f.layer) || !engine.is_area(f.layer, f.feature)) return;
+    const b = el("button", "", "Overtopping");
+    b.title = "How far the water can rise, and where it leaves first: the storm drains, the surveyed pipes, the rim";
+    const note = el("p", "note");
+    b.onclick = async () => {
+      b.disabled = true;
+      b.textContent = "Working it out…";
+      const flat = engine.ring(f.layer, f.feature);
+      const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
+      let r: Overtop | null = null;
+      let why = "";
+      try { r = await compute.run<Overtop>({ kind: "overtop", ring, ...tools.water() }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      if (turn !== showing) return;
+      b.remove();
+      if (!r) { note.textContent = `No answer: ${why}.`; table.after(note); return; }
+      const got = r;
+      for (const [k, v] of got.rows) table.append(el("dt", "", k), el("dd", "", v));
+      note.textContent = got.note;
+      // the water raised through the table: it opens at the first way out
+      const first = got.conduit?.stage_level ?? got.rim ?? got.z0;
+      const range = el("input");
+      range.type = "range";
+      range.min = "0";
+      range.max = String(got.stage.length - 1);
+      range.value = String(Math.max(0, got.stage.findIndex(s => s.level >= first - 1e-6)));
+      range.setAttribute("aria-label", "Water level");
+      const said = el("output");
+      const paint = () => {
+        const s = got.stage[Number(range.value)]!;
+        const state = got.rim !== null && s.level >= got.rim - 1e-6 ? "over the rim" : s.via ? `leaving through ${s.via}` : got.conduit && s.level > got.conduit.stage_level ? "above the first way out" : `${n2((got.conduit?.stage_level ?? got.rim ?? s.level) - s.level)} ft to go`;
+        said.textContent = `${n2(s.level)} ft · ${n1(s.area_ft2 / 43560)} ac · ${n1(s.storage_ft3 / 43560)} ac-ft · ${state}`;
+        stageOn(got, s);
+      };
+      range.oninput = paint;
+      const lift = el("div", "stage");
+      lift.append(range, said);
+      table.after(lift, note);
+      paint();
+      // where the first discharge goes from there: a drop set down at the way out, kept as a raindrop
+      const out = got.marks.find(m => m.kind === "conduit");
+      if (out) {
+        const go = el("button", "", "Trace the discharge");
+        go.title = `Where the water leaving through ${out.name} goes: down the pipes, and on from where they let it out`;
+        go.onclick = async () => {
+          go.disabled = true;
+          const id = await tools.dropAt(out.x, out.y);
+          if (turn !== showing) return;
+          go.textContent = id ? "Traced" : "No route";
+        };
+        acts.append(go);
+      }
+    };
+    acts.append(b);
+  };
+
+  /** What was logged down a hole, where the feature's layer has logs and this feature has one. */
+  const logs = new Map<string, Hole | null>();
+  const logFor = async (f: Found): Promise<Hole | null> => {
+    const prefix = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.logs;
+    if (!prefix || !f.name) return null;
+    const key = prefix + f.name;
+    if (!logs.has(key)) {
+      const bytes = await stream.fetchChunk(key).catch(() => null);
+      logs.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as Hole) : null);
+    }
+    return logs.get(key) ?? null;
+  };
+  /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
+  const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement) => {
+    for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
+    const strip = el("dd", "log");
+    strip.innerHTML = stripLog(h);
+    table.append(strip);
+    const b = el("button", "", "Log as CSV");
+    b.title = "The strata, the drives, the readings, the lab values, the notes and the water record of this hole, as one table";
+    b.onclick = () => {
+      const a = el("a");
+      a.href = URL.createObjectURL(new Blob([logCsv(h)], { type: "text/csv" }));
+      a.download = `${h.id}_log.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    };
+    acts.append(b);
+    card.classList.add("haslog");
+  };
+
   let showing = 0;
   async function show(found: Found[], which = 0): Promise<void> {
     const f = found[which];
     const turn = ++showing;
+    // the water of an analysis belongs to the card that asked for it
+    stageOn(null);
     if (!f) { card.hidden = true; return; }
     card.hidden = false;
+    card.classList.remove("haslog");
     card.replaceChildren();
     const head = el("header");
     const made = f.layer === WORK ? tools.made()[f.feature] : undefined;
@@ -416,9 +528,18 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     const acts = el("div", "acts");
     volumeOf(f, acts, table, turn);
+    overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
-    const p = await propsOf(f.props, f.feature);
-    if (turn !== showing || !p) return;
+    const [log, p] = await Promise.all([logFor(f), propsOf(f.props, f.feature)]);
+    if (turn !== showing) return;
+    // the log is the record; the dataset's row, which was made from it, folds away under it
+    let rows: HTMLElement[] | null = null;
+    if (log) {
+      logOn(log, acts, table);
+      if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
+      rows = [];
+    }
+    if (!p) return;
     // a storm conduit can be taken as broken: a raindrop then does not go through it
     if (/^framework\/storm_(cad|inferred)$/.test(f.layer) && typeof p["id"] === "string") {
       const id = p["id"];
@@ -437,7 +558,22 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     for (const [k, v] of Object.entries(p)) {
       if (v === null || v === "" || k.startsWith("_")) continue;
-      table.append(el("dt", "", k.replace(/_/g, " ")), el("dd", "", fmt(v)));
+      const pair = [el("dt", "", k.replace(/_/g, " ")), el("dd", "", fmt(v))];
+      rows?.push(...pair);
+      table.append(...pair);
+    }
+    if (rows?.length) {
+      const fold = el("dt", "fold");
+      const b = el("button");
+      const set = (open: boolean) => {
+        b.textContent = `${open ? "Hide" : "Show"} the dataset's row · ${rows.length / 2} values`;
+        b.setAttribute("aria-expanded", String(open));
+        for (const r of rows) r.hidden = !open;
+      };
+      b.onclick = () => set(b.getAttribute("aria-expanded") !== "true");
+      fold.append(b);
+      rows[0]!.before(fold);
+      set(false);
     }
   }
   // a run that has landed shows what it found

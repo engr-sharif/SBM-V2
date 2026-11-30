@@ -9,6 +9,7 @@
 //! cut from, and the network goes into the pack prepared: the chunk `storm`.
 
 use sbmm_kernels::network::{Link, Mouth, Network, Node, CAPTURE_FT};
+use sbmm_kernels::overtop::SurveyFacts;
 use sbmm_kernels::Grid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,11 +50,43 @@ struct PLink {
     source: String,
     pts: Vec<[f64; 2]>,
 }
+/// What the August-2026 survey measured at the impoundment, as the
+/// overtopping analysis takes it (`SurveyFacts`).
+#[derive(Serialize, Deserialize)]
+struct PFacts {
+    water_level: Option<f64>,
+    water_xy: [f64; 2],
+    pipe_invert: Option<f64>,
+    wall_crest: Option<f64>,
+}
 #[derive(Serialize, Deserialize)]
 struct Packed {
     capture_ft: f64,
     nodes: Vec<PNode>,
     links: Vec<PLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survey: Option<PFacts>,
+}
+
+/// The survey's facts from its dataset (`data/datasets/ds_survey_2026.json`),
+/// reduced as the current app reduces them (`js/water.js` `surveyFacts`): the
+/// water-level shot, the two discharge pipes' inverts (their mean, to a
+/// hundredth), and the lowest surveyed top of the sandbag wall. `None` when
+/// the dataset has no water-level shot: there is then nothing to apply.
+pub fn facts_from_dataset(d: &Value) -> Option<SurveyFacts> {
+    let pts = d["points"].as_array()?;
+    let z = |p: &Value| p["a"]["elevation"].as_f64().filter(|v| v.is_finite());
+    let by = |id: &str| pts.iter().find(|p| p["id"] == id);
+    let wl = by("Water Level")?;
+    let inverts: Vec<f64> = ["SD PIPE N", "SD PIPE S"].iter().filter_map(|id| z(by(id)?)).collect();
+    let tops: Vec<f64> = pts.iter().filter(|p| p["a"]["measure_on"].as_str().is_some_and(|s| s.to_lowercase().contains("top of sand bags"))).filter_map(z).collect();
+    Some(SurveyFacts::from_shots(z(wl), [wl["x"].as_f64()?, wl["y"].as_f64()?], &inverts, &tops))
+}
+
+/// The survey's facts a packed network carries, if it carries any.
+pub fn facts_in(s: &str) -> Option<SurveyFacts> {
+    let p: Packed = serde_json::from_str(s).ok()?;
+    p.survey.map(|f| SurveyFacts { water_level: f.water_level, water_xy: f.water_xy, pipe_invert: f.pipe_invert, wall_crest: f.wall_crest })
 }
 
 /// What a conduit is called on a card: its id in words, without the numbers
@@ -99,7 +132,13 @@ pub fn from_source(d: &Value, stack: &[Grid]) -> Result<Network, String> {
 }
 
 pub fn to_json(n: &Network) -> String {
+    to_json_with(n, None)
+}
+
+/// The network, and with it what the survey measured at the impoundment.
+pub fn to_json_with(n: &Network, facts: Option<&SurveyFacts>) -> String {
     let p = Packed {
+        survey: facts.map(|f| PFacts { water_level: f.water_level, water_xy: f.water_xy, pipe_invert: f.pipe_invert, wall_crest: f.wall_crest }),
         capture_ft: n.capture_ft,
         nodes: n
             .nodes

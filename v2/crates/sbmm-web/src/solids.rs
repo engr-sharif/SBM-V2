@@ -1,0 +1,82 @@
+//! Buildings standing on the ground (`solids.wgsl`; the mesh is sbmm-core's,
+//! made when the pack was built). One vertex buffer, one index buffer, one draw.
+
+use sbmm_core::solids::Solids;
+
+pub struct Built {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    /// The mesh, once it has arrived: corners, indices, how many indices.
+    mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    pub shown: bool,
+}
+
+impl Built {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer) -> Built {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("solids"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("solids.wgsl")).into()) });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("solids"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("solids"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("solids"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("solids"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                // a corner as the pack carries it: place, facing (signed bytes), colour (bytes)
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4] })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: depth, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::GreaterEqual), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Built { pipeline, bind, mesh: None, shown: false }
+    }
+
+    /// The mesh has arrived. The pack's corner is the GPU's corner, byte for
+    /// byte, once its place is counted from the pack's origin — which it is.
+    pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], origin: [f64; 2]) -> Result<usize, String> {
+        let s = Solids::from_bytes(bytes).map_err(|e| format!("buildings: {e}"))?;
+        let again = s.to_bytes(origin);
+        let (nc, nt) = (s.corners.len(), s.tris.len());
+        let (corners, tris) = (&again[28..28 + nc * 20], &again[28 + nc * 20..]);
+        let make = |label, usage, b: &[u8]| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: b.len().max(4).next_multiple_of(4) as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            queue.write_buffer(&buf, 0, b);
+            buf
+        };
+        self.mesh = Some((make("buildings", wgpu::BufferUsages::VERTEX, corners), make("buildings", wgpu::BufferUsages::INDEX, tris), nt as u32 * 3));
+        Ok(nt)
+    }
+
+    /// How many triangles; `None` until the mesh has arrived.
+    pub fn count(&self) -> Option<usize> {
+        self.mesh.as_ref().map(|m| m.2 as usize / 3)
+    }
+
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some((vb, ib, n)) = self.mesh.as_ref().filter(|_| self.shown) else { return };
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.set_vertex_buffer(0, vb.slice(..));
+        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..*n, 0, 0..1);
+    }
+}

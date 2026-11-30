@@ -169,21 +169,21 @@ impl Serialize for J {
     }
 }
 
-fn obj(entries: Vec<(&str, J)>) -> J {
+pub(crate) fn obj(entries: Vec<(&str, J)>) -> J {
     J::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 /// A number as the app would hold it: a whole number is written without ".0".
-fn num(v: f64) -> J {
+pub(crate) fn num(v: f64) -> J {
     if v.fract() == 0.0 && v.abs() < 9e15 {
         return J::Num((v as i64).into());
     }
     serde_json::Number::from_f64(v).map(J::Num).unwrap_or(J::Null)
 }
-fn st(s: &str) -> J {
+pub(crate) fn st(s: &str) -> J {
     J::Str(s.to_string())
 }
 
-fn read(repo: &Path, rel: &str) -> R<Option<J>> {
+pub(crate) fn read(repo: &Path, rel: &str) -> R<Option<J>> {
     let p = repo.join(rel);
     if !p.exists() {
         return Ok(None);
@@ -195,7 +195,7 @@ fn read(repo: &Path, rel: &str) -> R<Option<J>> {
 fn xy(j: &J) -> Option<[f64; 2]> {
     Some([j.at(0).f()?, j.at(1).f()?])
 }
-fn path(j: &J) -> Vec<[f64; 2]> {
+pub(crate) fn path(j: &J) -> Vec<[f64; 2]> {
     j.arr().iter().filter_map(xy).collect()
 }
 
@@ -282,13 +282,13 @@ pub fn col(hex: &str, alpha: f64) -> String {
         format!("#{h}{a:02X}")
     }
 }
-fn stroke(color: &str, opacity: f64, width: f32, casing: f32, dash: Option<[f32; 2]>) -> Option<Stroke> {
-    Some(Stroke { color: col(color, opacity), width, casing, dash })
+pub(crate) fn stroke(color: &str, opacity: f64, width: f32, casing: f32, dash: Option<[f32; 2]>) -> Option<Stroke> {
+    Some(Stroke { color: col(color, opacity), width, casing, dash, flow: 0.0 })
 }
 fn sym(shape: &str, size: f32, color: String, outline: Option<String>) -> Option<Symbol> {
     Some(Symbol { shape: shape.into(), size, color, outline })
 }
-fn class(name: &str, stroke: Option<Stroke>, fill: Option<String>, point: Option<Symbol>) -> Class {
+pub(crate) fn class(name: &str, stroke: Option<Stroke>, fill: Option<String>, point: Option<Symbol>) -> Class {
     Class { name: name.into(), stroke, fill, point, labelled: false, naming: None }
 }
 /// A class that is nothing but names, set in one of the page's type styles.
@@ -303,10 +303,12 @@ pub struct Layer {
     pub props: Vec<J>,
     /// The bytes of the layer's picture, when it has one (`decl.picture`).
     pub picture: Option<Vec<u8>>,
+    /// Chunks that belong to single features of the layer (`decl.logs`): `(key, bytes)`.
+    pub more: Vec<(String, Vec<u8>)>,
 }
 
 impl Layer {
-    fn new(id: &str, sub: Option<&str>, label: &str, on: bool, classes: Vec<Class>, provenance: Option<String>) -> Layer {
+    pub(crate) fn new(id: &str, sub: Option<&str>, label: &str, on: bool, classes: Vec<Class>, provenance: Option<String>) -> Layer {
         let (group, name) = id.split_once('/').expect("a layer id is group/name");
         Layer {
             decl: LayerDecl {
@@ -319,6 +321,9 @@ impl Layer {
                 props: Some(format!("p/{name}")),
                 classes,
                 picture: None,
+                trees: None,
+                solids: None,
+                logs: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -328,6 +333,7 @@ impl Layer {
             geom: VectorLayer::default(),
             props: Vec::new(),
             picture: None,
+            more: Vec::new(),
         }
     }
     /// Add a feature and its attributes together, so the two arrays cannot fall
@@ -340,7 +346,7 @@ impl Layer {
             self.props.push(p);
         }
     }
-    fn line(&mut self, class: u16, label: &str, runs: &[Vec<[f64; 2]>], p: J) {
+    pub(crate) fn line(&mut self, class: u16, label: &str, runs: &[Vec<[f64; 2]>], p: J) {
         let n = self.geom.features.len();
         let r: Vec<&[[f64; 2]]> = runs.iter().map(|r| &r[..]).collect();
         self.geom.push_line(class, label, &r);
@@ -348,7 +354,7 @@ impl Layer {
             self.props.push(p);
         }
     }
-    fn polygon(&mut self, class: u16, label: &str, rings: &[(Vec<[f64; 2]>, bool)], p: J) {
+    pub(crate) fn polygon(&mut self, class: u16, label: &str, rings: &[(Vec<[f64; 2]>, bool)], p: J) {
         let n = self.geom.features.len();
         let r: Vec<(&[[f64; 2]], bool)> = rings.iter().map(|(r, h)| (&r[..], *h)).collect();
         self.geom.push_polygon(class, label, &r);
@@ -387,7 +393,7 @@ const NAMED: [(&str, Option<f64>, f32); 9] = [
 ];
 
 /// The layers that are on the first time the app is opened (see `build`).
-const FIRST_VISIT_ON: [&str; 3] = ["base/place_names", "framework/dus", "framework/piles"];
+const FIRST_VISIT_ON: [&str; 5] = ["base/place_names", "base/trees", "base/buildings", "framework/dus", "framework/piles"];
 
 pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     let skip = |what: &str, rel: &str| println!("layers: no {rel}: {what} not built");
@@ -408,6 +414,32 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     if let Some(d) = &gis {
         base.push(places(d, stack, origin));
     }
+    // the trees (js/trees.js): Base. Not geometry: a table, each tree stood on the ground
+    match crate::trees::build(repo, stack, origin)? {
+        Some((bytes, n, left)) => {
+            println!("layers: trees: {n} in the table with ground under them, {left} left out for want of it, {} bytes", bytes.len());
+            let mut l = Layer::new("base/trees", None, "Trees", true, vec![class("", None, None, sym("circle", 8.0, col("#5C743E", 1.0), Some(col("#1B2413", 1.0))))], Some("Every tree the two lidar surveys found (the site's own, January 2024, inside the mine area; the public USGS 3DEP survey around it): where it stands, its height, the radius of its crown and its form. Drawn standing once the view is tilted; in plan the photograph shows them.".into()));
+            l.decl.chunk = String::new();
+            l.decl.props = None;
+            l.decl.trees = Some(crate::trees::KEY.into());
+            l.picture = Some(bytes);
+            base.push(l);
+        }
+        None => skip("the trees", "data/trees_site.json"),
+    }
+    // the buildings (js/built3d.js): EA's footprints at the lidar's height under the photograph's roof colour
+    match crate::trees::buildings(repo, stack, origin)? {
+        Some((bytes, stood, left, eaves)) => {
+            println!("layers: buildings: {stood} stand, {left} left out, eaves {:.1} to {:.1} ft, {} bytes", eaves[0], eaves[1], bytes.len());
+            let mut l = Layer::new("base/buildings", None, "Buildings", true, vec![class("", stroke("#2A2F33", 1.0, 1.0, 0.0, None), Some(col("#C9C5BC", 1.0)), None)], Some("EA's building footprints (its CAD), each at the height the lidar reads inside it, under the colour the photograph has for its roof. The roof's shape is not surveyed: a footprint of four corners is given a low gable, any other a flat roof. Drawn standing once the view is tilted; in plan the photograph shows them.".into()));
+            l.decl.chunk = String::new();
+            l.decl.props = None;
+            l.decl.solids = Some(crate::trees::BUILDINGS.into());
+            l.picture = Some(bytes);
+            base.push(l);
+        }
+        None => skip("the buildings", "data/trees_site.json"),
+    }
     // Site framework: decision units, piles, then the storm network
     match read(repo, "data/dus.json")? {
         Some(d) => framework.push(dus(&d)),
@@ -421,6 +453,8 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         Some(d) => framework.extend(storm(&d)),
         None => skip("storm drainage", "data/storm_network.json"),
     }
+    // the drainage map (js/drainage.js, js/wherewater.js), worked out here once
+    framework.extend(crate::drainage::layers(repo, stack, origin, gis.as_ref())?);
     // Residential design: EA's geodatabase and CAD
     match &gis {
         Some(d) => design.extend(design_gis(d, read(repo, "data/design/surfaces.json")?.as_ref())),
@@ -508,10 +542,12 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     catalog.check()?;
     let mut names = HashSet::new();
     for l in &layers {
-        if !names.insert(l.decl.chunk.clone()) || l.decl.picture.as_ref().is_some_and(|p| !names.insert(p.chunk.clone())) {
+        // a layer's own key: its geometry's, or — for one that has none — its table's or its mesh's
+        let own = l.decl.trees.clone().or(l.decl.solids.clone()).unwrap_or(l.decl.chunk.clone());
+        if !names.insert(own) || l.decl.picture.as_ref().is_some_and(|p| !names.insert(p.chunk.clone())) {
             return Err(format!("two layers share the chunk key {}", l.decl.chunk));
         }
-        if l.decl.picture.is_some() != l.picture.is_some() {
+        if (l.decl.picture.is_some() || l.decl.trees.is_some() || l.decl.solids.is_some()) != l.picture.is_some() {
             return Err(format!("layer {} declares a picture and has none, or has one it does not declare", l.decl.id));
         }
     }
@@ -524,11 +560,17 @@ impl Built {
     pub fn chunks(&self, origin: [f64; 2]) -> Vec<(String, Vec<u8>)> {
         let mut out = vec![("catalog".to_string(), self.catalog.to_json().into_bytes())];
         for l in &self.layers {
+            // a table of trees is its layer's whole content: no geometry, no attributes
+            if let (Some(key), Some(bytes)) = (l.decl.trees.as_ref().or(l.decl.solids.as_ref()), &l.picture) {
+                out.push((key.clone(), bytes.clone()));
+                continue;
+            }
             out.push((l.decl.chunk.clone(), l.geom.to_bytes(origin)));
             out.push((l.decl.props.clone().unwrap(), serde_json::to_string(&l.props).expect("attributes serialise").into_bytes()));
             if let (Some(p), Some(bytes)) = (&l.decl.picture, &l.picture) {
                 out.push((p.chunk.clone(), bytes.clone()));
             }
+            out.extend(l.more.iter().cloned());
         }
         out.push(("names".to_string(), serde_json::to_string(&self.names()).expect("names serialise").into_bytes()));
         out
@@ -556,7 +598,7 @@ impl Built {
     /// layer that is on when the app first opens. Attributes never do.
     pub fn boot_keys(&self) -> Vec<String> {
         let mut k = vec!["catalog".to_string()];
-        k.extend(self.layers.iter().filter(|l| l.decl.on).map(|l| l.decl.chunk.clone()));
+        k.extend(self.layers.iter().filter(|l| l.decl.on && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.clone()));
         k
     }
 }
@@ -1657,9 +1699,56 @@ fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
                 l.point(0, &label, [x, y], J::Obj(a));
             }
         }
+        // the 2025 borings: what was logged down each hole travels as a chunk of its own
+        if d.get("id").s() == Some(LOGS_OF) {
+            if let Some(logs) = read(repo, LOGS_SRC)? {
+                let named: HashSet<&str> = l.geom.features.iter().map(|f| f.label.as_str()).collect();
+                for h in logs.get("holes").arr() {
+                    let id = jstr(h.get("id"));
+                    if !named.contains(id.as_str()) {
+                        return Err(format!("{LOGS_SRC}: hole {id} is not a point of {f}"));
+                    }
+                    l.more.push((format!("{LOGS}{id}"), serde_json::to_string(h).expect("a log serialises").into_bytes()));
+                }
+                l.decl.logs = Some(LOGS.into());
+                println!("layers: boring logs: {} holes of {}, {} bytes", l.more.len(), l.geom.features.len(), l.more.iter().map(|m| m.1.len()).sum::<usize>());
+            }
+        }
         out.push(l);
     }
     Ok(out)
+}
+
+/// The key prefix of a boring's log, the dataset whose points have them, and where they are read from.
+pub const LOGS: &str = "l/";
+const LOGS_OF: &str = "borings2025";
+const LOGS_SRC: &str = "data/borings_logs.json";
+
+/// The packed boring logs against their source: every hole of the source is a
+/// chunk that reads back as the same JSON, and is a named point of its layer.
+fn verify_logs(repo: &Path, d: &LayerDecl, v: &VectorLayer, file: &dyn Fn(&str) -> R<Vec<u8>>, man: &sbmm_core::pack::Manifest) -> R<String> {
+    let prefix = d.logs.as_deref().unwrap_or("");
+    let src = vread(repo, LOGS_SRC).ok_or(format!("no {LOGS_SRC}"))?;
+    let holes = src["holes"].as_array().ok_or("no holes in the source")?;
+    let named: HashSet<&str> = v.features.iter().map(|f| f.label.as_str()).collect();
+    let mut bytes = 0;
+    for h in holes {
+        let id = h["id"].as_str().ok_or("a hole with no id")?;
+        if !named.contains(id) {
+            return Err(format!("hole {id} is not a point of the layer"));
+        }
+        let b = file(&format!("{prefix}{id}"))?;
+        bytes += b.len();
+        let back: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("{prefix}{id}: {e}"))?;
+        if &back != h {
+            return Err(format!("{prefix}{id} is not the hole of the source"));
+        }
+    }
+    let packed = man.chunks.keys().filter(|k| k.starts_with(prefix)).count();
+    if packed != holes.len() {
+        return Err(format!("{packed} logs in the pack, {} holes in the source", holes.len()));
+    }
+    Ok(format!("logs: {} holes of {} points, each the source's own, {bytes} bytes", holes.len(), v.features.len()))
 }
 
 // ------------------------------------------------------------ the guard
@@ -1720,8 +1809,8 @@ pub fn guard_cultural(repo: &Path, chunks: &[(String, Vec<u8>)], origin: [f64; 2
             if v.coords.iter().any(|c| points.contains(&(q(c[0], origin[0]), q(c[1], origin[1])))) {
                 return Err(format!("{k}: a vertex sits on a cultural-resources location"));
             }
-        } else if k.starts_with("i/") {
-            // a picture: its bytes are not text, and a search of them for a word would only ever find noise
+        } else if k.starts_with("i/") || k.starts_with("t/") || k.starts_with("s/") {
+            // a picture, or a table of numbers: not text, and a search of it for a word would only ever find noise
         } else if hit(&String::from_utf8_lossy(b)) {
             return Err(format!("{k}: carries cultural-resources text"));
         }
@@ -1733,7 +1822,7 @@ pub fn guard_cultural(repo: &Path, chunks: &[(String, Vec<u8>)], origin: [f64; 2
 
 /// One feature as the verifier reads it straight from the source, by its own
 /// code: serde_json's `Value`, not the builder's ordered reader.
-struct RefF {
+pub(crate) struct RefF {
     kind: Kind,
     class: u16,
     label: String,
@@ -1768,7 +1857,7 @@ fn vtruthy(v: &serde_json::Value) -> bool {
 }
 
 impl RefF {
-    fn new(kind: Kind, class: u16, label: String, parts: Vec<(Vec<[f64; 2]>, bool)>) -> Option<RefF> {
+    pub(crate) fn new(kind: Kind, class: u16, label: String, parts: Vec<(Vec<[f64; 2]>, bool)>) -> Option<RefF> {
         let need = match kind {
             Kind::Point => 1,
             Kind::Line => 2,
@@ -2259,7 +2348,12 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     };
     let cat = Catalog::from_json(std::str::from_utf8(&file("catalog")?).map_err(|e| e.to_string())?)?;
     let cad = cad_values(repo);
-    let refs = reference(repo, stack, origin, &cat, cad.as_ref().map(|c| &c.1[..]));
+    let mut refs = reference(repo, stack, origin, &cat, cad.as_ref().map(|c| &c.1[..]));
+    // the drainage map is computed, not read: its reference is the job run again
+    let drain = crate::drainage::Check::new(repo, stack, origin, &file, &cat)?;
+    if let Some(d) = &drain {
+        refs.extend(d.refs());
+    }
     let mut cad_rows: Vec<(String, usize, usize, usize, usize)> = Vec::new();
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
@@ -2267,11 +2361,29 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     let mut pictures = 0usize;
     let mut areas = Vec::new();
     for d in &cat.layers {
+        // a table of trees, or a mesh, has no geometry to read back: it is itself, against its source
+        if let Some(key) = d.trees.as_ref().or(d.solids.as_ref()) {
+            let read = if d.trees.is_some() { crate::trees::verify(repo, stack, origin, &file(key)?) } else { crate::trees::verify_buildings(repo, stack, origin, &file(key)?) };
+            match read {
+                Ok(said) => println!("{:<44} {said}", d.id),
+                Err(why) => {
+                    ok = false;
+                    println!("{:<44} FAIL {why}", d.id);
+                }
+            }
+            continue;
+        }
         let vb = file(&d.chunk)?;
         let v = VectorLayer::from_bytes(&vb, origin).map_err(|e| format!("{}: {e}", d.chunk))?;
         let pb = file(d.props.as_deref().unwrap_or(""))?;
         let props: Vec<serde_json::Value> = serde_json::from_slice(&pb).map_err(|e| format!("{}: {e}", d.id))?;
         let mut bad: Vec<String> = Vec::new();
+        if d.logs.is_some() {
+            match verify_logs(repo, d, &v, &file, man) {
+                Ok(said) => println!("{:<44} {said}", d.id),
+                Err(why) => bad.push(format!("logs: {why}")),
+            }
+        }
         // a picture: the file the registration names, byte for byte, over the rectangle it gives
         if let Some(p) = &d.picture {
             let pb = file(&p.chunk)?;
@@ -2404,12 +2516,16 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     for (id, t, l, r, rel) in &areas {
         println!("{id:<44} {t:>14.6} {l:>14.6} {r:>14.6} {rel:>9.1e}");
     }
+    if let Some(d) = &drain {
+        ok &= d.check(&file, &cat, origin)?;
+    }
     // the boot bundle carries the catalog and every on layer's geometry, and no attributes
     let bb = fs::read(out.join("http/boot.bin")).map_err(|e| e.to_string())?;
     let entries = sbmm_core::pack::read_bundle(&bb).map_err(|e| e.to_string())?;
     let keys: HashMap<&str, &[u8]> = entries.iter().cloned().collect();
     let mut want: Vec<String> = vec!["catalog".into()];
-    want.extend(cat.layers.iter().filter(|l| l.on).map(|l| l.chunk.clone()));
+    // (a layer with no geometry of its own — the trees — has none to carry)
+    want.extend(cat.layers.iter().filter(|l| l.on && !l.chunk.is_empty()).map(|l| l.chunk.clone()));
     let mut bad = Vec::new();
     for k in &want {
         match (keys.get(k.as_str()), man.chunks.get(k)) {

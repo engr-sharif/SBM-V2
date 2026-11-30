@@ -105,7 +105,7 @@ for (const mode of modes) {
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
     const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 3, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
+    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 5, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
@@ -171,6 +171,25 @@ for (const mode of modes) {
     check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", offered.length >= 1 && offered.every(n => /MW-32/i.test(n)) && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
     // back as it was
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+
+    // ---- a boring's card leads with what was logged down the hole
+    await page.keyboard.press("/");
+    await page.keyboard.type("SB-9");
+    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !!document.querySelector("#card dd.log svg"), null, { timeout: 60000 }).catch(() => {});
+    const bl = await S(() => {
+      const card = document.getElementById("card");
+      const pairs = [...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? "", dt.hidden]);
+      const svg = card.querySelector("dd.log svg");
+      const fold = card.querySelector("dt.fold button");
+      const hiddenBefore = pairs.filter(p => p[2]).length;
+      fold?.click();
+      return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector("dl").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
+    });
+    check(mode, "a boring's card leads with its log: the contact as logged, the strip, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
+    await S(() => SBV2.settled());
 
     // ---- a pond too small to name from far is found by name, framed, and named there
     await page.keyboard.press("/");
@@ -254,6 +273,31 @@ for (const mode of modes) {
     check(mode, "a raindrop in the Herman Impoundment leaves through the south barrel and its line: 812 ft of pipe to the outfall", armed.pressed === "true" && /raindrop/.test(armed.mode) && !!rain.f && /^812\.2 ft/.test(row("In pipes")) && chain === "herman pipe s → herman main s" && /outfall/.test(row("Ends")) && /1,341\.5/.test(row("Pond")) && /taken to work/.test(row("Storm drains")) && !rain.listed && rain.undo === 1, `${rain.f?.name}: ${row("Over the ground")} over the ground, ${row("In pipes")} in pipes (${chain}); ${row("Pond")}; ${row("Ends")}; ${rain.net.files} files, ${(rain.net.bytes / 1e6).toFixed(1)} MB`);
     check(mode, "the run is drawn with its pipes and named", rain.named.some(n => /^Raindrop 1 · /.test(n)) && rain.pipe.some(n => /^in pipe · /.test(n)), `${rain.named.join("; ")} · ${rain.pipe.join("; ")}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_raindrop.png`) });
+    // ---- water moves along the run when it is let to; left alone, the view rests
+    const flow = await S(async () => {
+      const E = SBV2.engine, G = SBV2.ground, wait = ms => new Promise(r => setTimeout(r, ms));
+      const was = G.flow();
+      const shot = t => { const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(t); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return g.getImageData(0, 0, 400, 250).data; };
+      const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n / (a.length / 4); };
+      G.setFlow(false);
+      await SBV2.settled();
+      const t = performance.now();
+      const still = differ(shot(t), shot(t + 300));
+      const f0 = SBV2.frames; await wait(700); const rest = SBV2.frames - f0;
+      G.setFlow(true);
+      const on = E.flowing();
+      const t1 = performance.now();
+      const moved = differ(shot(t1), shot(t1 + 300));
+      const f1 = SBV2.frames; await wait(4000); const ran = SBV2.frames - f1;
+      const settles = await SBV2.settled(20000);
+      G.setFlow(false);
+      await wait(300);
+      const f2 = SBV2.frames; await wait(700); const after = SBV2.frames - f2;
+      const off = E.flowing();
+      G.setFlow(was);
+      return { was, still, rest, on, moved, ran, settles, after, off, box: document.querySelector("#ground .mv input").checked === was };
+    });
+    check(mode, "water moves along a raindrop's run when it is let to, at its own pace; left alone the view rests", flow.still === 0 && flow.rest === 0 && flow.on && flow.moved > 0.0001 && flow.ran >= 2 && flow.settles && flow.after <= 1 && !flow.off && flow.box, JSON.stringify(flow));
     // it is one edit: undone and redone like any other, and kept between visits
     const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
     check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
@@ -343,6 +387,58 @@ for (const mode of modes) {
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 4 && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    // what it takes for the impoundment to overtop: asked from the water body's own card, answered by the
+    // worker from the pack's tiles with the survey's numbers, and the water raised on the view by a slider
+    const overAt = await S(async () => {
+      const E = SBV2.engine, ID = "design/gis_water";
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const was = { cam: Array.from(E.camera()), on: row().on, opacity: row().opacity };
+      E.set_layer(ID, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !row().loaded; k++) await new Promise(r => setTimeout(r, 50));
+      E.fly_to_layer(ID, JSON.parse(E.feature_names(ID)).indexOf("Herman Impoundment")); SBV2.kick();
+      await SBV2.settled(60000);
+      const r = SBV2.canvas.getBoundingClientRect();
+      return { was, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    // the card, by a click on the water; then its button
+    await page.mouse.click(overAt.x, overAt.y);
+    const over = await S(async was => {
+      const E = SBV2.engine, ID = "design/gis_water", cam = was.cam;
+      const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
+      const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return +(n / (a.length / 4)).toFixed(3); };
+      for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await new Promise(r => setTimeout(r, 50));
+      const card = document.getElementById("card"), title = card.querySelector("header b")?.textContent;
+      // the water's NAME stands there too, and is what a click on it finds first: the water body is "also here"
+      const button = () => [...card.querySelectorAll(".acts button")].find(b => b.textContent === "Overtopping");
+      for (let n = card.querySelectorAll("footer button").length, k = 0; k < n && !button(); k++) {
+        card.querySelectorAll("footer button")[0]?.click();
+        await new Promise(r => setTimeout(r, 200));
+      }
+      const b = button();
+      if (!b) return { title, button: false, also: [...card.querySelectorAll("footer button")].map(x => x.textContent) };
+      const before = shot();
+      b.click();
+      for (let k = 0; k < 1200 && !card.querySelector(".stage input"); k++) await new Promise(r => setTimeout(r, 50));
+      const rows = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+      const range = card.querySelector(".stage input"), out = card.querySelector(".stage output");
+      await SBV2.settled(60000);
+      const atFirst = { said: out?.textContent, px: shot(), names: JSON.parse(E.labels()).map(l => l.name).filter(n => /ft$/.test(n)) };
+      range.value = range.max; range.dispatchEvent(new Event("input"));
+      await SBV2.settled(60000);
+      const atTop = { said: out.textContent, px: shot() };
+      range.value = "0"; range.dispatchEvent(new Event("input"));
+      await SBV2.settled(60000);
+      const atLow = { said: out.textContent, px: shot() };
+      card.querySelector("header .close").click();
+      await SBV2.settled(60000);
+      const gone = shot();
+      E.set_layer(ID, was.on, was.opacity);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { title, button: true, rows, note: card.querySelector(".note")?.textContent, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
+        }, overAt.was);
+    check(mode, "the impoundment's overtopping is asked from its card and answered with the survey's numbers, and a slider raises the water", over.button && over.title === "Herman Impoundment" && /^1,336\.45 ft · surveyed Aug 2026/.test(over.rows?.["Water level"] ?? "") && /^1,341\.55 ft · \+5\.10 ft · 109\.2 ac-ft · through /.test(over.rows["First discharge"] ?? "") && /^1,343\.54 ft/.test(over.rows["Sandbag crest"] ?? "") && /^1,343\.84 ft · \+7\.39 ft · 160\.7 ac-ft/.test(over.rows["Rim spill"] ?? "") && /planning-level/.test(over.note ?? "") && over.steps === 44 && /^1,341\.55 ft · 22\.2 ac · 109\.2 ac-ft · leaving through /.test(over.first) && /over the rim$/.test(over.top) && /^1,336\.45 ft .* 5\.10 ft to go$/.test(over.low) && over.raised > 0.01 && over.more > 0.002 && over.less > 0.002 && over.gone < 0.01, `${over.title}; ${JSON.stringify(over.rows)}; ${over.steps} levels; "${over.first}" / "${over.top}" / "${over.low}"; view changed ${over.raised}, ${over.more}, ${over.less}; after closing ${over.gone}; names ${over.names?.join(" | ")}`);
+
     // a drawing sheet lies on the ground where it was registered: a picture layer, fetched when switched on,
     // drawn under the linework, inside its rectangle and nowhere else, and gone again when switched off
     // (a sheet drafted on a turned grid is a turned plan in a transparent frame, so about half its rectangle changes)
@@ -433,6 +529,28 @@ for (const mode of modes) {
         && w.next === "relief" && w.back === 0;
       check(mode, "the ground wears relief, slope, facing or elevation with a legend and a reading at the pointer, and contours that follow the zoom", ok, `relief ${w.relief.differ}/${w.relief.chroma}, slope ${w.slope.differ}/${w.slope.chroma} "${w.slope.read}", facing ${w.aspect.chroma} "${w.aspect.read}", elevation ${w.elevation.chroma} ${w.elevation.legend}; contours ${c.differ} ${c.said} at ${c.ftPx.toFixed(2)} ft/px, ${c.lo}–${c.hi} ft; back ${w.back}`);
     }
+
+    // ---- the sun is moved on its dome: the view is relit, the choice is kept, and "as photographed" puts it back to the pixel
+    const sunShot = `(() => { const E = SBV2.engine; const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_flow(SBV2.ground.flow()); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); })()`;
+    const sunDiffer = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n / (a.length / 4); };
+    const sunSaid = () => S(() => { const row = document.querySelector("#ground .sun"); return { ...SBV2.sun.said(), text: row.querySelector("b").textContent, back: row.querySelector("button").hidden, kept: localStorage.getItem("sbv2.sun.v1") }; });
+    await S(() => SBV2.settled());
+    const sun0 = await sunSaid();
+    const lit0 = await page.evaluate(sunShot);
+    // a press on the dome's north-west, two thirds of the way out
+    const domeAt = await S(() => { const b = document.querySelector("#ground .dome").getBoundingClientRect(); return { x: b.left + b.width * (0.5 - 0.33 * Math.SQRT1_2), y: b.top + b.height * (0.5 - 0.33 * Math.SQRT1_2), w: b.width }; });
+    await page.mouse.click(domeAt.x, domeAt.y);
+    await S(() => SBV2.settled());
+    const sun1 = await sunSaid();
+    const lit1 = sunDiffer(lit0, await page.evaluate(sunShot));
+    await page.keyboard.press("ArrowRight");
+    const sun2 = await sunSaid();
+    await S(() => document.querySelector("#ground .sun button").click());
+    await S(() => SBV2.settled());
+    const sun3 = await sunSaid();
+    const lit3 = sunDiffer(lit0, await page.evaluate(sunShot));
+    await S(() => document.activeElement?.blur?.());
+    check(mode, "the sun is dragged on its dome and the view is relit; the choice is kept; as photographed puts it back to the pixel", domeAt.w > 30 && sun0.photo && Math.abs(sun0.az - 180) < 0.01 && Math.abs(sun0.el - 33) < 0.01 && sun0.text === "S 180° · 33° up" && sun0.back && Math.abs(sun1.az - 315) < 3 && sun1.el > 22 && sun1.el < 42 && /^NW 31\d° · \d+° up$/.test(sun1.text) && !sun1.back && !!sun1.kept && lit1 > 0.02 && Math.abs(sun2.az - sun1.az - 5) < 0.01 && sun3.photo && sun3.back && sun3.kept === null && lit3 === 0, `${sun0.text} -> ${sun1.text} (view changed ${lit1.toFixed(3)}) -> right ${sun2.az.toFixed(1)} -> ${sun3.photo ? "as photographed" : "not back"}, view differs ${lit3}`);
 
     // a file is opened INTO what is here, as one edit: the current app's session (what this app keeps is taken, the
     // rest counted and said), and this app's own; a file that is not one is refused in words
@@ -546,6 +664,23 @@ for (const mode of modes) {
     const names3 = await S(() => JSON.parse(SBV2.engine.labels()));
     check(mode, "names stand on the ground in 3D too, and still do not overlap", names3.length > 0 && overlap(names3) === 0, `${names3.length} names`);
 
+    // the trees stand once the view is tilted, each cell of them at a level of detail; in plan the
+    // photograph shows them and none is drawn; switched off there are none
+    const trees = await S(async () => {
+      const E = SBV2.engine, ID = "base/trees", cam = Array.from(E.camera());
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
+      const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return +(n / (a.length / 4)).toFixed(3); };
+      const at = async (el, on) => { E.set_layer(ID, on, 1); E.fly(6372150, 2128750, 20, el, 700, 0); SBV2.kick(); await SBV2.settled(60000); return { stood: SBV2.stats[16], faces: SBV2.stats[17], px: shot() }; };
+      for (let k = 0; k < 400 && !(row() && row().trees >= 0); k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); }
+      const first = row();
+      const tilted = await at(40, true), bare = await at(40, false), plan = await at(90, true), planBare = await at(90, false);
+      E.set_layer(ID, first.on, 1);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { n: first.trees, on: first.on, stood: tilted.stood, faces: tilted.faces, changed: differ(tilted.px, bare.px), none: bare.stood, plan: plan.stood, planChanged: differ(plan.px, planBare.px) };
+    });
+    check(mode, "the trees stand once the view is tilted, and in plan the photograph shows them", trees.on && trees.n > 20000 && trees.n <= 24310 && trees.stood > 50 && trees.faces > trees.stood * 4 && trees.changed > 0.02 && trees.none === 0 && trees.plan === 0 && trees.planChanged === 0, `${trees.n} trees; tilted: ${trees.stood} drawn in ${trees.faces} triangles, ${(trees.changed * 100).toFixed(1)} % of the view; off ${trees.none}; in plan ${trees.plan}, ${trees.planChanged} changed`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
 
     // an orbit: right-drag turns about the point it began on

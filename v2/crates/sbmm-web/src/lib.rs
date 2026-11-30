@@ -6,6 +6,8 @@
 
 mod analysis;
 mod layers;
+mod solids;
+mod trees;
 mod work;
 
 use bytemuck::{Pod, Zeroable};
@@ -46,6 +48,7 @@ struct Globals {
     cam_u: [f32; 4],
     cam_f: [f32; 4],
     fog: [f32; 4],
+    solid: [f32; 4],
     wear: [f32; 4],
 }
 
@@ -138,6 +141,10 @@ pub struct Engine {
     marker: Option<[f64; 2]>,
     /// A feature whose shape is being changed; whether aiming snaps to vertices; the vertex snapped to, and whose.
     editing: Option<work::Editing>,
+    /// The water of an analysis at the level being looked at (`set_stage`).
+    stage: Option<work::Stage>,
+    /// Whether water moves on the view (`set_flow`).
+    flow: bool,
     snap: bool,
     snapped: Option<[f64; 2]>,
     snap_name: Option<String>,
@@ -172,6 +179,10 @@ pub struct Engine {
     cfg: LodConfig,
     lod_tint: bool,
     imagery: bool,
+    /// The trees, standing on the ground.
+    forest: trees::Forest,
+    /// The buildings.
+    built: solids::Built,
     /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
     wear: u32,
     contours: bool,
@@ -184,7 +195,7 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
-    stats: [f64; 16],
+    stats: [f64; 18],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
@@ -193,6 +204,15 @@ fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
 
 /// Unit vector towards a sun at a compass azimuth and an elevation, degrees.
 impl Engine {
+    /// How much of the trees is drawn, 0 to 1: none in a plan view (the
+    /// photograph shows every tree from above already), all of them once the
+    /// view is tilted a quarter of the way over.
+    fn tree_fade(&self) -> f32 {
+        let el = self.rig.cam.elevation.to_degrees();
+        let t = ((87.0 - el) / 14.0).clamp(0.0, 1.0) as f32;
+        t * t * (3.0 - 2.0 * t)
+    }
+
     /// The contour interval for this view, feet.
     fn interval(&self) -> f64 {
         sbmm_core::terrain::contour_interval(self.rig.cam.ft_per_px() * self.scale)
@@ -385,13 +405,19 @@ impl Engine {
         });
 
         let layers = layers::Layers::new(&device, &queue, format);
+        let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals);
+        let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals);
         Ok(Engine {
             reach,
             layers,
+            forest,
+            built,
             work: Default::default(),
             tool: None,
             marker: None,
             editing: None,
+            stage: None,
+            flow: false,
             snap: true,
             snapped: None,
             snap_name: None,
@@ -434,7 +460,7 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
-            stats: [0.0; 16],
+            stats: [0.0; 18],
         })
     }
 
@@ -654,7 +680,36 @@ impl Engine {
             self.sync_work();
             return Ok(true);
         }
+        if self.layers.solids().is_some_and(|t| t.1 == key) {
+            self.built.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            return Ok(true);
+        }
+        if self.layers.trees().is_some_and(|t| t.1 == key) {
+            self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            return Ok(true);
+        }
         self.layers.put(&self.device, key, bytes).map_err(js_err)
+    }
+
+    /// How far the trees' levels of detail reach, as a share of what a GPU is
+    /// given (1): less on a renderer that counts triangles.
+    pub fn set_tree_detail(&mut self, detail: f64) {
+        self.forest.detail = detail.clamp(0.1, 4.0);
+        self.dirty = true;
+    }
+
+    /// Whether water moves: a raindrop's run carries beads of light downhill,
+    /// and its legs through the pipes march. Off, each is the line it is.
+    pub fn set_flow(&mut self, on: bool) {
+        self.flow = on;
+        self.dirty = true;
+    }
+
+    /// Whether the view goes on changing by itself: water moves and some of it
+    /// is drawn. The page then asks for a frame at the animation's own pace;
+    /// with nothing to move, a view at rest draws nothing.
+    pub fn flowing(&self) -> bool {
+        self.flow && self.layers.flows()
     }
 
     /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
@@ -712,7 +767,12 @@ impl Engine {
     }
 
     /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
-    /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}]}]}`.
+    /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}],
+    /// picture, trees}]}`. `picture` is whether a layer's picture has arrived (null
+    /// for a layer with none); `trees` how many trees a layer of trees has (-1
+    /// until their table has arrived; null for any other layer); `solids` the same
+    /// for a layer that is a mesh of buildings, in triangles; `logs` the key
+    /// prefix under which a layer's features have their boring logs.
     pub fn layers(&self) -> String {
         let layers: Vec<serde_json::Value> = self
             .layers
@@ -723,8 +783,10 @@ impl Engine {
             .map(|(i, l)| {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
-                    "on": l.on, "opacity": l.opacity, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
-                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i),
+                    "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
+                    "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
+                    "logs": l.decl.logs,
                     "classes": l.decl.classes,
                 })
             })
@@ -970,6 +1032,13 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// Where the sun is: `[azimuth, elevation]` in degrees, then 1 when that is
+    /// where it was when the photograph was taken.
+    pub fn sun(&self) -> Vec<f32> {
+        let az = self.sun.x.atan2(self.sun.y).to_degrees().rem_euclid(360.0);
+        vec![az, self.sun.z.clamp(-1.0, 1.0).asin().to_degrees(), ((self.sun - self.sun0).length() < 1e-4) as u32 as f32]
+    }
+
     pub fn resize(&mut self, css_w: f64, css_h: f64, scale: f64) {
         self.scale = scale;
         self.config.width = ((css_w * scale).round() as u32).max(1);
@@ -1001,7 +1070,8 @@ impl Engine {
         self.moving = moving;
         self.stats[10] = moving as u32 as f64;
         self.stats[11] = 0.0;
-        if !moving && !self.dirty {
+        let flowing = self.flowing();
+        if !moving && !self.dirty && !flowing {
             return Ok(self.stats.to_vec());
         }
         self.dirty = false;
@@ -1020,6 +1090,7 @@ impl Engine {
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
             fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
+            solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
         };
 
@@ -1110,6 +1181,18 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
+            // the buildings' mesh, once their layer is on
+            if let Some((_, key, true)) = self.layers.solids().filter(|_| self.built.count().is_none()) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
+            // the trees' table, once their layer is on
+            if let Some((_, key, true)) = self.layers.trees().filter(|_| self.forest.count().is_none()) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
             for (name, list) in wanted_h.iter().chain(wanted_i.iter()) {
                 for id in list {
                     let key = pack::tile_key(name, id.z, id.x, id.y);
@@ -1130,6 +1213,13 @@ impl Engine {
         let mut owed = false;
         if let Some(w) = self.world.as_ref() {
             let t = now();
+            // the trees in view, each cell of them at the level of detail its distance calls for
+            let fade = self.tree_fade();
+            let shown = fade > 0.0 && self.layers.trees().is_some_and(|t| t.2);
+            let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
+            self.built.shown = fade > 0.0 && self.layers.solids().is_some_and(|t| t.2);
+            self.stats[16] = stood as f64;
+            self.stats[17] = faces as f64;
             let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
             self.stats[13] = drawn as f64;
             self.stats[14] = now() - t;
@@ -1192,6 +1282,9 @@ impl Engine {
                     pass.draw_indexed(0..self.grid_indices, 0, 0..s.count as u32);
                 }
             }
+            // what stands on the ground, against the ground's own depth
+            self.forest.draw(&mut pass);
+            self.built.draw(&mut pass);
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);

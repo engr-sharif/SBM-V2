@@ -51,6 +51,19 @@ pub struct LayerDecl {
     /// footprint), so the layer is found, named and picked like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// Pack key of a table of trees (`"t/trees"`): the layer is those trees,
+    /// standing on the ground. It has no geometry of its own (`chunk` is empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trees: Option<String>,
+    /// Pack key of a mesh of things that stand on the ground (`"s/buildings"`):
+    /// the layer is that mesh. It too has no geometry of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solids: Option<String>,
+    /// A key prefix (`"l/"`): the feature named N has a boring log — what was
+    /// logged down the hole — in the pack chunk `<prefix>N`, where it has one.
+    /// Read only when the feature is asked about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<String>,
     /// How strongly the layer is drawn when the app is first opened, where
     /// that is not fully (a sheet over a photograph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +152,16 @@ pub struct Stroke {
     /// Dash and gap, pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<[f32; 2]>,
+    /// Pixels a second that the line's pattern — its dashes, or beads of light
+    /// on a solid line — runs along it, the way its points run: a line that is
+    /// water moving. 0 for a line that is still. A view that does not animate
+    /// draws it as the line it is.
+    #[serde(default, skip_serializing_if = "still")]
+    pub flow: f32,
+}
+
+fn still(flow: &f32) -> bool {
+    *flow == 0.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -194,6 +217,12 @@ impl Catalog {
                     return Err(format!("layer {}: its picture has no key under i/, no extent, or no size", l.id));
                 }
             }
+            if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none()) {
+                return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/", l.id));
+            }
+            if l.logs.as_ref().is_some_and(|k| !k.starts_with("l/")) {
+                return Err(format!("layer {}: its features' logs have keys under l/", l.id));
+            }
             if l.opacity.is_some_and(|o| !(o > 0.0 && o <= 1.0)) {
                 return Err(format!("layer {}: an opacity is more than 0 and at most 1", l.id));
             }
@@ -231,8 +260,11 @@ mod tests {
                 on: true,
                 chunk: "v/dus".into(),
                 props: Some("p/dus".into()),
-                classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true, naming: None }],
+                classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None, flow: 0.0 }), fill: Some("#FFD23F1A".into()), point: None, labelled: true, naming: None }],
                 picture: None,
+                trees: None,
+                solids: None,
+                logs: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -247,7 +279,16 @@ mod tests {
         let c = sample();
         let j = c.to_json();
         assert_eq!(Catalog::from_json(&j).unwrap(), c);
-        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\"") && !j.contains("naming"));
+        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\"") && !j.contains("naming") && !j.contains("flow") && !j.contains("logs"));
+        // a line that is water moving, and features with logs, say so and come back the same
+        let mut w = sample();
+        w.layers[0].classes[0].stroke.as_mut().unwrap().flow = 30.0;
+        w.layers[0].logs = Some("l/".into());
+        let j = w.to_json();
+        assert!(j.contains("\"flow\":30") && j.contains("\"logs\":\"l/\""));
+        assert_eq!(Catalog::from_json(&j).unwrap(), w);
+        w.layers[0].logs = Some("p/".into());
+        assert!(w.check().is_err());
     }
 
     #[test]

@@ -7,7 +7,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 
 export type Wear = "photo" | "relief" | "slope" | "aspect" | "elevation";
 type Said = { wear: Wear; contours: boolean; interval: number; lo: number; hi: number };
-export type Ground = { said(): Said; set(wear: Wear, contours: boolean): void; frame(): void };
+export type Ground = { said(): Said; set(wear: Wear, contours: boolean): void; frame(): void; /** Whether water moves on the view. */ flow(): boolean; setFlow(on: boolean): void };
 
 const STORE = "sbv2.ground.v1";
 const WEARS: [Wear, string, string][] = [
@@ -23,15 +23,17 @@ const HYPSO = ["#265469", "#40826d", "#8da65c", "#d8bb7a", "#be8a60", "#ece8e3"]
 const WHEEL = Array.from({ length: 13 }, (_, i) => `hsl(${i * 30} 55% 55%)`);
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
-export function attachGround(engine: Engine, kick: () => void): Ground {
+/** `moves`: whether water moves when nothing has been chosen (not on a renderer that cannot keep up, nor where motion is unwelcome). */
+export function attachGround(engine: Engine, kick: () => void, moves: boolean): Ground {
   const panel = document.getElementById("layers")!;
   const sec = document.createElement("section");
   sec.id = "ground";
-  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours</span><em></em></label>`;
+  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours</span><em></em></label><label class="ct mv"><input type="checkbox"><span>Moving water</span></label>`;
   panel.insertBefore(sec, panel.querySelector(".body"));
   const pick = sec.querySelector<HTMLElement>(".pick")!;
   const lg = sec.querySelector<HTMLElement>(".lg")!;
   const box = sec.querySelector<HTMLInputElement>("input")!;
+  const mv = sec.querySelector<HTMLInputElement>(".mv input")!;
   const every = sec.querySelector<HTMLElement>(".ct em")!;
 
   const said = (): Said => JSON.parse(engine.ground()) as Said;
@@ -53,10 +55,25 @@ export function attachGround(engine: Engine, kick: () => void): Ground {
   };
   const set = (wear: Wear, contours: boolean) => {
     if (!engine.set_ground(wear, contours)) return;
-    try { localStorage.setItem(STORE, JSON.stringify({ wear, contours })); } catch { /* not kept */ }
+    keep();
     draw();
     kick();
   };
+  // water moving: a choice of its own, kept with the rest; until it is made, the page's own answer stands
+  let flow: boolean | null = null;
+  const keep = () => {
+    const g = said();
+    try { localStorage.setItem(STORE, JSON.stringify({ wear: g.wear, contours: g.contours, ...(flow === null ? {} : { flow }) })); } catch { /* not kept */ }
+  };
+  const setFlow = (on: boolean) => {
+    flow = on;
+    engine.set_flow(on);
+    mv.checked = on;
+    keep();
+    kick();
+  };
+  mv.onchange = () => setFlow(mv.checked);
+  mv.parentElement!.title = "A raindrop's run carries light downhill, and its legs through the pipes march";
 
   for (const [wear, label, title] of WEARS) {
     const b = document.createElement("button");
@@ -82,11 +99,14 @@ export function attachGround(engine: Engine, kick: () => void): Ground {
 
   // what was worn last time
   try {
-    const was = JSON.parse(localStorage.getItem(STORE) ?? "null") as { wear?: Wear; contours?: boolean } | null;
+    const was = JSON.parse(localStorage.getItem(STORE) ?? "null") as { wear?: Wear; contours?: boolean; flow?: boolean } | null;
     if (was && typeof was.wear === "string") engine.set_ground(was.wear, was.contours === true);
+    if (was && typeof was.flow === "boolean") flow = was.flow;
   } catch { /* nothing kept */ }
+  mv.checked = flow ?? moves;
+  engine.set_flow(mv.checked);
   draw();
   kick();
   // the interval follows the zoom: the label is looked at again each frame, and written only when it changed
-  return { said, set, frame: draw };
+  return { said, set, frame: draw, flow: () => mv.checked, setFlow };
 }

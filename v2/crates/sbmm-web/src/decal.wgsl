@@ -18,6 +18,7 @@
 // `common.wgsl` is prepended.
 
 const CLASSES: u32 = 16u;
+const BEAD_PX: f32 = 45.0;   // pixels from one bead of moving water to the next
 
 struct Style {
     stroke: array<vec4<f32>, 16>,   // line colour, straight alpha
@@ -164,14 +165,23 @@ fn line_fs(i: LineOut) -> @location(0) vec4<f32> {
     let dpx = length(pa - d * t) / ftpp;
     var core = clamp(w.x * 0.5 - dpx + 0.5, 0.0, 1.0);
     let cased = clamp(w.x * 0.5 + w.y - dpx + 0.5, 0.0, 1.0);
+    // sized on screen, at the nearest power of two of the scale, so a pattern does not crawl as the view moves
+    let scale = exp2(round(log2(ftpp)));
+    let s = i.info.x + dot(pa, d) / max(length(d), 1e-4);
+    // water moving: the line's pattern runs the way its points run, so many pixels a second (G.solid.y is the clock, under 0 when nothing animates)
+    var run = 0.0;
+    if (S.pt[c].z > 0.0 && G.solid.y >= 0.0) { run = G.solid.y * S.pt[c].z; }
+    var col = S.stroke[c];
     if (w.z > 0.0) {
-        // dashes are sized on screen, at the nearest power of two of the scale, so they do not crawl as the view moves
-        let scale = exp2(round(log2(ftpp)));
         let period = (w.z + w.w) * scale;
-        let s = i.info.x + dot(pa, d) / max(length(d), 1e-4);
-        core *= clamp((w.z * scale - fract(s / period) * period) / ftpp + 0.5, 0.0, 1.0);
+        core *= clamp((w.z * scale - fract((s / scale - run) / (w.z + w.w)) * period) / ftpp + 0.5, 0.0, 1.0);
+    } else if (run > 0.0) {
+        // a solid line carries beads of light: each a bright head with the light falling away behind it
+        let u = fract((s / scale - run) / BEAD_PX);
+        let head = smoothstep(0.55, 0.93, u) * (1.0 - smoothstep(0.93, 1.0, u));
+        col = vec4<f32>(mix(col.rgb, vec3<f32>(1.0), head * head * 0.75), col.a);
+        core = max(core, clamp(w.x * 0.5 + head * 0.7 - dpx + 0.5, 0.0, 1.0) * step(dpx, w.x * 0.5 + w.y));
     }
-    let col = S.stroke[c];
     let a = core * col.a;
     let edge = (cased - core) * 0.62 * col.a;   // the dark casing outside the line
     let k = (a + edge * (1.0 - a)) * S.opts.x;

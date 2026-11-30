@@ -18,6 +18,7 @@ use sbmm_core::survey::{Survey, Window};
 use sbmm_core::work::coord_text;
 use sbmm_kernels::job::{build_volume_job, BaseMode};
 use sbmm_kernels::network::Network;
+use sbmm_kernels::overtop::{self, AnalyseOptions, Analysis, OvertopReason, Seed, SurveyFacts};
 use sbmm_kernels::trace::{Trace, TraceOptions, Tracer, HALF_COARSE, HALF_FINE};
 use sbmm_kernels::Grid;
 use serde_json::{json, Value};
@@ -60,6 +61,12 @@ enum Job {
     /// The ground standing above (fill) and lying below (cut) the surface
     /// stretched across an area's own edge: the memo method of the current app.
     Volume { ring: Vec<[f64; 2]> },
+    /// What it takes for a body of water to overtop: from its flat return on the
+    /// lidar up, the first way out the rising water finds (a conduit, then the
+    /// rim), with the area and the storage at each level. `ring` is the water's
+    /// outline. One window of ground an attempt; an answer that the water ran
+    /// to the window's edge asks for a wider one.
+    Overtop { ring: Vec<[f64; 2]>, storm: bool, broken: Vec<String>, pad: f64, attempt: usize },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -80,6 +87,83 @@ fn two_figures(v: f64) -> String {
     } else {
         s
     }
+}
+
+/// A number with its thousands marked and `places` decimals: `1,341.55`.
+fn fixed(v: f64, places: usize) -> String {
+    let s = format!("{:.*}", places, v.abs());
+    let (whole, frac) = s.split_once('.').unwrap_or((&s, ""));
+    let whole = coord_text(whole.parse::<f64>().unwrap_or(0.0));
+    format!("{}{whole}{}{frac}", if v < 0.0 { "-" } else { "" }, if places > 0 { "." } else { "" })
+}
+
+/// An overtopping analysis as the page takes it: the levels in the order the
+/// rising water meets them, each a row of the card; the stage table with the
+/// water's outline at every level, for the view to draw; and where each way
+/// out is. Outlines are kept to a hundredth of a foot.
+fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>, grid: &str) -> Value {
+    let r = &a.result;
+    let acft = |ft3: f64| ft3 / 43560.0;
+    // the storage and the area at a level, from the stage table's own row for it
+    let at = |level: f64| r.stage.iter().find(|s| (s.level - level).abs() < 1e-6);
+    let said = |level: f64| match at(level) {
+        Some(s) => format!("{} ft · +{} ft · {} ac-ft", fixed(level, 2), fixed(level - r.z0, 2), fixed(acft(s.storage_ft3), 1)),
+        None => format!("{} ft · +{} ft", fixed(level, 2), fixed(level - r.z0, 2)),
+    };
+    let label = |id: &str| net.and_then(|n| n.links.iter().find(|l| l.id == id)).map(|l| l.label.clone()).unwrap_or_else(|| storm::said(id));
+    let mut rows: Vec<[String; 2]> = Vec::new();
+    rows.push(["Water level".into(), match (facts.and_then(|f| f.water_level), r.z0_lidar) {
+        (Some(_), Some(l)) => format!("{} ft · surveyed Aug 2026 (lidar {})", fixed(r.z0, 2), fixed(l, 2)),
+        _ => format!("{} ft · the lidar's flat return", fixed(r.z0, 2)),
+    }]);
+    // what the rising water meets, lowest first: the conduit (the surveyed pipes, where the survey
+    // has them), the sandbag crest, the rim
+    let rim = r.primary.as_ref().map(|p| p.level);
+    let mut marks: Vec<Value> = Vec::new();
+    if let Some(c) = &r.conduit_spill {
+        rows.push(["First discharge".into(), format!("{} · through {}", said(c.stage_level), label(&c.id))]);
+        marks.push(json!({ "kind": "conduit", "level": c.stage_level, "x": r2(c.x), "y": r2(c.y), "name": label(&c.id), "id": c.id, "outlet": [r2(c.outlet[0]), r2(c.outlet[1])] }));
+    } else if let Some(p) = facts.and_then(|f| f.pipe_invert) {
+        rows.push(["Surveyed pipe inverts".into(), said(p)]);
+    }
+    if let Some(w) = facts.and_then(|f| f.wall_crest) {
+        rows.push(["Sandbag crest".into(), said(w)]);
+    }
+    if let Some(p) = &r.primary {
+        let below = r.conduit_spill.as_ref().filter(|c| c.stage_level < p.level);
+        // the rim's level is between two rows of the table: its storage is the analysis's own
+        let rim = format!("{} ft · +{} ft · {} ac-ft", fixed(p.level, 2), fixed(p.level - r.z0, 2), fixed(acft(r.storage_ft3), 1));
+        rows.push(["Rim spill".into(), match below {
+            Some(c) => format!("{rim} · {} ft above {}", fixed(p.level - c.stage_level, 2), label(&c.id)),
+            None => rim,
+        }]);
+        marks.push(json!({ "kind": "rim", "level": p.level, "x": r2(p.x), "y": r2(p.y), "name": "rim spill" }));
+    }
+    for c in r.clusters.iter().filter(|c| c.rank > 1) {
+        marks.push(json!({ "kind": "low", "level": c.level, "x": r2(c.x), "y": r2(c.y), "name": format!("rim low {}", c.rank), "above_ft": c.above_ft }));
+    }
+    rows.push(["Water surface at the rim".into(), format!("{} ac", fixed(r.area_ft2 / 43560.0, 1))]);
+    let stage: Vec<Value> = r
+        .stage
+        .iter()
+        .map(|s| {
+            let rings: Vec<Vec<[f64; 2]>> = s.rings.iter().map(|ring| ring.iter().map(|p| [r2(p[0]), r2(p[1])]).collect()).collect();
+            json!({ "level": s.level, "area_ft2": s.area_ft2, "storage_ft3": s.storage_ft3, "extra": s.extra, "via": s.via.as_deref().map(label), "rings": rings })
+        })
+        .collect();
+    let lidar = format!("{} lidar (Jan 2024)", if r.cell <= 1.0 { "1-ft" } else { "2-ft" });
+    let note = match facts {
+        Some(_) => format!("{lidar} · water level, pipe inverts and sandbag crest from the Aug 2026 survey · static, no inflow · planning-level"),
+        None => format!("{lidar} · static, no inflow · planning-level"),
+    };
+    json!({
+        "rows": rows, "note": note, "marks": marks, "stage": stage,
+        "z0": r.z0, "z0_lidar": r.z0_lidar, "surveyed": facts.is_some(),
+        "rim": rim, "conduit": r.conduit_spill.as_ref().map(|c| json!({ "id": c.id, "level": c.level, "stage_level": c.stage_level })),
+        "freeboard_ft": r.freeboard_ft, "freeboard_conduit_ft": r.freeboard_conduit_ft,
+        "area_ft2": r.area_ft2, "storage_ft3": r.storage_ft3,
+        "cell": r.cell, "grid": grid, "pad": a.pad, "attempts": a.attempts,
+    })
 }
 
 /// Feet a pipe's drawn line may end from where the water goes in or comes out
@@ -156,6 +240,8 @@ pub struct Host {
     got: HashMap<String, Vec<u8>>,
     /// The storm network, once a job has needed it; `Some(None)`: the pack has none.
     network: Option<Option<Network>>,
+    /// What the August-2026 survey measured at the impoundment, which travels with the network.
+    facts: Option<SurveyFacts>,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -172,7 +258,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -194,6 +280,19 @@ impl Host {
                     return Err("the job has no ring of three points or more".into());
                 }
                 Job::Volume { ring }
+            }
+            Some("overtop") => {
+                let ring: Vec<[f64; 2]> = j["ring"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
+                if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
+                    return Err("the job has no ring of three points or more".into());
+                }
+                Job::Overtop {
+                    ring,
+                    storm: j["storm"].as_bool().unwrap_or(true),
+                    broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+                    pad: overtop::PAD_FT,
+                    attempt: 1,
+                }
             }
             other => return Err(format!("no such job: {other:?}")),
         };
@@ -243,7 +342,9 @@ impl Host {
         }
         match self.got.remove(storm::CHUNK) {
             Some(bytes) => {
-                let net = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(storm::from_json).map_err(|e| Step::Fail(format!("the storm network: {e}")))?;
+                let text = std::str::from_utf8(&bytes).map_err(|e| Step::Fail(format!("the storm network: {e}")))?;
+                let net = storm::from_json(text).map_err(|e| Step::Fail(format!("the storm network: {e}")))?;
+                self.facts = storm::facts_in(text);
                 self.network = Some(Some(net));
                 Ok(())
             }
@@ -314,6 +415,41 @@ impl Host {
                     "fill_yd3": fill, "cut_yd3": cut, "net_yd3": fill - cut,
                     "area_ft2": r.n as f64 * built.step * built.step, "step": built.step, "grid": g.name, "perimeter_samples": built.n_perim,
                 }))
+            }
+            Job::Overtop { ring, storm, broken, pad, attempt } => {
+                // the network's chunk carries the survey's facts too: wanted whether or not the drains are taken to work
+                if let Err(step) = self.network() {
+                    return step;
+                }
+                let seed = Seed::Ring(ring.clone());
+                let bbox = overtop::window_of(&seed, *pad);
+                // ONE grid: the finest that holds the whole window, else the coarsest
+                let k = self.survey.grids.iter().position(|g| g.covers(bbox)).unwrap_or(self.survey.grids.len() - 1);
+                let grid = match self.survey.window(k, bbox, 2) {
+                    Ok(Some(w)) => grid_of(w),
+                    Ok(None) => return Step::Fail("outside the surveyed ground".into()),
+                    Err(files) => return Step::Need(files),
+                };
+                let net = self.network.as_ref().and_then(|n| n.as_ref());
+                let opts = AnalyseOptions {
+                    network: net,
+                    storm: *storm,
+                    broken: net.map(|n| n.links.iter().enumerate().filter(|(_, l)| broken.contains(&l.id)).map(|(i, _)| i).collect()).unwrap_or_default(),
+                    survey: self.facts.clone(),
+                };
+                let name = self.survey.grids[k].name.clone();
+                let Some(a) = overtop::attempt_at(std::slice::from_ref(&grid), &seed, &opts, *pad, *attempt) else { return Step::Fail("outside the surveyed ground".into()) };
+                match a.result.reason {
+                    OvertopReason::Window if *attempt < overtop::ATTEMPTS => {
+                        *pad += overtop::PAD_FT;
+                        *attempt += 1;
+                        Step::More
+                    }
+                    OvertopReason::Window => Step::Fail("the water finds no way out within half a mile of its shore".into()),
+                    OvertopReason::NoSeed => Step::Fail("no flat water there on the lidar to rise from".into()),
+                    OvertopReason::NoSpill => Step::Fail("the water finds no way out on the surveyed ground".into()),
+                    OvertopReason::Ok => Step::Done(overtop_json(&a, net, self.facts.as_ref().filter(|_| a.survey_applied), &name)),
+                }
             }
             Job::Drop { x, y, storm, broken, tracer } => {
                 if *storm {

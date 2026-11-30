@@ -300,7 +300,94 @@ the current app a sheet is two things — an image overlay on the map, and a
 separate drape mesh in 3D with its own switch that a preset could silently
 turn off (v25); here it is one layer with one switch.
 
-131 native tests cover the rules. Known and not yet done: the photograph is
+**Trees.** The current app's table of 24,310 trees (both lidar surveys: where
+each stands, its height, the radius of its crown, a form, the photograph's
+colour) goes into the pack as one chunk of 340 kB with ONE thing added by the
+builder: the ground each tree stands on, read from the survey's own grids, so
+the view stands a tree up without asking the ground for anything (12 trees
+have no surveyed ground under them and are left out; `--verify` reads every
+tree back against the table and its ground against the grids, to 0.02 ft).
+A tree is one instance of one of nine small meshes — three forms at three
+levels of detail, generated, at most 90 triangles — in a buffer written once,
+in the order of 512-ft cells of ground; a frame picks a level for each cell in
+view by its distance and draws that cell's trees of each form: a few hundred
+small draws and nothing uploaded. The colour is the current app's one rule,
+ported to the bit (its hash is past what a JavaScript number holds exactly,
+and is worked the same way). They are drawn in the ground's pass against its
+depth, so a hill hides a tree and a tree hides a boundary behind it; in a plan
+view the photograph already shows every tree, so they fade in as the view
+tilts and none is drawn straight down. Not yet: a tree's card, shadows.
+
+**Buildings.** The 73 footprints EA drew as a building's or a shed's outline
+stand as solids: each from 1.5 ft under its lowest ground to an eave at the
+lidar's height for it (the current app's rule and its clamps: 7.5 to 22 ft,
+6.5 to 10 for a shed), a gable along the long side of a plain four-cornered
+footprint and a flat roof otherwise, under the photograph's own roof colour.
+EA's structures layer holds 30 more that have no walls — sidewalks (one is
+four acres), concrete slabs, decks, roof overhangs — and those are left on
+the ground: the current app stands all 103 up, behind a row that is off. The
+builder makes the mesh in one chunk and `--verify` builds it again from the
+source and reads it back; the view draws it in one call beside the trees, against the
+same depth, fading in with the same tilt. What is measured is the footprint,
+the height and the colour; the roof's shape is not, and its pitch is a common
+one. Not yet: a building's card, fences, poles.
+
+**The drainage map is in the pack.** The current app works it out in the
+browser the first time its row is ticked: 5 to 10 s over 21.6 M cells and half
+a gigabyte. The builder has the same rasters and the same kernel natively, so
+it runs the job once at build time (twice: again with the outfalls left apart,
+for where-the-water-goes; 8 s in all) and ships the answer as four ordinary
+layers — catchments by outlet, by first capture (60 ponds, 5 inlets), the
+longest flow paths, and the four classes of where the water goes — that draw
+the moment their row is switched on. `--verify` runs the job again from the
+pack's own storm chunk and holds it to the recorded numbers: 403.03 / 293.45 /
+282.01 ac by outlet, 403.03 / 84.14 / 197.87 / 293.45 ac by class, the three
+named ponds at their levels through their conduits, no loop and no flat.
+Recomputing it when a conduit is taken as broken is the worker's, later.
+
+**Overtopping.** The kernel is in the library, to the bit (20 runs against the
+JavaScript and its own host code, 1.6 million values, none different). It is a
+job of the worker like the raindrop: one window of the survey's own nodes from
+the pack's tiles an attempt, a wider one when the water runs to the window's
+edge; the answer equals the whole-raster analysis value for value for the
+impoundment (drains working and left out), Frog Pond and Green Pond. What the
+August-2026 survey measured at the impoundment (the water level, the two
+discharge pipes' inverts, the sandbag crest) travels in the pack beside the
+storm network, reduced as the current app reduces it. On the page it is a
+button on a water body's card: the levels in the order the rising water meets
+them (1,336.45 surveyed; the pipes at 1,341.55, +5.10 ft, 109.2 ac-ft; the
+sandbag crest at 1,343.54; the rim at 1,343.84, 160.7 ac-ft), and a slider
+that raises the water on the view through the 44 rows of the stage table with
+each way out marked, and a button that sets a raindrop down at the first way
+out and keeps its route. Not yet: the rim band, the rim's own overflow route.
+
+**Water that moves.** A line's stroke can say it is water moving, and how
+fast: the shader then runs the line's own pattern the way its points run —
+beads of light down a raindrop's run, its dashed legs marching through the
+pipes, and the dashes of the drainage map's longest flow paths, which the
+kernel traces from the furthest cell down to the outlet. It is one number in
+the catalog and a clock in the frame's globals: nothing is uploaded and no
+geometry is made, where the current app keeps a particle buffer per route.
+The view asks for a frame every other refresh only while such a line is
+drawn and *Moving water* is on; it is off where the renderer is software or
+the system asks for less motion, and then each is the still line it was, to
+the pixel. With it off, or nothing to move, a view at rest draws nothing.
+
+**Boring logs.** What was logged down each of the 44 holes of the 2025
+investigation travels as a chunk of its own (13 kB at most), fetched when the
+hole is asked about; `--verify` reads each back as the source's own record.
+The card leads with the log — the native contact as the logger wrote it, the
+strata reading beside it, bedrock, groundwater, depth, who drilled and who
+logged — then the strip log, and the hole's tables leave as one CSV; the
+dataset's row, which was made from the log, folds away under it. The strip,
+the rows and the CSV are a module of the page with no page in it, tested in
+node against the current app's own module for every hole: the CSV and the
+rows are identical, the strip element for element except where the current
+app prints one text over another — there the later one is left to the
+shape's tooltip, which is the rule the current app's log window already
+follows. Not yet: the log window (the sheet at scale, compare), the fence.
+
+About 150 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

@@ -75,6 +75,8 @@ fn style_of(decl: &LayerDecl, opacity: f32) -> Style {
             s.pout[i] = linear(p.outline.as_deref().and_then(colour).unwrap_or([16, 22, 26, 255]));
             s.pt[i] = [p.size, shape_id(&p.shape), 0.0, 0.0];
         }
+        // a line that is water moving: how fast its pattern runs (the third number of a class's symbol, which a symbol does not use)
+        s.pt[i][2] = c.stroke.as_ref().map_or(0.0, |st| st.flow);
     }
     s.opts = [opacity, 0.0, 0.0, 0.0];
     s
@@ -103,6 +105,8 @@ struct Loaded {
     /// The picture of the names, and where each name is in it: `[u, v, w, h]` of
     /// the texture and `[w, h]` in CSS pixels.
     atlas: Option<(wgpu::BindGroup, Vec<([f32; 4], [f32; 2])>)>,
+    /// Whether any of its lines is water moving (a class with a `flow`).
+    flows: bool,
 }
 
 struct Level {
@@ -239,6 +243,10 @@ pub const WATER: &str = "mywork/water";
 pub fn unlisted(id: &str) -> bool {
     id == SKETCH || id == WATER
 }
+/// Pixels a second along a line of moving water. The clock is wrapped at
+/// `FLOW_WRAP_S` seconds, where the beads (45 px apart) are back where they were.
+pub const FLOW_PX: f32 = 45.0;
+pub const FLOW_WRAP_S: f64 = 4096.0;
 const RUN: &str = "#4FC3F7";
 const PIPE: &str = "#7FA7C9";
 
@@ -248,7 +256,7 @@ fn own_layers() -> Vec<LayerDecl> {
     use sbmm_core::catalog::{Class, Stroke, Symbol};
     let class = |name: &str, color: &str, width: f32, fill: Option<&str>, point: Option<(&str, f32)>, dash: Option<[f32; 2]>, labelled: bool| Class {
         name: name.into(),
-        stroke: Some(Stroke { color: color.into(), width, casing: 1.2, dash }),
+        stroke: Some(Stroke { color: color.into(), width, casing: 1.2, dash, flow: 0.0 }),
         fill: fill.map(String::from),
         point: point.map(|(shape, size)| Symbol { shape: shape.into(), size, color: color.into(), outline: Some("#0D1215".into()) }),
         labelled,
@@ -264,6 +272,9 @@ fn own_layers() -> Vec<LayerDecl> {
         props: None,
         classes,
         picture: None,
+        trees: None,
+        solids: None,
+        logs: None,
         opacity: None,
         max_ft_per_px: None,
         label_max_ft_per_px: None,
@@ -276,9 +287,16 @@ fn own_layers() -> Vec<LayerDecl> {
         c.naming = Some(Naming { style: style.into(), min_px, ..Default::default() });
         c
     };
+    // water moving: a raindrop's run over the ground, and its legs through the pipes
+    let flowing = |mut c: Class| {
+        if let Some(st) = c.stroke.as_mut() {
+            st.flow = FLOW_PX;
+        }
+        c
+    };
     vec![
-        decl(WATER, "Water", vec![named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false)], 19.0),
-        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), class("raindrop", RUN, 2.8, None, None, None, true)], 20.0),
+        decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0)], 19.0),
+        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true))], 20.0),
         decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false)], 0.0),
     ]
 }
@@ -590,6 +608,10 @@ impl Layers {
                 Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None }
             });
             self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic });
+            // a layer with no geometry of its own (a table of trees) has nothing to wait for
+            if self.list.last().unwrap().decl.chunk.is_empty() {
+                self.install(device, self.list.len() - 1, VectorLayer::default());
+            }
         }
         // the engine's own two layers, last so they are drawn over everything: what the user
         // has made, and the sketch in hand. They are layers like any other — draped, named and
@@ -689,6 +711,20 @@ impl Layers {
         self.list.iter().filter(|l| l.on && l.loaded.is_none() && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.as_str()).chain(pictures)
     }
 
+    /// The layer that is the trees: its place in the list, the pack key of their table, and whether it is on.
+    pub fn trees(&self) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.trees.as_deref()?, l.on && l.opacity > 0.0)))
+    }
+
+    /// The layer that is the buildings: its place in the list, the pack key of their mesh, and whether it is on.
+    /// Whether a layer that is drawn has a line that is water moving: a view that animates goes on drawing while one has.
+    pub fn flows(&self) -> bool {
+        self.list.iter().any(|l| l.on && l.opacity > 0.0 && l.loaded.as_ref().is_some_and(|ld| ld.flows))
+    }
+    pub fn solids(&self) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref()?, l.on && l.opacity > 0.0)))
+    }
+
     /// Has a layer's picture arrived? `None` for a layer that has none.
     pub fn pictured(&self, i: usize) -> Option<bool> {
         self.list[i].pic.as_ref().map(|p| p.view.is_some())
@@ -733,7 +769,8 @@ impl Layers {
             lines.extend(REDUCED_AT.map(|tol| Level { tol, state: LevelState::Unbuilt }));
         }
         let (fills, points) = (Batch::new(device, "fills", fills), Batch::new(device, "points", points));
-        self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None });
+        let flows = vector.features.iter().any(|f| f.kind == sbmm_core::vector::Kind::Line && decl.classes.get(f.class as usize).and_then(|c| c.stroke.as_ref()).is_some_and(|st| st.flow > 0.0));
+        self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None, flows });
     }
 
     /// The ground has changed inside a box (world feet): what is laid there is laid again when next in view.

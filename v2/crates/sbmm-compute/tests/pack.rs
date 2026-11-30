@@ -259,3 +259,75 @@ fn the_golden_number_from_the_pack_s_tiles() {
     let off = h.start(r#"{"kind":"volume","ring":[[6360000,2120000],[6360100,2120000],[6360100,2120100]]}"#).unwrap();
     assert_eq!(h.step(off), Step::Fail("outside the surveyed ground".into()));
 }
+
+/// The outline of a water body EA mapped, by name (`data/design_gis.json`, the largest ring of that name).
+fn water_ring(name: &str) -> Vec<[f64; 2]> {
+    let d = support::read_json("data/design_gis.json");
+    let mut best: Vec<[f64; 2]> = Vec::new();
+    for f in d["features"].as_array().unwrap() {
+        if f["properties"]["layer"] != "water" || f["properties"]["name"] != name {
+            continue;
+        }
+        let ring: Vec<[f64; 2]> = f["geometry"]["coordinates"][0].as_array().into_iter().flatten().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect();
+        if ring.len() > best.len() {
+            best = ring;
+        }
+    }
+    assert!(best.len() >= 3, "no water body called {name}");
+    best
+}
+
+#[test]
+fn overtopping_from_the_pack_s_tiles_is_the_analysis_of_the_whole_rasters() {
+    use sbmm_kernels::overtop::{analyse, AnalyseOptions, Seed};
+    let Some(pack) = pack() else { return };
+    let net = network();
+    let facts = sbmm_compute::storm::facts_from_dataset(&support::read_json("data/datasets/ds_survey_2026.json")).expect("the survey has a water-level shot");
+    for (name, storm, rows) in [("Herman Impoundment", true, 44), ("Herman Impoundment", false, 44), ("Frog Pond", true, 0), ("Green Pond", true, 0)] {
+        let ring = water_ring(name);
+        let mut h = host(&pack);
+        let job = serde_json::json!({ "kind": "overtop", "ring": ring, "storm": storm }).to_string();
+        let (r, files) = run(&mut h, &pack, &job);
+        let whole = analyse(support::stack(), &Seed::Ring(ring.clone()), &AnalyseOptions { network: Some(&net), storm, broken: Vec::new(), survey: Some(facts.clone()) }).expect("the analysis runs");
+        let w = &whole.result;
+        // the same levels, the same water, the same table: the tiles gave the kernel the rasters' own nodes
+        assert_eq!(r["z0"].as_f64(), Some(w.z0), "{name}: water level");
+        assert_eq!(r["rim"].as_f64(), w.primary.as_ref().map(|p| p.level), "{name}: rim spill");
+        assert_eq!(r["storage_ft3"].as_f64(), Some(w.storage_ft3), "{name}: storage at the rim");
+        assert_eq!(r["surveyed"].as_bool(), Some(whole.survey_applied), "{name}: whether the survey's facts were applied");
+        assert_eq!(r["conduit"]["stage_level"].as_f64(), w.conduit_spill.as_ref().map(|c| c.stage_level), "{name}: first discharge");
+        let stage = r["stage"].as_array().unwrap();
+        assert_eq!(stage.len(), w.stage.len(), "{name}: stage rows");
+        for (a, b) in stage.iter().zip(&w.stage) {
+            assert_eq!((a["level"].as_f64(), a["area_ft2"].as_f64(), a["storage_ft3"].as_f64(), a["extra"].as_bool()), (Some(b.level), Some(b.area_ft2), Some(b.storage_ft3), Some(b.extra)), "{name}: a stage row");
+            assert_eq!(a["rings"].as_array().unwrap().len(), b.rings.len(), "{name}: a stage row's outline");
+        }
+        if rows > 0 {
+            assert_eq!(stage.len(), rows, "{name}: the table the current app records");
+        }
+        let said: Vec<String> = r["rows"].as_array().unwrap().iter().map(|x| format!("{}: {}", x[0].as_str().unwrap(), x[1].as_str().unwrap())).collect();
+        println!("{name}, drains {}: {files} files; {}", if storm { "working" } else { "left out" }, said.join(" | "));
+    }
+    // what the card says of the impoundment, with the drains working: the survey's numbers
+    let (r, _) = run(&mut host(&pack), &pack, &serde_json::json!({ "kind": "overtop", "ring": water_ring("Herman Impoundment") }).to_string());
+    let row = |k: &str| r["rows"].as_array().unwrap().iter().find(|x| x[0] == k).map(|x| x[1].as_str().unwrap().to_string()).unwrap_or_default();
+    assert_eq!(row("Water level"), "1,336.45 ft · surveyed Aug 2026 (lidar 1,336.58)");
+    assert_eq!(row("First discharge"), "1,341.55 ft · +5.10 ft · 109.2 ac-ft · through herman pipe s");
+    assert_eq!(row("Sandbag crest"), "1,343.54 ft · +7.09 ft · 153.8 ac-ft");
+    assert!(row("Rim spill").starts_with("1,343.84 ft · +7.39 ft · 160.7 ac-ft"), "{}", row("Rim spill"));
+    // a ring over no water is refused in words
+    let dry = serde_json::json!({ "kind": "overtop", "ring": [[6372000.0, 2129000.0], [6372040.0, 2129000.0], [6372040.0, 2129040.0]] }).to_string();
+    let mut h = host(&pack);
+    let id = h.start(&dry).unwrap();
+    let mut said = String::new();
+    for _ in 0..200 {
+        match h.step(id) {
+            Step::Need(names) => names.iter().for_each(|n| h.put(n, &std::fs::read(pack.join(format!("{n}.bin"))).unwrap()).unwrap()),
+            Step::More => {}
+            Step::Done(v) => { said = format!("done: {}", v["rows"]); break; }
+            Step::Fail(why) => { said = why; break; }
+        }
+    }
+    println!("a ring on dry ground: {said}");
+    assert!(!said.is_empty());
+}
