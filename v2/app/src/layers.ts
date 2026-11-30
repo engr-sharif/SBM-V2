@@ -13,12 +13,14 @@ import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
 import type { Tools } from "./tools.ts";
 import { STYLES } from "./labels.ts";
+import { READ, sig2, type Reading } from "./hud.ts";
 import type { Compute } from "./compute.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null };
+type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
 
@@ -28,6 +30,32 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   if (text) e.textContent = text;
   return e;
 };
+
+/** How far along a scale a value is, 0 to 1 (the engine's own rule: `Values::along`). */
+const along = (s: Scale, v: number) => Math.min(1, Math.max(0, s.log ? Math.log(Math.max(v, s.lo) / s.lo) / Math.log(s.hi / s.lo) : (v - s.lo) / (s.hi - s.lo)));
+
+/** A layer of values' scale: its colours from one end to the other, the values along it, and a mark the pointer moves. */
+function scaleOf(id: string, s: Scale): HTMLElement {
+  const box = el("div", "scale");
+  box.dataset.layer = id;
+  const bar = el("div", "bar");
+  bar.style.background = `linear-gradient(to right, ${s.stops.map(p => `${p.color.slice(0, 7)} ${(along(s, p.at) * 100).toFixed(1)}%`).join(", ")})`;
+  const mark = el("i", "mark");
+  mark.hidden = true;
+  bar.append(mark);
+  // the values named along it: each power of ten of a log scale, five even steps of any other
+  const ticks = el("div", "ticks");
+  const at: number[] = [];
+  if (s.log) for (let d = Math.ceil(Math.log10(s.lo) - 1e-9); d <= Math.log10(s.hi) + 1e-9; d++) at.push(10 ** d);
+  else for (let k = 0; k <= 4; k++) at.push(s.lo + ((s.hi - s.lo) * k) / 4);
+  for (const v of at) {
+    const t = el("span", "", v >= 1000 ? `${sig2.format(v / 1000)}k` : sig2.format(v));
+    t.style.left = `${(along(s, v) * 100).toFixed(1)}%`;
+    ticks.append(t);
+  }
+  box.append(bar, ticks, el("div", "unit", s.unit));
+  return box;
+}
 
 /** A small picture of how a class is drawn. */
 function swatch(c: Class): string {
@@ -185,10 +213,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           if (l.provenance) row.title = l.provenance;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.trees === -1 || l.solids === -1)) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1)) row.append(el("i", "wait"));
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
-          else if (l.features !== null && l.picture === null) row.append(el("em", "", String(l.features)));
+          else if (l.features !== null && l.picture === null && l.values === null) row.append(el("em", "", String(l.features)));
           if (l.on) {
             const more = el("button", "more", "⋯");
             more.title = "Opacity, zoom to";
@@ -296,6 +324,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             }
             sec.append(key);
           }
+          // a layer of values shows its scale, and on it what the pointer is over
+          if (l.on && l.values) sec.append(scaleOf(l.id, l.values));
         }
       }
       body.append(sec);
@@ -313,6 +343,17 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     else if (e.key === "/") { if (panel.hidden) toggle.click(); q.focus(); q.select(); e.preventDefault(); }
   });
   render();
+
+  // ---- what a layer of values says under the pointer, marked on its scale ------
+  document.addEventListener(READ, e => {
+    const said = (e as CustomEvent<Reading[]>).detail;
+    for (const box of panel.querySelectorAll<HTMLElement>(".scale")) {
+      const r = said.find(v => v.layer === box.dataset.layer);
+      const mark = box.querySelector<HTMLElement>(".mark")!;
+      mark.hidden = !r;
+      if (r) mark.style.left = `${(r.along * 100).toFixed(1)}%`;
+    }
+  });
 
   // ---- what the pointer is on -------------------------------------------------
   const tip = document.getElementById("tip")!;

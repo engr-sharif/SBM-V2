@@ -7,6 +7,11 @@ import type { Stream } from "./stream.ts";
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const n1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+/** A value read off a layer's scale is good to two figures. */
+export const sig2 = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
+/** What a layer of values says under the pointer: sent to the page each time the pointer is read (`[]` for nothing). */
+export const READ = "sbv2:read";
+export type Reading = { layer: string; label: string; value: number; unit: string; along: number };
 
 const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
@@ -56,7 +61,12 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     const wear = (JSON.parse(engine.ground()) as { wear: string }).wear;
     const [slope = NaN, facing = NaN] = [p[4], p[5]];
     const more = !p.length || isNaN(slope) ? "" : wear === "slope" ? `  ·  <b>${n1.format(slope)}°</b> (${n0.format(Math.tan((slope * Math.PI) / 180) * 100)} %)` : wear === "aspect" ? (slope < 1 ? "  ·  level" : `  ·  faces <b>${COMPASS[Math.round(facing / 45) % 8]}</b> ${n0.format(facing)}°`) : "";
-    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
+    // and what any layer of values that is on says there (a value is a step of its scale: about, or at an end of it)
+    const said = p.length ? engine.values_at(p[0]!, p[1]!) : "";
+    const vals = (said ? JSON.parse(said) : []) as Reading[];
+    document.dispatchEvent(new CustomEvent<Reading[]>(READ, { detail: vals }));
+    const also = vals.map(v => `  ·  ${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} <b>${sig2.format(v.value)}</b> ${v.unit}`).join("");
+    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${also}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
   };
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(read); } };
   canvas.addEventListener("pointermove", e => { const r = canvas.getBoundingClientRect(); at = [e.clientX - r.left, e.clientY - r.top]; ask(); });

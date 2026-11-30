@@ -612,7 +612,8 @@ for (const mode of modes) {
     check(mode, "a drawing sheet lies on the ground where it was registered: inside its rectangle and nowhere else", sheet.before.picture === false && !sheet.before.on && Math.abs(sheet.before.opacity - 0.85) < 1e-6 && sheet.arrived.picture === true && sheet.sheets === 14 && sheet.nIn > 40 && sheet.inside / sheet.nIn > 0.4 && sheet.nOut > 20 && sheet.outside === 0 && !sheet.found.includes("design/sheet_c_103") && sheet.picked.join() === "C-103" && sheet.again === 0, `${sheet.sheets} sheets; C-103: ${sheet.inside} of ${sheet.nIn} samples inside changed, ${sheet.outside} of ${sheet.nOut} outside; picked ${sheet.picked.join()}; fetched again ${sheet.again}`);
 
     // ---- the area that drains through the ground: the streams of the site as lines that run downhill when
-    // water is let to move, and the area itself as a picture over the ground (worked out when the pack was built)
+    // water is let to move, and the area itself as numbers on a grid the engine colours and reads back at the
+    // pointer (both worked out when the pack was built)
     const acc = await S(async () => {
       const E = SBV2.engine, G = SBV2.ground, cam = Array.from(E.camera()), wait = ms => new Promise(r => setTimeout(r, ms));
       const ST = "framework/accum_streams", RA = "framework/accum_raster";
@@ -641,18 +642,33 @@ for (const mode of modes) {
       G.setFlow(true);
       const moved = differ(shot(t), shot(t + 300));
       G.setFlow(false);
+      // the grid: nothing is said of it until it is on and has arrived
+      const silent = E.values_at(6373929, 2127877);
       E.set_layer(RA, true, 0.75); SBV2.kick();
-      for (let k = 0; k < 400 && !row(RA).picture; k++) await wait(50);
+      for (let k = 0; k < 400 && !row(RA).values.arrived; k++) await wait(50);
       await SBV2.settled(60000);
       const washed = differ(lines, shot(t), 12);
       const arrived = [row(ST), row(RA)];
+      // read where the most ground of the site drains through one cell (the pack's verify names the place), and off the survey
+      const most = JSON.parse(E.values_at(6373929, 2127877) || "[]"), off = E.values_at(6360000, 2127877);
+      // and under the pointer: the status line says it, and the layer's scale marks it
+      E.fly(6373929, 2127877, 0, 89, 1200, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const r = SBV2.canvas.getBoundingClientRect();
+      SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
+      // (read at most once a frame, and a frame is slow on a software renderer)
+      for (let k = 0; k < 200 && !/upstream/.test(document.getElementById("coords").textContent); k++) await wait(50);
+      const box = document.querySelector('#layers .scale[data-layer="framework/accum_raster"]');
+      const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent };
+      SBV2.canvas.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
       E.set_layer(ST, before[0].on, before[0].opacity); E.set_layer(RA, before[1].on, before[1].opacity);
       G.setFlow(was);
       E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
-      return { before: before.map(r => [r.on, r.picture]), features: arrived[0].features, classes: arrived[0].classes.map(c => c.name), scale: arrived[1].classes.length, picture: arrived[1].picture, opacity: arrived[1].opacity, drawn: differ(bare, lines), named, idle, still, moved, washed };
+      return { before: before.map(r => [r.on, r.values?.arrived ?? null]), features: arrived[0].features, classes: arrived[0].classes.map(c => c.name), scale: [arrived[1].values.lo, arrived[1].values.hi, arrived[1].values.log, arrived[1].values.unit, arrived[1].values.stops.length], opacity: arrived[1].opacity, drawn: differ(bare, lines), named, idle, still, moved, washed, silent, most, off, said };
     });
-    check(mode, "the site's streams are lines that run downhill when water is let to move, and the area through the ground is a picture over it", !acc.before[0][0] && !acc.before[1][0] && acc.before[1][1] === false && acc.features === 101 && acc.classes.join() === "order 1,order 2,order 3,order 4" && acc.scale === 5 && acc.picture === true && Math.abs(acc.opacity - 0.75) < 1e-6 && acc.drawn > 0.003 && /^Stream · order [1-4]$/.test(acc.named) && acc.still === 0 && acc.moved > acc.idle + 0.0003 && acc.washed > 0.1, JSON.stringify(acc));
+    check(mode, "the site's streams are lines that run downhill when water is let to move", !acc.before[0][0] && acc.features === 101 && acc.classes.join() === "order 1,order 2,order 3,order 4" && acc.drawn > 0.003 && /^Stream · order [1-4]$/.test(acc.named) && acc.still === 0 && acc.moved > acc.idle + 0.0003, JSON.stringify({ features: acc.features, drawn: acc.drawn, named: acc.named, idle: acc.idle, still: acc.still, moved: acc.moved }));
+    check(mode, "the area that drains through the ground is numbers the engine colours and reads back: on the ground, in the status line, on the layer's scale", !acc.before[1][0] && acc.before[1][1] === false && acc.scale.join() === "0.02,1000,true,ac upstream,6" && Math.abs(acc.opacity - 0.75) < 1e-6 && acc.washed > 0.1 && acc.silent === "" && acc.off === "" && acc.most.length === 1 && acc.most[0].layer === "framework/accum_raster" && Math.abs(Math.log(acc.most[0].value / 197.82)) < 0.03 && acc.most[0].along > 0.8 && acc.most[0].along < 0.9 && /≈ 200 ac upstream/.test(acc.said.status) && Math.abs(acc.said.mark - acc.most[0].along * 100) < 0.2 && acc.said.ticks === "0.1 1 10 100 1k" && acc.said.unit === "ac upstream", JSON.stringify({ scale: acc.scale, washed: acc.washed, most: acc.most, said: acc.said }));
 
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them

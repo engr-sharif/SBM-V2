@@ -8,9 +8,9 @@
 //!
 //! * `framework/accum_streams` — the flow lines with five acres or more above
 //!   them, a class per Strahler order, each drawn the way its water runs;
-//! * `framework/accum_raster` — the area through every cell as a picture on
-//!   the ground, on a log scale of acres. It has no geometry of its own: its
-//!   classes are the scale's stops, which is its legend.
+//! * `framework/accum_raster` — the area through every cell as a grid of
+//!   values on a log scale of acres (`catalog::Values`), which the engine
+//!   colours and reads back at the pointer. It has no geometry of its own.
 //!
 //! D8, because D8's values ARE the contributing area (and the method the
 //! identity with the drainage map is exact for). Area, never discharge.
@@ -18,7 +18,7 @@
 use crate::drainage::{Run, BARREL_IDS, SUB};
 use crate::layers::{class, col, num, obj, st, stroke, Layer, RefF, J};
 use crate::R;
-use sbmm_core::catalog::{Catalog, Picture};
+use sbmm_core::catalog::{Catalog, Stop, Values};
 use sbmm_core::vector::VectorLayer;
 use sbmm_kernels::accum::{accum, AccumConduit, AccumJob, AccumMethod, AccumResult, LabelRaster, StreamEnd};
 use sbmm_kernels::drainage::{drainage, DrainageJob, DrainageResult};
@@ -29,8 +29,8 @@ use std::time::Instant;
 
 pub const RASTER: &str = "framework/accum_raster";
 pub const STREAMS: &str = "framework/accum_streams";
-/// The raster's picture in the pack.
-pub const PICTURE: &str = "i/accum";
+/// The raster's grid in the pack.
+pub const GRID: &str = "r/accum";
 
 const SQFT_PER_AC: f64 = 43560.0;
 /// js/accum.js `THRESH_AC`: a flow line is a stream with this much above it.
@@ -40,12 +40,15 @@ const STREAM_COL: &str = "#3FB9B0";
 const STREAM_FLOW_PX: f32 = 36.0;
 /// Orders past this share the last class.
 const MAX_ORDER_CLASS: i32 = 6;
-/// The picture's cell, in cells of the grid: the LARGEST value in each block,
-/// so a channel one cell wide is still in it.
+/// The raster's cell, in cells of the analysis: the LARGEST value in each
+/// block, so a channel one cell wide is still in it.
 const PIC_STRIDE: usize = 2;
 /// js/accum.js `RAMP`: acres, and the colour there; decades between.
 const RAMP: [(f64, [u8; 3]); 5] = [(0.02, [30, 52, 74]), (0.2, [46, 111, 214]), (2.0, [79, 206, 155]), (20.0, [242, 193, 78]), (200.0, [232, 115, 74])];
 const PIC_OPACITY: f32 = 0.75;
+/// The scale's top, acres: past the last colour, so the most ground that drains
+/// through any one cell of the site (198 ac) is a value ON the scale, not its end.
+const SCALE_TOP_AC: f64 = 1000.0;
 /// A pond that floods this much is one a stream line is not drawn across.
 const OPEN_WATER_AC: f64 = 0.1;
 /// How finely a stream line is walked to find a pond's shore, feet.
@@ -82,88 +85,79 @@ pub fn run(grid: &sbmm_kernels::Grid, net: Option<&Network>, m: &Run, labels: Op
     Ok(Flow { r, secs: t.elapsed().as_secs_f64(), storm: net.is_some() })
 }
 
-// ------------------------------------------------------------ the picture
+// ------------------------------------------------------------ the grid
 
-fn t_of(acres: f64) -> f64 {
-    acres.max(RAMP[0].0).min(RAMP[RAMP.len() - 1].0).log10()
+/// js/accum.js `rasterURL`: how strongly a colour is laid on — the channels
+/// nearly opaque, the hillslopes translucent, so the photograph under them
+/// still reads where nothing is happening. `t` is log10 of the acres.
+fn strength(t: f64) -> f64 {
+    90.0 + 150.0 * (t / 2.3 + 0.3).clamp(0.0, 1.0)
 }
 
-/// js/accum.js `colorOf` and the alpha `rasterURL` gives it: the channels
-/// opaque, the hillslopes translucent, so the photograph under them still
-/// reads where nothing is happening.
-fn colour_at(t: f64) -> [u8; 4] {
-    let mut rgb = RAMP[RAMP.len() - 1].1;
-    for k in 0..RAMP.len() - 1 {
-        let (l0, l1) = (RAMP[k].0.log10(), RAMP[k + 1].0.log10());
-        if t <= l1 {
-            let u = ((t - l0) / (l1 - l0)).clamp(0.0, 1.0);
-            for c in 0..3 {
-                let (a, b) = (RAMP[k].1[c] as f64, RAMP[k + 1].1[c] as f64);
-                rgb[c] = js_round(a + (b - a) * u) as u8;
-            }
-            break;
-        }
-    }
-    let alpha = js_round(90.0 + 150.0 * (t / 2.3 + 0.3).clamp(0.0, 1.0)) as u8;
-    [rgb[0], rgb[1], rgb[2], alpha]
-}
-
-/// The picture is 255 steps of the log scale and "nothing": which step a value is.
-fn step_of(ft2: f32) -> u8 {
-    if !(ft2 > 0.0) {
-        return 0;
-    }
-    let (t0, t1) = (t_of(0.0), t_of(f64::MAX));
-    1 + js_round((t_of(ft2 as f64 / SQFT_PER_AC) - t0) / (t1 - t0) * 254.0) as u8
-}
-
-/// Where the picture lies: a block is `PIC_STRIDE` nodes, each node the middle of its cell.
+/// Where the grid lies: a block is `PIC_STRIDE` nodes, each node the middle of its cell.
 pub fn rect(r: &AccumResult) -> [f64; 4] {
     let (x, y) = (r.x0 - r.cell * 0.5, r.y0 - r.cell * 0.5);
     [x, y, x + r.dw as f64 * r.d_cell, y + r.dh as f64 * r.d_cell]
 }
 
-/// The raster as a PNG of steps on a palette, north up.
-pub fn picture(r: &AccumResult) -> R<Vec<u8>> {
-    let (t0, t1) = (t_of(0.0), t_of(f64::MAX));
-    let (mut pal, mut trns) = (vec![0u8; 3], vec![0u8]);
-    for k in 1..=255 {
-        let c = colour_at(t0 + (k - 1) as f64 / 254.0 * (t1 - t0));
-        pal.extend_from_slice(&c[..3]);
-        trns.push(c[3]);
-    }
+/// The raster's declaration: js/accum.js `RAMP` as the colours along a log
+/// scale of acres, each with the strength the current app lays it on at (and
+/// one more stop where that strength stops rising).
+pub fn scale(r: &AccumResult) -> Values {
+    let hex = |c: [f64; 3], t: f64| format!("#{:02X}{:02X}{:02X}{:02X}", js_round(c[0]) as u8, js_round(c[1]) as u8, js_round(c[2]) as u8, js_round(strength(t)) as u8);
+    let rgb = |k: usize| RAMP[k].1.map(|c| c as f64);
+    let mut stops: Vec<Stop> = (0..RAMP.len()).map(|k| Stop { at: RAMP[k].0, color: hex(rgb(k), RAMP[k].0.log10()) }).collect();
+    // the strength is full from here up: 10^(0.7 x 2.3) acres, between the last two stops
+    let knee = 0.7 * 2.3;
+    let (k, u) = (RAMP.len() - 2, (knee - RAMP[RAMP.len() - 2].0.log10()) / (RAMP[RAMP.len() - 1].0 / RAMP[RAMP.len() - 2].0).log10());
+    let (a, b) = (rgb(k), rgb(k + 1));
+    stops.insert(k + 1, Stop { at: 10f64.powf(knee), color: hex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u], knee) });
+    Values { chunk: GRID.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32], lo: RAMP[0].0, hi: SCALE_TOP_AC, log: true, unit: "ac upstream".into(), stops }
+}
+
+/// The raster as steps of that scale, the north row first.
+///
+/// ON A POND THE VALUE IS THE POND'S. Across a pond the kernel carries the
+/// water along the flood's own forest, so its raster there is a fan of
+/// stripes — a hundred acres on one cell and next to nothing beside it — that
+/// says nothing about the water: everything that drains into a pond passes
+/// through the pond. So every cell of a pond is given the most that passes
+/// through any cell of it (which is what leaves at its pour point), and a
+/// pond reads as one value. Returns the steps and how many cells were so
+/// levelled.
+pub fn steps(r: &AccumResult, v: &Values, m: &Run) -> (Vec<u8>, usize) {
     let mut px = vec![0u8; r.dw * r.dh];
     for j in 0..r.dh {
         let row = (r.dh - 1 - j) * r.dw;
         for i in 0..r.dw {
-            px[row + i] = step_of(r.acc[j * r.dw + i]);
+            px[row + i] = v.step_of(r.acc[j * r.dw + i] as f64 / SQFT_PER_AC);
         }
     }
-    let mut out = Vec::new();
-    {
-        let mut e = png::Encoder::new(&mut out, r.dw as u32, r.dh as u32);
-        e.set_color(png::ColorType::Indexed);
-        e.set_depth(png::BitDepth::Eight);
-        e.set_palette(pal);
-        e.set_trns(trns);
-        e.set_compression(png::Compression::Best);
-        e.set_filter(png::FilterType::NoFilter);
-        let mut w = e.write_header().map_err(|e| format!("the accumulation picture: {e}"))?;
-        w.write_image_data(&px).map_err(|e| format!("the accumulation picture: {e}"))?;
+    let mut levelled = 0;
+    for w in Water::of(m) {
+        let cells = pond_cells(r, v, &w);
+        let top = cells.iter().map(|k| px[*k]).max().unwrap_or(0);
+        for k in &cells {
+            px[*k] = top;
+        }
+        levelled += cells.len();
     }
-    Ok(out)
+    (px, levelled)
 }
 
-/// The steps of a picture read back, north row first.
-fn steps_of(bytes: &[u8]) -> R<(Vec<u8>, [u32; 2])> {
-    let mut rd = png::Decoder::new(bytes).read_info().map_err(|e| format!("{PICTURE}: {e}"))?;
-    let mut buf = vec![0u8; rd.output_buffer_size()];
-    let info = rd.next_frame(&mut buf).map_err(|e| format!("{PICTURE}: {e}"))?;
-    if info.color_type != png::ColorType::Indexed || info.bit_depth != png::BitDepth::Eight {
-        return Err(format!("{PICTURE}: not a picture of steps on a palette"));
+/// The cells of the grid whose middles are on a pond and have a value (their places in the north-first grid).
+fn pond_cells(r: &AccumResult, v: &Values, w: &Water) -> Vec<usize> {
+    let col = |x: f64| ((x - v.rect[0]) / r.d_cell).floor().clamp(0.0, r.dw as f64 - 1.0) as usize;
+    let row = |y: f64| ((y - v.rect[1]) / r.d_cell).floor().clamp(0.0, r.dh as f64 - 1.0) as usize;
+    let mut out = Vec::new();
+    for j in row(w.bbox[1])..=row(w.bbox[3]) {
+        for i in col(w.bbox[0])..=col(w.bbox[2]) {
+            if r.acc[j * r.dw + i] > 0.0 && w.holds([v.rect[0] + (i as f64 + 0.5) * r.d_cell, v.rect[1] + (j as f64 + 0.5) * r.d_cell]) {
+                out.push((r.dh - 1 - j) * r.dw + i);
+            }
+        }
     }
-    buf.truncate((info.width * info.height) as usize);
-    Ok((buf, [info.width, info.height]))
+    out
 }
 
 // ------------------------------------------------------------ the layers
@@ -323,21 +317,19 @@ pub fn build_layers(f: &Flow, m: &Run) -> R<Vec<Layer>> {
         streams.line(order_class(s.order), &format!("Stream · order {}", s.order), &runs, row);
     }
 
-    // ---- the raster: a picture, and its scale as its classes
-    let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
-    let last = RAMP.len() - 1;
-    let classes = RAMP.iter().enumerate().map(|(k, (ac, c))| class(&format!("{} ac{}", crate::layers::js_num(*ac), if k == 0 { " upstream or less" } else if k == last { " and over" } else { "" }), None, Some(col(&hex(*c), 1.0)), None)).collect();
+    // ---- the raster: a grid of values on its scale
+    let v = scale(r);
     let mut raster = Layer::new(
         RASTER,
         Some(SUB),
         "Flow accumulation",
         false,
-        classes,
-        Some(format!("The area that drains through each cell, acres on a log scale; drawn at {} ft, the largest value in each block. {}", crate::layers::js_num(r.d_cell), method(f, m))),
+        vec![class("", None, Some(col(&v.stops[2].color[..7], 1.0)), None)],
+        Some(format!("The area that drains through each cell, acres on a log scale; kept at {} ft, the largest value in each block, and to a 254th of the scale (about 2 %). A pond of the drainage map reads as one value: what passes through it. {}", crate::layers::js_num(r.d_cell), method(f, m))),
     );
-    raster.decl.picture = Some(Picture { chunk: PICTURE.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32] });
+    raster.picture = Some(v.encode(&steps(r, &v, m).0));
+    raster.decl.values = Some(v);
     raster.decl.opacity = Some(PIC_OPACITY);
-    raster.picture = Some(picture(r)?);
     Ok(vec![streams, raster])
 }
 
@@ -350,7 +342,7 @@ pub fn layers(site: &sbmm_kernels::Grid, net: Option<&Network>, m: &Run) -> R<Ve
     let orders: Vec<String> = (1..=r.max_order).map(|o| format!("{} of order {o}", r.streams.iter().filter(|s| s.order == o).count())).collect();
     let across: f64 = drawn(&f, m).iter().map(|d| d.2).sum::<f64>() + r.streams.iter().enumerate().filter(|(k, s)| s.pts.len() >= 2 && !drawn(&f, m).iter().any(|d| d.0 == *k)).map(|(_, s)| s.length_ft).sum::<f64>();
     println!(
-        "layers: accum_streams: {} stream links drawn ({} traced: {}), {} mi, {across:.0} ft of it across ponds and not drawn, {} vertices; accum_raster: {} x {} at {} ft, {} bytes, largest {} ac; kernel {:.1} s (D8), {} loops, {} flats",
+        "layers: accum_streams: {} stream links drawn ({} traced: {}), {} mi, {across:.0} ft of it across ponds and not drawn, {} vertices; accum_raster: {} x {} values at {} ft, {} bytes, largest {} ac; kernel {:.1} s (D8), {} loops, {} flats",
         out[0].geom.features.len(),
         r.streams.len(),
         orders.join(", "),
@@ -425,10 +417,10 @@ impl Check {
         out
     }
 
-    /// Is this picture the accumulation's, byte for byte as made again, over the rectangle it is declared on?
-    pub fn pictured(&self, p: &Picture, bytes: &[u8]) -> bool {
+    /// Is this grid the accumulation's, byte for byte as made again, with the scale and the rectangle it is declared on?
+    pub fn valued(&self, v: &Values, bytes: &[u8]) -> bool {
         let again = &self.built[1];
-        again.decl.picture.as_ref() == Some(p) && again.picture.as_deref() == Some(bytes)
+        again.decl.values.as_ref() == Some(v) && again.picture.as_deref() == Some(bytes)
     }
 
     pub fn check(&self, file: &dyn Fn(&str) -> R<Vec<u8>>, cat: &Catalog, origin: [f64; 2], m: &Run) -> R<bool> {
@@ -513,28 +505,63 @@ impl Check {
         let whole = r.streams.iter().filter(|s| s.pts.len() >= 2).count() - cut.len();
         line(format!("no stream is drawn across a pond ({} of {OPEN_WATER_AC} ac or more): {on_water} of {mids} drawn segments on one; {drawn_ft:.0} ft drawn + {across:.0} ft across ponds are the links' own lines (worst {worst:.2} ft a link); {whole} links wholly on a pond", ponds.len()), on_water * 200 <= mids && worst <= 1.0 && !ponds.is_empty());
 
-        // ---- the picture, read back
-        match &dr.picture {
-            Some(p) => {
-                let bytes = file(&p.chunk)?;
-                line(format!("the picture is the raster made again, byte for byte ({} bytes) over {:?}", bytes.len(), p.rect), self.pictured(p, &bytes));
-                let (steps, size) = steps_of(&bytes)?;
-                let (mut wrong, mut wet) = (0usize, 0usize);
-                for j in 0..r.dh {
-                    for i in 0..r.dw {
-                        let want = step_of(r.acc[j * r.dw + i]);
-                        wet += (want > 0) as usize;
-                        wrong += (steps.get((r.dh - 1 - j) * r.dw + i) != Some(&want)) as usize;
+        // ---- the grid, read back
+        match &dr.values {
+            Some(v) => {
+                let bytes = file(&v.chunk)?;
+                line(format!("the grid is the raster made again, byte for byte ({} bytes) over {:?}", bytes.len(), v.rect), self.valued(v, &bytes));
+                let (size, got) = Values::decode(&bytes).map_err(|e| format!("{GRID}: {e}"))?;
+                // which cells are a pond's, and the most that passes through each pond
+                let mut pond_of = vec![u32::MAX; got.len()];
+                let mut tops: Vec<f64> = Vec::new();
+                for (n, w) in Water::of(m).iter().enumerate() {
+                    let cells = pond_cells(r, v, w);
+                    tops.push(cells.iter().map(|k| r.acc[(r.dh - 1 - k / r.dw) * r.dw + k % r.dw] as f64 / SQFT_PER_AC).fold(0.0, f64::max));
+                    for k in cells {
+                        pond_of[k] = n as u32;
                     }
                 }
-                line(format!("{} x {} pixels, {wet} of them ground; every pixel its block's step of the scale, north up", size[0], size[1]), wrong == 0 && size == [r.dw as u32, r.dh as u32] && size == p.size);
-                // the picture's rectangle is the grid's: a node is the middle of its cell
+                let (mut wrong, mut wet, mut worst, mut levelled) = (0usize, 0usize, 0.0f64, 0usize);
+                for j in 0..r.dh {
+                    for i in 0..r.dw {
+                        let k = (r.dh - 1 - j) * r.dw + i;
+                        // off a pond a cell is its block's own value; on one, the pond's
+                        let own = r.acc[j * r.dw + i] as f64 / SQFT_PER_AC;
+                        let ac = if pond_of[k] == u32::MAX { own } else { tops[pond_of[k] as usize] };
+                        levelled += (pond_of[k] != u32::MAX) as usize;
+                        let step = got.get(k).copied().unwrap_or(0);
+                        wrong += (step != v.step_of(ac)) as usize;
+                        if ac > 0.0 {
+                            wet += 1;
+                            // read back, a value on the scale is its own to half a step
+                            if ac >= v.lo && ac <= v.hi {
+                                worst = worst.max((v.value_of(step).unwrap_or(f64::NAN) / ac).ln().abs());
+                            }
+                        }
+                    }
+                }
+                let half = (v.hi / v.lo).ln() / 254.0 / 2.0;
+                line(format!("{} x {} cells, {wet} of them ground, north row first; every cell its block's step, and a value read back within {:.2} % (half a step is {:.2} %)", size[0], size[1], worst.exp_m1() * 100.0, half.exp_m1() * 100.0), wrong == 0 && size == [r.dw as u32, r.dh as u32] && size == v.size && worst <= half + 1e-9);
+                let herman = tops.iter().cloned().fold(0.0, f64::max);
+                line(format!("a pond reads as one value, what passes through it: {levelled} cells of {} ponds; the most through any pond {herman:.2} ac", tops.len()), levelled > 0 && tops.iter().all(|t| *t > 0.0));
+                // where the cursor will read it: the largest accumulation on the site, at its own block
+                let (mut top, mut at) = (0.0f32, [0.0, 0.0]);
+                for j in 0..r.dh {
+                    for i in 0..r.dw {
+                        if r.acc[j * r.dw + i] > top {
+                            (top, at) = (r.acc[j * r.dw + i], [v.rect[0] + (i as f64 + 0.5) * r.d_cell, v.rect[1] + (j as f64 + 0.5) * r.d_cell]);
+                        }
+                    }
+                }
+                let read = v.step_at(&got, at[0], at[1]).and_then(|s| v.value_of(s)).unwrap_or(f64::NAN);
+                line(format!("read at E {:.0} N {:.0}, where the most ground drains through: {read:.1} ac for {:.2}", at[0], at[1], top as f64 / SQFT_PER_AC), (read / (top as f64 / SQFT_PER_AC)).ln().abs() <= half + 1e-9);
+                // the grid's rectangle is the analysis's: a node is the middle of its cell
                 let e = rect(r);
                 let grid = [r.x0 - r.cell * 0.5, r.y0 - r.cell * 0.5, r.x0 + (r.gw as f64 - 0.5) * r.cell, r.y0 + (r.gh as f64 - 0.5) * r.cell];
                 let fits = (0..2).all(|k| e[k] == grid[k]) && (2..4).all(|k| e[k] >= grid[k] && e[k] - grid[k] < r.d_cell);
-                line(format!("it lies on the grid it was made on, {} ft a pixel", r.d_cell), fits && p.rect == e);
+                line(format!("it lies on the grid it was made on, {} ft a cell", r.d_cell), fits && v.rect == e);
             }
-            None => line(format!("{RASTER} declares no picture"), false),
+            None => line(format!("{RASTER} declares no values"), false),
         }
         Ok(ok)
     }
@@ -544,26 +571,81 @@ impl Check {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_scale_runs_from_its_first_stop_to_its_last_and_nothing_is_no_step() {
-        assert_eq!(step_of(0.0), 0);
-        assert_eq!(step_of(f32::NAN), 0);
-        assert_eq!(step_of(1.0), 1, "a square foot is under the first stop");
-        assert_eq!(step_of((0.02 * SQFT_PER_AC) as f32), 1);
-        assert_eq!(step_of((200.0 * SQFT_PER_AC) as f32), 255);
-        assert_eq!(step_of((5000.0 * SQFT_PER_AC) as f32), 255);
-        // the stops are the current app's colours, and the channels are opaque
-        assert_eq!(&colour_at(t_of(0.02))[..3], &RAMP[0].1);
-        assert_eq!(&colour_at(t_of(2.0))[..3], &RAMP[2].1);
-        assert_eq!(&colour_at(t_of(200.0))[..3], &RAMP[4].1);
-        assert_eq!(colour_at(t_of(0.02))[3], 90);
-        assert_eq!(colour_at(t_of(200.0))[3], 240);
-        let mut last = 0;
-        for k in 0..=400 {
-            let s = step_of((0.01 * 1.03f64.powi(k) * SQFT_PER_AC) as f32);
-            assert!(s >= last, "more area is never an earlier step");
-            last = s;
+    fn result(dw: usize, dh: usize, acc: Vec<f32>) -> AccumResult {
+        AccumResult {
+            method: AccumMethod::D8, cell: 2.0, stride: 2, dw, dh, d_cell: 4.0, x0: 100.0, y0: 200.0, gw: 2 * dw, gh: 2 * dh,
+            acc, sca: Vec::new(), channel_mask: Vec::new(), streams: Vec::new(), stream_count: 0, stream_links: 0, stream_cells: 0, stream_length_ft: 0.0,
+            max_order: 0, orders: Vec::new(), threshold_ft2: 0.0, threshold_ac: 0.0, probes: Vec::new(), by_label: Vec::new(), max_acc_ft2: 0.0, max_acc_ac: 0.0,
+            surveyed_cells: 0, surveyed_area_ft2: 0.0, exit_total_ft2: 0.0, exit_cells: 0, loops: 0, flats: 0, pond_sinks: 0, pipe_cells: 0, conduits: 0,
         }
+    }
+
+    /// A tilted plane four nodes square: ground with no pond on it.
+    fn flat() -> sbmm_kernels::Grid {
+        sbmm_kernels::Grid { x0: 0.0, y0: 0.0, cell: 2.0, w: 4, h: 4, i0: 0, j0: 0, sw: 4, sh: 4, z: (0..16).map(|k| 100.0 + (k % 4) as f32).collect() }
+    }
+
+    #[test]
+    fn the_scale_is_the_current_apps_colours_at_the_strength_it_lays_them_on() {
+        let v = scale(&result(1, 1, vec![0.0]));
+        assert!((v.lo, v.hi, v.log) == (0.02, 1000.0, true));
+        assert!(v.step_of(197.82) < 255 && (v.value_of(v.step_of(197.82)).unwrap() / 197.82).ln().abs() < 0.022, "the site's largest is on the scale");
+        let c = v.colours();
+        // the stops are RAMP's, hillslopes translucent (90 of 255), channels nearly opaque (240)
+        assert_eq!(c[1], [30, 52, 74, 90]);
+        assert_eq!(c[v.step_of(2.0) as usize], [79, 206, 155, 155]);
+        assert_eq!((c[v.step_of(200.0) as usize], c[255]), ([232, 115, 74, 240], [232, 115, 74, 240]), "the last colour, and on past it");
+        // the strength stops rising at 10^1.61 = 40.7 ac, where the colour is still on its way to the last stop
+        assert_eq!(v.stops.len(), RAMP.len() + 1);
+        let knee = c[v.step_of(40.74) as usize];
+        assert!(knee[3] == 240 && knee[0] > 232 && knee[0] < 242, "{knee:?}");
+        assert_eq!(c[v.step_of(100.0) as usize][3], 240);
+        // and between stops it is the app's own interpolation, to a rounding
+        for ac in [0.05f64, 0.7, 5.0, 12.0, 30.0, 90.0] {
+            let t = ac.log10();
+            let got = c[v.step_of(ac) as usize];
+            assert!((got[3] as f64 - strength(t)).abs() <= 1.5, "{ac} ac: strength {} for {}", got[3], strength(t));
+        }
+        assert!(v.stops.windows(2).all(|w| w[1].at > w[0].at));
+    }
+
+    #[test]
+    fn a_grid_reads_back_as_the_steps_it_was_made_of() {
+        let (dw, dh) = (5usize, 3usize);
+        let acc: Vec<f32> = (0..dw * dh).map(|k| if k % 4 == 0 { 0.0 } else { (k as f64 * 0.7 * SQFT_PER_AC) as f32 }).collect();
+        let r = result(dw, dh, acc.clone());
+        let v = scale(&r);
+        // (no ponds: a run with none is all this needs)
+        let none = Run { r: sbmm_kernels::drainage::drainage(&sbmm_kernels::drainage::DrainageJob::new(&flat())), cds: Vec::new(), links: Vec::new(), cell: 2.0, w: 4, h: 4, secs: 0.0 };
+        let (grid, levelled) = steps(&r, &v, &none);
+        assert_eq!(levelled, 0);
+        let (size, got) = Values::decode(&v.encode(&grid)).unwrap();
+        assert_eq!(size, [5, 3]);
+        for j in 0..dh {
+            for i in 0..dw {
+                assert_eq!(got[(dh - 1 - j) * dw + i], v.step_of(acc[j * dw + i] as f64 / SQFT_PER_AC), "the south row is the grid's last");
+            }
+        }
+        assert_eq!(v.rect, [99.0, 199.0, 119.0, 211.0]);
+        // the block one in from the south-west corner, read where the engine will read it
+        assert_eq!(v.step_at(&got, 105.0, 201.0), Some(v.step_of(0.7)));
+    }
+
+    #[test]
+    fn the_cells_of_a_pond_are_found_by_their_middles() {
+        // a grid 5 x 3 of 4-ft cells from (99, 199); a pond over its middle column and a half
+        let r = result(5, 3, vec![1.0; 15]);
+        let v = scale(&r);
+        let pond = Water { bbox: [106.0, 199.0, 113.0, 211.0], rings: vec![vec![[106.0, 199.0], [113.0, 199.0], [113.0, 211.0], [106.0, 211.0], [106.0, 199.0]]] };
+        // middles at x = 101, 105, 109, 113, 117: only 109 is inside (113 is on the edge, outside)
+        let mut cells = pond_cells(&r, &v, &pond);
+        cells.sort();
+        assert_eq!(cells, vec![2, 7, 12], "the middle column, every row");
+        // a cell with no value is not the pond's
+        let mut acc = vec![1.0; 15];
+        acc[2] = 0.0;
+        let dry = result(5, 3, acc);
+        assert_eq!(pond_cells(&dry, &v, &pond).len(), 2);
     }
 
     #[test]
@@ -592,25 +674,5 @@ mod tests {
         assert_eq!((runs[0].len(), runs[1].len()), (4, 3));
         assert!(near(runs[0][3][0], 100.0) && near(runs[0][3][1], 120.0), "in at the west shore: {:?}", runs[0]);
         assert!(near(runs[1][0][0], 120.0) && near(runs[1][0][1], 100.0), "out at the south shore: {:?}", runs[1]);
-    }
-
-    #[test]
-    fn a_picture_reads_back_as_the_steps_it_was_made_of() {
-        let (dw, dh) = (5usize, 3usize);
-        let acc: Vec<f32> = (0..dw * dh).map(|k| if k % 4 == 0 { 0.0 } else { (k as f64 * 0.7 * SQFT_PER_AC) as f32 }).collect();
-        let r = AccumResult {
-            method: AccumMethod::D8, cell: 2.0, stride: 2, dw, dh, d_cell: 4.0, x0: 100.0, y0: 200.0, gw: 10, gh: 6,
-            acc: acc.clone(), sca: Vec::new(), channel_mask: Vec::new(), streams: Vec::new(), stream_count: 0, stream_links: 0, stream_cells: 0, stream_length_ft: 0.0,
-            max_order: 0, orders: Vec::new(), threshold_ft2: 0.0, threshold_ac: 0.0, probes: Vec::new(), by_label: Vec::new(), max_acc_ft2: 0.0, max_acc_ac: 0.0,
-            surveyed_cells: 0, surveyed_area_ft2: 0.0, exit_total_ft2: 0.0, exit_cells: 0, loops: 0, flats: 0, pond_sinks: 0, pipe_cells: 0, conduits: 0,
-        };
-        let (steps, size) = steps_of(&picture(&r).unwrap()).unwrap();
-        assert_eq!(size, [5, 3]);
-        for j in 0..dh {
-            for i in 0..dw {
-                assert_eq!(steps[(dh - 1 - j) * dw + i], step_of(acc[j * dw + i]), "the south row is the picture's last");
-            }
-        }
-        assert_eq!(rect(&r), [99.0, 199.0, 119.0, 211.0]);
     }
 }

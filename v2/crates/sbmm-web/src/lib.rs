@@ -701,7 +701,28 @@ impl Engine {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
             return Ok(true);
         }
+        if key.starts_with("r/") {
+            return self.layers.put_values(&self.device, &self.queue, &self.globals, &self.reach, key, bytes).map_err(js_err);
+        }
         self.layers.put(&self.device, key, bytes).map_err(js_err)
+    }
+
+    /// What the layers of values that are on say at a point of the ground
+    /// (world feet): `[{"layer": id, "label", "value": number, "unit", "along":
+    /// how far along the layer's scale, 0 to 1}]`, or nothing at all where
+    /// none says anything. A value is its step's: good to a 254th of the
+    /// layer's scale, and at either end of it "this or beyond".
+    pub fn values_at(&self, x: f64, y: f64) -> String {
+        let found = self.layers.values_at(x, y);
+        if found.is_empty() {
+            return String::new();
+        }
+        let one = |(i, v): (usize, f64)| {
+            let d = &self.layers.list[i].decl;
+            let s = d.values.as_ref().expect("found by its values");
+            serde_json::json!({ "layer": d.id, "label": d.label, "value": v, "unit": s.unit, "along": s.along(v) })
+        };
+        serde_json::Value::Array(found.into_iter().map(one).collect()).to_string()
     }
 
     /// How far the trees' levels of detail reach, as a share of what a GPU is
@@ -797,7 +818,8 @@ impl Engine {
     /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
     /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}],
     /// picture, trees}]}`. `picture` is whether a layer's picture has arrived (null
-    /// for a layer with none); `trees` how many trees a layer of trees has (-1
+    /// for a layer with none); `values` a layer of values' scale (`lo`, `hi`, `log`,
+    /// `unit`, `stops`) and whether its grid has `arrived`; `trees` how many trees a layer of trees has (-1
     /// until their table has arrived; null for any other layer); `solids` the same
     /// for a layer that is a mesh of buildings, in triangles; `logs` the key
     /// prefix under which a layer's features have their boring logs; `metals`
@@ -813,7 +835,7 @@ impl Engine {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
                     "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
-                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,

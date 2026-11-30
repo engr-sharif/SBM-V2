@@ -279,6 +279,7 @@ fn own_layers() -> Vec<LayerDecl> {
         solids: None,
         logs: None,
         metals: None,
+        values: None,
         opacity: None,
         max_ft_per_px: None,
         label_max_ft_per_px: None,
@@ -339,6 +340,8 @@ struct Pic {
     /// The picture and the group it is drawn with (made again when the view changes size).
     view: Option<wgpu::TextureView>,
     bind: Option<wgpu::BindGroup>,
+    /// For a layer of values (`decl.values`): its steps as they arrived, to be read at a point.
+    steps: Option<Vec<u8>>,
 }
 
 /// `Pic` in picture.wgsl.
@@ -617,9 +620,10 @@ impl Layers {
             let opacity = decl.opacity.unwrap_or(1.0);
             let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, opacity)));
             let bind = self.bind(device, globals, depth, &style);
-            let pic = decl.picture.as_ref().map(|p| {
-                let rect = [(p.rect[0] - origin[0]) as f32, (p.rect[1] - origin[1]) as f32, (p.rect[2] - origin[0]) as f32, (p.rect[3] - origin[1]) as f32];
-                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None }
+            // a picture, or a grid of values the engine paints into one: either lies on the ground the same way
+            let pic = decl.picture.as_ref().map(|p| p.rect).or(decl.values.as_ref().map(|v| v.rect)).map(|r| {
+                let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
+                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None }
             });
             self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
@@ -721,7 +725,7 @@ impl Layers {
 
     /// Pack keys of the geometry that is switched on and has not arrived.
     pub fn wanted(&self) -> impl Iterator<Item = &str> {
-        let pictures = self.list.iter().filter(|l| l.on && l.pic.as_ref().is_some_and(|p| p.view.is_none())).filter_map(|l| Some(l.decl.picture.as_ref()?.chunk.as_str()));
+        let pictures = self.list.iter().filter(|l| l.on && l.pic.as_ref().is_some_and(|p| p.view.is_none())).filter_map(|l| l.decl.picture.as_ref().map(|p| p.chunk.as_str()).or(l.decl.values.as_ref().map(|v| v.chunk.as_str())));
         self.list.iter().filter(|l| l.on && l.loaded.is_none() && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.as_str()).chain(pictures)
     }
 
@@ -741,7 +745,67 @@ impl Layers {
 
     /// Has a layer's picture arrived? `None` for a layer that has none.
     pub fn pictured(&self, i: usize) -> Option<bool> {
+        self.list[i].decl.picture.as_ref()?;
         self.list[i].pic.as_ref().map(|p| p.view.is_some())
+    }
+
+    /// Have a layer's values arrived? `None` for a layer that has none.
+    pub fn valued(&self, i: usize) -> Option<bool> {
+        self.list[i].decl.values.as_ref()?;
+        self.list[i].pic.as_ref().map(|p| p.steps.is_some())
+    }
+
+    /// A grid of values has arrived: it is painted in its scale's colours at
+    /// every size it will be seen at (each half the last, `Values::halve`),
+    /// and kept as it came, to be read at a point. True if a layer took it.
+    pub fn put_values(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, key: &str, bytes: &[u8]) -> Result<bool, String> {
+        let Some(i) = self.list.iter().position(|l| l.decl.values.as_ref().is_some_and(|v| v.chunk == key)) else { return Ok(false) };
+        let v = self.list[i].decl.values.clone().expect("found by it");
+        let (size, steps) = sbmm_core::catalog::Values::decode(bytes).map_err(|e| format!("{key}: {e}"))?;
+        if size != v.size {
+            return Err(format!("{key}: {} x {} cells, declared {} x {}", size[0], size[1], v.size[0], v.size[1]));
+        }
+        let levels = 32 - size[0].max(size[1]).leading_zeros();
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("values"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let (mut cur, mut w, mut h) = (steps.clone(), size[0] as usize, size[1] as usize);
+        for k in 0..levels {
+            // the texture's own sizes halve rounding down, as these do
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: k, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &v.paint(&cur),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
+                wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+            );
+            (cur, w, h) = sbmm_core::catalog::Values::halve(&cur, w, h);
+        }
+        let p = self.list[i].pic.as_mut().expect("a layer of values lies on the ground as a picture does");
+        p.view = Some(tex.create_view(&Default::default()));
+        p.steps = Some(steps);
+        let bind = self.bind_picture(device, globals, depth, self.list[i].pic.as_ref().unwrap());
+        self.list[i].pic.as_mut().unwrap().bind = Some(bind);
+        Ok(true)
+    }
+
+    /// What the layers of values that are on say at a point of the ground: `(layer, value)`.
+    pub fn values_at(&self, x: f64, y: f64) -> Vec<(usize, f64)> {
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.on && l.opacity > 0.0)
+            .filter_map(|(i, l)| {
+                let v = l.decl.values.as_ref()?;
+                Some((i, v.value_of(v.step_at(l.pic.as_ref()?.steps.as_ref()?, x, y)?)?))
+            })
+            .collect()
     }
 
     /// A geometry chunk has arrived. True if a layer took it.

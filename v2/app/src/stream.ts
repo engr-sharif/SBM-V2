@@ -15,7 +15,7 @@ const RETRY_AFTER_MS = 8000;
 type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap } | { key: string; picture: ImageBitmap[]; chunk: true };
 
 /** A chunk that is not a tile of a pyramid: the catalog, a layer's geometry, the table of trees, the buildings' mesh. */
-const isChunk = (key: string) => key === "catalog" || key.startsWith("v/") || key.startsWith("t/") || key.startsWith("s/");
+const isChunk = (key: string) => key === "catalog" || key.startsWith("v/") || key.startsWith("t/") || key.startsWith("s/") || key.startsWith("r/");
 /** A layer's picture: a drawing sheet that lies on the ground. */
 const isPicture = (key: string) => key.startsWith("i/");
 

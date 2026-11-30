@@ -51,6 +51,11 @@ pub struct LayerDecl {
     /// footprint), so the layer is found, named and picked like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// Numbers on a grid over the ground (the area that drains through each
+    /// cell): the engine colours them by their scale and reads them back at a
+    /// point. Like a picture, it lies under the layer's geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Values>,
     /// Pack key of a table of trees (`"t/trees"`): the layer is those trees,
     /// standing on the ground. It has no geometry of its own (`chunk` is empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +105,147 @@ pub struct Picture {
     pub rect: [f64; 4],
     /// Its size in pixels.
     pub size: [u32; 2],
+}
+
+/// Numbers on a grid that lies on the ground, north up like a picture.
+///
+/// A cell holds a STEP, a byte: 0 is "no value here", and 1..=255 run from the
+/// scale's low end to its high end — evenly in the value, or evenly in its
+/// logarithm. So a value is kept to a 254th of the scale's span (on a log
+/// scale of four decades, within 2 %), which is what a colour can show and a
+/// reading at the pointer can honestly say; a number someone will quote
+/// belongs on a feature's own row. The grid travels as `[b"SBR1", w, h]` and
+/// the steps deflated, the north row first.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Values {
+    /// Pack key of the grid (`"r/accum"`).
+    pub chunk: String,
+    /// `[x0, y0, x1, y1]`, world feet: the outer edges of its corner cells.
+    pub rect: [f64; 4],
+    /// Its size in cells.
+    pub size: [u32; 2],
+    /// The two ends of the scale, in the unit.
+    pub lo: f64,
+    pub hi: f64,
+    /// Steps are even in the value's logarithm (`lo` is then above zero).
+    #[serde(default)]
+    pub log: bool,
+    /// What a value is, after the number (`"ac upstream"`).
+    pub unit: String,
+    /// The colour along the scale, ascending by value; between two stops it
+    /// runs evenly along the scale (so along the logarithm on a log scale).
+    pub stops: Vec<Stop>,
+}
+
+/// A value and the colour there (`#RRGGBB` or `#RRGGBBAA`: how strongly it is laid on the ground).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stop {
+    pub at: f64,
+    pub color: String,
+}
+
+/// The four bytes a grid of values begins with.
+pub const VALUES_MAGIC: &[u8; 4] = b"SBR1";
+
+impl Values {
+    /// How far along the scale a value is, 0 at `lo` to 1 at `hi`, held to the ends.
+    pub fn along(&self, v: f64) -> f64 {
+        let t = if self.log { (v.max(self.lo) / self.lo).ln() / (self.hi / self.lo).ln() } else { (v - self.lo) / (self.hi - self.lo) };
+        if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
+    }
+    /// The step a value is kept as; a value that is not a number, or not above zero on a log scale, is none.
+    pub fn step_of(&self, v: f64) -> u8 {
+        if v.is_nan() || (self.log && v <= 0.0) {
+            return 0;
+        }
+        1 + (self.along(v) * 254.0).round() as u8
+    }
+    /// The value a step stands for (the middle of what was rounded to it); none for step 0.
+    pub fn value_of(&self, step: u8) -> Option<f64> {
+        let t = (step.checked_sub(1)? as f64) / 254.0;
+        Some(if self.log { self.lo * (self.hi / self.lo).powf(t) } else { self.lo + (self.hi - self.lo) * t })
+    }
+    /// The colour of each step, straight (not premultiplied) sRGB; step 0 is clear.
+    pub fn colours(&self) -> [[u8; 4]; 256] {
+        let stops: Vec<(f64, [u8; 4])> = self.stops.iter().filter_map(|s| Some((self.along(s.at), colour(&s.color)?))).collect();
+        let mut out = [[0u8; 4]; 256];
+        for (k, o) in out.iter_mut().enumerate().skip(1) {
+            let t = (k - 1) as f64 / 254.0;
+            let Some(j) = stops.iter().rposition(|s| s.0 <= t) else {
+                *o = stops.first().map_or([0; 4], |s| s.1);
+                continue;
+            };
+            let (a, b) = (stops[j], stops.get(j + 1).copied().unwrap_or(stops[j]));
+            let u = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+            for c in 0..4 {
+                o[c] = (a.1[c] as f64 + (b.1[c] as f64 - a.1[c] as f64) * u).round() as u8;
+            }
+        }
+        out
+    }
+    /// The grid as it travels: `steps` is `size[0] * size[1]` bytes, the north row first.
+    pub fn encode(&self, steps: &[u8]) -> Vec<u8> {
+        assert_eq!(steps.len(), (self.size[0] * self.size[1]) as usize, "a step a cell");
+        let mut out = VALUES_MAGIC.to_vec();
+        out.extend_from_slice(&self.size[0].to_le_bytes());
+        out.extend_from_slice(&self.size[1].to_le_bytes());
+        out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(steps, 9));
+        out
+    }
+    /// The grid read back: its size and its steps.
+    pub fn decode(bytes: &[u8]) -> Result<([u32; 2], Vec<u8>), String> {
+        let head = bytes.get(..12).filter(|h| &h[..4] == VALUES_MAGIC).ok_or("not a grid of values")?;
+        let n = |k: usize| u32::from_le_bytes([head[k], head[k + 1], head[k + 2], head[k + 3]]);
+        let size = [n(4), n(8)];
+        let cells = (size[0] as usize).checked_mul(size[1] as usize).filter(|c| *c > 0 && *c <= 1 << 26).ok_or("a grid of values of no size, or too large")?;
+        let steps = miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[12..], cells).map_err(|_| "a grid of values that does not inflate")?;
+        if steps.len() != cells {
+            return Err("a grid of values that is not a step a cell".into());
+        }
+        Ok((size, steps))
+    }
+    /// A grid as the colours it is drawn in: four bytes a cell, the colour
+    /// already multiplied by how strongly it is laid on (as a picture arrives).
+    pub fn paint(&self, steps: &[u8]) -> Vec<u8> {
+        let lut = self.colours().map(|c| { let a = c[3] as u32; [(c[0] as u32 * a / 255) as u8, (c[1] as u32 * a / 255) as u8, (c[2] as u32 * a / 255) as u8, c[3]] });
+        let mut out = Vec::with_capacity(steps.len() * 4);
+        for s in steps {
+            out.extend_from_slice(&lut[*s as usize]);
+        }
+        out
+    }
+    /// The grid at half the size, for when it is seen from further off: each
+    /// cell the GREATEST of the four it stands for (an odd last row or column
+    /// is folded into its neighbour). The greatest, not the mean: what these
+    /// grids show is often a line a cell wide — a channel — and a mean loses
+    /// it at the first halving, where the greatest keeps it a cell wide at
+    /// every size.
+    pub fn halve(steps: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; nw * nh];
+        for y in 0..nh {
+            let (y0, y1) = ((2 * y).min(h - 1), if y == nh - 1 { h - 1 } else { 2 * y + 1 });
+            for x in 0..nw {
+                let (x0, x1) = ((2 * x).min(w - 1), if x == nw - 1 { w - 1 } else { 2 * x + 1 });
+                let mut m = 0;
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        m = m.max(steps[yy * w + xx]);
+                    }
+                }
+                out[y * nw + x] = m;
+            }
+        }
+        (out, nw, nh)
+    }
+    /// The step at a point of the ground; none outside the grid.
+    pub fn step_at(&self, steps: &[u8], x: f64, y: f64) -> Option<u8> {
+        let (u, v) = ((x - self.rect[0]) / (self.rect[2] - self.rect[0]), (self.rect[3] - y) / (self.rect[3] - self.rect[1]));
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+            return None;
+        }
+        steps.get((v * self.size[1] as f64) as usize * self.size[0] as usize + (u * self.size[0] as f64) as usize).copied()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -222,6 +368,12 @@ impl Catalog {
                     return Err(format!("layer {}: its picture has no key under i/, no extent, or no size", l.id));
                 }
             }
+            if let Some(v) = &l.values {
+                let ordered = v.stops.windows(2).all(|w| w[1].at >= w[0].at) && v.stops.iter().all(|s| colour(&s.color).is_some());
+                if !v.chunk.starts_with("r/") || !(v.rect[2] > v.rect[0] && v.rect[3] > v.rect[1]) || v.size.contains(&0) || !(v.hi > v.lo) || (v.log && !(v.lo > 0.0)) || v.stops.len() < 2 || !ordered {
+                    return Err(format!("layer {}: its values have no key under r/, no extent, no size, no scale, or no colours along it", l.id));
+                }
+            }
             if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none()) {
                 return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/", l.id));
             }
@@ -274,6 +426,7 @@ mod tests {
                 solids: None,
                 logs: None,
                 metals: None,
+                values: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -298,6 +451,85 @@ mod tests {
         assert_eq!(Catalog::from_json(&j).unwrap(), w);
         w.layers[0].logs = Some("p/".into());
         assert!(w.check().is_err());
+    }
+
+    fn acres() -> Values {
+        Values {
+            chunk: "r/accum".into(),
+            rect: [100.0, 200.0, 140.0, 230.0],
+            size: [4, 3],
+            lo: 0.02,
+            hi: 200.0,
+            log: true,
+            unit: "ac upstream".into(),
+            stops: vec![Stop { at: 0.02, color: "#00000040".into() }, Stop { at: 2.0, color: "#64C80080".into() }, Stop { at: 200.0, color: "#FF0000".into() }],
+        }
+    }
+
+    #[test]
+    fn a_value_is_kept_as_a_step_of_its_scale_and_read_back_within_one() {
+        let v = acres();
+        assert_eq!((v.step_of(f64::NAN), v.step_of(0.0), v.step_of(-3.0)), (0, 0, 0), "nothing is no step");
+        assert_eq!((v.step_of(0.001), v.step_of(0.02), v.step_of(200.0), v.step_of(1e6)), (1, 1, 255, 255), "held to the ends");
+        assert_eq!(v.value_of(0), None);
+        // read back within half a step: on four decades, under 2 %
+        for k in 0..200 {
+            let x = 0.02 * 1.047f64.powi(k);
+            if x > 200.0 {
+                break;
+            }
+            let back = v.value_of(v.step_of(x)).unwrap();
+            assert!((back / x).ln().abs() <= (200.0f64 / 0.02).ln() / 254.0 / 2.0 + 1e-12, "{x} came back {back}");
+        }
+        // an even scale is even
+        let lin = Values { log: false, lo: -10.0, hi: 10.0, ..acres() };
+        assert_eq!((lin.step_of(-10.0), lin.step_of(0.0), lin.step_of(10.0)), (1, 128, 255));
+        assert_eq!(lin.value_of(128), Some(0.0));
+        // the colours: clear for nothing, each stop its own, evenly along the logarithm between
+        let c = v.colours();
+        assert_eq!(c[0], [0, 0, 0, 0]);
+        assert_eq!((c[1], c[128], c[255]), ([0, 0, 0, 0x40], [0x64, 0xC8, 0, 0x80], [255, 0, 0, 255]));
+        assert_eq!(c[64], [50, 99, 0, 96], "step 64 is 63/254 of the way: a hair under half way to the middle stop");
+    }
+
+    #[test]
+    fn a_grid_of_values_travels_and_is_read_at_a_point_north_row_first() {
+        let v = acres();
+        let steps: Vec<u8> = (0..12).collect();
+        let bytes = v.encode(&steps);
+        assert_eq!(Values::decode(&bytes).unwrap(), ([4, 3], steps.clone()));
+        assert!(Values::decode(&bytes[..11]).is_err() && Values::decode(b"SBR0aaaabbbbcc").is_err());
+        let mut short = bytes.clone();
+        short.truncate(bytes.len() - 3);
+        assert!(Values::decode(&short).is_err(), "a grid cut short is not a grid");
+        // cells are 10 ft; the first row is the north one
+        assert_eq!(v.step_at(&steps, 101.0, 229.0), Some(0), "north-west");
+        assert_eq!(v.step_at(&steps, 139.0, 229.0), Some(3), "north-east");
+        assert_eq!(v.step_at(&steps, 101.0, 201.0), Some(8), "south-west");
+        assert_eq!(v.step_at(&steps, 125.0, 215.0), Some(6));
+        assert_eq!((v.step_at(&steps, 99.0, 215.0), v.step_at(&steps, 140.0, 215.0), v.step_at(&steps, 120.0, 230.5)), (None, None, None));
+        // halved, a cell is the greatest of its four; the odd last row is folded in; a line a cell wide stays one
+        assert_eq!(Values::halve(&steps, 4, 3), (vec![9, 11], 2, 1));
+        let mut line = vec![0u8; 8 * 8];
+        for k in 0..8 {
+            line[k * 8 + k] = 200;
+        }
+        let (half, w, h) = Values::halve(&line, 8, 8);
+        assert_eq!((w, h, half.iter().filter(|s| **s == 200).count()), (4, 4, 4));
+        let (q, ..) = Values::halve(&half, w, h);
+        assert_eq!(q, vec![200, 0, 0, 200]);
+        assert_eq!(Values::halve(&[7], 1, 1), (vec![7], 1, 1));
+        // painted: nothing is clear, a colour is multiplied by its strength
+        assert_eq!(v.paint(&[0, 128, 255]), vec![0, 0, 0, 0, 50, 100, 0, 0x80, 255, 0, 0, 255]);
+        // a declaration the builder got wrong is named
+        let mut c = sample();
+        c.layers[0].values = Some(Values { chunk: "i/accum".into(), ..acres() });
+        assert!(c.check().unwrap_err().contains("values"));
+        c.layers[0].values = Some(Values { lo: 0.0, ..acres() });
+        assert!(c.check().is_err(), "a log scale from zero");
+        c.layers[0].values = Some(acres());
+        assert!(c.check().is_ok());
+        assert_eq!(Catalog::from_json(&c.to_json()).unwrap(), c);
     }
 
     #[test]

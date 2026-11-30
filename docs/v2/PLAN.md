@@ -467,8 +467,8 @@ values against the JavaScript, none different; 2 ft in 3.7 s against 5.9 s),
 and the pack ships its answer under the drainage map's heading: the *streams*
 — flow lines with five acres or more above them, a class a Strahler order,
 each drawn from its head down so its water runs when water is let to move —
-and the *area itself* as a picture on the ground, 4 ft a pixel on a log scale
-of acres, its classes the scale's stops (so its legend is the layer's own).
+and the *area itself* as numbers on a grid, 4 ft a cell on a log scale of
+acres (below).
 A stream is a channel on the ground: where a link crosses a pond of the
 drainage map (a depression that fills before it spills) the kernel's line is
 the flood's own shortcut to the pour point, not a channel, and it is not
@@ -477,8 +477,27 @@ are across ponds. The verify runs the job again and holds the recorded
 numbers (84.09 ac through the impoundment's two barrels, 197.82 ac the
 largest, 12.10 mi to order 4) and the identity that makes the two maps one
 analysis: summed by the drainage map's own label, every outlet's exits are
-that outlet's catchment, to the square foot. Not yet: the value under the
-pointer, D-infinity as a choice, the design storm that reads this raster.
+that outlet's catchment, to the square foot. Not yet: D-infinity as a choice,
+the design storm that reads this raster.
+
+**Numbers on a grid.** A layer may be VALUES: a grid over the ground whose
+cells are steps of a declared scale (a byte a cell: none, or one of 255 steps
+from the scale's low end to its high end, evenly or evenly in the logarithm),
+with the colours along the scale and the unit. The engine paints it — and
+paints each smaller size it will be seen at from the GREATEST of the four
+cells a cell stands for, so a channel a cell wide is still a cell wide from
+across the site, where a mean would have lost it at the first halving — and
+keeps the steps, so the ground under the pointer can be asked what the layer
+says there: the status line reads "≈ 200 ac upstream", and the layer's own
+scale in the panel (its colours, its decades, its unit) carries a mark at that
+value. A step is a 254th of the scale, so a reading is good to two figures
+and says "about"; at either end of the scale it says "this or beyond"; a
+number someone will quote is on a feature's row. Flow accumulation is the
+first such layer (half a megabyte for 5.4 million cells). On a pond of the
+drainage map every cell reads the pond's value — what passes through it —
+where the kernel's own raster is a fan of stripes along the flood's forest.
+The land cover, the runoff depth, an isopach and a TEM slice are the same
+kind of thing and will arrive the same way.
 
 **The keys, to look up.** A *?* beside the name opens what the keys and the
 gestures do — one panel, put away by a press anywhere else.
