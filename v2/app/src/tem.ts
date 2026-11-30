@@ -13,6 +13,7 @@
 // nothing in it: switching it on is what asks for the slice.
 
 import type { Compute } from "./compute.ts";
+import { gridZip, type Lies } from "./gridout.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 
 /** The layer a slice is drawn on, and the one a derived map is. */
@@ -92,6 +93,8 @@ export function seepSettingFrom(text: string | null): SeepSetting {
 export type Tem = {
   /** A layer was switched on or off, or the panel was drawn again: which of the TEM's layers are on. */
   sync(on: boolean, mapOn: boolean, wasteOn?: boolean, seepOn?: boolean): void;
+  /** The map a layer shows, as a grid for a GIS (an ASCII grid, its projection and what it is, one zip); none while it shows nothing. */
+  grid(layer: string): { name: string; bytes: Uint8Array } | null;
   /** Does a TEM layer that is on say anything at this point of the ground? */
   reads(x: number, y: number): boolean;
   /** What the model says down a point, at the slice's setting: the answer, or in words why there is none. */
@@ -338,6 +341,30 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
 
 const kept = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 
+/** An answer's grid as a zip for a GIS. */
+function gridOf(name: string, a: { values: unknown; cells: string }, about: string[]): { name: string; bytes: Uint8Array } | null {
+  const bytes = Uint8Array.from(atob(a.cells), c => c.charCodeAt(0));
+  const v = a.values as Lies & { unit?: string };
+  const z = gridZip(name, v, new Float32Array(bytes.buffer), [...about, `Values: ${v.unit || "a ratio"}.`, "TEM2Go soundings (May 2026), LCI resistivity models, as interpolated. Interpreted, planning-level."]);
+  return z ? { name: `${name}.zip`, bytes: z } : null;
+}
+/** A button that hands over a file made when it is pressed. */
+function saver(label: string, title: string, make: () => { name: string; bytes: Uint8Array } | null): HTMLButtonElement {
+  const b = el("button", "here", label);
+  b.title = title;
+  b.onclick = () => {
+    const f = make();
+    if (!f) return;
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob([f.bytes as BlobPart], { type: "application/zip" }));
+    a.download = f.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return b;
+}
+const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+
 export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Compute, kick: () => void, redraw: () => void): Tem {
   // ---- the slice
   const box = el("div", "worked");
@@ -378,7 +405,10 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   followRow.title = "The cut stays under the middle of the view: move the view, and the ground opens where it looks";
   const cuts = el("div", "opts");
   cuts.append(cutRow, followRow, here);
-  box.append(seg, range, said, opts, cuts, note);
+  const sliceGrid = () => { const a = S.current(); return a ? gridOf(S.set.datum === "elev" && S.set.elev !== null ? `tem_slice_elev_${Math.round(S.set.elev)}ft` : `tem_slice_${String(S.set.depth).replace(".", "p")}ft`, a, [`Resistivity: ${a.said}.`, a.rows[2]?.[1] ?? ""]) : null; };
+  const out = saver("Grid", "This slice as a grid for a GIS: an ESRI ASCII grid, its projection and what it is, in one zip", sliceGrid);
+  out.classList.add("out");
+  box.append(seg, range, said, opts, cuts, out, note);
 
   /** The controls say what is set; the slider's ends come from the model once one has been answered. */
   const paint = () => {
@@ -402,6 +432,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     follow.checked = set.follow;
     followRow.hidden = !set.cut;
     here.hidden = !set.cut || set.follow;
+    out.hidden = !S.current();
     box.classList.toggle("busy", busy);
     const now = S.current();
     if (now) {
@@ -525,7 +556,10 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   showRow.append("shown as", iShow, tShow);
   const msaid = el("output");
   const mnote = el("p", "note");
-  mbox.append(mseg, iRow, tRow, showRow, msaid, mnote);
+  const mapGrid = () => { const a = M.current(); return a ? gridOf(`tem_${slug(a.title)}`, a, [`${a.title}.`, a.said]) : null; };
+  const mout = saver("Grid", "This map as a grid for a GIS: an ESRI ASCII grid, its projection and what it is, in one zip", mapGrid);
+  mout.classList.add("out");
+  mbox.append(mseg, iRow, tRow, showRow, msaid, mout, mnote);
   const paintMap = () => {
     const { set, busy } = M;
     const top = set.what === "top";
@@ -547,6 +581,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     tShow.value = set.tshow;
     mbox.classList.toggle("busy", busy);
     const now = M.current();
+    mout.hidden = !now;
     if (now) { msaid.textContent = now.said; mnote.textContent = now.note; }
     else if (M.why && !busy) { msaid.textContent = `No map: ${M.why}.`; mnote.textContent = ""; }
     else if (!M.shown) { msaid.textContent = busy ? "Working it out…" : ""; mnote.textContent = ""; }
@@ -578,11 +613,15 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     const out = el("output");
     const rows = el("dl", "rows");
     const foot = el("p", "note");
-    b.append(ask, out, rows, foot);
+    const grid = () => { const a = R.current(); return a ? gridOf(`${layer.replace("invest/", "")}_${slug(JSON.stringify(job(R.set)).replace(/"kind":"[a-z]+",|"method":"[a-z]+",?/g, ""))}`, a, [a.said, ...a.rows.map(([k, v]) => `${k}: ${v}`)]) : null; };
+    const save = saver("Grid", "This map as a grid for a GIS: an ESRI ASCII grid, its projection and what it is, in one zip", grid);
+    save.classList.add("out");
+    b.append(ask, out, rows, save, foot);
     const paintIt = () => {
       put(R.set);
       b.classList.toggle("busy", R.busy);
       const now = R.current();
+      save.hidden = !now;
       if (now) {
         out.textContent = now.said;
         out.dataset.finding = now.finding;
@@ -599,7 +638,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     };
     const R = worked<Z, Read>({ engine, compute, kick, redraw, layer, store, first, key: z => JSON.stringify(job(z)), job, paint: () => paintIt(), shows });
     paintIt();
-    return { R, box: b, paint: paintIt };
+    return { R, box: b, paint: paintIt, grid };
   };
   const wMap = pickOf<WasteSetting["map"]>("Mapped from", [["auto", "Whichever holds better"], ["borings", "Borings only"], ["tem", "Borings + TEM"]]);
   const wShow = pickOf<WasteSetting["show"]>("Shown as", [["thick", "Thickness"], ["se", "Standard error"]]);
@@ -622,6 +661,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   paintMap();
 
   return {
+    grid: layer => (layer === SLICE ? sliceGrid() : layer === MAP ? mapGrid() : layer === WASTE ? W.grid() : layer === SEEP ? Z.grid() : null),
     reads(x, y) {
       const said = engine.values_at(x, y);
       return !!said && (JSON.parse(said) as { layer: string }[]).some(v => v.layer.startsWith("invest/tem_"));

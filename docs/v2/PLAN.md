@@ -643,7 +643,15 @@ measured (interpolated, over measured), the slice's depth ruled across both,
 the model's own ground, and the nearest boring's logged contact where one is
 within 150 ft. The sounding it is read beside is a click away.
 
-Not yet: sections standing alone, the exports.
+**Out of the app.** Each of these maps leaves as a grid for a GIS: one zip of
+an ESRI ASCII grid (its nodes cell centres, its first row the north row),
+the projection that says where it lies (EPSG:6418 as ESRI writes it) and a
+readme that says what it is — an .asc can carry neither, and two downloads
+from one click are what a browser blocks. The zip is written on the page,
+stored, with no library; a test parses it back and holds its checksums
+against node's own.
+
+Not yet: sections standing alone, the model as a VTK block, a report sheet.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something
