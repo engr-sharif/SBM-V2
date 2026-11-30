@@ -116,6 +116,28 @@ const log = await S(() => { const c = document.getElementById("card"), svg = c.q
 check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= tools.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
 await page.screenshot({ path: path.join(SHOTS, "phone_log.png") });
 
+// ---- a fence's section: a drawer across the screen that scrolls across a drawing kept wide enough to read
+const sec = await S(async () => {
+  const E = SBV2.engine, id = JSON.parse(E.layers()).layers.find(l => l.logs).id;
+  const names = JSON.parse(E.feature_names(id)), xy = E.feature_points(id);
+  const through = ["SB-9", "SB-10", "SB-11"];
+  const pts = through.map(n => { const i = names.indexOf(n); return [xy[i * 2], xy[i * 2 + 1]]; });
+  const fid = E.work_add_fence(new Float64Array(pts.flat()), through, "");
+  await SBV2.section.open(fid);
+  await SBV2.settled();
+  const el = document.getElementById("section"), r = el.getBoundingClientRect(), d = el.querySelector(".draw");
+  // the fence is in sight above the drawer: the middle of its box is the ground under the middle of what the drawer leaves
+  const mid = [0, 1].map(k => (Math.min(...pts.map(p => p[k])) + Math.max(...pts.map(p => p[k]))) / 2);
+  const g = E.pick(innerWidth / 2, r.top / 2);
+  const under = Math.hypot(g[0] - mid[0], g[1] - mid[1]) / E.camera()[6];
+  const out = { said: SBV2.section.said(), box: [r.left, r.top, r.right, r.bottom], scroll: [d.scrollWidth, d.clientWidth], card: getComputedStyle(document.getElementById("card")).display, doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollY], under, cam: Array.from(E.camera()) };
+  E.work_remove(fid);
+  SBV2.section.refresh();
+  await new Promise(r => setTimeout(r, 100));
+  return { ...out, gone: el.hidden };
+});
+check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= tools.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 6 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
+
 // ---- where the device is: a dot where the device says, through the site's affine; a refusal is said, and nothing is made up
 const AFF = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/affine.json"), "utf8"));
 const STOOD = [6371500, 2128900];
@@ -139,7 +161,7 @@ const here = await S(() => {
   return { last: SBV2.locate.last(), cam: Array.from(E.camera()), on: SBV2.locate.on(), pressed: document.getElementById("locate").getAttribute("aria-pressed"), said: document.getElementById("toast").textContent, blue };
 });
 await page.screenshot({ path: path.join(SHOTS, "phone_here.png") });
-check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= tools.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft · "${here.said}" · ${here.blue} of 49 pixels blue`);
+check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= tools.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft at ${Math.round(here.cam[0])}, ${Math.round(here.cam[1])} · "${here.said}" · ${here.blue} of 49 pixels blue`);
 await page.touchscreen.tap(...(await locateAt()));
 await page.waitForTimeout(200);
 // a device that refuses

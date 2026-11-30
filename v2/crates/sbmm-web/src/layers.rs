@@ -386,6 +386,8 @@ pub struct Layers {
     label_shown: Vec<bool>,
     /// Boxes of the view the page's own panels cover, `[x0, y0, x1, y1]` in CSS pixels.
     pub blocked: Vec<[f32; 4]>,
+    /// A place on the ground (world feet, unscaled height) no name is placed over.
+    pub clear_of: Option<[f64; 3]>,
     /// The names on the last frame: `(layer, name, [centre x, centre y, w, h])`, CSS pixels.
     label_last: Vec<(usize, u32, [f32; 4])>,
 }
@@ -574,6 +576,7 @@ impl Layers {
             label_shown: Vec::new(),
             label_last: Vec::new(),
             blocked: Vec::new(),
+            clear_of: None,
             list: Vec::new(),
             groups: Vec::new(),
             layout,
@@ -1099,7 +1102,15 @@ impl Layers {
         if self.label_shown.len() != cands.len() {
             self.label_shown = vec![false; cands.len()];
         }
-        let mut placed = labels::place(&cands, cam, size, &self.label_shown, 220, &self.blocked);
+        // no name over the dot that says where the device is: it is the one thing on the view that must be seen
+        let mut blocked = self.blocked.clone();
+        if let Some(c) = self.clear_of {
+            let (q, front) = cam.project(DVec3::new(c[0], c[1], c[2] * z_scale as f64), size);
+            if front {
+                blocked.push([q.x as f32 - 12.0, q.y as f32 - 12.0, q.x as f32 + 12.0, q.y as f32 + 12.0]);
+            }
+        }
+        let mut placed = labels::place(&cands, cam, size, &self.label_shown, 220, &blocked);
         // in a tilted view, a name whose place is behind a hill is not shown
         if cam.elevation < 1.45 {
             let eye = cam.eye();

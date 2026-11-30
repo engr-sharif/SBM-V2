@@ -19,6 +19,9 @@ import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows,
 
 const WORK = "mywork/features";
 const SWATHS = [25, 50, 100, 150, 250, 400];
+/** The narrowest a section is drawn: under this its station labels run together and its key runs off the
+ *  edge, so on a narrow screen the drawing keeps this width and the drawer scrolls across it. */
+const NARROWEST = 620;
 type Kept = { pts: XY[]; swath_ft: number; ve: number; through: string[] };
 type Made = { id: number; kind: string; name: string; fence?: Kept };
 type Row = { id: string; logs: string | null; loaded: boolean; on: boolean; opacity: number };
@@ -132,7 +135,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     const f = await work(m);
     if (mine !== turn || shown !== id) return;
     if (!f) { what.textContent = ""; draw.textContent = "No section: the line has no length."; last = null; return; }
-    const w = Math.max(360, room());
+    const w = Math.max(NARROWEST, room());
     const d = drawFence(f, { w });
     draw.innerHTML = d.svg;
     const n = f.holes.length;
@@ -190,7 +193,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   el.querySelector<HTMLElement>(".dxf")!.onclick = () => { const m = shown === null ? undefined : made(shown); const f = m && worked.get(m.id)?.fence; if (m && f) save(fenceDxf(f), `${fileName(m.name)}_section.dxf`, "application/dxf"); };
   // the drawing is made for the width it is shown at
   let sized = 0;
-  new ResizeObserver(() => { clearTimeout(sized); sized = window.setTimeout(() => { if (shown !== null && last && Math.abs(last.w - Math.max(360, room())) > 8) void paint(); }, 150); }).observe(draw);
+  new ResizeObserver(() => { clearTimeout(sized); sized = window.setTimeout(() => { if (shown !== null && last && Math.abs(last.w - Math.max(NARROWEST, room())) > 8) void paint(); }, 150); }).observe(draw);
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) close(); });
 
   return {

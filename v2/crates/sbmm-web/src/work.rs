@@ -651,6 +651,7 @@ impl Engine {
         let here = at.map(|p| (p, off));
         if here != self.here {
             self.here = here;
+            self.layers.clear_of = here.map(|(p, _)| [p[0], p[1], self.ground_at(p[0], p[1])]).filter(|c| c[2].is_finite());
             self.sync_sketch();
         }
         let Some(p) = at else { return Vec::new() };
