@@ -20,5 +20,6 @@ pub mod pages;
 pub mod rig;
 pub mod terrain;
 pub mod vector;
+pub mod work;
 
 pub use glam;

@@ -105,7 +105,7 @@ for (const mode of modes) {
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
     const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on).length === 2, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on).length} on`);
+    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 2, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
@@ -141,6 +141,49 @@ for (const mode of modes) {
     const storm = (await tree()).layers.find(l => l.id === "framework/storm_nodes");
     check(mode, "a layer switched on streams its geometry and is drawn", storm.loaded && storm.features === 44 && changed(again, await grid()) > 0.0002, `${storm.features} structures`);
     await S(() => SBV2.settled());
+
+    // ---- the tools: a click is a point on the ground, and the engine says what the points measure
+    const made = () => S(() => JSON.parse(SBV2.engine.work()));
+    const ftPx0 = (await S(() => Array.from(SBV2.engine.camera())))[6];
+    await page.keyboard.press("d");
+    const T1 = [760, 300], T2 = [1060, 300];
+    await page.mouse.click(...T1); await page.mouse.move(900, 340);
+    const live = await S(() => JSON.parse(SBV2.engine.tool_state()));
+    // a drag with the tool in hand still moves the view, and places nothing
+    const camA = await S(() => Array.from(SBV2.engine.camera()));
+    await page.mouse.move(900, 500); await page.mouse.down(); await page.mouse.move(930, 520, { steps: 4 }); await page.mouse.up();
+    await S(() => SBV2.settled());
+    const camB = await S(() => Array.from(SBV2.engine.camera()));
+    const stillOne = (await S(() => JSON.parse(SBV2.engine.tool_state()))).points;
+    await S(c => { SBV2.engine.fly(c[0], c[1], NaN, NaN, NaN, 0); SBV2.kick(); return SBV2.settled(); }, camA);
+    await page.mouse.click(...T2); await page.keyboard.press("Enter");
+    const m1 = await made();
+    const want = 300 * ftPx0;
+    const len = parseFloat((m1[0]?.rows.find(r => r[0] === "Length")?.[1] ?? "").replace(/,/g, ""));
+    check(mode, "a distance drawn with two clicks is the distance on the ground between them", m1.length === 1 && m1[0].kind === "distance" && Math.abs(len - want) < want * 0.01 + 0.2 && live?.points === 1 && live.text !== "", `${len} ft for ${want.toFixed(1)} ft; while drawing: "${live?.text}"`);
+    check(mode, "a drag with a tool in hand moves the view and places no point", Math.hypot(camB[0] - camA[0], camB[1] - camA[1]) > ftPx0 * 10 && stillOne === 1, `moved ${Math.hypot(camB[0] - camA[0], camB[1] - camA[1]).toFixed(0)} ft, ${stillOne} point`);
+    await page.keyboard.press("a");
+    for (const q of [[760, 400], [960, 400], [960, 600], [760, 600]]) await page.mouse.click(...q);
+    await page.mouse.dblclick(760, 600);
+    const m2 = await made();
+    const ac = parseFloat(m2[1]?.rows[0]?.[1] ?? ""), wantAc = (200 * ftPx0) ** 2 / 43560;
+    check(mode, "an area drawn with clicks and finished with a double-click is its area on the ground", m2.length === 2 && m2[1].kind === "area" && Math.abs(ac - wantAc) < wantAc * 0.01 + 0.002, `${ac} ac for ${wantAc.toFixed(3)} ac`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => { SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()).some(l => l.layer === "mywork/features"); }, null, { timeout: 30000 }).catch(() => {});
+    const written = (await S(() => JSON.parse(SBV2.engine.labels()))).filter(l => l.layer === "mywork/features").map(l => l.name);
+    await page.keyboard.press("Control+z");
+    const afterUndo = (await made()).length;
+    await page.keyboard.press("Control+y");
+    const afterRedo = await made();
+    const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.work.v1") ?? "[]").length);
+    check(mode, "what was made is written on the view, undone and redone, and kept for the next visit", written.length >= 1 && /ft|ac/.test(written.join()) && afterUndo === 1 && afterRedo.length === 2 && afterRedo[1].id === m2[1].id && kept === 2, `on the view: ${written.join(", ")}; ${afterUndo} after undo, ${afterRedo.length} after redo, ${kept} kept`);
+    // a click on a measurement, with no tool in hand, opens its card
+    await page.mouse.click(910, 300);
+    await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});
+    const wcard = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", rows: [...document.querySelectorAll("#card dt")].map(e => e.textContent) }));
+    check(mode, "a measurement's card says what it measures", /Distance 1/.test(wcard.head) && wcard.rows.includes("Length") && wcard.rows.includes("Over the ground"), `${wcard.head}: ${wcard.rows.join(", ")}`);
+    // put everything back as it was for the checks that follow
+    await S(() => { for (const m of JSON.parse(SBV2.engine.work())) SBV2.engine.work_remove(m.id); SBV2.engine.tool(""); localStorage.removeItem("sbv2.work.v1"); document.getElementById("card").hidden = true; SBV2.kick(); return SBV2.settled(); });
 
     // an idle view draws nothing
     const f0 = await S(() => SBV2.frames);

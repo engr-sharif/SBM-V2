@@ -5,6 +5,7 @@
 //! browser has it, WebGL2 where it does not. The same shaders run on both.
 
 mod layers;
+mod work;
 
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::camera::Camera;
@@ -123,6 +124,9 @@ pub struct Engine {
     /// Feet along the view to the ground at each pixel (`GROUND_DEPTH`), for the layers to read.
     reach: wgpu::TextureView,
     layers: layers::Layers,
+    /// What the user has made, and the tool in hand.
+    work: sbmm_core::work::Store,
+    tool: Option<work::Tool>,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -348,6 +352,8 @@ impl Engine {
         Ok(Engine {
             reach,
             layers,
+            work: Default::default(),
+            tool: None,
             surface,
             device,
             queue,
@@ -593,6 +599,7 @@ impl Engine {
         if key == "catalog" {
             let c = Catalog::from_json(std::str::from_utf8(bytes).map_err(js_err)?).map_err(js_err)?;
             self.layers.set_catalog(&self.device, &self.queue, &self.globals, &self.reach, c, [w.origin.x, w.origin.y]);
+            self.sync_work();
             return Ok(true);
         }
         self.layers.put(&self.device, key, bytes).map_err(js_err)
@@ -637,6 +644,7 @@ impl Engine {
             .list
             .iter()
             .enumerate()
+            .filter(|(_, l)| l.decl.id != layers::SKETCH)
             .map(|(i, l)| {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,

@@ -58,6 +58,39 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 @keyframes run { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 
 /* ---- layers ---- */
+/* the tools: one bar at the top of the view, and the line that says what the tool in hand has measured */
+#tools { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; }
+#tools button { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--text); font: 500 12.5px/1 var(--sans); cursor: pointer; transition: background 0.12s; }
+#tools button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+#tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#tools button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: #fff; }
+#tools button:disabled { opacity: 0.35; cursor: default; }
+#tools #undo, #tools #redo { padding: 0 7px; }
+#tools .sep { width: 1px; height: 18px; margin: 0 4px; background: var(--line); }
+#mode { position: absolute; left: 50%; top: 60px; transform: translateX(-50%); display: flex; align-items: baseline; gap: 10px; max-width: calc(100% - 640px); padding: 8px 14px; white-space: nowrap; }
+#mode[hidden], #toast[hidden] { display: none; }
+#mode b { font: 600 11px/1 var(--sans); letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); }
+#mode .v { font: 600 15px/1 var(--mono); font-variant-numeric: tabular-nums; color: #fff; }
+#mode .d { font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+#mode em { font: 11.5px/1 var(--sans); font-style: normal; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+#toast { position: absolute; left: 50%; top: 104px; transform: translateX(-50%); padding: 7px 13px; font-size: 12.5px; pointer-events: none; }
+#view.tool { cursor: crosshair; }
+/* what the user has made, listed under its layer */
+#layers .made { list-style: none; margin: 0 0 4px; padding: 0; }
+#layers .made li { display: flex; align-items: center; gap: 8px; padding: 3px 12px 3px 46px; font-size: 12px; cursor: pointer; }
+#layers .made li:hover { background: rgba(255, 255, 255, 0.05); }
+#layers .made li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#layers .made li em { font: 400 11px/1 var(--mono); font-style: normal; color: var(--dim); }
+#layers .made li button { border: 0; background: none; color: var(--dim); font-size: 15px; line-height: 1; padding: 0 2px; cursor: pointer; opacity: 0; }
+#layers .made li:hover button, #layers .made li button:focus-visible { opacity: 1; }
+#layers .made li button:hover { color: #ff8a7a; }
+#layers .hint { margin: 2px 12px 6px 46px; font-size: 11.5px; color: var(--dim); }
+#card .acts { display: flex; gap: 6px; padding: 0 12px 10px; }
+#card .acts button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#card .acts button:hover { background: rgba(255, 255, 255, 0.12); }
+#card .acts .del:hover { border-color: #ff8a7a; color: #ff8a7a; }
+@media (max-width: 900px) { #tools span { display: none; } #tools { top: auto; bottom: 58px; } #mode { top: auto; bottom: 104px; max-width: calc(100% - 28px); } #toast { top: 60px; } #mode em { display: none; } }
+
 #layersBtn { position: absolute; left: 14px; top: 60px; display: flex; align-items: center; gap: 7px; padding: 7px 11px; color: var(--text); font: 500 12.5px/1 var(--sans); cursor: pointer; }
 #layersBtn[hidden] { display: none; }
 #layersBtn b { font: 600 11px/1 var(--mono); color: var(--bg); background: var(--accent); border-radius: 99px; padding: 2px 6px; }

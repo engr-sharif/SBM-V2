@@ -229,6 +229,40 @@ impl<T: Laid> Batch<T> {
     }
 }
 
+/// The ids of the engine's own layers: the user's features, and the sketch in hand.
+pub const WORK: &str = "mywork/features";
+pub const SKETCH: &str = "mywork/sketch";
+
+/// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`).
+fn own_layers() -> Vec<LayerDecl> {
+    use sbmm_core::catalog::{Class, Stroke, Symbol};
+    let class = |name: &str, color: &str, width: f32, fill: Option<&str>, point: Option<(&str, f32)>, dash: Option<[f32; 2]>, labelled: bool| Class {
+        name: name.into(),
+        stroke: Some(Stroke { color: color.into(), width, casing: 1.2, dash }),
+        fill: fill.map(String::from),
+        point: point.map(|(shape, size)| Symbol { shape: shape.into(), size, color: color.into(), outline: Some("#0D1215".into()) }),
+        labelled,
+    };
+    let decl = |id: &str, label: &str, classes: Vec<Class>, priority: f32| LayerDecl {
+        id: id.into(),
+        group: "mywork".into(),
+        sub: None,
+        label: label.into(),
+        on: true,
+        chunk: String::new(),
+        props: None,
+        classes,
+        max_ft_per_px: None,
+        label_max_ft_per_px: None,
+        label_priority: priority,
+        provenance: None,
+    };
+    vec![
+        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true)], 20.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false)], 0.0),
+    ]
+}
+
 /// One name on the view, as the shader reads it.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -454,6 +488,18 @@ impl Layers {
             let bind = self.bind(device, globals, depth, &style);
             self.list.push(Layer { on: decl.on, opacity: 1.0, decl, style, bind, loaded: None });
         }
+        // the engine's own two layers, last so they are drawn over everything: what the user
+        // has made, and the sketch in hand. They are layers like any other — draped, named and
+        // picked by the same code — whose geometry comes from the store, not from the pack.
+        if !self.groups.iter().any(|g| g.id == "mywork") {
+            self.groups.push(sbmm_core::catalog::Group { id: "mywork".into(), label: "My work".into() });
+        }
+        for decl in own_layers() {
+            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0)));
+            let bind = self.bind(device, globals, depth, &style);
+            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None });
+            self.install(device, self.list.len() - 1, VectorLayer::default());
+        }
     }
 
     /// The depth texture was replaced (the view changed size): every layer reads the new one.
@@ -478,13 +524,21 @@ impl Layers {
 
     /// Pack keys of the geometry that is switched on and has not arrived.
     pub fn wanted(&self) -> impl Iterator<Item = &str> {
-        self.list.iter().filter(|l| l.on && l.loaded.is_none()).map(|l| l.decl.chunk.as_str())
+        self.list.iter().filter(|l| l.on && l.loaded.is_none() && !l.decl.chunk.is_empty()).map(|l| l.decl.chunk.as_str())
     }
 
     /// A geometry chunk has arrived. True if a layer took it.
     pub fn put(&mut self, device: &wgpu::Device, key: &str, bytes: &[u8]) -> Result<bool, String> {
-        let Some(i) = self.list.iter().position(|l| l.decl.chunk == key) else { return Ok(false) };
+        let Some(i) = self.list.iter().position(|l| !l.decl.chunk.is_empty() && l.decl.chunk == key) else { return Ok(false) };
         let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{key}: {e:?}"))?;
+        self.install(device, i, vector);
+        Ok(true)
+    }
+
+    /// Give a layer its geometry: a chunk that has arrived, or — for the layers
+    /// the engine makes itself, the user's work and the sketch in hand —
+    /// whatever they hold now.
+    pub fn install(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer) {
         let index = Index::new(&vector);
         // the features that are named: their distinct names, and where each name goes
         let decl = &self.list[i].decl;
@@ -513,7 +567,6 @@ impl Layers {
         }
         let (fills, points) = (Batch::new(device, "fills", fills), Batch::new(device, "points", points));
         self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None });
-        Ok(true)
     }
 
     /// The ground has changed inside a box (world feet): what is laid there is laid again when next in view.
@@ -649,7 +702,7 @@ impl Layers {
     pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Vec<Found> {
         let mut out = Vec::new();
         for (li, l) in self.list.iter().enumerate().rev() {
-            let (Some(x_), true) = (l.loaded.as_ref(), l.on && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
+            let (Some(x_), true) = (l.loaded.as_ref(), l.on && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
             for h in x_.index.near(&x_.vector, x, y, reach) {
                 out.push(Found { layer: li, feature: h.feature, label: x_.vector.features[h.feature as usize].label.clone(), distance: h.distance, inside: h.inside });
             }

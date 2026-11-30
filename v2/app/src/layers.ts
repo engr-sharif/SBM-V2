@@ -6,6 +6,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import type { Tools } from "./tools.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
@@ -36,7 +37,10 @@ function swatch(c: Class): string {
   return `<svg viewBox="0 0 20 20" width="18" height="18">${fill}${line}</svg>`;
 }
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, kick: () => void): void {
+/** The layer that holds what the user has made (the engine's own). */
+const WORK = "mywork/features";
+
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, kick: () => void, tools: Tools): { render(): void } {
   const panel = document.getElementById("layers")!;
   const body = panel.querySelector<HTMLElement>(".body")!;
   const toggle = document.getElementById("layersBtn")!;
@@ -138,6 +142,24 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             strip.append(range, pct, zoom);
             sec.append(strip);
           }
+          // what the user has made is listed under its layer
+          if (l.id === WORK) {
+            const made = tools.made();
+            if (!made.length) sec.append(el("p", "hint", "Nothing yet: measure with Distance, Area or Point."));
+            const list = el("ul", "made");
+            made.forEach((m, i) => {
+              const li = el("li");
+              li.append(el("span", "", m.name), el("em", "", m.kind === "point" ? "" : m.text));
+              const x = el("button", "", "×");
+              x.title = `Delete ${m.name}`;
+              x.onclick = e => { e.stopPropagation(); tools.remove(m.id); };
+              li.append(x);
+              li.onclick = () => { if (engine.fly_to_layer(WORK, i)) kick(); void show([{ layer: WORK, label: l.label, feature: i, name: m.name, px: 0, inside: false, props: null }]); };
+              list.append(li);
+            });
+            if (made.length) sec.append(list);
+            continue;
+          }
           // a layer with several classes shows what each one is
           if (l.on && l.classes.length > 1) {
             const key = el("div", "key");
@@ -183,7 +205,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     tip.style.transform = `translate(${Math.round(at[0] + 14)}px, ${Math.round(at[1] + 16)}px)`;
     canvas.classList.add("over");
   };
-  canvas.addEventListener("pointermove", e => { at = local(e); if (!asked) { asked = true; requestAnimationFrame(hover); } });
+  canvas.addEventListener("pointermove", e => {
+    at = local(e);
+    // with a tool in hand the pointer is the tool's: the sketch follows it, and nothing is named under it
+    if (tools.active()) { if (!down) tools.move(at[0], at[1]); tip.hidden = true; canvas.classList.remove("over"); return; }
+    if (!asked) { asked = true; requestAnimationFrame(hover); }
+  });
+  canvas.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });
   canvas.addEventListener("pointerleave", () => { at = null; tip.hidden = true; });
   canvas.addEventListener("pointerdown", e => { const [x, y] = local(e); down = e.button === 0 ? { x, y, t: e.timeStamp } : null; tip.hidden = true; });
   canvas.addEventListener("pointerup", e => {
@@ -193,7 +221,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const [x, y] = local(e);
     // a click, by the events' own clock: not a drag, not a hold
     if (Math.hypot(x - d.x, y - d.y) > 4 || e.timeStamp - d.t > 350) return;
-    void show(under(x, y));
+    if (tools.active()) tools.click(x, y);
+    else void show(under(x, y));
   });
 
   const cache = new Map<string, Record<string, unknown>[]>();
@@ -215,7 +244,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.hidden = false;
     card.replaceChildren();
     const head = el("header");
-    head.append(el("b", "", f.name || f.label), el("span", "", f.label));
+    const made = f.layer === WORK ? tools.made()[f.feature] : undefined;
+    head.append(el("b", "", made ? made.name : f.name || f.label), el("span", "", made ? made.kind : f.label));
     const go = el("button", "go", "Zoom to");
     go.onclick = () => { if (engine.fly_to_layer(f.layer, f.feature)) kick(); };
     const x = el("button", "close", "×");
@@ -235,6 +265,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       });
       card.append(also);
     }
+    if (f.layer === WORK) {
+      const m = tools.made()[f.feature];
+      if (!m) { card.hidden = true; return; }
+      for (const [k, v] of m.rows) table.append(el("dt", "", k), el("dd", "", v));
+      const acts = el("div", "acts");
+      const ren = el("button", "", "Rename");
+      ren.onclick = () => { const name = prompt("Name", m.name); if (name) { tools.rename(m.id, name); card.hidden = true; } };
+      const del = el("button", "del", "Delete");
+      del.onclick = () => { tools.remove(m.id); card.hidden = true; };
+      acts.append(ren, del);
+      card.insertBefore(acts, table.nextSibling);
+      return;
+    }
     const p = await propsOf(f.props, f.feature);
     if (turn !== showing || !p) return;
     for (const [k, v] of Object.entries(p)) {
@@ -243,4 +286,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
   }
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
+  return { render };
 }

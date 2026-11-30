@@ -1,0 +1,471 @@
+//! Work: what the user draws and measures.
+//!
+//! A FEATURE is a point, a line or an area on the ground with a name. The
+//! STORE holds them, in the order they were made, and every change to it goes
+//! through one of four edits — add, remove, replace, rename — each of which
+//! knows its own inverse. So undo and redo are not something each tool
+//! implements: a change that can be made can be unmade and made again, and
+//! there is no other way to change the store.
+//!
+//! What a feature MEASURES is not stored. It is worked out from its points
+//! and the ground when it is asked for (`measure`), so a session never carries
+//! a number the ground has since contradicted.
+//!
+//! Lengths are US survey feet, areas square feet; an acre is 43,560 of them.
+
+use crate::rig::Surface;
+use crate::vector::VectorLayer;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Point,
+    Line,
+    Area,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: u64,
+    pub kind: Kind,
+    pub name: String,
+    /// World feet. An area's ring is not closed here: the last point joins the first.
+    pub pts: Vec<[f64; 2]>,
+}
+
+/// One change to the store, as it is remembered: enough to undo it and to do it again.
+#[derive(Clone, Debug, PartialEq)]
+enum Edit {
+    /// The feature, and where in the order it is (or was).
+    Add(Feature, usize),
+    Remove(Feature, usize),
+    /// Before and after: points or name.
+    Change(Feature, Feature),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    features: Vec<Feature>,
+    next: u64,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+}
+
+/// How many edits back undo goes.
+const DEPTH: usize = 200;
+
+impl Store {
+    pub fn features(&self) -> &[Feature] {
+        &self.features
+    }
+    pub fn get(&self, id: u64) -> Option<&Feature> {
+        self.features.iter().find(|f| f.id == id)
+    }
+
+    fn did(&mut self, e: Edit) {
+        self.undo.push(e);
+        if self.undo.len() > DEPTH {
+            self.undo.remove(0);
+        }
+        // a new edit after an undo forks history: what was undone is gone
+        self.redo.clear();
+    }
+
+    /// The name a new feature of this kind gets: "Distance 3".
+    fn name_for(&self, kind: Kind) -> String {
+        let word = match kind {
+            Kind::Point => "Point",
+            Kind::Line => "Distance",
+            Kind::Area => "Area",
+        };
+        let n = self.features.iter().filter_map(|f| f.name.strip_prefix(word)?.trim().parse::<u32>().ok()).max().unwrap_or(0);
+        format!("{word} {}", n + 1)
+    }
+
+    /// Add a feature (named for its kind if `name` is empty). `None` if the
+    /// points do not make one: a line needs two, an area three.
+    pub fn add(&mut self, kind: Kind, name: &str, pts: &[[f64; 2]]) -> Option<u64> {
+        let need = match kind {
+            Kind::Point => 1,
+            Kind::Line => 2,
+            Kind::Area => 3,
+        };
+        if pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.next += 1;
+        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() } };
+        self.features.push(f.clone());
+        self.did(Edit::Add(f, self.features.len() - 1));
+        Some(self.next)
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(i) = self.features.iter().position(|f| f.id == id) else { return false };
+        let f = self.features.remove(i);
+        self.did(Edit::Remove(f, i));
+        true
+    }
+
+    pub fn rename(&mut self, id: u64, name: &str) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        if name.is_empty() || f.name == name {
+            return false;
+        }
+        let before = f.clone();
+        f.name = name.to_string();
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
+    }
+
+    /// Replace a feature's points (a vertex moved, added or taken out).
+    pub fn reshape(&mut self, id: u64, pts: &[[f64; 2]]) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        let need = match f.kind {
+            Kind::Point => 1,
+            Kind::Line => 2,
+            Kind::Area => 3,
+        };
+        if pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) || f.pts == pts {
+            return false;
+        }
+        let before = f.clone();
+        f.pts = pts.to_vec();
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    fn apply(&mut self, e: &Edit, forward: bool) {
+        match (e, forward) {
+            (Edit::Add(f, i), true) | (Edit::Remove(f, i), false) => self.features.insert((*i).min(self.features.len()), f.clone()),
+            (Edit::Add(f, _), false) | (Edit::Remove(f, _), true) => self.features.retain(|x| x.id != f.id),
+            (Edit::Change(before, after), _) => {
+                let to = if forward { after } else { before };
+                if let Some(f) = self.features.iter_mut().find(|f| f.id == to.id) {
+                    *f = to.clone();
+                }
+            }
+        }
+    }
+
+    /// Undo the last edit; says what it was ("add Distance 3").
+    pub fn undo(&mut self) -> Option<String> {
+        let e = self.undo.pop()?;
+        self.apply(&e, false);
+        let what = describe(&e);
+        self.redo.push(e);
+        Some(what)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let e = self.redo.pop()?;
+        self.apply(&e, true);
+        let what = describe(&e);
+        self.undo.push(e);
+        Some(what)
+    }
+
+    /// The features as a session keeps them.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.features).expect("features serialise")
+    }
+
+    /// Take a session's features in place of what is here. History starts again.
+    pub fn load(&mut self, json: &str) -> Result<usize, String> {
+        let features: Vec<Feature> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let ok = |f: &Feature| !f.pts.is_empty() && f.pts.iter().flatten().all(|v| v.is_finite()) && (f.kind != Kind::Line || f.pts.len() >= 2) && (f.kind != Kind::Area || f.pts.len() >= 3);
+        self.features = features.into_iter().filter(ok).collect();
+        // ids are unique whatever the file said
+        let mut seen = std::collections::HashSet::new();
+        let mut next = self.features.iter().map(|f| f.id).max().unwrap_or(0);
+        for f in &mut self.features {
+            if !seen.insert(f.id) {
+                next += 1;
+                f.id = next;
+            }
+        }
+        self.next = next;
+        self.undo.clear();
+        self.redo.clear();
+        Ok(self.features.len())
+    }
+
+    /// The features as a layer to draw and to pick: classes 0 line, 1 area,
+    /// 2 point; a feature's place in the layer is its place in the store.
+    /// `label` gives what is written beside each.
+    pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
+        let mut l = VectorLayer::default();
+        for f in &self.features {
+            let text = label(f);
+            match f.kind {
+                Kind::Point => l.push_point(2, &text, f.pts[0]),
+                Kind::Line => l.push_line(0, &text, &[&f.pts]),
+                Kind::Area => l.push_polygon(1, &text, &[(&f.pts, false)]),
+            }
+        }
+        l
+    }
+}
+
+fn describe(e: &Edit) -> String {
+    match e {
+        Edit::Add(f, _) => format!("add {}", f.name),
+        Edit::Remove(f, _) => format!("delete {}", f.name),
+        Edit::Change(a, b) if a.name != b.name => format!("rename {}", b.name),
+        Edit::Change(_, b) => format!("edit {}", b.name),
+    }
+}
+
+/// What a set of points measures on a ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Measure {
+    /// Along the points in plan (an area: its perimeter).
+    pub length: f64,
+    /// The same path walked over the ground; `None` where the ground is not known all the way.
+    pub surface: Option<f64>,
+    /// An area's, in plan.
+    pub area: f64,
+    /// Ground at the first and the last point.
+    pub z0: Option<f64>,
+    pub z1: Option<f64>,
+    /// Lowest and highest ground along the path.
+    pub zmin: Option<f64>,
+    pub zmax: Option<f64>,
+}
+
+/// Feet between samples of the ground along a path (more on a very long one).
+const WALK: f64 = 2.0;
+const MOST_SAMPLES: usize = 20_000;
+
+pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
+    let mut m = Measure::default();
+    let Some(first) = pts.first() else { return m };
+    m.z0 = ground.height(first[0], first[1]);
+    m.z1 = pts.last().and_then(|p| ground.height(p[0], p[1]));
+    let closed = kind == Kind::Area && pts.len() >= 3;
+    let n = if closed { pts.len() } else { pts.len() - 1 };
+    let seg = |i: usize| (pts[i], pts[(i + 1) % pts.len()]);
+    for i in 0..n {
+        let (a, b) = seg(i);
+        m.length += (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
+    if closed {
+        let mut a2 = 0.0;
+        for i in 0..pts.len() {
+            let (a, b) = seg(i);
+            // about the first point: State Plane coordinates are millions of feet
+            a2 += (a[0] - first[0]) * (b[1] - first[1]) - (b[0] - first[0]) * (a[1] - first[1]);
+        }
+        m.area = a2.abs() * 0.5;
+    }
+    // walk it
+    let step = WALK.max(m.length / MOST_SAMPLES as f64);
+    let (mut surface, mut whole) = (0.0, true);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut see = |z: Option<f64>| {
+        if let Some(z) = z {
+            lo = lo.min(z);
+            hi = hi.max(z);
+        }
+        z
+    };
+    if n == 0 {
+        see(m.z0);
+    }
+    for i in 0..n {
+        let (a, b) = seg(i);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let k = (len / step).ceil().max(1.0) as usize;
+        let mut last = see(ground.height(a[0], a[1]));
+        for j in 1..=k {
+            let t = j as f64 / k as f64;
+            let z = see(ground.height(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t));
+            match (last, z) {
+                (Some(p), Some(q)) => surface += (len / k as f64).hypot(q - p),
+                _ => whole = false,
+            }
+            last = z;
+        }
+    }
+    m.surface = (whole && n > 0).then_some(surface);
+    if lo.is_finite() {
+        m.zmin = Some(lo);
+        m.zmax = Some(hi);
+    }
+    m
+}
+
+/// A length as it is written: feet, and miles past five of them (the whole
+/// site is under two miles across, and a site is measured in feet).
+pub fn length_text(ft: f64) -> String {
+    if ft >= 5.0 * 5280.0 {
+        format!("{:.2} mi", ft / 5280.0)
+    } else if ft >= 1000.0 {
+        format!("{} ft", thousands(ft.round() as i64))
+    } else {
+        format!("{ft:.1} ft")
+    }
+}
+
+/// An area as it is written: square feet under a quarter acre, acres over.
+pub fn area_text(ft2: f64) -> String {
+    let ac = ft2 / 43_560.0;
+    if ac >= 0.25 {
+        format!("{ac:.2} ac")
+    } else {
+        format!("{} sq ft", thousands(ft2.round() as i64))
+    }
+}
+
+/// An elevation as it is written: a tenth of a foot, whatever its size.
+pub fn elev_text(ft: f64) -> String {
+    let tenths = (ft.abs() * 10.0).round() as i64;
+    format!("{}{}.{} ft", if ft < 0.0 && tenths > 0 { "-" } else { "" }, thousands(tenths / 10), tenths % 10)
+}
+
+/// A coordinate as it is written: whole feet with separators.
+pub fn coord_text(ft: f64) -> String {
+    thousands(ft.round() as i64)
+}
+
+fn thousands(v: i64) -> String {
+    let s = v.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if v < 0 {
+        out.insert(0, '-');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const O: [f64; 2] = [6_371_000.0, 2_129_000.0];
+    fn at(x: f64, y: f64) -> [f64; 2] {
+        [O[0] + x, O[1] + y]
+    }
+
+    /// A plane rising one foot in ten to the east, and nothing east of x = 1000.
+    struct Ramp;
+    impl Surface for Ramp {
+        fn height(&self, x: f64, _: f64) -> Option<f64> {
+            (x - O[0] < 1000.0).then(|| 1400.0 + (x - O[0]) * 0.1)
+        }
+    }
+
+    #[test]
+    fn every_edit_can_be_undone_and_done_again() {
+        let mut s = Store::default();
+        let a = s.add(Kind::Line, "", &[at(0.0, 0.0), at(100.0, 0.0)]).unwrap();
+        let b = s.add(Kind::Area, "", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0)]).unwrap();
+        let p = s.add(Kind::Point, "MW", &[at(5.0, 5.0)]).unwrap();
+        assert_eq!(s.features().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Distance 1", "Area 1", "MW"]);
+        assert!(s.add(Kind::Line, "", &[at(0.0, 0.0)]).is_none() && s.add(Kind::Area, "", &[at(0.0, 0.0), at(1.0, 1.0)]).is_none(), "too few points make nothing");
+        assert!(s.rename(a, "Fence line") && !s.rename(a, "Fence line") && !s.rename(a, ""));
+        assert!(s.reshape(b, &[at(0.0, 0.0), at(20.0, 0.0), at(20.0, 20.0), at(0.0, 20.0)]) && !s.reshape(b, &[at(0.0, 0.0)]));
+        assert!(s.remove(a) && !s.remove(a));
+        let after = s.features().to_vec();
+        // back to nothing, one edit at a time, saying what each was
+        let said: Vec<String> = std::iter::from_fn(|| s.undo()).collect();
+        assert_eq!(said, ["delete Fence line", "edit Area 1", "rename Fence line", "add MW", "add Area 1", "add Distance 1"]);
+        assert!(s.features().is_empty() && !s.can_undo());
+        // and forward again to exactly where it was: same features, same order, same ids
+        while s.redo().is_some() {}
+        assert_eq!(s.features(), &after[..]);
+        assert_eq!((s.get(b).unwrap().pts.len(), s.get(p).is_some(), s.get(a).is_none()), (4, true, true));
+        // a deleted feature comes back in its own place
+        s.undo();
+        assert_eq!(s.features()[0].id, a);
+        // a new edit after an undo forks history
+        s.add(Kind::Point, "", &[at(1.0, 1.0)]);
+        assert!(!s.can_redo());
+        assert_eq!(s.features().last().unwrap().name, "Point 1", "numbered after the highest of its kind");
+    }
+
+    #[test]
+    fn a_session_round_trips_and_a_bad_one_is_cleaned() {
+        let mut s = Store::default();
+        s.add(Kind::Line, "", &[at(0.0, 0.0), at(100.0, 0.0)]);
+        s.add(Kind::Area, "Pad", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0)]);
+        let json = s.to_json();
+        let mut t = Store::default();
+        assert_eq!(t.load(&json), Ok(2));
+        assert_eq!(t.features(), s.features());
+        assert!(!t.can_undo(), "loading is not an edit");
+        assert_eq!(t.add(Kind::Point, "", &[at(0.0, 0.0)]), Some(3), "new ids carry on from the file's");
+        // a line of one point is dropped, a repeated id is given a new one
+        let bad = r#"[{"id":7,"kind":"line","name":"a","pts":[[1,2],[3,4]]},{"id":7,"kind":"point","name":"b","pts":[[1,2]]},{"id":9,"kind":"line","name":"c","pts":[[1,2]]}]"#;
+        assert_eq!(t.load(bad), Ok(2));
+        assert_eq!(t.features().iter().map(|f| f.id).collect::<Vec<_>>(), [7, 8]);
+        assert!(t.load("not json").is_err());
+    }
+
+    #[test]
+    fn a_line_measures_in_plan_and_over_the_ground() {
+        // 300 ft east up a 1-in-10 ramp, then 400 ft north along it
+        let m = measure(Kind::Line, &[at(0.0, 0.0), at(300.0, 0.0), at(300.0, 400.0)], &Ramp);
+        assert!((m.length - 700.0).abs() < 1e-9);
+        let want = 300.0 * (1.0f64 + 0.01).sqrt() + 400.0;
+        assert!((m.surface.unwrap() - want).abs() < 1e-6, "{:?} vs {want}", m.surface);
+        assert_eq!((m.z0, m.z1), (Some(1400.0), Some(1430.0)));
+        assert!((m.zmin.unwrap() - 1400.0).abs() < 1e-9 && (m.zmax.unwrap() - 1430.0).abs() < 1e-9);
+        assert_eq!(m.area, 0.0);
+        // off the edge of the ground: the plan length stands, the walked one is not claimed
+        let m = measure(Kind::Line, &[at(900.0, 0.0), at(1100.0, 0.0)], &Ramp);
+        assert!((m.length - 200.0).abs() < 1e-9 && m.surface.is_none() && m.z1.is_none() && m.z0.is_some());
+    }
+
+    #[test]
+    fn an_area_is_its_plan_area_whatever_way_round_it_was_drawn() {
+        let ring = [at(0.0, 0.0), at(208.71, 0.0), at(208.71, 208.71), at(0.0, 208.71)];
+        let m = measure(Kind::Area, &ring, &Ramp);
+        assert!((m.area - 208.71 * 208.71).abs() < 1e-4, "{}", m.area);
+        assert!((m.area / 43_560.0 - 1.0).abs() < 1e-4, "a 208.71-ft square is an acre");
+        assert!((m.length - 4.0 * 208.71).abs() < 1e-9, "the perimeter, closed");
+        let mut back = ring;
+        back.reverse();
+        assert!((measure(Kind::Area, &back, &Ramp).area - m.area).abs() < 1e-6);
+        // a point measures its ground
+        let p = measure(Kind::Point, &[at(50.0, 0.0)], &Ramp);
+        assert_eq!((p.z0, p.length, p.zmin), (Some(1405.0), 0.0, Some(1405.0)));
+    }
+
+    #[test]
+    fn numbers_are_written_the_way_they_are_read() {
+        assert_eq!(length_text(128.44), "128.4 ft");
+        assert_eq!(length_text(12_345.6), "12,346 ft");
+        assert_eq!(length_text(31_680.0), "6.00 mi");
+        assert_eq!(area_text(5_000.0), "5,000 sq ft");
+        assert_eq!(area_text(43_560.0 * 2.5), "2.50 ac");
+        assert_eq!((elev_text(1402.34), elev_text(999.96), elev_text(-3.26)), ("1,402.3 ft".to_string(), "1,000.0 ft".to_string(), "-3.3 ft".to_string()));
+        assert_eq!(coord_text(6_371_234.6), "6,371,235");
+    }
+
+    #[test]
+    fn the_store_as_a_layer_keeps_its_order_and_its_kinds() {
+        let mut s = Store::default();
+        s.add(Kind::Point, "P", &[at(1.0, 1.0)]);
+        s.add(Kind::Line, "L", &[at(0.0, 0.0), at(10.0, 0.0)]);
+        s.add(Kind::Area, "A", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0)]);
+        let l = s.layer(|f| format!("{}!", f.name));
+        assert_eq!(l.features.iter().map(|f| (f.class, f.label.as_str())).collect::<Vec<_>>(), [(2, "P!"), (0, "L!"), (1, "A!")]);
+        assert_eq!(l.segments().len(), 1 + 3);
+    }
+}

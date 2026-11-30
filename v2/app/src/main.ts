@@ -12,6 +12,7 @@ import { nameLayers } from "./labels.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
+import { attachTools } from "./tools.ts";
 
 const q = new URLSearchParams(location.search);
 const T: Record<string, number> = {};
@@ -116,10 +117,13 @@ async function start(): Promise<void> {
   const backend = engine.backend();
   attachInput(canvas, engine, kick);
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
-  attachLayers(canvas, engine, stream, kick);
+  // what the user makes: its names are drawn again and its list shown again whenever it changes
+  let panel: { render(): void } | undefined;
+  const tools = attachTools(canvas, engine, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
+  panel = attachLayers(canvas, engine, stream, kick, tools);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();

@@ -87,6 +87,8 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   );
 
   canvas.addEventListener("dblclick", e => {
+    // with a tool in hand a double-click finishes its sketch (tools.ts)
+    if (canvas.classList.contains("tool")) return;
     const [x, y] = at(e);
     engine.zoom(x, y, e.shiftKey ? 0.9 : -0.9);
     kick();
