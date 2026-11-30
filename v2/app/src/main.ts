@@ -11,6 +11,7 @@ import { attachInput } from "./input.ts";
 import { nameLayers } from "./labels.ts";
 import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
+import { attachLocate } from "./locate.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -136,6 +137,7 @@ async function start(): Promise<void> {
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: { render(): void } | undefined;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
+  const locate = attachLocate(engine, kick, tools.say);
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick));
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
@@ -192,7 +194,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

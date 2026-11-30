@@ -274,6 +274,16 @@ impl LonLat {
     pub fn of(&self, x: f64, y: f64) -> [f64; 2] {
         [self.lon[0] * x + self.lon[1] * y + self.lon[2], self.lat[0] * x + self.lat[1] * y + self.lat[2]]
     }
+    /// The other way: the world feet of a longitude and latitude. `None` if
+    /// the affine cannot be turned round (it is not one of a real place).
+    pub fn back(&self, lon: f64, lat: f64) -> Option<[f64; 2]> {
+        let det = self.lon[0] * self.lat[1] - self.lon[1] * self.lat[0];
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let (u, v) = (lon - self.lon[2], lat - self.lat[2]);
+        Some([(u * self.lat[1] - v * self.lon[1]) / det, (v * self.lon[0] - u * self.lat[0]) / det])
+    }
 }
 
 /// Where one of the survey's grids is: its south-west node (world feet), its
@@ -438,6 +448,19 @@ mod tests {
         let n = c.len();
         c.truncate(n - 20);
         assert!(HeightTile::from_bytes(&c).is_err());
+    }
+
+    #[test]
+    fn the_site_s_affine_goes_both_ways() {
+        // the site's own numbers (data/affine.json)
+        let a = LonLat { lon: [3.5188424862220665e-06, -2.5714242642962612e-08, -145.0347945912267], lat: [2.0064627311761502e-08, 2.7457258664091595e-06, 33.0328138127181] };
+        for p in [[6_372_000.0, 2_129_000.0], [6_369_890.0, 2_126_050.0], [6_379_000.0, 2_134_000.0]] {
+            let [lon, lat] = a.of(p[0], p[1]);
+            assert!((-122.70..-122.62).contains(&lon) && (38.98..39.03).contains(&lat), "{lon} {lat}");
+            let q = a.back(lon, lat).unwrap();
+            assert!((q[0] - p[0]).abs() < 1e-3 && (q[1] - p[1]).abs() < 1e-3, "{q:?}");
+        }
+        assert_eq!(LonLat { lon: [1.0, 2.0, 0.0], lat: [2.0, 4.0, 0.0] }.back(1.0, 1.0), None);
     }
 
     #[test]

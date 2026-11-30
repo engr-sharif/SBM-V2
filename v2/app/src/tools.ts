@@ -11,6 +11,8 @@ import type { Compute } from "./compute.ts";
 
 export type Made = { id: number; kind: string; name: string; text: string; rows: [string, string][] };
 export type Tools = {
+  /** Say a line to the user, for a moment (the one place such lines are said). */
+  say(text: string, ms?: number): void;
   /** A tool is in hand: clicks on the view are its. */
   active(): boolean;
   click(x: number, y: number): void;
@@ -249,6 +251,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   buttons();
 
   const api: Tools = {
+    say: toast,
     water: () => ({ storm: water.storm, broken: [...water.broken] }),
     setBroken(id, broken) {
       water.broken = water.broken.filter(x => x !== id);

@@ -38,6 +38,10 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #nav button { width: 38px; height: 38px; display: grid; place-items: center; border: 0; border-radius: 7px; background: none; color: var(--text); font: 600 13px/1 var(--sans); cursor: pointer; transition: background 0.12s; }
 #nav button:hover { background: rgba(255, 255, 255, 0.08); }
 #nav button:active { background: rgba(255, 255, 255, 0.14); }
+#locate[aria-pressed="true"] { color: #3d9bff; }
+#locate[aria-busy="true"] svg { animation: seek 1.4s ease-in-out infinite; }
+@keyframes seek { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { #locate[aria-busy="true"] svg { animation: none; opacity: 0.6; } }
 #nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #nav #zin, #nav #zout { font-size: 19px; font-weight: 400; }
 #nav .sep { height: 1px; margin: 3px 6px; background: var(--line); }

@@ -255,6 +255,14 @@ impl Engine {
         for m in self.marker.iter().chain(&self.snapped) {
             v.push_point(3, "", *m);
         }
+        // where the device says it is, and the circle it could be anywhere in
+        if let Some((at, off)) = self.here {
+            if off >= 3.0 {
+                let ring: Vec<[f64; 2]> = (0..48).map(|k| { let a = k as f64 / 48.0 * std::f64::consts::TAU; [at[0] + off * a.cos(), at[1] + off * a.sin()] }).collect();
+                v.push_polygon(5, "", &[(&ring, false)]);
+            }
+            v.push_point(4, "", at);
+        }
         self.layers.install(&self.device, i, v);
         self.dirty = true;
     }
@@ -583,6 +591,26 @@ impl Engine {
             self.marker = m;
             self.sync_sketch();
         }
+    }
+
+    /// Where the device says it is: a longitude and latitude (WGS84) and how
+    /// far off it may be, metres. It is drawn as a dot in a circle of that
+    /// radius. Answers `[x, y, feet it may be off, feet outside the survey's
+    /// box (0 inside)]` in world feet through the site's affine (good to a
+    /// foot on the site, less so away from it), or nothing if the pack does
+    /// not say how. A NaN takes the dot away.
+    pub fn set_position(&mut self, lon: f64, lat: f64, off_m: f64) -> Vec<f64> {
+        let at = (lon.is_finite() && lat.is_finite()).then(|| self.world.as_ref()?.lonlat?.back(lon, lat)).flatten();
+        // metres to US survey feet
+        let off = if off_m.is_finite() { off_m.max(0.0) * 3937.0 / 1200.0 } else { 0.0 };
+        let here = at.map(|p| (p, off));
+        if here != self.here {
+            self.here = here;
+            self.sync_sketch();
+        }
+        let Some(p) = at else { return Vec::new() };
+        let away = self.world.as_ref().and_then(|w| w.extent).map_or(0.0, |e| (e[0] - p[0]).max(p[0] - e[2]).max(0.0).hypot((e[1] - p[1]).max(p[1] - e[3]).max(0.0)));
+        vec![p[0], p[1], off, away]
     }
 
     /// Undo the last change to what the user has made; says what it was, or `""`.

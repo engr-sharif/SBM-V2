@@ -248,10 +248,12 @@ pub fn unlisted(id: &str) -> bool {
 pub const FLOW_PX: f32 = 45.0;
 pub const FLOW_WRAP_S: f64 = 4096.0;
 const RUN: &str = "#4FC3F7";
+const HERE: &str = "#3D9BFF";
 const PIPE: &str = "#7FA7C9";
 
 /// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`);
-/// the sketch has a fourth, the mark the page points with.
+/// the sketch has a fourth, the mark the page points with, a fifth where the
+/// device is, and a sixth for how far off that may be.
 fn own_layers() -> Vec<LayerDecl> {
     use sbmm_core::catalog::{Class, Stroke, Symbol};
     let class = |name: &str, color: &str, width: f32, fill: Option<&str>, point: Option<(&str, f32)>, dash: Option<[f32; 2]>, labelled: bool| Class {
@@ -287,6 +289,13 @@ fn own_layers() -> Vec<LayerDecl> {
         c.naming = Some(Naming { style: style.into(), min_px, ..Default::default() });
         c
     };
+    // where the device says it is: a dot with a light edge, and under it the circle it could be anywhere in
+    let here = |mut c: Class| {
+        if let Some(p) = c.point.as_mut() {
+            p.outline = Some("#FFFFFF".into());
+        }
+        c
+    };
     // water moving: a raindrop's run over the ground, and its legs through the pipes
     let flowing = |mut c: Class| {
         if let Some(st) = c.stroke.as_mut() {
@@ -297,7 +306,7 @@ fn own_layers() -> Vec<LayerDecl> {
     vec![
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0)], 19.0),
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true))], 20.0),
-        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false)], 0.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false)], 0.0),
     ]
 }
 

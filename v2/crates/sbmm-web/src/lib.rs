@@ -110,6 +110,8 @@ struct World {
     wanted: Vec<String>,
     /// World feet to WGS84, if the pack says how.
     lonlat: Option<pack::LonLat>,
+    /// The box that holds every surveyed node, world feet.
+    extent: Option<[f64; 4]>,
 }
 
 /// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
@@ -139,6 +141,8 @@ pub struct Engine {
     work: sbmm_core::work::Store,
     tool: Option<work::Tool>,
     marker: Option<[f64; 2]>,
+    /// Where the device says it is (world feet), and how far off that may be, feet.
+    here: Option<([f64; 2], f64)>,
     /// A feature whose shape is being changed; whether aiming snaps to vertices; the vertex snapped to, and whose.
     editing: Option<work::Editing>,
     /// The water of an analysis at the level being looked at (`set_stage`).
@@ -418,6 +422,7 @@ impl Engine {
             work: Default::default(),
             tool: None,
             marker: None,
+            here: None,
             editing: None,
             stage: None,
             flow: false,
@@ -540,7 +545,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), lonlat: m.lonlat });
+        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), lonlat: m.lonlat, extent: m.extent });
         Ok(())
     }
 

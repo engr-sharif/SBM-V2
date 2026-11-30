@@ -390,6 +390,13 @@ taps, one finger and two: it is up after 1.13 MB of the pack (the current
 app's first view needs 84), the page cannot be scrolled out from under its
 own chrome, and the panel, the card and a boring's log fit the screen.
 
+**Where you are.** A button beside the view's own asks the device for its
+position and draws it on the ground: a dot inside the circle it could be
+anywhere in, through the site's affine both ways (a foot on the site). The
+first fix brings the view to it; a position miles from the surveyed ground is
+said in words and the view stays. Nothing is made up: no device, a refusal or
+no answer is a line of words, and the dot is there only while there is a fix.
+
 **Boring logs.** What was logged down each of the 44 holes of the 2025
 investigation travels as a chunk of its own (13 kB at most), fetched when the
 hole is asked about; `--verify` reads each back as the source's own record.

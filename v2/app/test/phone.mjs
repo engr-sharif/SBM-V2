@@ -116,6 +116,40 @@ const log = await S(() => { const c = document.getElementById("card"), svg = c.q
 check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= tools.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
 await page.screenshot({ path: path.join(SHOTS, "phone_log.png") });
 
+// ---- where the device is: a dot where the device says, through the site's affine; a refusal is said, and nothing is made up
+const AFF = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/affine.json"), "utf8"));
+const STOOD = [6371500, 2128900];
+await S(() => { document.getElementById("card").hidden = true; });
+await ctx.grantPermissions(["geolocation"]);
+await ctx.setGeolocation({ longitude: AFF.lon[0] * STOOD[0] + AFF.lon[1] * STOOD[1] + AFF.lon[2], latitude: AFF.lat[0] * STOOD[0] + AFF.lat[1] * STOOD[1] + AFF.lat[2], accuracy: 6 });
+const locateAt = () => S(() => { const r = document.getElementById("locate").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+const navBox = await rectOf("nav");
+await page.touchscreen.tap(...(await locateAt()));
+await page.waitForFunction(() => SBV2.locate.last().length === 4, null, { timeout: 30000 }).catch(() => {});
+await S(() => SBV2.settled());
+const here = await S(() => {
+  const E = SBV2.engine, c = document.createElement("canvas");
+  c.width = innerWidth; c.height = innerHeight;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  E.set_flow(SBV2.ground.flow()); E.frame(performance.now());
+  g.drawImage(SBV2.canvas, 0, 0, innerWidth, innerHeight);
+  const d = g.getImageData(innerWidth / 2 - 3, innerHeight / 2 - 3, 7, 7).data;
+  let blue = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 2] > 170 && d[i + 2] > d[i] + 50) blue++;
+  return { last: SBV2.locate.last(), cam: Array.from(E.camera()), on: SBV2.locate.on(), pressed: document.getElementById("locate").getAttribute("aria-pressed"), said: document.getElementById("toast").textContent, blue };
+});
+await page.screenshot({ path: path.join(SHOTS, "phone_here.png") });
+check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= tools.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft · "${here.said}" · ${here.blue} of 49 pixels blue`);
+await page.touchscreen.tap(...(await locateAt()));
+await page.waitForTimeout(200);
+// a device that refuses
+await S(() => { navigator.geolocation.watchPosition = (_ok, err) => { setTimeout(() => err({ code: 1, PERMISSION_DENIED: 1, TIMEOUT: 3 }), 20); return 7; }; });
+const gone = await S(() => ({ on: SBV2.locate.on(), last: SBV2.locate.last().length, pressed: document.getElementById("locate").getAttribute("aria-pressed") }));
+await page.touchscreen.tap(...(await locateAt()));
+await page.waitForFunction(() => /refused/.test(document.getElementById("toast").textContent), null, { timeout: 10000 }).catch(() => {});
+const refused = await S(() => ({ on: SBV2.locate.on(), last: SBV2.locate.last().length, pressed: document.getElementById("locate").getAttribute("aria-pressed"), said: document.getElementById("toast").textContent }));
+check("a second tap takes the dot away; a refusal is said in words and leaves no dot", !gone.on && gone.last === 0 && gone.pressed === "false" && !refused.on && refused.last === 0 && refused.pressed === "false" && /^Position refused/.test(refused.said), refused.said);
+
 check("nothing went wrong on the page", errors.length === 0, errors.slice(0, 3).join(" | "));
 await browser.close();
 srv.close();
