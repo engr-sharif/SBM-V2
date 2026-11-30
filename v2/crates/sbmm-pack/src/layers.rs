@@ -285,7 +285,7 @@ pub fn col(hex: &str, alpha: f64) -> String {
 pub(crate) fn stroke(color: &str, opacity: f64, width: f32, casing: f32, dash: Option<[f32; 2]>) -> Option<Stroke> {
     Some(Stroke { color: col(color, opacity), width, casing, dash, flow: 0.0 })
 }
-fn sym(shape: &str, size: f32, color: String, outline: Option<String>) -> Option<Symbol> {
+pub(crate) fn sym(shape: &str, size: f32, color: String, outline: Option<String>) -> Option<Symbol> {
     Some(Symbol { shape: shape.into(), size, color, outline })
 }
 pub(crate) fn class(name: &str, stroke: Option<Stroke>, fill: Option<String>, point: Option<Symbol>) -> Class {
@@ -326,6 +326,7 @@ impl Layer {
                 logs: None,
                 metals: None,
                 values: None,
+                model: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -341,7 +342,7 @@ impl Layer {
     /// Add a feature and its attributes together, so the two arrays cannot fall
     /// out of step: a feature the vector layer refuses (too few vertices) takes
     /// no attribute row with it.
-    fn point(&mut self, class: u16, label: &str, at: [f64; 2], p: J) {
+    pub(crate) fn point(&mut self, class: u16, label: &str, at: [f64; 2], p: J) {
         let n = self.geom.features.len();
         self.geom.push_point(class, label, at);
         if self.geom.features.len() > n {
@@ -524,6 +525,8 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     invest.extend(survey);
     invest.extend(areas);
     invest.extend(datasets);
+    // the geophysics: the soundings as they were measured
+    invest.extend(crate::tem::layers(repo)?);
 
     let mut layers: Vec<Layer> = base.into_iter().chain(framework).chain(design).chain(invest).collect();
     // WHAT IS ON WHEN THE APP IS FIRST OPENED is a decision, made here and nowhere
@@ -2425,6 +2428,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     if let Some(d) = &drain {
         refs.extend(d.refs());
     }
+    refs.extend(crate::tem::refs(repo));
     let mut cad_rows: Vec<(String, usize, usize, usize, usize)> = Vec::new();
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
@@ -2610,6 +2614,14 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     println!("{:<44} {:>14} {:>14} {:>14} {:>9}", "layer", "triangles", "rings (1/128)", "rings (raw)", "rel");
     for (id, t, l, r, rel) in &areas {
         println!("{id:<44} {t:>14.6} {l:>14.6} {r:>14.6} {rel:>9.1e}");
+    }
+    match crate::tem::check(repo, &file, &cat) {
+        Ok(Some(said)) => println!("\n{said}"),
+        Ok(None) => {}
+        Err(why) => {
+            println!("\nTEM soundings: FAIL: {why}");
+            ok = false;
+        }
     }
     if let Some(d) = &drain {
         ok &= d.check(&file, &cat, origin)?;

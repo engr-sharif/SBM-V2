@@ -867,7 +867,7 @@ impl Engine {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
                     "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
-                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops, "names": v.names })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "model": l.decl.model, "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops, "names": v.names })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,

@@ -74,6 +74,11 @@ pub struct LayerDecl {
     /// it. Read only when a feature is asked about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metals: Option<String>,
+    /// Pack key of a table the layer's features are the rows of, in order
+    /// (`"g/tem"`: for each sounding, the model that was measured there).
+    /// Read only when a feature is asked about, or an analysis starts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// How strongly the layer is drawn when the app is first opened, where
     /// that is not fully (a sheet over a photograph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -502,6 +507,9 @@ impl Catalog {
             if l.logs.as_ref().is_some_and(|k| !k.starts_with("l/")) {
                 return Err(format!("layer {}: its features' logs have keys under l/", l.id));
             }
+            if l.model.as_ref().is_some_and(|k| !k.starts_with("g/")) {
+                return Err(format!("layer {}: the table its features are rows of has a key under g/", l.id));
+            }
             if l.metals.as_ref().is_some_and(|k| !k.starts_with("m/")) {
                 return Err(format!("layer {}: its table of laboratory results has a key under m/", l.id));
             }
@@ -549,6 +557,7 @@ mod tests {
                 logs: None,
                 metals: None,
                 values: None,
+                model: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
