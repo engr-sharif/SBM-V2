@@ -142,6 +142,19 @@ for (const mode of modes) {
     check(mode, "a layer switched on streams its geometry and is drawn", storm.loaded && storm.features === 44 && changed(again, await grid()) > 0.0002, `${storm.features} structures`);
     await S(() => SBV2.settled());
 
+    // ---- a place is found by name, in a layer that has never been on
+    await page.keyboard.press("/");
+    await page.keyboard.type("MW-32");
+    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    const offered = await S(() => [...document.querySelectorAll("#layers .place span")].map(e => e.textContent));
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /MW-32/.test(document.querySelector("#card header")?.textContent ?? "") && document.querySelectorAll("#card dd").length > 0, null, { timeout: 60000 }).catch(() => {});
+    await S(() => SBV2.settled());
+    const found = await S(() => { const c = SBV2.engine.camera(); const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")); return { head: document.querySelector("#card header")?.textContent ?? "", on: l.on, loaded: l.loaded, ftPx: c[6], under: JSON.parse(SBV2.engine.pick_features(SBV2.canvas.clientWidth / 2, SBV2.canvas.clientHeight / 2)).map(f => f.name) }; });
+    check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", offered.length >= 1 && offered.every(n => /MW-32/i.test(n)) && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
+    // back as it was
+    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
     // survey's 1-ft nodes, which are streamed for it if the view does not have them.

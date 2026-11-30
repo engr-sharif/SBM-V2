@@ -71,13 +71,45 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const find = el("div", "find");
   const q = el("input");
   q.type = "search";
-  q.placeholder = "Find a layer";
-  q.setAttribute("aria-label", "Find a layer");
+  q.placeholder = "Find a layer or a place";
+  q.setAttribute("aria-label", "Find a layer or a place");
   q.spellcheck = false;
   q.oninput = () => { query = q.value.trim().toLowerCase(); render(); };
-  q.onkeydown = e => { if (e.key === "Escape" && q.value) { q.value = ""; query = ""; render(); e.stopPropagation(); } };
+  q.onkeydown = e => {
+    if (e.key === "Escape" && q.value) { q.value = ""; query = ""; render(); e.stopPropagation(); }
+    else if (e.key === "Enter") body.querySelector<HTMLButtonElement>(".place")?.click();
+  };
   find.append(q);
   panel.insertBefore(find, body);
+
+  // the places that can be found: every named feature of every layer, from one small chunk
+  // fetched the first time something is searched for — so a well can be found in a layer that
+  // has never been switched on
+  let places: { layer: string; i: number; name: string; low: string }[] | null = null;
+  let asking = false;
+  const learnPlaces = async () => {
+    if (places || asking) return;
+    asking = true;
+    const bytes = await stream.fetchChunk("names").catch(() => null);
+    asking = false;
+    if (!bytes) return;
+    const by = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, string[]>;
+    places = Object.entries(by).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
+    render();
+  };
+  /** Go to a place: its layer on, the view on it, its card open. */
+  const goTo = (p: { layer: string; i: number; name: string }, l: Layer) => {
+    engine.set_layer(p.layer, true, l.opacity);
+    kick();
+    remember();
+    const arrive = (tries: number) => {
+      if (!engine.fly_to_layer(p.layer, p.i)) { if (tries > 0) setTimeout(() => arrive(tries - 1), 150); return; }
+      kick();
+      render();
+      void show([{ layer: p.layer, label: l.label, feature: p.i, name: p.name, px: 0, inside: false, props: l.props }]);
+    };
+    arrive(100);
+  };
 
   const render = () => {
     let tree = JSON.parse(engine.layers()) as Tree;
@@ -88,6 +120,25 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     body.replaceChildren();
     const words = query.split(/\s+/).filter(Boolean);
     let shown = 0;
+    if (words.length) {
+      void learnPlaces();
+      // names that begin with what was typed first, then names that hold it; a dozen at most
+      const hits = (places ?? []).filter(p => words.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(query)) - Number(a.low.startsWith(query)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })).slice(0, 12);
+      if (hits.length) {
+        const sec = el("section", "places");
+        sec.append(el("h4", "", "Places"));
+        for (const p of hits) {
+          const l = tree.layers.find(x => x.id === p.layer);
+          if (!l) continue;
+          const b = el("button", "place");
+          b.append(el("span", "", p.name), el("em", "", l.label.replace(/\s*\(\d+\)$/, "")));
+          b.onclick = () => goTo(p, l);
+          sec.append(b);
+        }
+        body.append(sec);
+        shown += hits.length;
+      }
+    }
     for (const g of tree.groups) {
       const all = tree.layers.filter(l => l.group === g.id);
       const mine = words.length ? all.filter(l => { const hay = `${l.label} ${l.sub ?? ""} ${g.label}`.toLowerCase(); return words.every(w => hay.includes(w)); }) : all;

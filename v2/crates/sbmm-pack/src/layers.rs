@@ -504,6 +504,26 @@ impl Built {
             out.push((l.decl.chunk.clone(), l.geom.to_bytes(origin)));
             out.push((l.decl.props.clone().unwrap(), serde_json::to_string(&l.props).expect("attributes serialise").into_bytes()));
         }
+        out.push(("names".to_string(), serde_json::to_string(&self.names()).expect("names serialise").into_bytes()));
+        out
+    }
+
+    /// What a place can be found by: for every layer whose features have names
+    /// of their own, the names in feature order (`""` for one that has none).
+    /// A layer whose features share a few labels — a CAD group's are its CAD
+    /// layers' names, a contour set's its elevations — is not in it: a search
+    /// for "MW-32" should find a well, not four hundred contours. It is one
+    /// small chunk, fetched the first time something is searched for, so a
+    /// place can be found in a layer that has never been switched on.
+    pub fn names(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut out = std::collections::BTreeMap::new();
+        for l in &self.layers {
+            let names: Vec<String> = l.geom.features.iter().map(|f| f.label.clone()).collect();
+            let distinct: HashSet<&str> = names.iter().map(String::as_str).filter(|n| !n.is_empty()).collect();
+            if l.decl.group != "base" && !distinct.is_empty() && distinct.len() * 2 >= names.len() {
+                out.insert(l.decl.id.clone(), names);
+            }
+        }
         out
     }
     /// What travels in the boot bundle: the catalog and the geometry of every
