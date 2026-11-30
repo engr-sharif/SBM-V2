@@ -135,6 +135,12 @@ pub struct Values {
     /// The colour along the scale, ascending by value; between two stops it
     /// runs evenly along the scale (so along the logarithm on a log scale).
     pub stops: Vec<Stop>,
+    /// When the grid is KINDS of thing rather than amounts (land cover): what
+    /// each kind is called. Step k is then the kind `names[k - 1]`, drawn in
+    /// `stops[k - 1]`'s colour; nothing lies between two kinds, so the scale
+    /// (`lo` 1, `hi` the number of kinds) is only their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 /// A value and the colour there (`#RRGGBB` or `#RRGGBBAA`: how strongly it is laid on the ground).
@@ -153,22 +159,43 @@ impl Values {
         let t = if self.log { (v.max(self.lo) / self.lo).ln() / (self.hi / self.lo).ln() } else { (v - self.lo) / (self.hi - self.lo) };
         if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) }
     }
+    /// Is the grid kinds of thing, not amounts?
+    pub fn kinds(&self) -> bool {
+        !self.names.is_empty()
+    }
+    /// What the kind at a step is called; none for an amount, for nothing, or past the last kind.
+    pub fn name_of(&self, step: u8) -> Option<&str> {
+        self.names.get((step as usize).checked_sub(1)?).map(String::as_str)
+    }
     /// The step a value is kept as; a value that is not a number, or not above zero on a log scale, is none.
+    /// A kind is its own step.
     pub fn step_of(&self, v: f64) -> u8 {
         if v.is_nan() || (self.log && v <= 0.0) {
             return 0;
+        }
+        if self.kinds() {
+            return if v >= 1.0 && v <= self.names.len() as f64 { v as u8 } else { 0 };
         }
         1 + (self.along(v) * 254.0).round() as u8
     }
     /// The value a step stands for (the middle of what was rounded to it); none for step 0.
     pub fn value_of(&self, step: u8) -> Option<f64> {
+        if self.kinds() {
+            return self.name_of(step).map(|_| step as f64);
+        }
         let t = (step.checked_sub(1)? as f64) / 254.0;
         Some(if self.log { self.lo * (self.hi / self.lo).powf(t) } else { self.lo + (self.hi - self.lo) * t })
     }
     /// The colour of each step, straight (not premultiplied) sRGB; step 0 is clear.
     pub fn colours(&self) -> [[u8; 4]; 256] {
-        let stops: Vec<(f64, [u8; 4])> = self.stops.iter().filter_map(|s| Some((self.along(s.at), colour(&s.color)?))).collect();
         let mut out = [[0u8; 4]; 256];
+        if self.kinds() {
+            for (k, s) in self.stops.iter().enumerate().take(255) {
+                out[k + 1] = colour(&s.color).unwrap_or([0; 4]);
+            }
+            return out;
+        }
+        let stops: Vec<(f64, [u8; 4])> = self.stops.iter().filter_map(|s| Some((self.along(s.at), colour(&s.color)?))).collect();
         for (k, o) in out.iter_mut().enumerate().skip(1) {
             let t = (k - 1) as f64 / 254.0;
             let Some(j) = stops.iter().rposition(|s| s.0 <= t) else {
@@ -234,6 +261,41 @@ impl Values {
                     }
                 }
                 out[y * nw + x] = m;
+            }
+        }
+        (out, nw, nh)
+    }
+    /// The same for a grid of kinds: each cell the kind most of its four are,
+    /// and of two that tie the earlier-listed (the scarcer things — a road, a
+    /// roof — are listed first, and a tie should not erase them). Nothing
+    /// counts for nothing: a cell is empty only when all it stands for is.
+    pub fn halve_kinds(steps: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; nw * nh];
+        for y in 0..nh {
+            let (y0, y1) = ((2 * y).min(h - 1), if y == nh - 1 { h - 1 } else { 2 * y + 1 });
+            for x in 0..nw {
+                let (x0, x1) = ((2 * x).min(w - 1), if x == nw - 1 { w - 1 } else { 2 * x + 1 });
+                // at most nine cells: counted in place
+                let (mut best, mut most) = (0u8, 0u32);
+                for yy in y0..=y1 {
+                    for xx in x0..=x1 {
+                        let s = steps[yy * w + xx];
+                        if s == 0 {
+                            continue;
+                        }
+                        let mut n = 0;
+                        for y2 in y0..=y1 {
+                            for x2 in x0..=x1 {
+                                n += (steps[y2 * w + x2] == s) as u32;
+                            }
+                        }
+                        if n > most || (n == most && s < best) {
+                            (best, most) = (s, n);
+                        }
+                    }
+                }
+                out[y * nw + x] = best;
             }
         }
         (out, nw, nh)
@@ -373,6 +435,9 @@ impl Catalog {
                 if !v.chunk.starts_with("r/") || !(v.rect[2] > v.rect[0] && v.rect[3] > v.rect[1]) || v.size.contains(&0) || !(v.hi > v.lo) || (v.log && !(v.lo > 0.0)) || v.stops.len() < 2 || !ordered {
                     return Err(format!("layer {}: its values have no key under r/, no extent, no size, no scale, or no colours along it", l.id));
                 }
+                if v.kinds() && (v.names.len() != v.stops.len() || v.names.len() > 255 || v.log) {
+                    return Err(format!("layer {}: its kinds are not a name and a colour each", l.id));
+                }
             }
             if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none()) {
                 return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/", l.id));
@@ -463,7 +528,36 @@ mod tests {
             log: true,
             unit: "ac upstream".into(),
             stops: vec![Stop { at: 0.02, color: "#00000040".into() }, Stop { at: 2.0, color: "#64C80080".into() }, Stop { at: 200.0, color: "#FF0000".into() }],
+            names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_grid_of_kinds_keeps_each_kind_its_own_step_and_halves_by_the_most() {
+        let stop = |k: usize, c: &str| Stop { at: k as f64, color: c.into() };
+        let v = Values { lo: 1.0, hi: 3.0, log: false, unit: String::new(), stops: vec![stop(1, "#4A9BE8"), stop(2, "#7A7E84"), stop(3, "#7CB460C0")], names: vec!["Open water".into(), "Paved road".into(), "Grass".into()], ..acres() };
+        assert!(v.kinds());
+        assert_eq!((v.step_of(1.0), v.step_of(3.0), v.step_of(0.0), v.step_of(4.0), v.step_of(f64::NAN)), (1, 3, 0, 0, 0));
+        assert_eq!((v.value_of(2), v.value_of(0), v.value_of(4)), (Some(2.0), None, None));
+        assert_eq!((v.name_of(1), v.name_of(3), v.name_of(0), v.name_of(4)), (Some("Open water"), Some("Grass"), None, None));
+        let c = v.colours();
+        assert_eq!((c[0], c[1], c[2], c[3], c[4]), ([0; 4], [0x4A, 0x9B, 0xE8, 255], [0x7A, 0x7E, 0x84, 255], [0x7C, 0xB4, 0x60, 0xC0], [0; 4]), "each kind its own colour, nothing between");
+        // halved: the most of the four; a tie goes to the earlier-listed; nothing does not count
+        let g = [3, 3, 2, 2, /**/ 3, 1, 2, 3, /**/ 0, 0, 0, 0, /**/ 0, 2, 0, 0];
+        assert_eq!(Values::halve_kinds(&g, 4, 4), (vec![3, 2, 2, 0], 2, 2));
+        assert_eq!(Values::halve_kinds(&[3, 2, 2, 3], 2, 2), (vec![2], 1, 1), "two and two: the earlier-listed");
+        assert_eq!(Values::halve_kinds(&[5], 1, 1), (vec![5], 1, 1));
+        // a road a cell wide through grass is lost at the first halving only where it is the fewer (it is not erased by a tie)
+        let road = [3, 2, 3, 3, /**/ 3, 2, 3, 3];
+        assert_eq!(Values::halve_kinds(&road, 4, 2).0, vec![2, 3]);
+        // declared wrong: a name without a colour
+        let mut cat = sample();
+        cat.layers[0].values = Some(Values { names: vec!["a".into()], ..v.clone() });
+        assert!(cat.check().unwrap_err().contains("kinds"));
+        cat.layers[0].values = Some(v.clone());
+        assert!(cat.check().is_ok());
+        assert_eq!(Catalog::from_json(&cat.to_json()).unwrap(), cat);
+        assert!(!serde_json::to_string(&acres()).unwrap().contains("names"), "amounts carry no names");
     }
 
     #[test]

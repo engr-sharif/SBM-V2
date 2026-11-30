@@ -496,8 +496,38 @@ number someone will quote is on a feature's row. Flow accumulation is the
 first such layer (half a megabyte for 5.4 million cells). On a pond of the
 drainage map every cell reads the pond's value — what passes through it —
 where the kernel's own raster is a fan of stripes along the flood's forest.
-The land cover, the runoff depth, an isopach and a TEM slice are the same
-kind of thing and will arrive the same way.
+The runoff depth, an isopach and a TEM slice are the same kind of thing and
+will arrive the same way.
+
+**The design storm.** How much water, over the drainage map's own catchments.
+The kernel is in the library to the bit, with the level-pool routing of a pond
+beside it (502,277 values against the JavaScript — the site for three storms,
+the sixty first-capture catchments, the ponds routed, the corners — none
+different; `exp`, `log` and `pow` are V8's own routines, because the
+platform's differ from them in the last bit on one argument in eleven). The
+builder then runs what the current app runs in the browser, the way it builds
+it: every storm its dialog offers (2-, 10-, 25- and 100-year 24-hour, and the
+25-year 1-hour), over the outlets and the first captures, with the D8
+accumulation raster for TR-55's channel test and NRCS Type IA; each pond EA
+names is routed through its own stage table — the overtopping analysis of its
+water's outline, with the August-2026 survey where it applies — and the
+volume is split over where the water goes. It ships as one chunk (200 kB:
+the numbers, and each hydrograph thinned to the greatest of its steps so its
+peak is kept) and the verify holds the recorded numbers: 6.4 in over 978.49 ac
+at CN 82.2 is 356.69 ac-ft; Tc 54.6 / 6.5 / 27.8 min and peaks 438.9 / 427.7 /
+392.7 cfs, 1,034.8 for the site; the impoundment rises 0.82 ft to 1,337.27 and
+stays under its pipes, Frog Pond leaves through its culvert at 1,415.75, Green
+Pond holds. On the page it is a drawer across the foot of the view: a storm
+picked, the site in three numbers, the catchments, the ponds and what became
+of each in words, where the water goes, the hydrographs as one chart, CSV.
+The land cover the curve numbers are read off is a layer of KINDS — the same
+grid of steps as an amount's, each step a kind with its name and colour, and
+halved for distance by the kind most of its cells are (a road or a roof wins
+a tie over the grass beside it) — so the pointer reads "Mine waste · CN 94"
+and the legend lights the kind it is on. The depths are provisional until the
+Atlas 14 export replaces them, and the drawer says so. Not yet: a storm of
+one's own (a depth typed in, a cover drawn over), which needs the kernel in
+the worker; the runoff depth as a map; a report sheet.
 
 **The keys, to look up.** A *?* beside the name opens what the keys and the
 gestures do — one panel, put away by a press anywhere else.
@@ -508,7 +538,7 @@ the sheet now covers, the view moves it — up or down only, at the scale it
 had — into the part still showing; with nothing across the view, or for
 something whose middle is not on the view at all, nothing moves.
 
-About 165 native tests cover the rules. Known and not yet done: the photograph is
+About 180 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

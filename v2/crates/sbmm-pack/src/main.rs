@@ -14,6 +14,7 @@
 
 mod accum;
 mod drainage;
+mod rain;
 mod layers;
 mod trees;
 mod world;

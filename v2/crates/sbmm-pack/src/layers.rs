@@ -90,7 +90,7 @@ impl J {
             o => o.clone(),
         }
     }
-    fn entries(&self) -> &[(String, J)] {
+    pub(crate) fn entries(&self) -> &[(String, J)] {
         match self {
             J::Obj(v) => v,
             _ => &[],
@@ -2461,9 +2461,15 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         }
         // a picture: the file the registration names, byte for byte, over the rectangle it gives
         if let Some(g) = &d.values {
-            // (computed, not read: the one grid there is is the accumulation's, and its own check reads it back cell by cell)
-            if d.id != crate::accum::RASTER || !drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.valued(g, &file(&g.chunk).unwrap_or_default())) {
-                bad.push("its values are not the accumulation made again".into());
+            // (computed or cut down from a source here, not read: each grid's own check reads it back cell by cell)
+            let bytes = file(&g.chunk).unwrap_or_default();
+            let again = match d.id.as_str() {
+                crate::accum::RASTER => drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
+                crate::rain::COVER => drain.as_ref().and_then(|c| c.rain.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
+                _ => false,
+            };
+            if !again {
+                bad.push("its values are not the grid made again".into());
             }
             grids += 1;
         }
@@ -2609,6 +2615,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         ok &= d.check(&file, &cat, origin)?;
         if let Some(f) = &d.flow {
             ok &= f.check(&file, &cat, origin, d.merged())?;
+        }
+        if let Some(r) = &d.rain {
+            ok &= r.check(&file, &cat)?;
         }
     }
     // the boot bundle carries the catalog and every on layer's geometry, and no attributes

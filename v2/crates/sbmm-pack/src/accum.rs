@@ -112,7 +112,7 @@ pub fn scale(r: &AccumResult) -> Values {
     let (k, u) = (RAMP.len() - 2, (knee - RAMP[RAMP.len() - 2].0.log10()) / (RAMP[RAMP.len() - 1].0 / RAMP[RAMP.len() - 2].0).log10());
     let (a, b) = (rgb(k), rgb(k + 1));
     stops.insert(k + 1, Stop { at: 10f64.powf(knee), color: hex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u], knee) });
-    Values { chunk: GRID.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32], lo: RAMP[0].0, hi: SCALE_TOP_AC, log: true, unit: "ac upstream".into(), stops }
+    Values { chunk: GRID.into(), rect: rect(r), size: [r.dw as u32, r.dh as u32], lo: RAMP[0].0, hi: SCALE_TOP_AC, log: true, unit: "ac upstream".into(), stops, names: Vec::new() }
 }
 
 /// The raster as steps of that scale, the north row first.
@@ -335,7 +335,7 @@ pub fn build_layers(f: &Flow, m: &Run) -> R<Vec<Layer>> {
 
 /// Build the two layers (called from `drainage::layers`, which has the site
 /// grid and the merged drainage run in hand).
-pub fn layers(site: &sbmm_kernels::Grid, net: Option<&Network>, m: &Run) -> R<Vec<Layer>> {
+pub fn layers(site: &sbmm_kernels::Grid, net: Option<&Network>, m: &Run) -> R<(Vec<Layer>, Flow)> {
     let f = run(site, net, m, None, Vec::new())?;
     let out = build_layers(&f, m)?;
     let r = &f.r;
@@ -357,7 +357,7 @@ pub fn layers(site: &sbmm_kernels::Grid, net: Option<&Network>, m: &Run) -> R<Ve
         r.loops,
         r.flats
     );
-    Ok(out)
+    Ok((out, f))
 }
 
 // ------------------------------------------------------------ verify
@@ -404,6 +404,11 @@ impl Check {
         let f = run(site, net, m, Some(labels), probes)?;
         let built = build_layers(&f, m)?;
         Ok(Some(Check { f, full, barrels, built }))
+    }
+
+    /// The run itself (the design storm reads its raster).
+    pub fn flow(&self) -> &Flow {
+        &self.f
     }
 
     /// The layer table's reference for the two layers: the second run's.

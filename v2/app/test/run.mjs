@@ -670,6 +670,49 @@ for (const mode of modes) {
     check(mode, "the site's streams are lines that run downhill when water is let to move", !acc.before[0][0] && acc.features === 101 && acc.classes.join() === "order 1,order 2,order 3,order 4" && acc.drawn > 0.003 && /^Stream · order [1-4]$/.test(acc.named) && acc.still === 0 && acc.moved > acc.idle + 0.0003, JSON.stringify({ features: acc.features, drawn: acc.drawn, named: acc.named, idle: acc.idle, still: acc.still, moved: acc.moved }));
     check(mode, "the area that drains through the ground is numbers the engine colours and reads back: on the ground, in the status line, on the layer's scale", !acc.before[1][0] && acc.before[1][1] === false && acc.scale.join() === "0.02,1000,true,ac upstream,6" && Math.abs(acc.opacity - 0.75) < 1e-6 && acc.washed > 0.1 && acc.silent === "" && acc.off === "" && acc.most.length === 1 && acc.most[0].layer === "framework/accum_raster" && Math.abs(Math.log(acc.most[0].value / 197.82)) < 0.03 && acc.most[0].along > 0.8 && acc.most[0].along < 0.9 && /≈ 200 ac upstream/.test(acc.said.status) && Math.abs(acc.said.mark - acc.most[0].along * 100) < 0.2 && acc.said.ticks === "0.1 1 10 100 1k" && acc.said.unit === "ac upstream", JSON.stringify({ scale: acc.scale, washed: acc.washed, most: acc.most, said: acc.said }));
 
+    // ---- the design storm: what the ground is (a layer of kinds, read by name), and the storms the builder
+    // ran, shown in a drawer across the foot of the view
+    const rain = await S(async () => {
+      const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+      const ID = "framework/cover", row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const before = row();
+      E.set_layer(ID, true, before.opacity); SBV2.kick();
+      for (let k = 0; k < 400 && !row().values.arrived; k++) await wait(50);
+      await SBV2.settled(60000);
+      const on = row();
+      // the impoundment is open water; a decision unit is mine waste; off the survey there is nothing to say
+      const at = (x, y) => JSON.parse(E.values_at(x, y) || "[]").map(v => v.name).join();
+      const read = { water: at(6372711, 2127863), waste: at(6371660, 2129057), off: at(6360000, 2127863) };
+      const key = document.querySelector('#layers .key[data-layer="framework/cover"]');
+      const legend = { kinds: key ? key.children.length : 0, bar: !!document.querySelector('#layers .scale[data-layer="framework/cover"]') };
+      // the storms: asked for from the layers panel's own button
+      const button = [...document.querySelectorAll("#layers h4 button")].find(b => b.textContent === "Results");
+      const net = SBV2.stream.net.files;
+      button?.click();
+      for (let k = 0; k < 200 && !document.querySelector("#storm .sum"); k++) await wait(50);
+      const drawer = document.getElementById("storm"), pick = drawer.querySelector("select");
+      const text = () => ({ storm: pick.value, sum: drawer.querySelector(".sum")?.textContent ?? "", what: drawer.querySelector(".what").textContent, cats: [...drawer.querySelectorAll("table")[0].querySelectorAll("tbody tr")].map(r => r.textContent), ponds: [...drawer.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map(r => r.textContent), goes: drawer.querySelectorAll("table")[2].querySelectorAll("tbody tr").length, lines: drawer.querySelectorAll("svg path").length });
+      const first = text();
+      const fetched = SBV2.stream.net.files - net;
+      const inside = (() => { const r = drawer.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.height <= innerHeight * 0.47; })();
+      pick.value = "100:24"; pick.dispatchEvent(new Event("change"));
+      const big = text();
+      pick.value = "25:1"; pick.dispatchEvent(new Event("change"));
+      const hour = text();
+      // one drawer at a time: when another says it is opening, this one is put away
+      document.dispatchEvent(new CustomEvent("sbv2:drawer", { detail: "table" }));
+      const turned = drawer.hidden;
+      await SBV2.storm.open("25:24");
+      const again = { shown: SBV2.storm.shown(), files: SBV2.stream.net.files - net - fetched };
+      drawer.querySelector(".close").click();
+      E.set_layer(ID, before.on, before.opacity); SBV2.kick();
+      await SBV2.settled(60000);
+      return { before: [before.on, before.values.arrived, before.opacity], names: on.values.names.length, classes: on.classes.length, read, legend, button: !!button, first, fetched, inside, big, hour, turned, again, closed: drawer.hidden };
+    });
+    check(mode, "what the ground is, for the storm's curve numbers, is a layer of kinds read by name", !rain.before[0] && rain.before[1] === false && Math.abs(rain.before[2] - 0.6) < 1e-6 && rain.names === 8 && rain.classes === 8 && rain.read.water === "Open water · CN 100" && /^Mine waste .* · CN 94$/.test(rain.read.waste) && rain.read.off === "" && rain.legend.kinds === 8 && !rain.legend.bar, JSON.stringify({ read: rain.read, legend: rain.legend }));
+    check(mode, "the design storm opens across the foot of the view on the 25-year storm, with the recorded numbers: catchments, ponds, where the water goes, hydrographs", rain.button && rain.first.storm === "25:24" && /356\.7 ac-ft runs off/.test(rain.first.sum) && /1,035 cfs/.test(rain.first.sum) && /978\.49 ac · CN 82\.2/.test(rain.first.sum) && /6\.40 in in 24 h/.test(rain.first.what) && /provisional/.test(rain.first.what) && rain.first.cats.length === 3 && /Clear Lake — direct overland403\.0382\.04\.36146\.554\.6439/.test(rain.first.cats[0]) && rain.first.ponds.some(p => /^Herman Impoundment.*1,336\.451,337\.270\.82held, 4\.28 ft to spare$/.test(p)) && rain.first.ponds.some(p => /^Frog Pond.*out through pond culvert$/.test(p)) && rain.first.goes === 4 && rain.first.lines === 4 && rain.fetched === 1 && rain.inside, JSON.stringify(rain.first).slice(0, 700));
+    check(mode, "another storm is another answer from the same chunk; drawers take turns", /502\.7 ac-ft/.test(rain.big.sum) && rain.big.storm === "100:24" && /1\.05 in in 1 h/.test(rain.hour.what) && rain.hour.sum !== rain.big.sum && rain.turned && rain.again.shown === "25:24" && rain.again.files <= 1 && rain.closed, JSON.stringify({ big: rain.big.sum, hour: rain.hour.sum, hourWhat: rain.hour.what, turned: rain.turned, again: rain.again }));
+
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them
     await page.mouse.move(700, 430);

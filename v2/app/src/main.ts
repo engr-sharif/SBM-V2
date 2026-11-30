@@ -14,6 +14,7 @@ import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachSection, type Section } from "./section.ts";
+import { attachStorm } from "./storm.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -141,6 +142,7 @@ async function start(): Promise<void> {
   let section: Section | null = null;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); });
   section = attachSection(engine, stream, tools, kick);
+  const storm = attachStorm(stream);
   const locate = attachLocate(engine, kick, tools.say);
   attachKeys();
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section);
@@ -148,7 +150,7 @@ async function start(): Promise<void> {
   const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #table")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #table, #storm")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -199,7 +201,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, storm, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

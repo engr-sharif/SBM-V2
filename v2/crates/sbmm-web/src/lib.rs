@@ -709,8 +709,8 @@ impl Engine {
 
     /// What the layers of values that are on say at a point of the ground
     /// (world feet): `[{"layer": id, "label", "value": number, "unit", "along":
-    /// how far along the layer's scale, 0 to 1}]`, or nothing at all where
-    /// none says anything. A value is its step's: good to a 254th of the
+    /// how far along the layer's scale, 0 to 1, "name": what kind of thing,
+    /// for a layer of kinds}]`, or nothing at all where none says anything. A value is its step's: good to a 254th of the
     /// layer's scale, and at either end of it "this or beyond".
     pub fn values_at(&self, x: f64, y: f64) -> String {
         let found = self.layers.values_at(x, y);
@@ -720,7 +720,7 @@ impl Engine {
         let one = |(i, v): (usize, f64)| {
             let d = &self.layers.list[i].decl;
             let s = d.values.as_ref().expect("found by its values");
-            serde_json::json!({ "layer": d.id, "label": d.label, "value": v, "unit": s.unit, "along": s.along(v) })
+            serde_json::json!({ "layer": d.id, "label": d.label, "value": v, "unit": s.unit, "along": s.along(v), "name": s.name_of(v as u8).filter(|_| s.kinds()) })
         };
         serde_json::Value::Array(found.into_iter().map(one).collect()).to_string()
     }
@@ -835,7 +835,7 @@ impl Engine {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
                     "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
-                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops, "names": v.names })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,

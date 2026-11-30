@@ -756,7 +756,7 @@ impl Layers {
     }
 
     /// A grid of values has arrived: it is painted in its scale's colours at
-    /// every size it will be seen at (each half the last, `Values::halve`),
+    /// every size it will be seen at (each half the last: `Values::halve`, or `halve_kinds`),
     /// and kept as it came, to be read at a point. True if a layer took it.
     pub fn put_values(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, key: &str, bytes: &[u8]) -> Result<bool, String> {
         let Some(i) = self.list.iter().position(|l| l.decl.values.as_ref().is_some_and(|v| v.chunk == key)) else { return Ok(false) };
@@ -785,7 +785,7 @@ impl Layers {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
                 wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
             );
-            (cur, w, h) = sbmm_core::catalog::Values::halve(&cur, w, h);
+            (cur, w, h) = if v.kinds() { sbmm_core::catalog::Values::halve_kinds(&cur, w, h) } else { sbmm_core::catalog::Values::halve(&cur, w, h) };
         }
         let p = self.list[i].pic.as_mut().expect("a layer of values lies on the ground as a picture does");
         p.view = Some(tex.create_view(&Default::default()));
@@ -795,7 +795,7 @@ impl Layers {
         Ok(true)
     }
 
-    /// What the layers of values that are on say at a point of the ground: `(layer, value)`.
+    /// What the layers of values that are on say at a point of the ground: `(layer, value)` (a kind's value is its step).
     pub fn values_at(&self, x: f64, y: f64) -> Vec<(usize, f64)> {
         self.list
             .iter()

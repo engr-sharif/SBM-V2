@@ -14,13 +14,14 @@ import { profileChart } from "./profile.ts";
 import type { Tools } from "./tools.ts";
 import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
+import { STORM } from "./storm.ts";
 import type { Compute } from "./compute.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null };
-type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[] };
+type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
 
@@ -201,7 +202,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       if (isOpen) {
         let sub: string | null = null;
         for (const l of mine) {
-          if (l.sub !== sub) { sub = l.sub; if (sub) sec.append(el("h4", "", sub)); }
+          if (l.sub !== sub) {
+            sub = l.sub;
+            if (sub) {
+              const h = el("h4", "", sub);
+              // the design storm's numbers are not a layer: they open across the foot of the view
+              if (l.id === "framework/cover") {
+                const open = el("button", "", "Results");
+                open.title = "Runoff, peaks, hydrographs and the ponds, for each storm";
+                open.onclick = () => document.dispatchEvent(new CustomEvent(STORM));
+                h.append(open);
+              }
+              sec.append(h);
+            }
+          }
           const row = el("label", "row" + (l.on ? " on" : ""));
           const box = el("input");
           box.type = "checkbox";
@@ -316,6 +330,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           // a layer with several classes shows what each one is
           if (l.on && l.classes.length > 1) {
             const key = el("div", "key");
+            key.dataset.layer = l.id;
             for (const c of l.classes) {
               const k = el("span");
               k.innerHTML = swatch(c);
@@ -325,7 +340,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             sec.append(key);
           }
           // a layer of values shows its scale, and on it what the pointer is over
-          if (l.on && l.values) sec.append(scaleOf(l.id, l.values));
+          if (l.on && l.values && !l.values.names.length) sec.append(scaleOf(l.id, l.values));
         }
       }
       body.append(sec);
@@ -352,6 +367,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const mark = box.querySelector<HTMLElement>(".mark")!;
       mark.hidden = !r;
       if (r) mark.style.left = `${(r.along * 100).toFixed(1)}%`;
+    }
+    // a layer of kinds: the kind under the pointer is the one lit in its legend
+    for (const key of panel.querySelectorAll<HTMLElement>(".key[data-layer]")) {
+      const r = said.find(v => v.layer === key.dataset.layer && v.name !== null);
+      [...key.children].forEach((k, i) => k.classList.toggle("at", !!r && i === r.value - 1));
     }
   });
 

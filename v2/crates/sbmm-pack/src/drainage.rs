@@ -59,7 +59,7 @@ const GREENS: [&str; 6] = ["#4FCE9B", "#8BE04B", "#59B37A", "#A7D96B", "#3E9E78"
 const FILL_OP: f64 = 0.28;
 const EDGE_W: f32 = 1.5;
 // js/wherewater.js `CLASSES`, `FILL_OP`
-const CLASSES: [(&str, &str, &str); 4] = [
+pub const CLASSES: [(&str, &str, &str); 4] = [
     ("lake", "Straight into Clear Lake", "#2E6FD6"),
     ("impound", "Into the Herman impoundment", "#3FB9B0"),
     ("ponds", "Into Frog Pond / Green Pond", "#4FCE9B"),
@@ -339,7 +339,7 @@ pub fn list_words(a: &[String]) -> String {
 }
 
 /// A sink's id as the app writes it (`lake`, `outfall:<conduit>`, `pond:<n>`).
-fn sink_id(run: &Run, net: Option<&Network>, s: &sbmm_kernels::drainage::SinkOut) -> String {
+pub fn sink_id(run: &Run, net: Option<&Network>, s: &sbmm_kernels::drainage::SinkOut) -> String {
     match s.kind {
         SinkKind::Lake => "lake".into(),
         SinkKind::Off => "off".into(),
@@ -427,7 +427,7 @@ pub struct WwClass {
     pub sentence: String,
 }
 
-fn ww_classes(run: &Run, names: &Names) -> (Vec<WwClass>, HashMap<i32, usize>) {
+pub fn ww_classes(run: &Run, names: &Names) -> (Vec<WwClass>, HashMap<i32, usize>) {
     let terminals = names.net.map(|n| herman_terminals(run, n)).unwrap_or_default();
     let mut of: HashMap<i32, usize> = HashMap::new();
     for s in &run.r.sinks {
@@ -731,20 +731,23 @@ pub fn build_layers(m: &Run, s: &Run, names: &Names) -> Vec<Layer> {
 
 /// The whole-site DEM as the kernels take it, and the network prepared over
 /// the stack (or none, when the build has no network).
-fn inputs(repo: &Path, stack: &[Grid], origin: [f64; 2], packed_net: Option<Network>) -> R<Option<(sbmm_kernels::Grid, Option<Network>)>> {
+///
+/// Returns every grid of the stack as the kernels read it (finest first, as
+/// the stack is), which of them is the whole site's, and the network.
+fn inputs(repo: &Path, stack: &[Grid], origin: [f64; 2], packed_net: Option<Network>) -> R<Option<(Vec<sbmm_kernels::Grid>, usize, Option<Network>)>> {
     let Some(k) = stack.iter().position(|g| g.name == "dem_site") else { return Ok(None) };
+    let kstack = crate::kernel_stack(stack, origin);
     let net = match packed_net {
         Some(n) => Some(n),
         None => match std::fs::read_to_string(repo.join("data/storm_network.json")) {
             Ok(text) => {
                 let d: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("data/storm_network.json: {e}"))?;
-                Some(sbmm_compute::storm::from_source(&d, &crate::kernel_stack(stack, origin))?)
+                Some(sbmm_compute::storm::from_source(&d, &kstack)?)
             }
             Err(_) => None,
         },
     };
-    let site = crate::kernel_stack(std::slice::from_ref(&stack[k]), origin).pop().expect("one grid in, one out");
-    Ok(Some((site, net)))
+    Ok(Some((kstack, k, net)))
 }
 
 /// js/drainage.js `lakeRing`: EA's Clear Lake polygon.
@@ -758,17 +761,19 @@ fn lake_ring(gis: Option<&J>) -> Option<Vec<[f64; 2]>> {
 /// Build the four layers (called from `layers::build`, after the storm network's).
 pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) -> R<Vec<Layer>> {
     let t0 = Instant::now();
-    let Some((site, net)) = inputs(repo, stack, origin, None)? else {
+    let Some((kstack, k, net)) = inputs(repo, stack, origin, None)? else {
         println!("layers: no data/dem_site: the drainage map is not built");
         return Ok(Vec::new());
     };
+    let site = &kstack[k];
     let lake = lake_ring(gis);
-    let m = Run::new(&site, net.as_ref(), lake.as_ref(), true, true);
-    let s = Run::new(&site, net.as_ref(), lake.as_ref(), false, false);
+    let m = Run::new(site, net.as_ref(), lake.as_ref(), true, true);
+    let s = Run::new(site, net.as_ref(), lake.as_ref(), false, false);
     // the area through every cell: the same ground and the same conduit list, asked a second question
-    let flow = crate::accum::layers(&site, net.as_ref(), &m)?;
-    drop(site);
+    let (flow, accumulation) = crate::accum::layers(site, net.as_ref(), &m)?;
     let names = Names::new(net.as_ref(), gis);
+    // and how much water, in a design storm, over the same catchments
+    let storm = crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), facts: crate::rain::facts(repo), gis, m: &m, s: &s, names: &names, flow: &accumulation })?;
     let mut out = build_layers(&m, &s, &names);
     let verts = |l: &Layer| l.geom.coords.len();
     let bytes = |l: &Layer| serde_json::to_string(&l.props).map_or(0, |p| p.len());
@@ -788,6 +793,13 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) ->
     println!("layers: water_goes: {} outlets in 4 classes ({}), {} vertices; kernel {:.1} s, outfalls un-merged, {} loops, {} flats; the drainage map built in {:.1} s",
         out[3].geom.features.len(), classes.join(", "), verts(&out[3]), s.secs, s.r.loops, s.r.flats, t0.elapsed().as_secs_f64());
     out.extend(flow);
+    match storm {
+        Some(b) => {
+            println!("layers: design storm: {}", b.said());
+            out.push(b.layer);
+        }
+        None => println!("layers: no data/cover.json with its picture, or no data/rainfall.json: the design storm is not built"),
+    }
     Ok(out)
 }
 
@@ -806,6 +818,8 @@ pub struct Check {
     built: Vec<Layer>,
     /// The flow accumulation over the same run (`accum::Check`), when the pack has its layers.
     pub flow: Option<crate::accum::Check>,
+    /// The design storm over the same catchments, run again, when the pack has it.
+    pub rain: Option<crate::rain::Built>,
 }
 
 /// The numbers the current app's harness records (test/kernels.mjs, the
@@ -825,18 +839,26 @@ impl Check {
             Ok(b) => Some(sbmm_compute::storm::from_json(std::str::from_utf8(&b).map_err(|e| e.to_string())?)?),
             Err(_) => None,
         };
-        let Some((site, net)) = inputs(repo, stack, origin, packed)? else { return Ok(None) };
+        // (the survey's facts travel in the network's chunk)
+        let facts = file(sbmm_compute::storm::CHUNK).ok().and_then(|b| sbmm_compute::storm::facts_in(std::str::from_utf8(&b).ok()?));
+        let Some((kstack, k, net)) = inputs(repo, stack, origin, packed)? else { return Ok(None) };
+        let site = &kstack[k];
         let gis = read(repo, "data/design_gis.json")?;
         let lake = lake_ring(gis.as_ref());
-        let m = Run::new(&site, net.as_ref(), lake.as_ref(), true, true);
-        let s = Run::new(&site, net.as_ref(), lake.as_ref(), false, false);
-        let flow = crate::accum::Check::new(&site, net.as_ref(), lake.as_ref(), &m, cat)?;
-        drop(site);
+        let m = Run::new(site, net.as_ref(), lake.as_ref(), true, true);
+        let s = Run::new(site, net.as_ref(), lake.as_ref(), false, false);
+        let flow = crate::accum::Check::new(site, net.as_ref(), lake.as_ref(), &m, cat)?;
         let names = Names::new(net.as_ref(), gis.as_ref());
+        let rain = match flow.as_ref().filter(|_| cat.layers.iter().any(|l| l.id == crate::rain::COVER)) {
+            Some(f) => crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), facts, gis: gis.as_ref(), m: &m, s: &s, names: &names, flow: f.flow() })?,
+            None => None,
+        };
         let built = build_layers(&m, &s, &names);
         let (wcs, of) = ww_classes(&s, &names);
         let class_cells = wcs.iter().map(|c| c.cells).collect();
-        Ok(Some(Check { m, s, net, of, class_cells, built, flow }))
+        drop(names);
+        drop(kstack);
+        Ok(Some(Check { m, s, net, of, class_cells, built, flow, rain }))
     }
 
     /// The layer table's reference for the four layers: the features of the
@@ -852,6 +874,10 @@ impl Check {
         }
         if let Some(f) = &self.flow {
             out.extend(f.refs());
+        }
+        // (the cover is a grid and has no features: its reference is none)
+        if let Some(r) = &self.rain {
+            out.insert(r.layer.decl.id.clone(), Vec::new());
         }
         out
     }
