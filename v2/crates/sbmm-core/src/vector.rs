@@ -554,17 +554,19 @@ pub struct Index {
     origin: [f64; 2],
     w: i64,
     h: i64,
-    /// Per grid cell: the segments, points and polygons that touch it.
-    cells: Vec<Vec<Item>>,
-    segments: Vec<Segment>,
+    /// Per grid cell, the segments, points and polygons that touch it:
+    /// `items[start[c]..start[c + 1]]`, one run of numbers for the whole grid.
+    start: Vec<u32>,
+    items: Vec<u32>,
+    /// Each edge as its feature and its two vertices in the layer's coordinates.
+    segments: Vec<[u32; 3]>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Item {
-    Segment(u32),
-    Point(u32),
-    Polygon(u32),
-}
+/// An item is a number: what it is in the top two bits, which one below.
+const SEGMENT: u32 = 0;
+const POINT: u32 = 1 << 30;
+const POLYGON: u32 = 2 << 30;
+const WHICH: u32 = (1 << 30) - 1;
 
 /// One answer of the pick: a feature, and the two things that can be true of
 /// the point and it.
@@ -579,6 +581,9 @@ pub struct Hit {
 }
 
 impl Index {
+    /// Built in two passes over the layer — count what touches each cell, then
+    /// put each thing in its place — so a layer of half a million edges costs
+    /// two walks and three allocations, not a list per cell.
     pub fn new(layer: &VectorLayer) -> Index {
         let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for c in &layer.coords {
@@ -591,39 +596,70 @@ impl Index {
         let side = ((layer.coords.len() as f64).sqrt().ceil()).clamp(8.0, 512.0);
         let cell = ((b[2] - b[0]).max(b[3] - b[1]) / side).max(1.0);
         let (w, h) = (((b[2] - b[0]) / cell) as i64 + 1, ((b[3] - b[1]) / cell) as i64 + 1);
-        let mut ix = Index { cell, origin: [b[0], b[1]], w, h, cells: vec![Vec::new(); (w * h) as usize], segments: layer.segments() };
-        for si in 0..ix.segments.len() {
-            let s = ix.segments[si];
-            let bb = [s.a[0].min(s.b[0]), s.a[1].min(s.b[1]), s.a[0].max(s.b[0]), s.a[1].max(s.b[1])];
-            ix.mark(bb, Item::Segment(si as u32));
-        }
+        let mut segments = Vec::with_capacity(layer.segment_count());
         for (fi, f) in layer.features.iter().enumerate() {
-            match f.kind {
-                Kind::Point => {
-                    for p in layer.parts_of(f) {
-                        let c = layer.part(p)[0];
-                        ix.mark([c[0], c[1], c[0], c[1]], Item::Point(fi as u32));
-                    }
-                }
-                Kind::Polygon => ix.mark(layer.bbox(f), Item::Polygon(fi as u32)),
-                Kind::Line => {}
+            if f.kind == Kind::Point {
+                continue;
+            }
+            for p in layer.parts_of(f) {
+                let n = if f.kind == Kind::Polygon { p.len } else { p.len - 1 };
+                segments.extend((0..n).map(|i| [fi as u32, p.start + i, p.start + (i + 1) % p.len]));
             }
         }
+        let mut ix = Index { cell, origin: [b[0], b[1]], w, h, start: vec![0; (w * h) as usize + 1], items: Vec::new(), segments };
+        // everything the grid holds, as (box, item), walked twice
+        let each = |ix: &Index, f: &mut dyn FnMut((i64, i64, i64, i64), u32)| {
+            for (si, s) in ix.segments.iter().enumerate() {
+                let (a, b) = (layer.coords[s[1] as usize], layer.coords[s[2] as usize]);
+                f(ix.span([a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]), SEGMENT | si as u32);
+            }
+            for (fi, f_) in layer.features.iter().enumerate() {
+                match f_.kind {
+                    Kind::Point => {
+                        for p in layer.parts_of(f_) {
+                            let c = layer.part(p)[0];
+                            f(ix.span([c[0], c[1], c[0], c[1]]), POINT | fi as u32);
+                        }
+                    }
+                    Kind::Polygon => f(ix.span(layer.bbox(f_)), POLYGON | fi as u32),
+                    Kind::Line => {}
+                }
+            }
+        };
+        let mut count = vec![0u32; (w * h) as usize];
+        each(&ix, &mut |(i0, j0, i1, j1), _| {
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    count[(j * w + i) as usize] += 1;
+                }
+            }
+        });
+        let mut at = 0u32;
+        for (c, n) in count.iter_mut().enumerate() {
+            ix.start[c] = at;
+            at += *n;
+            *n = ix.start[c]; // from here on, where the cell's next item goes
+        }
+        ix.start[(w * h) as usize] = at;
+        let mut items = vec![0u32; at as usize];
+        each(&ix, &mut |(i0, j0, i1, j1), item| {
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let c = (j * w + i) as usize;
+                    items[count[c] as usize] = item;
+                    count[c] += 1;
+                }
+            }
+        });
+        ix.items = items;
         ix
     }
 
     fn span(&self, b: [f64; 4]) -> (i64, i64, i64, i64) {
-        let c = |v: f64, o: f64, n: i64| (((v - o) / self.cell).floor() as i64).clamp(0, n - 1);
+        // (a cast rounds toward zero, which below zero is not the floor — and is clamped to the same cell)
+        let per = 1.0 / self.cell;
+        let c = |v: f64, o: f64, n: i64| (((v - o) * per) as i64).clamp(0, n - 1);
         (c(b[0], self.origin[0], self.w), c(b[1], self.origin[1], self.h), c(b[2], self.origin[0], self.w), c(b[3], self.origin[1], self.h))
-    }
-
-    fn mark(&mut self, b: [f64; 4], item: Item) {
-        let (i0, j0, i1, j1) = self.span(b);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                self.cells[(j * self.w + i) as usize].push(item);
-            }
-        }
     }
 
     /// Every feature whose linework or symbol is within `reach` feet of the
@@ -642,16 +678,19 @@ impl Index {
         let (i0, j0, i1, j1) = self.span([x - reach, y - reach, x + reach, y + reach]);
         for j in j0..=j1 {
             for i in i0..=i1 {
-                for item in &self.cells[(j * self.w + i) as usize] {
-                    match *item {
-                        Item::Segment(si) => {
-                            let s = &self.segments[si as usize];
-                            let d = dist_to_segment([x, y], s.a, s.b);
+                let c = (j * self.w + i) as usize;
+                for item in &self.items[self.start[c] as usize..self.start[c + 1] as usize] {
+                    let which = item & WHICH;
+                    match item & !WHICH {
+                        SEGMENT => {
+                            let s = &self.segments[which as usize];
+                            let d = dist_to_segment([x, y], layer.coords[s[1] as usize], layer.coords[s[2] as usize]);
                             if d <= reach {
-                                put(s.feature, d, false);
+                                put(s[0], d, false);
                             }
                         }
-                        Item::Point(fi) => {
+                        POINT => {
+                            let fi = which;
                             for p in layer.parts_of(&layer.features[fi as usize]) {
                                 let c = layer.part(p)[0];
                                 let d = ((c[0] - x).powi(2) + (c[1] - y).powi(2)).sqrt();
@@ -660,9 +699,9 @@ impl Index {
                                 }
                             }
                         }
-                        Item::Polygon(fi) => {
-                            if layer.contains(&layer.features[fi as usize], x, y) {
-                                put(fi, f64::INFINITY, true);
+                        _ => {
+                            if layer.contains(&layer.features[which as usize], x, y) {
+                                put(which, f64::INFINITY, true);
                             }
                         }
                     }

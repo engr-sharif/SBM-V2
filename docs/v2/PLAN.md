@@ -215,10 +215,24 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-103 native tests cover the rules. Known and not yet done: the engine still
-runs on the page's thread (the first use of a level of a very large layer is
-one frame of up to 0.1 s); the photograph is sharpened at grazing angles only
-on a real GPU.
+**What blocks the page's thread, measured** (every call into the engine timed
+over a session with all 58 layers on): a height tile goes in in 1 ms and a
+picture in 0.01; the frame's own work is 1.6 ms with the default layers. The
+two things that were ever long are a layer's geometry going in (0.1 s for the
+biggest, EA's contours: 445,000 edges) and its linework being reduced to a new
+level (0.06 to 0.1 s). A late frame is only seen while something moves, so the
+rule is that **neither happens in a frame of a gesture**: both wait for the
+view to rest (or for 1.5 s of unbroken movement, so a layer cannot wait for
+ever), and the suite switches the biggest layer on as a flight begins and
+requires that no frame of the flight carries it. The pick index is one run of
+numbers built in two passes (it was a list per grid cell and a second copy of
+every edge: 21 MB for that one layer). With that, moving the whole engine to a
+worker buys nothing that can be measured here, and would cost every call from
+the page its answer in the same task; it stays in the plan (§2) for when a
+real GPU's numbers say the page's thread is what limits a frame.
+
+103 native tests cover the rules. Known and not yet done: the photograph is
+sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard
 

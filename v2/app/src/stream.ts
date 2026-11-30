@@ -91,12 +91,18 @@ export class Stream {
     this.kick();
   }
 
-  /** Before a frame: upload what has arrived, for at most `budgetMs`. True if anything went in. */
+  /** Before a frame: upload what has arrived, for at most `budgetMs`. True if anything went in.
+   *  A tile goes in in a millisecond; a layer's geometry can take a hundred, so it
+   *  waits for a moment when the view is at rest (`Engine.calm`) — a late frame is
+   *  only seen while something moves. */
   feed(budgetMs: number): boolean {
     const t0 = performance.now();
     let fed = false;
+    const calm = this.engine.calm();
+    const held: Arrived[] = [];
     while (this.ready.length) {
       const a = this.ready.shift()!;
+      if ("chunk" in a && a.key !== "catalog" && !calm) { held.push(a); continue; }
       this.flying.delete(a.key);
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
       if ("chunk" in a) {
@@ -107,6 +113,7 @@ export class Stream {
       fed = true;
       if (performance.now() - t0 > budgetMs) break;
     }
+    this.ready.unshift(...held);
     return fed;
   }
 }

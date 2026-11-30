@@ -161,6 +161,8 @@ pub struct Engine {
     /// Where "the whole site" is: the middle of the survey and the range that fits it.
     home: Option<(DVec3, f64)>,
     moving: bool,
+    /// When the movement in hand began, ms (`frame`'s clock).
+    moving_since: f64,
     /// Drawing-buffer pixels per pointer pixel.
     scale: f64,
     /// When the last frame was drawn, milliseconds on the caller's clock.
@@ -399,6 +401,7 @@ impl Engine {
             },
             home: None,
             moving: false,
+            moving_since: 0.0,
             scale,
             last: -1.0,
             dirty: true,
@@ -718,6 +721,14 @@ impl Engine {
         serde_json::Value::Array(out).to_string()
     }
 
+    /// Is this a moment for heavy work — a layer's geometry going in, linework
+    /// reduced to a new level? The view is at rest, or has been moving so long
+    /// that waiting for it is the worse choice. A late frame is only seen when
+    /// something is moving, so that is when none may be late.
+    pub fn calm(&self) -> bool {
+        !self.moving || self.last - self.moving_since > PATIENCE_MS
+    }
+
     /// The file a chunk is kept under, for the page to fetch one the engine does not ask for (attributes).
     pub fn chunk_name(&self, key: &str) -> Option<String> {
         self.world.as_ref().and_then(|w| w.names.get(key).cloned())
@@ -908,6 +919,9 @@ impl Engine {
             Some(w) => self.rig.update(dt, &Lands(&w.sources, self.cfg.z_scale)),
             None => self.rig.update(dt, &NoGround),
         };
+        if moving && !self.moving {
+            self.moving_since = t_ms;
+        }
         self.moving = moving;
         self.stats[10] = moving as u32 as f64;
         self.stats[11] = 0.0;
@@ -1051,7 +1065,7 @@ impl Engine {
         let mut owed = false;
         if let Some(w) = self.world.as_ref() {
             let t = now();
-            let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS);
+            let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
             self.stats[13] = drawn as f64;
             self.stats[14] = now() - t;
             self.stats[15] = laid as f64;
@@ -1255,6 +1269,9 @@ fn make_grid(device: &wgpu::Device, queue: &wgpu::Queue, q: u32) -> (wgpu::Buffe
 
 /// Milliseconds a frame may spend laying layer instances on the ground.
 const LAY_MS: f64 = 4.0;
+/// A view that has been moving this long without a rest is given its heavy
+/// work anyway: a layer must not wait for ever on a hand that never stops.
+const PATIENCE_MS: f64 = 1500.0;
 
 fn now() -> f64 {
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))

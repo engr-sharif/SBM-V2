@@ -196,6 +196,26 @@ for (const mode of modes) {
     check(mode, "EA's notes are written where EA wrote them from close, and not from across the site", lot >= 0 && near.ftPx <= 2 && near.names.some(n => /^LOT \d+ · [\d,]+ SF$/.test(n)) && far === 0, `${near.names.length} notes at ${near.ftPx.toFixed(2)} ft/px (${near.names.slice(0, 3).join("; ")}); ${far} from home`);
     await S(L => { SBV2.engine.set_layer(L, false, 1); SBV2.kick(); return SBV2.settled(); }, NOTES);
 
+    // ---- heavy work waits for the view to rest: the biggest layer there is (EA's contours, 445,000
+    // edges) is switched on as a flight begins. Its geometry does not go in, and no linework is
+    // reduced, in a frame of the flight; it is all there once the view is still.
+    const BIG = "design/cad_contour";
+    await S(L => {
+      const e = SBV2.engine, f = e.frame.bind(e);
+      globalThis.__F = [];
+      e.frame = t => { const before = e.calm(); const r = f(t); if (r[11]) __F.push([before && e.calm(), r[14], JSON.parse(e.layers()).layers.find(l => l.id === L).loaded]); return r; };
+      e.set_layer(L, true, 1);
+      const c = e.camera();
+      e.fly(c[0] + 900, c[1] + 500, 25, 42, c[5] * 0.6, 1.4);
+      SBV2.kick();
+    }, BIG);
+    await page.waitForTimeout(300);
+    await S(() => SBV2.settled(120000));
+    const rest = await S(L => { delete SBV2.engine.frame; const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === L); return { frames: __F, loaded: l.loaded, features: l.features }; }, BIG);
+    const inFlight = rest.frames.filter(f => !f[0]);
+    check(mode, "a layer's geometry and its reduced linework wait for the view to rest, and are there when it does", inFlight.length >= 1 && inFlight.every(f => !f[2] && f[1] < 12) && rest.loaded && rest.features === 3159, `${inFlight.length} frames in flight, the longest ${Math.max(0, ...inFlight.map(f => f[1])).toFixed(1)} ms on layers; ${rest.frames.length - inFlight.length} at rest, the longest ${Math.max(0, ...rest.frames.filter(f => f[0]).map(f => f[1])).toFixed(1)} ms`);
+    await S(L => { SBV2.engine.set_layer(L, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); }, BIG);
+
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
     // survey's 1-ft nodes, which are streamed for it if the view does not have them.

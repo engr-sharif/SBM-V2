@@ -51,22 +51,32 @@ pub fn arrange<T: Copy>(items: &mut [T], bounds: impl Fn(&T) -> ([f32; 3], [f32;
         let j = (((m[1] - lo[1]) / h * ny as f32) as usize).min(ny - 1);
         (j * nx + i) as u32
     };
-    let mut order: Vec<(u32, u32)> = boxes.iter().enumerate().map(|(k, b)| (key(b), k as u32)).collect();
-    order.sort_unstable();
-    let was = items.to_vec();
+    // a counting sort: how many in each cell, where each cell starts, then every
+    // item to its place — in the order they came, within a cell
+    let keys: Vec<u32> = boxes.iter().map(key).collect();
+    let mut next = vec![0u32; nx * ny + 1];
+    for &k in &keys {
+        next[k as usize + 1] += 1;
+    }
+    for c in 0..nx * ny {
+        next[c + 1] += next[c];
+    }
     let mut out: Vec<Cell> = Vec::new();
-    for (at, &(k, from)) in order.iter().enumerate() {
-        items[at] = was[from as usize];
-        let b = &boxes[from as usize];
-        match out.last_mut() {
-            Some(c) if at > 0 && order[at - 1].0 == k => {
-                for a in 0..3 {
-                    c.lo[a] = c.lo[a].min(b.0[a]);
-                    c.hi[a] = c.hi[a].max(b.1[a]);
-                }
-                c.count += 1;
-            }
-            _ => out.push(Cell { lo: b.0, hi: b.1, first: at as u32, count: 1 }),
+    let mut cell_of = vec![u32::MAX; nx * ny];
+    for c in 0..nx * ny {
+        if next[c + 1] > next[c] {
+            cell_of[c] = out.len() as u32;
+            out.push(Cell { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], first: next[c], count: next[c + 1] - next[c] });
+        }
+    }
+    let was = items.to_vec();
+    for (from, &k) in keys.iter().enumerate() {
+        items[next[k as usize] as usize] = was[from];
+        next[k as usize] += 1;
+        let (c, b) = (&mut out[cell_of[k as usize] as usize], &boxes[from]);
+        for a in 0..3 {
+            c.lo[a] = c.lo[a].min(b.0[a]);
+            c.hi[a] = c.hi[a].max(b.1[a]);
         }
     }
     out
@@ -181,6 +191,12 @@ mod tests {
         let t = Instant::now();
         let _ix = Index::new(&v);
         println!("pick index        {:>7.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        let _ix2 = Index::new(&v);
+        println!("pick index again  {:>7.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        let n = v.segments().len();
+        println!("segments() alone  {:>7.1} ms ({n})", t.elapsed().as_secs_f64() * 1e3);
         for tol in [0.0, 1.0, 4.0, 16.0] {
             let t = Instant::now();
             let segs = if tol > 0.0 { v.segments_at(tol) } else { v.segments() };

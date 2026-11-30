@@ -598,7 +598,12 @@ impl Layers {
     /// instances will be drawn, how many were laid, and whether another frame
     /// is owed because something in view is not ready.
     #[allow(clippy::too_many_arguments)]
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &View, z_scale: f32, ft_per_px: f64, detail: f64, ground: &dyn Surface, spent: &dyn Fn() -> bool) -> (u32, u32, bool) {
+    /// `calm`: the view is at rest, so a frame may take its time. Linework is
+    /// reduced to a new level only then — tens of milliseconds for a layer of
+    /// half a million edges, which is a dropped frame in the middle of a
+    /// gesture and nothing at all once the view is still.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &View, z_scale: f32, ft_per_px: f64, detail: f64, ground: &dyn Surface, spent: &dyn Fn() -> bool, calm: bool) -> (u32, u32, bool) {
         // a box as the view's planes read it, widened by what a line's width or a symbol can reach past its place
         let off = [(self.origin[0] - view.origin.x) as f32, (self.origin[1] - view.origin.y) as f32, -view.origin.z as f32];
         let reach = (ft_per_px * 24.0) as f32;
@@ -627,8 +632,8 @@ impl Layers {
                 match x.lines[i].state {
                     LevelState::Built(_) => break,
                     LevelState::NotWorth => k = i.checked_sub(1),
-                    LevelState::Unbuilt if built || (lay.spent)() => {
-                        // one level a frame: meanwhile the nearest one there is, coarser for preference
+                    LevelState::Unbuilt if built || !calm || (lay.spent)() => {
+                        // one level a frame, and none in a frame of a gesture: meanwhile the nearest one there is, coarser for preference
                         lay.more = true;
                         let have = |v: &Level| matches!(v.state, LevelState::Built(_));
                         k = x.lines[i..].iter().position(have).map(|n| i + n).or_else(|| x.lines[..i].iter().rposition(have));
