@@ -14,6 +14,7 @@ import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachSection, type Section } from "./section.ts";
+import { attachLogSheet } from "./logsheet.ts";
 import { attachStorm } from "./storm.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
@@ -145,12 +146,13 @@ async function start(): Promise<void> {
   const storm = attachStorm(stream);
   const locate = attachLocate(engine, kick, tools.say);
   attachKeys();
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section);
+  const logsheet = attachLogSheet(engine, stream, kick);
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #table, #storm")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #table, #storm, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -201,7 +203,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, storm, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, storm, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get frames() { return frames; },

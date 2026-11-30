@@ -421,7 +421,27 @@ node against the current app's own module for every hole: the CSV and the
 rows are identical, the strip element for element except where the current
 app prints one text over another — there the later one is left to the
 shape's tooltip, which is the rule the current app's log window already
-follows. Not yet: the log window (the sheet at scale, compare).
+follows.
+
+**The log as a sheet.** The strip on a card is the quick look; *Log sheet*
+on the same card opens the log as it is read: one inch to five feet (or ten,
+or twenty), the graphic log, every stratum described in words, the drives,
+the readings, the lab values and the remarks each in a column of its own, by
+depth or by elevation, the column headings held still above while the log
+scrolls under them. The drawing is the current app's sheet tier of its
+column renderer, ported and held to it element for element for all 44 holes
+at three widths (the optional columns drop from the right as the window
+narrows; the description is never dropped). *Compare* stands the hole beside
+its three nearest — or any two to six chosen — on ONE elevation datum, the
+highest ground at the top, with the native contact, the top of bedrock and
+the water level joined between neighbours that both met them and the
+distance between two neighbours said under them; a neighbour's name opens
+its own log. The card it was opened from waits under the sheet, and what it
+is about stays marked on the view. Not yet: the printed sheet.
+
+![a boring's log as a sheet at one inch to five feet](img/log_sheet.png)
+
+![four holes on one elevation datum, their horizons joined](img/log_compare.png)
 
 **Lab metals.** What the laboratory found travels as two tables — by hole (77:
 the 2025 borings' and test pits' intervals) and by sample location (140, the

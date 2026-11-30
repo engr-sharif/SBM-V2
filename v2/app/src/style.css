@@ -339,6 +339,35 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #section > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
 #section .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
 #section .draw svg { display: block; margin: 0 auto; max-width: none; }
+/* a boring's log as a sheet at a scale: over the view between the layers and the view's own buttons */
+#logsheet { position: absolute; left: 304px; right: 68px; top: 64px; bottom: 52px; display: flex; flex-direction: column; overflow: hidden; z-index: 3; background: rgba(13, 18, 21, 0.95); }
+#logsheet[hidden] { display: none; }
+#logsheet > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#logsheet > header b { font-weight: 600; white-space: nowrap; }
+#logsheet > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+#logsheet > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+#logsheet > header label[hidden] { display: none; }
+#logsheet select, #logsheet > header button, #logsheet .chip { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); }
+#logsheet select, #logsheet > header button { cursor: pointer; }
+#logsheet > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#logsheet .tabs { display: flex; gap: 0; }
+#logsheet .tabs button { border-radius: 0; margin-left: -1px; }
+#logsheet .tabs button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+#logsheet .tabs button:last-child { border-radius: 0 6px 6px 0; }
+#logsheet .tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+#logsheet > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
+#logsheet .lead { margin: 0; padding: 6px 12px; font: 400 11.5px/1.4 var(--mono); color: var(--dim); border-bottom: 1px solid var(--line); }
+#logsheet .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px; border-bottom: 1px solid var(--line); }
+#logsheet .lead:empty, #logsheet .pick:empty, #logsheet .heads:empty { display: none; }
+#logsheet .chip { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); padding: 2px 3px 2px 8px; }
+#logsheet .chip button { border: 0; background: none; color: var(--dim); font-size: 14px; line-height: 1; padding: 0 3px; cursor: pointer; }
+#logsheet .chip button:disabled { opacity: 0.3; cursor: default; }
+#logsheet .heads { flex: 0 0 auto; overflow: hidden; padding: 0 8px; }
+#logsheet .body { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 0 8px 8px; font-size: 12px; color: var(--dim); outline: none; }
+#logsheet[data-view="compare"] .body { padding-top: 8px; }
+#logsheet svg { display: block; max-width: none; }
+/* the sheet is what is being read: the card it was opened from waits under it */
+body.logsheeted #card { display: none; }
 /* a layer's attributes as a table: the same drawer */
 #table { position: absolute; left: 14px; right: 14px; bottom: 52px; height: 40%; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
 #table[hidden] { display: none; }
@@ -412,6 +441,8 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #brand span { display: none; }
   #coords { display: none; }
   #keys { right: 14px; width: auto; }
+  #logsheet { left: 6px; right: 6px; top: 58px; bottom: 108px; }
+  #logsheet > header { flex-wrap: wrap; row-gap: 5px; }
   #section { bottom: 108px; max-height: 50%; }
   #table { bottom: 108px; height: 46%; max-height: 50%; }
   #storm { bottom: 108px; max-height: 50%; }

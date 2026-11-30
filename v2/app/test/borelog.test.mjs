@@ -14,7 +14,7 @@ import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseXml, flat, allText, sameAttrs } from "./svgcheck.mjs";
-import { summary, lead, stripLog, logCsv, classColor, textBox, PALETTE } from "../src/borelog.ts";
+import { summary, lead, stripLog, logCsv, classColor, textBox, PALETTE, columnSvg, headingBand, MONO_EM } from "../src/borelog.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
@@ -104,6 +104,8 @@ const PORT = new Map();
     `${hits.length} overlaps, deepest shared ${worst.toFixed(2)} px`, hits.slice(0, 6).join("; "));
 }
 
+let B = null;   // the current app's module, loaded in section 4
+
 // ---- 4. identity with the current app ---------------------------------------
 {
   const util = fs.readFileSync(path.join(ROOT, "js/util.js"), "utf8");
@@ -121,7 +123,7 @@ const PORT = new Map();
   ctx.SBMM = { results: { card: (_f, _t, r) => { rows = r; return node(); }, appendNote() {}, checkEmpty() {} } };
   vm.createContext(ctx);
   vm.runInContext(helpers + fs.readFileSync(path.join(ROOT, "js/borelogs.js"), "utf8") + "\nthis.SBMM = SBMM;", ctx);
-  const B = ctx.SBMM.borelogs;
+  B = ctx.SBMM.borelogs;
 
   let csvSame = 0, rowSame = 0, leadSame = 0;
   const csvDiff = [], rowDiff = [], leadDiff = [];
@@ -166,6 +168,103 @@ const PORT = new Map();
     `${matched} match, ${elided} texts left out, ${titled} titles added, ${other.length} other differences`, other.slice(0, 8).join("; "));
   check(unaccounted.length === 0, "every text left out is in a <title> of the port's strip", `${elided - unaccounted.length} of ${elided}`, unaccounted.join("; "));
   console.log(`     left out, ${elided} texts in ${holesWith} holes: ${elidedList.join(", ")}`);
+}
+
+// ---- 5. the sheet tier of the column renderer and the heading band ---------
+// The port's columnSvg against the current app's own, for every hole, element
+// by element: the same tags in the same order, numeric attributes to 0.01,
+// every other attribute and the text exactly. Nothing may be left out here —
+// the sheet tier elides through its lanes in both, identically.
+{
+  const same = (refSvg, mySvg) => {
+    const ref = flat(parseXml(refSvg)), mine = flat(parseXml(mySvg));
+    const n = Math.max(ref.length, mine.length);
+    for (let i = 0; i < n; i++) {
+      const r = ref[i], m = mine[i];
+      if (!r || !m || r.tag !== m.tag) return { n: i, diff: `#${i}: ${r ? r.tag : "-"} / ${m ? m.tag : "-"}` };
+      const a = sameAttrs(r.attrs, m.attrs);
+      if (a) return { n: i, diff: `#${i} <${r.tag}> ${a}` };
+      if (r.text !== m.text) return { n: i, diff: `#${i} <${r.tag}> text "${r.text}" / "${m.text}"` };
+    }
+    return { n, diff: "" };
+  };
+  const SETS = [
+    { tier: "sheet", w: 560 }, { tier: "sheet", w: 900 }, { tier: "sheet", w: 1240 },
+    { tier: "sheet", w: 1240, datum: "elev" },
+    { tier: "sheet", w: 720, print: true, top: 0, bot: 43, ppf: 19.2 },
+    { tier: "sheet", w: 900, headings: false, padTop: 30 },
+  ];
+  for (const opts of SETS) {
+    let holes = 0, els = 0, first = "";
+    for (const h of HOLES) {
+      let r;
+      try { r = same(B.columnSvg(h, { ...opts }), columnSvg(h, { ...opts })); }
+      catch (e) { r = { n: 0, diff: `threw ${e.message}` }; }
+      els += r.n;
+      if (!r.diff) holes++; else if (!first) first = `${h.id} ${r.diff}`;
+    }
+    check(holes === HOLES.length, `sheet identity ${JSON.stringify(opts)}: ${holes} of ${HOLES.length} holes, ${els} elements agree`,
+      first ? "first difference" : "", first);
+  }
+  // the sheet with its headings in the top margin
+  {
+    let holes = 0, els = 0, first = "";
+    for (const h of HOLES) {
+      const opts = { tier: "sheet", w: 1240, headings: true };
+      const r = same(B.columnSvg(h, { ...opts }), columnSvg(h, { ...opts }));
+      els += r.n; if (!r.diff) holes++; else if (!first) first = `${h.id} ${r.diff}`;
+    }
+    check(holes === HOLES.length, `sheet identity {"tier":"sheet","w":1240,"headings":true}: ${holes} of ${HOLES.length} holes, ${els} elements agree`,
+      first ? "first difference" : "", first);
+  }
+  // the mini and stick tiers stay what they were: the same string, byte for byte
+  {
+    let ok = 0, n = 0, first = "";
+    for (const h of HOLES) for (const opts of [{ tier: "mini" }, { tier: "stick" }, { tier: "stick", datum: "elev", zTop: h.elev + 5, zBot: h.elev - 60 }]) {
+      n++;
+      if (B.columnSvg(h, { ...opts }) === columnSvg(h, { ...opts })) ok++; else if (!first) first = `${h.id} ${opts.tier}${opts.datum ? " elev" : ""}`;
+    }
+    check(ok === n, `mini and stick tiers, byte for byte: ${ok} of ${n} (44 holes x mini, stick, stick on an elevation window)`, first ? "first difference" : "", first);
+  }
+  // the heading band
+  {
+    let ok = 0, n = 0, els = 0, first = "";
+    for (const w of [560, 720, 900, 1240]) for (const datum of ["depth", "elev"]) for (const print of [false, true]) {
+      n++;
+      const a = B.headingBand(w, { datum, print }), b = headingBand(w, { datum, print });
+      const r = same(a.svg, b.svg);
+      els += r.n;
+      if (!r.diff && a.w === b.w && a.h === b.h) ok++; else if (!first) first = `w ${w} ${datum}${print ? " print" : ""} ${r.diff || `size ${b.w}x${b.h} / ${a.w}x${a.h}`}`;
+    }
+    check(ok === n, `heading band identity: ${ok} of ${n} (widths 560/720/900/1240, both datums, screen and print), ${els} elements agree`,
+      first ? "first difference" : "", first);
+  }
+  // no two texts of a sheet overlap: a glyph box from the size and the em
+  // advance (0.58 em for the sans descriptions and remarks, 0.62 for the
+  // monospace, plus any letter-spacing), more than half a pixel on both axes,
+  // a halo twin (the same string within 1.5 px) and anything in a <title>
+  // excluded
+  for (const w of [560, 1240]) {
+    let texts = 0, hits = [];
+    for (const h of HOLES) {
+      const bs = flat(parseXml(columnSvg(h, { tier: "sheet", w, headings: true }))).filter(e => e.tag === "text" && e.parent !== "title").map(e => {
+        const s = allText(e.el), size = +(e.attrs["font-size"] || 9);
+        const em = (/SBMM Inter/.test(e.attrs.style || "") ? 0.58 : MONO_EM) + (e.attrs["letter-spacing"] ? parseFloat(e.attrs["letter-spacing"]) : 0);
+        const wd = [...s].length * size * em, x = +e.attrs.x, y = +e.attrs.y, an = e.attrs["text-anchor"];
+        const x0 = an === "end" ? x - wd : an === "middle" ? x - wd / 2 : x;
+        return { s, x, y, x0, x1: x0 + wd, y0: y - 0.8 * size, y1: y + 0.2 * size };
+      });
+      texts += bs.length;
+      for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+        const a = bs[i], b = bs[j];
+        if (a.s === b.s && Math.abs(a.x - b.x) < 1.5 && Math.abs(a.y - b.y) < 1.5) continue;
+        if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.5 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.5)
+          hits.push(`${h.id} "${a.s}" / "${b.s}"`);
+      }
+    }
+    check(hits.length === 0, `no two texts of a sheet overlap at w ${w} (${texts} texts, 44 holes, headings drawn)`,
+      `${hits.length} overlaps`, hits.slice(0, 6).join("; "));
+  }
 }
 
 const ms = Date.now() - T0;

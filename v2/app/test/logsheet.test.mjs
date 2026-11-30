@@ -1,0 +1,77 @@
+// The log sheet's Compare drawing, in node: node test/logsheet.test.mjs
+//
+// Holes side by side on ONE elevation datum. The checks are the arithmetic of
+// that datum, read back out of the drawing: each collar where its ground says,
+// each horizon line ending on its two holes' own contacts, the whole set
+// fitted into the room it is given, and the nearest holes first.
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseXml, flat } from "./svgcheck.mjs";
+import { compareSvg, nearest, MOST, SCALES } from "../src/logsheet.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HOLES = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/borings_logs.json"), "utf8")).holes;
+const by = id => HOLES.find(h => h.id === id);
+let fails = 0;
+const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${got !== "" ? `  ${got}` : ""}`); };
+
+// ---- 1. three holes at a scale: one datum, the highest ground at the top
+{
+  const set = ["SB-9", "SB-10", "SB-11"].map(by), ppf = 96 / SCALES[0] / 2.2;
+  const c = compareSvg(set, { ppf });
+  const els = flat(parseXml(c.svg));
+  const top = Math.max(...set.map(h => h.elev)), deep = Math.min(...set.map(h => h.elev - h.depth));
+  check(c.zTop === top + 2 && c.zBot === deep - 2 && c.ppf === ppf, "the window is the highest ground to the deepest hole, two feet clear, at the scale asked", `${c.zTop} to ${c.zBot} ft at ${c.ppf.toFixed(3)} px/ft`);
+  // every collar is where its own ground is on that datum: nothing per hole is added to it
+  const worst = Math.max(...c.collars.map((k, i) => Math.abs((k.y - c.collars[0].y) - (set[0].elev - set[i].elev) * ppf)));
+  const high = c.collars[set.indexOf(set.find(h => h.elev === top))];
+  check(worst < 1e-9 && Math.abs(high.y - (40 + 2 * ppf)) < 1e-9, "each collar is drawn where its ground is: one datum for every column", `worst ${worst.toExponential(1)} px; the highest at y ${high.y.toFixed(2)}`);
+  // the columns stand apart, in the order given, each named
+  const who = els.filter(e => e.tag === "text" && e.attrs.class === "who").map(e => e.attrs["data-hole"]);
+  const xs = c.collars.map(k => k.x);
+  check(who.join() === "SB-9,SB-10,SB-11" && xs[1] - xs[0] === xs[2] - xs[1] && xs[1] - xs[0] > 92, "the columns stand in the order given, each under its own name", `${who.join(" ")} at x ${xs.join(", ")}`);
+  // a horizon is joined between two holes that both met it, and ends on each one's own contact
+  const y = (h, d) => 40 + (c.zTop - (h.elev - d)) * ppf;
+  const want = [];
+  for (let i = 0; i + 1 < set.length; i++) for (const [key, at] of [["native", h => h.contacts.native_contact], ["rock", h => h.contacts.bedrock_top], ["water", h => (h.water && h.water.encountered ? h.water.depth : null)]]) {
+    const [a, b] = [at(set[i]), at(set[i + 1])];
+    if (a != null && b != null) want.push({ key, y1: y(set[i], a), y2: y(set[i + 1], b) });
+  }
+  const drawn = els.filter(e => e.tag === "line" && /^lk-/.test(e.attrs.class ?? "")).map(e => ({ key: e.attrs.class.slice(3), y1: +e.attrs.y1, y2: +e.attrs.y2 }));
+  const same = want.length === drawn.length && want.every((w, i) => w.key === drawn[i].key && Math.abs(w.y1 - drawn[i].y1) < 0.06 && Math.abs(w.y2 - drawn[i].y2) < 0.06);
+  check(same && want.length === c.links.length && want.some(w => w.key === "native"), "a horizon is joined between two holes that both met it, from one's contact to the other's", `${drawn.length} lines: ${drawn.map(d => d.key).join(" ")}`);
+  // (SB-11 logs no bedrock: nothing is joined to it that it did not meet)
+  check(by("SB-11").contacts.bedrock_top == null && !c.links.some(l => l.key === "rock" && l.to === "SB-11"), "a hole that did not reach a horizon is not joined to it");
+  // how far apart two neighbours are is said between them
+  const said = els.filter(e => e.tag === "text" && / ft$/.test(e.text ?? "") && e.attrs["text-anchor"] === "middle" && +e.attrs.y > c.h - 20).map(e => e.text);
+  const apart = [0, 1].map(i => Math.round(Math.hypot(set[i + 1].x - set[i].x, set[i + 1].y - set[i].y)).toLocaleString("en-US") + " ft");
+  check(said.join() === apart.join(), "the distance between two neighbours is said between them", said.join(", "));
+}
+
+// ---- 2. the whole set in the room there is: the scale is the ceiling
+{
+  const ids = ["SB-9", "SB-10", "SB-11", "SB-7", "SB-1", "SB-2"].filter(by);
+  const set = ids.map(by);
+  const c = compareSvg(set, { ppf: 96 / 5 / 2.2, room: 420 });
+  check(c.h <= 421 && c.ppf < 96 / 5 / 2.2 && c.collars.length === set.length && set.length <= MOST, "six holes are fitted into the room they are given, at a smaller scale than was asked", `${c.w} x ${c.h} at ${c.ppf.toFixed(2)} px/ft`);
+  const tall = compareSvg(set.slice(0, 2), { ppf: 2, room: 5000 });
+  check(tall.ppf === 2, "with room to spare the scale asked is the scale drawn");
+  // well-formed, and nothing drawn outside it
+  const els = flat(parseXml(c.svg));
+  const out = els.filter(e => e.tag === "text" && (+e.attrs.x < 0 || +e.attrs.x > c.w || +e.attrs.y < 0 || +e.attrs.y > c.h)).length;
+  check(els.length > 50 && out === 0, "the drawing parses and no text is placed outside it", `${els.length} elements`);
+}
+
+// ---- 3. the nearest holes, itself first
+{
+  const n = nearest("SB-9", HOLES, 4), me = by("SB-9");
+  const d = n.map(id => Math.hypot(by(id).x - me.x, by(id).y - me.y));
+  const rest = HOLES.filter(h => !n.includes(h.id)).map(h => Math.hypot(h.x - me.x, h.y - me.y));
+  check(n[0] === "SB-9" && n.length === 4 && d.every((v, i) => i === 0 || v >= d[i - 1]) && Math.min(...rest) >= d[3], "Compare opens on a hole and the three nearest it, nearest first", `${n.join(" ")} · ${d.slice(1).map(v => Math.round(v)).join(", ")} ft`);
+  check(nearest("nope", HOLES, 4).length === 0, "a hole that is not there has no neighbours");
+}
+
+console.log(fails ? `${fails} FAILED` : "all passed");
+process.exit(fails ? 1 : 0);

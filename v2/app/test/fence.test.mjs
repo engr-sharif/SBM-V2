@@ -261,9 +261,11 @@ for (const e of elidedAll) console.log(`       ${e}`);
     else diffs.push(`${h.id} ${J(o)}: ${cm.diffs.slice(0, 2).join("; ")}`);
   }
   check(same === n, "identity: column() and columnSvg(), mini and stick, both datums, the print theme", `${same} of ${n}`, diffs.slice(0, 4).join(" | "));
-  let threw = false;
-  try { column(HOLES[0], { tier: "sheet" }); } catch { threw = true; }
-  check(threw, "the sheet tier is not ported, and asking for it throws rather than drawing something else");
+  // the sheet tier is ported now; its element-by-element identity is in
+  // test/borelog.test.mjs, here only that it draws the hole it is given
+  let sheet = null;
+  try { sheet = column(HOLES[0], { tier: "sheet" }); } catch { sheet = null; }
+  check(!!sheet && sheet.g.includes(`data-hole="${HOLES[0].id}"`), "the sheet tier draws (its identity is checked in borelog.test.mjs)");
 }
 
 const ms = Date.now() - T0;

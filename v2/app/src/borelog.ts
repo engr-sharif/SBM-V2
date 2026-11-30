@@ -483,10 +483,10 @@ export function logCsv(h: Hole): string {
 // a fence and a compare place at their stations, the log sheet — is one
 // function placed differently. `g` is an SVG fragment with no transform of its
 // own (the caller places it) and `defs` the <defs> of exactly the patterns it
-// used. Ported: the `mini` and `stick` tiers, both datums. The `sheet` tier
-// (the log window and the printed page: descriptions, lab chips, remarks,
-// blows, pH and penetrometer columns, the heading band and the horizon tags)
-// is NOT ported yet; asking for it throws rather than drawing something else.
+// used. All three tiers, both datums: the `mini` chip, the `stick` and the
+// `sheet` (the log window and the printed page: descriptions, lab chips,
+// remarks, blows, pH and penetrometer columns, the heading band and the
+// horizon tags).
 
 /** The class word a key or a legend prints. */
 export const classWord = (c: string): string => CLASS_WORD[c] ?? c;
@@ -623,17 +623,115 @@ const THEME = {
            rule: "#111", box: "#e6e6e6", box2: "#c9c9c9", halo: "#ffffff" },
 } as const;
 
-type Layout = {
+// How wide a wrapped column's text is taken to be: SVG has no text metrics
+// without a page, so the width is estimated from the em advance — 0.62 em for
+// the monospace faces and 0.58 for the sans, both a little wide, because a line
+// that overflows its column lands on its neighbour and one that stops short
+// only looks airy.
+const SANS_EM = 0.58;
+/** The reading face, as an inline style: every drawing carries a <style> that
+ *  sets text{font-family: mono}, and a stylesheet rule beats a presentation
+ *  attribute, so a font-family attribute would be drawn in monospace. */
+export const SANS_STYLE = ` style="font-family:'SBMM Inter',system-ui,-apple-system,'Segoe UI',sans-serif"`;
+/** How many characters of a face at a size fit a width, never under four. */
+export const perChars = (w: number, size: number, mono: boolean): number =>
+  Math.max(4, Math.floor(w / (size * (mono ? MONO_EM : SANS_EM))));
+
+/** A word wrapper for SVG text, which has none of its own. A word longer than
+ *  the column is broken with a non-breaking hyphen, not left to run out of it:
+ *  SVG text does not clip, so one long token would print over the column to
+ *  its right while the line count said it fitted. */
+export function wrapText(s: string | null | undefined, per: number): string[] {
+  const lim = Math.max(3, Math.floor(per));
+  const words: string[] = [];
+  for (let w of String(s == null ? "" : s).split(/\s+/).filter(Boolean)) {
+    while (w.length > lim) { words.push(w.slice(0, lim - 1) + "\u2011"); w = w.slice(lim - 1); }
+    if (w) words.push(w);
+  }
+  const out: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) { cur = w; continue; }
+    if ((cur + " " + w).length <= lim) cur += " " + w;
+    else { out.push(cur); cur = w; }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
+}
+
+type Span = [number, number];
+/** The columns of one tier, each an x range; a column the tier or the width
+ *  does not carry is null. */
+export type Layout = {
   ax: number; fs: number; eax: number | null; grid: boolean;
-  prof: [number, number] | null; gl: [number, number] | null; smp: [number, number] | null;
+  prof: Span | null; gl: Span | null; smp: Span | null;
+  met: Span | null; uscs: Span | null; desc: Span | null; blows: Span | null;
+  pp: Span | null; ph: Span | null; lab: Span | null; rem: Span | null;
 };
-function layoutFor(tier: Tier, W: number): Layout {
-  if (tier === "mini") return { ax: 0, fs: 7, eax: null, grid: false, prof: [0, W], gl: null, smp: null };
+const NONE = { met: null, uscs: null, desc: null, blows: null, pp: null, ph: null, lab: null, rem: null } as const;
+/** The column layout, by tier. A sheet's columns are laid out from BOTH ends:
+ *  the axes and the graphic log are fixed widths on the left, the tests and
+ *  the elevation axis are stacked inward from the right edge, and the
+ *  description takes whatever is left. The optional columns drop from the
+ *  right in the order a log sheet gives them up — the remarks first, then the
+ *  lab chips — and the description is dropped only when under 60 px. */
+export function layoutFor(tier: Tier, W: number): Layout {
+  if (tier === "mini") return { ax: 0, fs: 7, eax: null, grid: false, prof: [0, W], gl: null, smp: null, ...NONE };
   if (tier === "stick") return { ax: 16, fs: 7.5, eax: null, grid: false, prof: [18, 24],
-                                 gl: [26, W - 22], smp: [W - 20, W - 2] };
-  // the sheet layout (from both ends, the description taking what is left)
-  // goes here with the sheet tier
-  throw new Error("the sheet tier of the column renderer is not ported");
+                                 gl: [26, W - 22], smp: [W - 20, W - 2], ...NONE };
+  const uscs: Span = [136, 172];
+  const eax = W - 40;
+  let x = eax - 10;
+  const put = (w: number): Span => { const b: Span = [x - w, x]; x -= (w + 6); return b; };
+  const rem = W >= 1040 ? put(112) : null;
+  const lab = W >= 900 ? put(98) : null;
+  const ph = put(58), pp = put(54), blows = put(52), smp = put(74);
+  let desc: Span | null = [uscs[1] + 6, x - 4];
+  if (desc[1] - desc[0] < 60) desc = null;
+  return { ax: 30, fs: 9, eax, grid: true, met: [34, 46], prof: [48, 56], gl: [60, 130], uscs,
+           desc, smp, blows, pp, ph, lab, rem };
+}
+
+/** One heading: its x, its words and its anchor (always null today). */
+export type Heading = [number, string, string | null];
+/** The column headings, with their units, in one place: column() draws them
+ *  in its own top margin for the printed page and headingBand() into the
+ *  window's fixed strip. The two narrow left columns (12 px and 8 px) have no
+ *  room for a word and are named by their tooltips. */
+export function headingList(L: Layout, useElev: boolean): Heading[] {
+  const out: Heading[] = [[0, useElev ? "ELEV ft" : "FT BGS", null]];
+  const put = (b: Span | null, s: string): void => { if (b) out.push([b[0], s, null]); };
+  put(L.gl, "GRAPHIC LOG");
+  put(L.uscs, "USCS");
+  put(L.desc, "DESCRIPTION");
+  put(L.smp, "SAMPLE · N");
+  put(L.blows, "BLOWS/6\u2033");
+  put(L.pp, "PP tsf");
+  put(L.ph, "pH 2\u20138 · 4");
+  put(L.lab, "LAB");
+  put(L.rem, "REMARKS");
+  if (L.eax != null) out.push([L.eax, useElev ? "FT BGS" : "ELEV ft NAVD88", null]);
+  return out;
+}
+
+/** The height of the window's heading strip, px. */
+export const HEAD_BAND_H = 22;
+/** The window's fixed heading strip: the same list as its own small SVG, so
+ *  the log below it can scroll under a heading row that stays put. */
+export function headingBand(w?: number, o: { print?: boolean; datum?: "depth" | "elev" } = {}): { svg: string; w: number; h: number } {
+  const W = Math.max(360, Math.round(w || 900));
+  const T = o.print ? THEME.print : THEME.dark;
+  const L = layoutFor("sheet", W);
+  const p: string[] = [];
+  for (const [x, s2, anchor] of headingList(L, o.datum === "elev"))
+    p.push(`<text x="${x.toFixed(1)}" y="13" fill="${T.hd}" font-size="8.5"`
+      + `${anchor ? ` text-anchor="${anchor}"` : ""} letter-spacing=".06em">${esc(s2)}</text>`);
+  p.push(`<line x1="0" y1="${HEAD_BAND_H - 2.5}" x2="${W}" y2="${HEAD_BAND_H - 2.5}"`
+    + ` stroke="${T.grid}" stroke-width="1"/>`);
+  return { svg: `<svg class="bwheads" viewBox="0 0 ${W} ${HEAD_BAND_H}" width="${W}"`
+    + ` height="${HEAD_BAND_H}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">`
+    + `<style>text{font-family:"SF Mono",ui-monospace,Consolas,Menlo,monospace}</style>`
+    + p.join("") + `</svg>`, w: W, h: HEAD_BAND_H };
 }
 
 /** One boring as a column. */
@@ -679,8 +777,16 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
       + `${anchor ? ` text-anchor="${anchor}"` : ""}${extra}>${esc(s)}</text>`;
   };
 
+  const HL = ` stroke="${T.halo}" stroke-width="2.6" paint-order="stroke" stroke-linejoin="round"`;
+
   const L = layoutFor(tier, W);
-  // (the heading band is drawn by the sheet tier only)
+  // ---- the column headings, in the top margin (sheet only). The band is the
+  // top margin and nothing else is drawn in it.
+  if (o.headings && tier === "sheet") {
+    for (const [x, s2, anchor] of headingList(L, useElev))
+      p.push(text(x, PADT - 13, s2, T.hd, 8.5, anchor, ' letter-spacing=".06em"'));
+    p.push(line(0, PADT - 6, W, PADT - 6, T.grid, 1));
+  }
 
   // ---- the two axes; the datum decides which one is ticked on round numbers
   const wantAxes = o.axes != null ? o.axes : tier !== "mini";
@@ -721,7 +827,29 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
     }
   }
 
-  // (the method and casing band is a sheet-tier column)
+  // ---- the method and casing band (sheet only)
+  if (L.met) {
+    const met = L.met;
+    for (const m of (h.methods || [])) {
+      const a = Math.max(cTop, m.top ?? 0), b = Math.min(cBot, m.base ?? 0);
+      if (b - a < 1e-6) continue;
+      const auger = /auger/i.test(m.method || "");
+      p.push(`<rect class="blmethod" x="${met[0]}" y="${yOf(a).toFixed(1)}"`
+        + ` width="${met[1] - met[0]}" height="${((b - a) * ppf).toFixed(1)}"`
+        + ` fill="${auger ? T.box2 : T.box}" stroke="${T.halo}" stroke-width=".5">`
+        + `<title>${esc(m.method || "")} ${fmt(m.top, 1)}–${fmt(m.base, 1)} ft`
+        + `${m.driller ? " · " + m.driller : ""}</title></rect>`);
+    }
+    for (const cs of (h.casing || [])) {
+      const a = Math.max(cTop, cs.top ?? 0), b = Math.min(cBot, cs.base ?? 0);
+      if (b - a < 1e-6) continue;
+      const x = met[1] - 1.5;
+      p.push(`<line class="blcasing" x1="${x}" y1="${yOf(a).toFixed(1)}" x2="${x}"`
+        + ` y2="${yOf(b).toFixed(1)}" stroke="#8FA3AE" stroke-width="1.6" stroke-opacity=".8">`
+        + `<title>${esc((cs.diam_in ? cs.diam_in + " in casing " : "casing ")
+          + fmt(cs.top, 1) + "–" + fmt(cs.base, 1) + " ft")}</title></line>`);
+    }
+  }
 
   // ---- the class profile band (every tier draws it)
   if (L.prof) {
@@ -755,8 +883,9 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
         + ` stroke-width=".7" style="cursor:pointer">`
         + `<title>${esc(fmt(s.top, 1) + "–" + fmt(s.base, 1) + " ft  " + (s.uscs || "no USCS")
             + "  " + (s.desc || s.name || ""))}</title></rect>`);
-      // a symbol, never a word: the brick pattern already says rock
-      if (s.uscs && hh > 9) {
+      // at sheet width the symbol has its own column; inside the graphic log
+      // it is a symbol, never a word: the brick pattern already says rock
+      if (L.uscs == null && s.uscs && hh > 9) {
         const sym = uscsSymbol(s.uscs);
         if (sym !== "—") {
           const gy = gLane.at(yOf((a + b) / 2) - 4.6, 9.4, null);
@@ -767,11 +896,81 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
     });
   }
 
-  // (the USCS and description columns are sheet-tier columns)
+  // ---- the USCS column (sheet only): a lane like every other, and a symbol
+  // with nowhere to go is left out (it is in the graphic log's own title)
+  if (L.uscs) {
+    const uscs = L.uscs;
+    const ul = lane(1.6);
+    (h.strata || []).slice().sort((x, y2) => x.top - y2.top).forEach(s => {
+      if (!s.primary) return;
+      const a = Math.max(cTop, s.top), b = Math.min(cBot, s.base);
+      if (b - a < 1e-6) return;
+      if ((b - a) * ppf < 8) return;
+      const y = ul.at(yOf((a + b) / 2) - 5, 11, yOf(cBot) + 6);
+      if (y == null) return;
+      // a symbol, never a word, and no <title> inside the <text>
+      p.push(text(uscs[0] + 2, y + 8.4, uscsSymbol(s.uscs), T.ink, 10, null, ' font-weight="650"'));
+    });
+  }
 
-  // ---- the sample column: drives, and recovery up the box's left edge
+  // ---- the descriptions, wrapped and stacked down ONE lane (sheet only):
+  // each unit's text starts at its own top or below what the unit above used,
+  // and stops where the next unit's text begins. A unit with room for no line
+  // is left out (its words are in the graphic log's title and the CSV); one
+  // with room for some carries the ellipsis on its last line. The group name,
+  // up to the "(SC)" that closes it, is set in bold.
+  if (L.desc) {
+    const desc = L.desc;
+    const dw = desc[1] - desc[0];
+    const LH = 13, FS = 10.2;
+    const per = perChars(dw, FS, false), perSub = perChars(dw - 7, FS, false);
+    const items = (h.strata || []).map((s, i) => ({ s, i }))
+      .filter(({ s }) => {
+        const a = Math.max(cTop, s.top), b = Math.min(cBot, s.base);
+        if (s.primary ? (b - a < 1e-6) : (s.top < cTop || s.top > cBot)) return false;
+        return !!(s.desc || s.name);
+      })
+      .sort((x, y2) => (x.s.top - y2.s.top) || (x.i - y2.i));
+    const dl = lane(1.6);
+    items.forEach(({ s }, k) => {
+      const sub = !s.primary;
+      const a = Math.max(cTop, s.top);
+      const lines = wrapText((sub ? "— " : "") + (s.desc || s.name || ""), sub ? perSub : per);
+      // the unit below decides how much room this one has; the last one has
+      // the foot of the drawing
+      const nx = items[k + 1];
+      const limit = nx ? yOf(Math.max(cTop, nx.s.top)) + LH * 0.5 : yOf(cBot) + PADB - 4;
+      const y = dl.at(yOf(a) + 8, LH, limit);
+      if (y == null) return;
+      const room = Math.max(1, Math.floor((limit - y) / LH));
+      const shown = lines.slice(0, room);
+      if (lines.length > shown.length && shown.length)
+        shown[shown.length - 1] = shown[shown.length - 1]!.replace(/\s*$/, "") + "…";
+      const m = !sub ? String(s.desc || "").match(/^(.*?\([A-Z]{2}(?:[-/][A-Z]{2})?\))/) : null;
+      let boldLeft = m ? m[1]!.length : 0;
+      shown.forEach((ln, j) => {
+        const x = desc[0] + (sub ? 7 : 0), yy = y + j * LH;
+        if (boldLeft <= 0) {
+          p.push(text(x, yy, ln, sub ? T.ax : T.ink, FS, null, SANS_STYLE + (sub ? ' font-style="italic"' : "")));
+          return;
+        }
+        const kk = Math.min(ln.length, boldLeft);
+        boldLeft -= ln.length + 1;
+        texts.push({ x, y: yy, s: ln, size: FS, anchor: null });
+        p.push(`<text x="${x.toFixed(1)}" y="${yy.toFixed(1)}" fill="${T.ink}" font-size="${FS}"${SANS_STYLE}>`
+          + `<tspan font-weight="700">${esc(ln.slice(0, kk))}</tspan>${esc(ln.slice(kk))}</text>`);
+      });
+      dl.at(y + (shown.length - 1) * LH, LH, null);   // claim what was drawn
+    });
+  }
+
+  // ---- the sample column: drives, recovery up the box's left edge, and at
+  // sheet width the N bars and their numbers
   if (L.smp) {
     const smp = L.smp;
+    const nw = smp[1] - smp[0] - 20;
+    const nLane = lane(1.6);
+    const nPts: [number, number][] = [];
     for (const s of (h.spt || [])) {
       const a = Math.max(cTop, s.top), b = Math.min(cBot, s.base);
       if (b - a < 1e-6) continue;
@@ -790,7 +989,129 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
         p.push(`<rect x="${smp[0] + 1}" y="${(yb - hh * clamp(s.rec_pct / 100, 0, 1) + 1).toFixed(1)}"`
           + ` width="3" height="${Math.max(1, hh * clamp(s.rec_pct / 100, 0, 1) - 2).toFixed(1)}"`
           + ` fill="#7FC77A" fill-opacity=".8"/>`);
-      // the N bar and its number need a column wider than 30 px: sheet tier
+      // the N bar and its number need a column wider than 30 px
+      if (smp[1] - smp[0] > 30) {
+        const ref = s.refusal || s.n == null;
+        const ym = (ya + yb) / 2;
+        const bw = ref || s.n == null ? nw : Math.max(1.5, nw * clamp(s.n / N_MAX, 0, 1));
+        nPts.push([smp[0] + 16 + bw, ym]);
+        p.push(`<rect class="blspt" data-n="${s.n == null ? "" : s.n}" data-refusal="${ref ? 1 : 0}"`
+          + ` x="${smp[0] + 16}" y="${(ym - 3).toFixed(1)}" width="${bw.toFixed(1)}" height="6"`
+          + ` fill="${ref ? "#E4796A" : "#4FB3CE"}" fill-opacity="${ref ? ".9" : ".8"}"/>`);
+        // the N value goes through the lane: two drives can be seven pixels apart
+        const yn = nLane.at(ym - 4, 9, null);
+        if (yn != null)
+          p.push(text(smp[1], yn + 7, s.n_text || "—", ref ? "#E4796A" : T.ink, 8.5, "end"));
+      }
+    }
+    // the bars' ends joined: N read as a profile down the hole (sheet only)
+    if (tier === "sheet" && nPts.length > 1)
+      p.push(`<polyline class="blnline" points="${nPts.map(q2 => q2[0].toFixed(1) + "," + q2[1].toFixed(1)).join(" ")}"`
+        + ` fill="none" stroke="${o.print ? "#1E6FA8" : "#7CD0E6"}" stroke-width="1.1" stroke-opacity=".75"`
+        + ` stroke-linejoin="round" pointer-events="none"/>`);
+  }
+
+  // ---- blows per 6 in (sheet only)
+  if (L.blows) {
+    const blows = L.blows;
+    const bLane = lane(1.6);
+    for (const s of (h.spt || [])) {
+      if (!s.blows_6in || !s.blows_6in.length) continue;
+      const a = Math.max(cTop, s.top), b = Math.min(cBot, s.base);
+      if (b - a < 1e-6) continue;
+      const ym = (yOf(a) + yOf(b)) / 2;
+      const y = bLane.at(ym - 4, 9, null);
+      if (y == null) continue;
+      p.push(text(blows[0], y + 7, s.blows_6in.map(v => fmt0(v)).join("-"), T.ax, 8.5));
+    }
+  }
+
+  // ---- the pocket penetrometer on 0–4.5 tsf, pH on 2–8 with the acid rule
+  // at 4 (sheet only). The rule is drawn, never the conclusion; the heading
+  // reads "pH 2–8 · 4" and the red dashed rule IS the 4.
+  if (L.pp) {
+    const pp = L.pp;
+    const px = (v: number): number => pp[0] + (pp[1] - pp[0]) * clamp(v / PP_MAX, 0, 1);
+    p.push(line(pp[0], yOf(cTop), pp[0], yOf(cBot), T.grid, 1));
+    for (const q2 of (h.pen || [])) {
+      if (q2.depth < cTop || q2.depth > cBot) continue;
+      const y = yOf(q2.depth), x = px(q2.tsf);
+      p.push(`<path class="blpen" d="M${x.toFixed(1)} ${(y - 3).toFixed(1)} L${(x + 3).toFixed(1)} ${y.toFixed(1)}`
+        + ` L${x.toFixed(1)} ${(y + 3).toFixed(1)} L${(x - 3).toFixed(1)} ${y.toFixed(1)} Z"`
+        + ` fill="none" stroke="#E8B34B" stroke-width="1.1">`
+        + `<title>pocket penetrometer ${fmt(q2.tsf, 2)} tsf @ ${fmt(q2.depth, 2)} ft</title></path>`);
+    }
+  }
+  if (L.ph) {
+    const ph = L.ph;
+    const phx = (v: number): number => ph[0] + (ph[1] - ph[0]) * clamp((v - PH_LO) / (PH_HI - PH_LO), 0, 1);
+    p.push(line(ph[0], yOf(cTop), ph[0], yOf(cBot), T.grid, 1));
+    p.push(line(phx(PH_ACID), yOf(cTop), phx(PH_ACID), yOf(cBot), "#E4796A", 1, "2 3", "blph4"));
+    for (const t of (h.tests || [])) {
+      if (t.key !== "pH" || t.depth == null || t.depth < cTop || t.depth > cBot) continue;
+      p.push(`<circle class="blph" data-ph="${t.value}" cx="${phx(t.value).toFixed(1)}"`
+        + ` cy="${yOf(t.depth).toFixed(1)}" r="2.8" fill="${t.value < PH_ACID ? "#E4796A" : "#7CD0E6"}">`
+        + `<title>pH ${fmt(t.value, 1)} @ ${fmt(t.depth, 2)} ft</title></circle>`);
+    }
+  }
+
+  // ---- lab chips at their sample depth (sheet, 900 px and wider). A chip
+  // that cannot be placed without landing on the one above is left out and
+  // its values go on a tick's <title>.
+  if (L.lab) {
+    const lab = L.lab;
+    type Rec = { d: number; v: string[]; iv: [number, number] | undefined; m: string | undefined };
+    const at = new Map<string, Rec>();
+    for (const t of (h.tests || [])) {
+      if (t.key === "pH" || t.key === "PP" || t.depth == null) continue;
+      if (t.depth < cTop || t.depth > cBot) continue;
+      const k = t.depth.toFixed(2);
+      let r = at.get(k);
+      if (!r) { r = { d: t.depth, v: [], iv: t.interval, m: t.method }; at.set(k, r); }
+      r.v.push(`${t.key} ${fmt(t.value, t.value % 1 ? 2 : 0)}${t.unit ? " " + t.unit : ""}`);
+    }
+    const per = perChars(lab[1] - lab[0] - 6, 8.5, true);
+    const LH = 12;
+    const ll = lane(2.5);
+    const recs = [...at.values()].sort((a2, b2) => a2.d - b2.d);
+    for (const rec of recs) {
+      const lines = wrapText(rec.v.join(" · "), per).slice(0, 3);
+      const boxH = lines.length * LH + 3;
+      const title = esc(rec.v.join(" · ")
+        + (rec.iv ? "  over " + fmt(rec.iv[0], 1) + "–" + fmt(rec.iv[1], 1) + " ft" : "")
+        + (rec.m ? "  " + rec.m : ""));
+      const y = ll.at(yOf(rec.d) - 5.5, boxH, yOf(cBot) + PADB - 4);
+      if (y == null) {
+        p.push(line(lab[0], yOf(rec.d), lab[0] + 5, yOf(rec.d), T.ax, 1, null, "bllabtick",
+          ` data-ft="${rec.d}"`).replace("/>", `><title>${title}</title></line>`));
+        continue;
+      }
+      p.push(`<rect class="bllab" data-ft="${rec.d}" x="${lab[0]}" y="${y.toFixed(1)}"`
+        + ` width="${lab[1] - lab[0]}" height="${boxH.toFixed(1)}"`
+        + ` fill="${T.box}" fill-opacity=".55" stroke="${T.grid}" stroke-width=".6" rx="2">`
+        + `<title>${title}</title></rect>`);
+      if (Math.abs(y + 5.5 - yOf(rec.d)) > 1.5)
+        p.push(line(lab[0] - 4, yOf(rec.d), lab[0], y + boxH / 2, T.grid, .7));
+      lines.forEach((ln, k) => p.push(text(lab[0] + 3, y + 8 + k * LH, ln, T.ink, 8.5)));
+    }
+  }
+
+  // ---- remarks at depth (sheet, 1,040 px and wider)
+  if (L.rem) {
+    const rem = L.rem;
+    const per = perChars(rem[1] - rem[0], 8.6, false);
+    const LH = 10.8;
+    const rl = lane(2.2);
+    const notes = (h.notes || []).filter(n => n.depth != null && n.depth >= cTop && n.depth <= cBot)
+      .sort((a2, b2) => a2.depth - b2.depth);
+    for (const n of notes) {
+      const lines = wrapText(n.text, per).slice(0, 3);
+      const y = rl.at(yOf(n.depth) - 6, lines.length * LH, yOf(cBot) + PADB - 4);
+      p.push(line(rem[0] - 4, yOf(n.depth), rem[0] - 1, yOf(n.depth), T.ax, 1, null, null,
+        "").replace("/>", `><title>${esc(fmt(n.depth, 1) + " ft — " + n.text)}</title></line>`));
+      if (y == null) continue;
+      lines.forEach((ln, k) => p.push(text(rem[0], y + 7 + k * LH, ln, T.ax, 8.6, null,
+        SANS_STYLE + ' font-style="italic"')));
     }
   }
 
@@ -800,7 +1121,21 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
   const HC = o.print ? { contact: "#8A6A00", bedrock: "#4B3E86", water: "#0B6FA8" }
                      : { contact: classColor("contact"), bedrock: classColor("bedrock"), water: "#55C1FF" };
   const across0 = L.ax + 1, across1 = L.eax != null ? L.eax - 3 : W;
-  // (the short horizon tags are drawn by the sheet tier only)
+  // THE HORIZON TAG LANE (sheet only). A horizon is tagged short, in the one
+  // lane of the drawing that carries no other text — from the depth axis
+  // across the method, class and graphic-log columns — and the sentence each
+  // tag shortens is on the horizon LINE's own title. The tags are emitted in
+  // depth order, which is what lets one lane keep them apart.
+  const tagLane = lane(1.8);
+  const tagW = Math.max(40, (L.gl ? L.gl[1] : across1) - across0 - 4);
+  const tagRoom = perChars(tagW, 8.5, true);
+  const tag = (y: number, words: string, col: string): void => {
+    if (tier !== "sheet") return;
+    const txt = words.length > tagRoom ? words.slice(0, tagRoom - 1) + "…" : words;
+    const at = tagLane.at(Math.max(PADT, y - 11), 10.5, null)!;
+    p.push(text(across0 + 3, at + 8, txt, col, 8.5, null, ' font-weight="700" class="bltag"' + HL));
+  };
+  const tagQ: [number, number, string, string][] = [];
   if (c.waste_base_strata != null && differs(c.waste_base_strata, c.native_contact)
       && c.waste_base_strata >= cTop && c.waste_base_strata <= cBot) {
     const y = yOf(c.waste_base_strata);
@@ -808,6 +1143,7 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
       ` data-ft="${c.waste_base_strata}"`)
       .replace("/>", `><title>waste base from the strata rows — `
         + `${fmt(c.waste_base_strata, 1)} ft</title></line>`));
+    tagQ.push([c.waste_base_strata, y, `strata ${fmt(c.waste_base_strata, 1)} ft`, T.ink]);
   }
   if (c.native_contact != null && c.native_contact >= cTop && c.native_contact <= cBot) {
     const y = yOf(c.native_contact);
@@ -817,12 +1153,14 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
         + `${c.source === "remark" ? "logger's remark" : "from the strata"}`
         + `${c.waste_layered_below_native ? " · waste logged below native — interlayered" : ""}`
         + `</title></line>`));
+    tagQ.push([c.native_contact, y, `NATIVE ${fmt(c.native_contact, 1)} ft`, HC.contact]);
   }
   if (c.bedrock_top != null && c.bedrock_top >= cTop && c.bedrock_top <= cBot && tier !== "mini") {
     const y = yOf(c.bedrock_top);
     p.push(line(across0, y, across1, y, HC.bedrock, 1.4, "6 3", "blrockline",
       ` data-ft="${c.bedrock_top}"`)
       .replace("/>", `><title>top of bedrock ${fmt(c.bedrock_top, 1)} ft</title></line>`));
+    tagQ.push([c.bedrock_top, y, `BEDROCK ${fmt(c.bedrock_top, 1)} ft`, HC.bedrock]);
   }
 
   // ---- water: the standard triangle
@@ -834,7 +1172,11 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
       + `${(wx + 11)},${(y - 7).toFixed(1)} ${(wx + 5.5)},${y.toFixed(1)}" fill="#55C1FF">`
       + `<title>groundwater ${fmt(w.depth, 1)} ft bgs${w.perched ? " (perched)" : ""}`
       + `${w.event ? " — " + esc(w.event) : ""}${w.when ? " · " + esc(String(w.when).slice(0, 10)) : ""}</title></polygon>`);
+    // "perched" is in the triangle's title; a truncated qualifier reads worse than none
+    tagQ.push([w.depth, y, `WATER ${fmt(w.depth, 1)} ft`, o.print ? HC.water : "#9FDCFF"]);
   }
+  tagQ.sort((a2, b2) => a2[0] - b2[0]);
+  for (const [, y, words, col] of tagQ) tag(y, words, col);
 
   return { g: `<g class="blcol" data-hole="${esc(h.id)}">${p.join("")}</g>`,
            defs: defsFor(pairs), w: W, h: H, ppf, top, bot, yOf, pairs: [...pairs], texts };

@@ -6,6 +6,7 @@
 
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
+import type { LogSheet } from "./logsheet.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
@@ -98,7 +99,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void; table: Table; tem: Tem } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet): { render(): void; table: Table; tem: Tem } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -604,11 +605,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     return models;
   };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
-  const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement) => {
+  const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement, f: Found) => {
     for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
     const strip = el("dd", "log");
     strip.innerHTML = stripLog(h);
     table.append(strip);
+    // the strip is the quick look; the sheet is the log at a scale, with every stratum in words
+    const prefix = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.logs;
+    if (prefix) {
+      const sheet = el("button", "", "Log sheet");
+      sheet.title = "The log at a scale — one inch to five feet — with every stratum described, and beside its neighbours on one datum";
+      sheet.onclick = () => void logsheet.open(f.layer, prefix, h.id);
+      acts.append(sheet);
+    }
     const b = el("button", "", "Log as CSV");
     b.title = "The strata, the drives, the readings, the lab values, the notes and the water record of this hole, as one table";
     b.onclick = () => {
@@ -786,7 +795,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     // the log is the record; the dataset's row, which was made from it, folds away under it
     let rows: HTMLElement[] | null = null;
     if (log) {
-      logOn(log, acts, table);
+      logOn(log, acts, table, f);
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
       rows = [];
     }

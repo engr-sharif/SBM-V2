@@ -201,6 +201,34 @@ for (const mode of modes) {
       return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector("dl").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
     });
     check(mode, "a boring's card leads with its log: the contact as logged, the strip, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    // ---- the log as a sheet at a scale: every stratum in words, the headings held still above it; at another
+    // scale and by elevation; and beside its neighbours on one elevation datum, their horizons joined
+    const lsheet = await S(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms)), L = SBV2.logsheet, el = document.getElementById("logsheet");
+      [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Log sheet")?.click();
+      for (let k = 0; k < 200 && !(L.said().open && el.querySelector(".body svg")); k++) await wait(50);
+      const body = el.querySelector(".body"), svg = () => body.querySelector("svg"), box = () => svg().getBoundingClientRect();
+      const heads = () => [...el.querySelectorAll(".heads text")].map(t => t.textContent);
+      const at5 = { said: L.said(), w: box().width, h: box().height, room: body.clientWidth, heads: heads(), words: svg().querySelectorAll("text").length, lead: el.querySelector(".lead").textContent, under: getComputedStyle(document.getElementById("card")).display === "none", marked: Array.from(SBV2.engine.marked()) };
+      const sc = el.querySelector("select.sc"); sc.value = "10"; sc.dispatchEvent(new Event("change"));
+      await wait(150);
+      const at10 = { h: box().height, what: el.querySelector(".what").textContent };
+      const dm = el.querySelector("select.dm"); dm.value = "elev"; dm.dispatchEvent(new Event("change"));
+      await wait(150);
+      const byElev = heads();
+      el.querySelector('.tabs button[data-v="compare"]').click();
+      for (let k = 0; k < 200 && !body.querySelector("svg.blcmp"); k++) await wait(50);
+      const cmp = { said: L.said(), names: [...body.querySelectorAll("text.who")].map(t => t.textContent), links: body.querySelectorAll('line[class^="lk-"]').length, chips: el.querySelectorAll(".pick .chip").length, fits: box().height <= body.clientHeight + 2 };
+      // a neighbour's name opens its own log
+      body.querySelectorAll("text.who")[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await wait(200);
+      const other = L.said();
+      el.querySelector(".close").click();
+      await wait(50);
+      return { at5, at10, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
+    });
+    check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(560, lsheet.at5.room - 18)) < 2 && lsheet.at5.heads.includes("DESCRIPTION") && lsheet.at5.heads[0] === "FT BGS" && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "ELEV ft" && lsheet.byElev.at(-1) === "FT BGS", JSON.stringify({ at5: lsheet.at5, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "Compare stands a hole beside its three nearest on one elevation datum, their horizons joined; a neighbour's name opens its log; closing brings the card back", lsheet.cmp.said.view === "compare" && lsheet.cmp.names.length === 4 && lsheet.cmp.names[0] === "SB-9" && lsheet.cmp.said.compared.join() === lsheet.cmp.names.join() && lsheet.cmp.links > 0 && lsheet.cmp.chips === 4 && lsheet.cmp.fits && lsheet.other.view === "log" && lsheet.other.hole === lsheet.cmp.names[1] && lsheet.closed, JSON.stringify({ cmp: lsheet.cmp, other: lsheet.other, closed: lsheet.closed }));
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
