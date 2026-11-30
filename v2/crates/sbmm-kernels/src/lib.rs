@@ -45,6 +45,8 @@
 //! | [`geom`] | ring-aware Douglas–Peucker, `marchOne`, `traceMask` | same names |
 //! | [`delaunay`] | Delaunator 5 + robust `orient2d`, as bundled in d3-delaunay 6.0.4 | `vendor/d3-delaunay.min.js` |
 //! | [`job`] | the host side: DEM stack, `gridSpec`, `gridsFor`, the volume job | `js/jobs.js`, `js/tools.js` |
+//! | [`network`] | the storm network and its host rules (rims, sunken mouths, `next`, `conduitsFor`) | `js/storm.js` |
+//! | [`trace`] | the raindrop chained across windows, resumable a window at a time | `js/water.js` `traceRun` |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
 //! in V1 (d3-delaunay). It is ported here as the same algorithm, so the
@@ -64,6 +66,8 @@ pub mod flowpath;
 pub mod geom;
 mod heap;
 pub mod job;
+pub mod network;
+pub mod trace;
 pub mod volume;
 
 pub use contours::{contours, Contours};
@@ -72,6 +76,8 @@ pub use drainage::{drainage, DrainageJob, DrainageResult};
 pub use fill::fill;
 pub use flowpath::{flowpath, Conduit, FlowError, FlowJob, FlowResult};
 pub use geom::simplify_path;
+pub use network::{Link, Mouth, Network, Node};
+pub use trace::{trace, Leg, Trace, TraceOptions, Tracer};
 pub use volume::{volume, Base, DesignGrid, VolumeJob, VolumeResult};
 
 /// The api version of `js/compute.js` these kernels implement.
@@ -201,3 +207,35 @@ pub fn point_in_poly(x: f64, y: f64, p: &[[f64; 2]]) -> bool {
 /// `f64::round` (half away from zero) for negative halves.
 #[inline]
 pub fn js_round(v: f64) -> f64 { (v + 0.5).floor() }
+
+/// `+v.toFixed(digits)`: the decimal string JavaScript writes, read back as a
+/// number. Used only where the app rounds a value and then FEEDS IT BACK into
+/// a computation (the storm network's lidar rims are `+z.toFixed(2)` before
+/// they become a kernel's rim), so the bits have to be the app's.
+///
+/// `toFixed` picks the `n` for which `n / 10^digits - v` is closest to zero,
+/// the LARGER `n` on an exact tie, measured against the double's EXACT decimal
+/// value — which is not Rust's `{:.2}` (that breaks an exact tie to even).
+/// The exact expansion is written out (1,100 places covers every double) and
+/// rounded half up by hand; a negative value is `-` and the magnitude's
+/// answer, as the specification says.
+pub fn js_to_fixed(v: f64, digits: usize) -> f64 {
+    if !v.is_finite() || v.abs() >= 1e21 { return v; }
+    let s = format!("{:.1100}", v.abs());
+    let (ip, fp) = s.split_once('.').expect("a fixed-point expansion");
+    let mut d: Vec<u8> = ip.bytes().chain(fp.bytes().take(digits)).collect();
+    if fp.as_bytes()[digits] >= b'5' {
+        let mut k = d.len();
+        loop {
+            if k == 0 { d.insert(0, b'1'); break; }
+            k -= 1;
+            if d[k] == b'9' { d[k] = b'0'; } else { d[k] += 1; break; }
+        }
+    }
+    let cut = d.len() - digits;
+    let mut out = String::with_capacity(d.len() + 2);
+    if v < 0.0 { out.push('-'); }
+    out.push_str(core::str::from_utf8(&d[..cut]).expect("digits"));
+    if digits > 0 { out.push('.'); out.push_str(core::str::from_utf8(&d[cut..]).expect("digits")); }
+    out.parse::<f64>().expect("a decimal")
+}

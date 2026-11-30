@@ -32,7 +32,14 @@ pub fn elev(stack: &[Grid], x: f64, y: f64) -> f64 { elev_of(stack, x, y) }
 
 /// `gridSpec(dem, bbox, pad)`: the full grid's metadata plus only the window
 /// the job can touch (`pad` cells around the bbox, default 2 in the app).
-/// `None` when the bbox misses the grid. `dem` must be a whole grid.
+/// `None` when the bbox misses the grid.
+///
+/// `dem` may itself be a window (a host that is handed terrain a piece at a
+/// time). The window indices are computed from the FULL grid's metadata
+/// exactly as `js/jobs.js` computes them, and each value is read by full-grid
+/// index, so when the requested window lies inside the populated one the
+/// result is byte-for-byte what the whole grid gives; a node outside the
+/// populated window reads NaN, as `gz()` does.
 pub fn grid_spec(dem: &Grid, bbox: Option<[f64; 4]>, pad: i64) -> Option<Grid> {
     let (w, h) = (dem.w as i64, dem.h as i64);
     let (mut i0, mut j0, mut i1, mut j1) = (0i64, 0i64, w - 1, h - 1);
@@ -50,9 +57,15 @@ pub fn grid_spec(dem: &Grid, bbox: Option<[f64; 4]>, pad: i64) -> Option<Grid> {
     let (i0, j0) = (i0 as usize, j0 as usize);
     let mut z = vec![0f32; sw * sh];
     for j in 0..sh {
-        // `dem` is whole, so its sw is its w
-        let src = (dem.j0 + j0 + j) * dem.sw + dem.i0 + i0;
-        z[j * sw..(j + 1) * sw].copy_from_slice(&dem.z[src..src + sw]);
+        let (fi, fj) = (i0, j0 + j);
+        let row_inside = fj >= dem.j0 && fj < dem.j0 + dem.sh && fi >= dem.i0 && fi + sw <= dem.i0 + dem.sw;
+        if row_inside {
+            // the whole row is populated: one copy (a whole grid always lands here)
+            let src = (fj - dem.j0) * dem.sw + (fi - dem.i0);
+            z[j * sw..(j + 1) * sw].copy_from_slice(&dem.z[src..src + sw]);
+        } else {
+            for i in 0..sw { z[j * sw + i] = dem.gz((fi + i) as i64, fj as i64) as f32; }
+        }
     }
     Some(Grid { x0: dem.x0, y0: dem.y0, cell: dem.cell, w: dem.w, h: dem.h, i0, j0, sw, sh, z })
 }

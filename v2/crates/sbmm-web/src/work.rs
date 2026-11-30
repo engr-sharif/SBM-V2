@@ -11,7 +11,7 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, csv, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, csv, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Flow, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -59,6 +59,9 @@ fn word(k: Kind) -> &'static str {
 
 /// What is written beside a feature on the view.
 fn label(f: &Feature, m: &Measure) -> String {
+    if let Some(flow) = &f.flow {
+        return format!("{} · {}", f.name, length_text(flow.length_ft + flow.pipe_ft));
+    }
     match f.kind {
         Kind::Line => length_text(m.length),
         Kind::Area => area_text(m.area),
@@ -68,6 +71,49 @@ fn label(f: &Feature, m: &Measure) -> String {
 
 fn signed(ft: f64) -> String {
     format!("{}{}", if ft >= 0.0 { "+" } else { "-" }, length_text(ft.abs()))
+}
+
+/// How a run ended, in words.
+fn ended(flow: &Flow) -> &'static str {
+    match (flow.end.as_str(), flow.outfall) {
+        ("nodata", true) => "leaves through the storm outfall to Clear Lake",
+        ("nodata", false) => "reaches Clear Lake or the survey's limit",
+        ("pond", _) => "ponds: no way out within reach",
+        _ => "stopped at the length cap",
+    }
+}
+
+/// A raindrop's card: what its trace found. Planning-level, and static: the
+/// lidar ground and the drains as drawn, with no rain, time or capacity in it.
+fn run_rows(flow: &Flow) -> Vec<[String; 2]> {
+    let mut r: Vec<[String; 2]> = Vec::new();
+    let mut row = |k: &str, v: String| r.push([k.to_string(), v]);
+    row("Over the ground", length_text(flow.length_ft));
+    if !flow.legs.is_empty() {
+        row("In pipes", length_text(flow.pipe_ft));
+        // the same pipe twice running is said once
+        let mut names: Vec<&str> = Vec::new();
+        for g in &flow.legs {
+            if names.last() != Some(&g.name.as_str()) {
+                names.push(&g.name);
+            }
+        }
+        row("", names.join(" → "));
+    }
+    if let Some(f) = flow.fall_ft {
+        row("Fall", if flow.length_ft > 0.0 { format!("{} ({:.1} %)", length_text(f), f / flow.length_ft * 100.0) } else { length_text(f) });
+    }
+    row("Ends", ended(flow).into());
+    for p in &flow.ponds {
+        let drained = p.via.as_ref().and_then(|id| flow.legs.iter().find(|g| &g.id == id)).map_or("spills over its rim".to_string(), |g| format!("drained by {}", g.name));
+        row("Pond", format!("fills to {} · {} deep · {}", elev_text(p.level), length_text(p.depth_ft), drained));
+    }
+    row("Storm drains", if flow.storm { "taken to work".into() } else { "not counted".into() });
+    let grids: Vec<String> = flow.cells.iter().map(|c| format!("{c}-ft")).collect();
+    if !grids.is_empty() {
+        row("Traced on", format!("the {} lidar grid{}", grids.join(", then the "), if grids.len() > 1 { "s" } else { "" }));
+    }
+    r
 }
 
 /// A feature's card: what it measures, a row a fact.
@@ -168,6 +214,10 @@ impl Engine {
         let Some(i) = self.layers.find(layers::WORK) else { return };
         let v = self.work.layer(|f| label(f, &self.measured(f.kind, &f.pts)));
         self.layers.install(&self.device, i, v);
+        if let Some(w) = self.layers.find(layers::WATER) {
+            let v = self.work.water(|g| format!("in pipe · {}", length_text(g.length_ft)), |p| format!("fills to {}", elev_text(p.level)));
+            self.layers.install(&self.device, w, v);
+        }
         self.dirty = true;
     }
 
@@ -341,7 +391,7 @@ impl Engine {
         self.tool = None;
         self.snapped = None;
         self.snap_name = None;
-        self.editing = (id >= 0.0).then(|| self.work.get(id as u64)).flatten().map(|f| Editing { id: f.id, kind: f.kind, pts: f.pts.clone(), grabbed: None, moved: false });
+        self.editing = (id >= 0.0).then(|| self.work.get(id as u64)).flatten().filter(|f| f.flow.is_none()).map(|f| Editing { id: f.id, kind: f.kind, pts: f.pts.clone(), grabbed: None, moved: false });
         self.sync_sketch();
         self.editing.is_some()
     }
@@ -418,10 +468,28 @@ impl Engine {
             .iter()
             .map(|f| {
                 let m = self.measured(f.kind, &f.pts);
-                serde_json::json!({ "id": f.id, "kind": word(f.kind), "name": f.name, "text": label(f, &m), "rows": rows(f.kind, &f.pts, &m) })
+                let (kind, rows) = match &f.flow {
+                    Some(flow) => ("raindrop", run_rows(flow)),
+                    None => (word(f.kind), rows(f.kind, &f.pts, &m)),
+                };
+                serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows })
             })
             .collect();
         serde_json::Value::Array(out).to_string()
+    }
+
+    /// Keep a raindrop's run: `{"pts": [[x, y]…], "flow": {…}}` as the trace
+    /// answered it (`sbmm_core::work::Flow`). Answers its id, 0 if it is not a run.
+    pub fn work_add_flow(&mut self, run: &str) -> f64 {
+        let Ok(mut r) = serde_json::from_str::<serde_json::Value>(run) else { return 0.0 };
+        let (Ok(pts), Ok(flow)) = (serde_json::from_value::<Vec<[f64; 2]>>(r["pts"].take()), serde_json::from_value::<Flow>(r["flow"].take())) else { return 0.0 };
+        match self.work.add_flow("", &pts, flow) {
+            Some(id) => {
+                self.sync_work();
+                id as f64
+            }
+            None => 0.0,
+        }
     }
 
     pub fn work_remove(&mut self, id: f64) -> bool {

@@ -192,6 +192,27 @@ Since then (same phase):
   names — are written where EA wrote them from two feet to the pixel and
   closer. Such a name is picked by the name itself, end to end; nothing
   snaps to it; a search that goes to one frames the thing by its size;
+- **analyses run in a worker, on the survey's own nodes**: a job is stepped
+  (`sbmm-compute`) — each step goes as far as the tiles in hand allow and
+  says what files it needs — in a worker started from a Blob, the one way
+  that works from a folder on disk too; the page hands it the pack files it
+  asks for. What it reads is each survey grid exactly as surveyed: beside
+  the tiles the view draws, the pack carries each grid's OWN tiles where the
+  two differ (the 1-ft surveys' holes; the 2-ft survey under the 1-ft ones,
+  which is its own product), and the builder reads all three grids back
+  through that path and holds them against the rasters: 39.4 million nodes,
+  none differ;
+- **the raindrop**: where water set down at a point goes — the current
+  app's kernel and its chaining of windows, moved to Rust and the same to
+  the last bit of every path point on 21 runs against the app itself; the
+  storm network in the pack with its rims and the two pipe mouths the lidar
+  never saw worked out when the pack is built (25.6 and 27.1 ft, as the
+  app finds them). A run is kept as a feature: its line over the ground in
+  stretches, the pipes it goes through drawn as EA drew them, the ponds it
+  fills, one edit to undo. **A drop in the Herman Impoundment fills it to
+  1,341.5 ft and leaves through the south barrel and its line: 812.2 ft of
+  pipe to the outfall**, the current app's number, from tiles streamed for
+  it (138 files, 5 MB, the first time);
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 
@@ -202,6 +223,8 @@ Since then (same phase):
 ![a distance, an area and a point, measured in plan and seen in 3D](img/measure_3d_webgl2.png)
 
 ![EA's notes, road names and contour elevations over the lots](img/notes_plan_webgl2.png)
+
+![a raindrop in the Herman Impoundment: the pond it fills, and the pipe it leaves by](img/raindrop_webgl2.png)
 
 Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
 portable folder over `file://`): first frame from a **1.10 MB** bundle; a
@@ -231,7 +254,7 @@ worker buys nothing that can be measured here, and would cost every call from
 the page its answer in the same task; it stays in the plan (§2) for when a
 real GPU's numbers say the page's thread is what limits a frame.
 
-103 native tests cover the rules. Known and not yet done: the photograph is
+128 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

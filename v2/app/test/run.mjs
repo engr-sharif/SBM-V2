@@ -232,6 +232,34 @@ for (const mode of modes) {
     });
     check(mode, "a job runs in a worker on the survey's own nodes, fetched for it, and a job that is not one is refused by name", Number.isFinite(job.z) && Math.abs(job.z - job.view) < 6 && job.same && job.net.files >= 1 && /no such job/.test(job.refused), `${job.z?.toFixed(2)} ft on the ${job.cell}-ft grid (the view's ground: ${job.view.toFixed(2)}); ${job.ms.toFixed(0)} ms with the worker's start and ${job.net.files} files, ${job.ms2.toFixed(1)} ms again`);
 
+    // ---- the raindrop: a drop set down in the Herman Impoundment fills it to the lower surveyed
+    // invert and leaves through the south barrel and its own line to the outfall — 812.2 ft of pipe,
+    // the current app's number — traced in the worker on the 1-ft and 2-ft grids, streamed for it
+    await S(() => { SBV2.engine.fly(6372600, 2127750, 0, 90, 2600, 0); SBV2.kick(); return SBV2.settled(); });
+    await page.keyboard.press("r");
+    const armed = await S(() => ({ pressed: document.querySelector('[data-tool="raindrop"]').getAttribute("aria-pressed"), mode: document.getElementById("mode").textContent }));
+    await page.mouse.click(720, 450);
+    await page.waitForFunction(() => /tracing/.test(document.getElementById("mode").textContent), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => JSON.parse(SBV2.engine.work()).some(f => f.kind === "raindrop"), null, { timeout: 120000 }).catch(() => {});
+    await S(() => SBV2.settled());
+    const rain = await S(() => {
+      const e = SBV2.engine;
+      e.set_sun(180, 33); e.frame(performance.now());
+      const f = JSON.parse(e.work()).find(f => f.kind === "raindrop");
+      const names = JSON.parse(e.labels());
+      return { f, pipe: names.filter(l => l.layer === "mywork/water").map(l => l.name), named: names.filter(l => l.layer === "mywork/features").map(l => l.name), net: SBV2.compute.net, listed: JSON.parse(e.layers()).layers.some(l => l.id === "mywork/water"), undo: e.work_history()[0] };
+    });
+    const row = k => rain.f?.rows.find(r => r[0] === k)?.[1] ?? "";
+    const chain = rain.f?.rows[rain.f.rows.findIndex(r => r[0] === "In pipes") + 1]?.[1] ?? "";
+    check(mode, "a raindrop in the Herman Impoundment leaves through the south barrel and its line: 812 ft of pipe to the outfall", armed.pressed === "true" && /raindrop/.test(armed.mode) && !!rain.f && /^812\.2 ft/.test(row("In pipes")) && chain === "herman pipe s → herman main s" && /outfall/.test(row("Ends")) && /1,341\.5/.test(row("Pond")) && /taken to work/.test(row("Storm drains")) && !rain.listed && rain.undo === 1, `${rain.f?.name}: ${row("Over the ground")} over the ground, ${row("In pipes")} in pipes (${chain}); ${row("Pond")}; ${row("Ends")}; ${rain.net.files} files, ${(rain.net.bytes / 1e6).toFixed(1)} MB`);
+    check(mode, "the run is drawn with its pipes and named", rain.named.some(n => /^Raindrop 1 · /.test(n)) && rain.pipe.some(n => /^in pipe · /.test(n)), `${rain.named.join("; ")} · ${rain.pipe.join("; ")}`);
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_raindrop.png`) });
+    // it is one edit: undone and redone like any other, and kept between visits
+    const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
+    check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
+    await page.keyboard.press("Escape");
+    await S(() => { const e = SBV2.engine; for (const f of JSON.parse(e.work())) if (f.kind === "raindrop") e.work_remove(f.id); localStorage.setItem("sbv2.work.v1", e.work_json()); e.home(); SBV2.kick(); return SBV2.settled(); });
+
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
     // survey's 1-ft nodes, which are streamed for it if the view does not have them.

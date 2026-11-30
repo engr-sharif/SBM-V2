@@ -92,3 +92,148 @@ fn a_job_that_is_not_one_is_refused_by_name() {
     assert!(h.start(r#"{"kind":"elev","x":1}"#).unwrap_err().contains("no y"));
     assert_eq!(h.step(99), Step::Fail("no such job".into()));
 }
+
+/// The storm network over the repository's own rasters, as the pack's builder prepares it.
+fn network() -> sbmm_kernels::network::Network {
+    sbmm_compute::storm::from_source(&support::read_json("data/storm_network.json"), support::stack()).unwrap()
+}
+
+/// A drop's run from the pack's tiles, and the same drop traced over the whole rasters.
+fn both(h: &mut Host, pack: &PathBuf, net: &sbmm_kernels::network::Network, x: f64, y: f64, storm: bool) -> (serde_json::Value, sbmm_kernels::trace::Trace, usize) {
+    let (r, files) = run(h, pack, &format!(r#"{{"kind":"drop","x":{x},"y":{y},"storm":{storm}}}"#));
+    let whole = sbmm_kernels::trace::trace(support::stack(), storm.then_some(net), x, y, sbmm_kernels::trace::TraceOptions { storm, ..Default::default() }).expect("the drop runs");
+    (r, whole, files)
+}
+
+fn same_path(name: &str, r: &serde_json::Value, whole: &sbmm_kernels::trace::Trace) {
+    let pts: Vec<[f64; 2]> = serde_json::from_value(r["pts"].clone()).unwrap();
+    assert_eq!(pts.len(), whole.pts.len(), "{name}: points");
+    for (k, (a, b)) in pts.iter().zip(&whole.pts).enumerate() {
+        assert!((a[0] - b[0]).abs() <= 0.005 + 1e-9 && (a[1] - b[1]).abs() <= 0.005 + 1e-9, "{name}: point {k} is {a:?}, the whole rasters say {b:?}");
+    }
+    let f = &r["flow"];
+    assert!((f["length_ft"].as_f64().unwrap() - whole.length_ft).abs() <= 0.051 && (f["pipe_ft"].as_f64().unwrap() - whole.pipe_ft).abs() <= 0.051, "{name}: lengths {} and {} against {} and {}", f["length_ft"], f["pipe_ft"], whole.length_ft, whole.pipe_ft);
+    assert_eq!((f["end"].as_str().unwrap(), f["outfall"].as_bool().unwrap(), f["legs"].as_array().unwrap().len(), f["ponds"].as_array().unwrap().len()), (whole.reason.as_str(), whole.outfall, whole.legs.len(), whole.ponds.len()), "{name}");
+}
+
+#[test]
+fn a_raindrop_from_the_pack_s_tiles_is_the_raindrop_of_the_whole_rasters() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let net = network();
+    // inside the Herman Impoundment (the handover's section on the storm network): it fills
+    // to the lower surveyed invert and leaves through the south barrel and its own line
+    let (r, whole, files) = both(&mut h, &pack, &net, 6_372_600.0, 2_127_750.0, true);
+    same_path("Herman, drains on", &r, &whole);
+    let f = &r["flow"];
+    let ids: Vec<&str> = f["legs"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["herman_pipe_s", "herman_main_s"]);
+    assert!((f["pipe_ft"].as_f64().unwrap() - 812.2).abs() < 0.2, "812.2 ft of pipe: {}", f["pipe_ft"]);
+    let pond = f["ponds"].as_array().unwrap().iter().find(|p| p["via"] == "herman_pipe_s").expect("the pond the pipe drains");
+    assert!((pond["level"].as_f64().unwrap() - 1341.54).abs() < 0.006, "it fills to 1,341.54: {}", pond["level"]);
+    assert!(f["outfall"].as_bool().unwrap() && f["end"] == "nodata");
+    println!("Herman, drains on: {} points, {} files of the pack, {} ft over the ground and {} ft in pipes", r["pts"].as_array().unwrap().len(), files, f["length_ft"], f["pipe_ft"]);
+    // what the page keeps is exactly what the store reads
+    let kept: sbmm_core::work::Flow = serde_json::from_value(f.clone()).expect("the run is a Flow");
+    assert_eq!((kept.legs.len(), kept.legs[0].name.as_str(), kept.storm, kept.cells.is_empty()), (2, "herman pipe s", true, false));
+    // a pipe is drawn as it is drawn: from where the water left the ground, along EA's line, to where it came out
+    let main = &kept.legs[1];
+    assert!(main.pts.len() > 2 && (main.length_ft - 795.7).abs() < 0.2, "{} points, {} ft", main.pts.len(), main.length_ft);
+    let pts: Vec<[f64; 2]> = serde_json::from_value(r["pts"].clone()).unwrap();
+    let out = pts[main.at + 1];
+    let end = main.pts[main.pts.len() - 1];
+    // (the run goes on from the grid node nearest the outlet: within a cell of where the pipe ends)
+    assert!((end[0] - out[0]).hypot(end[1] - out[1]) < 3.0, "the pipe ends where the run comes out of it: {end:?} and {out:?}");
+    assert_eq!(kept.legs[0].at, main.at, "the barrel and its line are one passage: the water leaves the ground once");
+
+    // the same drop with the drains taken not to work: over the rim, no pipe
+    let (r, whole, _) = both(&mut h, &pack, &net, 6_372_600.0, 2_127_750.0, false);
+    same_path("Herman, drains off", &r, &whole);
+    assert_eq!((r["flow"]["legs"].as_array().unwrap().len(), r["flow"]["storm"].as_bool()), (0, Some(false)));
+
+    // a conduit taken to be broken is not used
+    let (r, _) = run(&mut h, &pack, r#"{"kind":"drop","x":6372600,"y":2127750,"broken":["herman_pipe_s"]}"#);
+    let ids: Vec<&str> = r["flow"]["legs"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert!(!ids.contains(&"herman_pipe_s") && ids.contains(&"herman_pipe_n"), "{ids:?}");
+}
+
+#[test]
+fn raindrops_across_the_site_agree_with_the_whole_rasters_and_no_ground_is_said() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let net = network();
+    // the Spot 8 grate (ten conduits to the lake), Frog Pond, a hillside on the 2-ft grid, the residential lots
+    let grate = net.nodes.iter().find(|n| n.id == "grate_8").map(|n| (n.x, n.y)).unwrap();
+    for (name, (x, y)) in [("Spot 8 grate", grate), ("Frog Pond", (6_374_600.0, 2_127_900.0)), ("east hills", (6_375_800.0, 2_126_400.0)), ("the lots", (6_370_900.0, 2_129_500.0))] {
+        let (r, whole, files) = both(&mut h, &pack, &net, x, y, true);
+        same_path(name, &r, &whole);
+        println!("{name}: {} points, {} legs, {} ponds, ends {}; {files} more files", whole.pts.len(), whole.legs.len(), whole.ponds.len(), whole.reason.as_str());
+    }
+    let id = h.start(r#"{"kind":"drop","x":6360000,"y":2120000}"#).unwrap();
+    let mut said = String::new();
+    for _ in 0..50 {
+        match h.step(id) {
+            Step::Fail(why) => {
+                said = why;
+                break;
+            }
+            Step::Need(n) => n.iter().for_each(|n| h.put(n, &std::fs::read(pack.join(format!("{n}.bin"))).unwrap()).unwrap()),
+            _ => {}
+        }
+    }
+    assert!(said.contains("no surveyed ground"), "{said}");
+}
+
+/// A diagnostic, not a check: where a run from the pack's tiles first differs from the same run
+/// over the whole rasters (`STORM=1` for the drains on). Run it when `same_path` fails.
+#[test]
+#[ignore]
+fn where_a_run_parts_from_the_whole_rasters() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let net = network();
+    let storm = std::env::var("STORM").is_ok();
+    let (r, whole, _) = both(&mut h, &pack, &net, 6_372_600.0, 2_127_750.0, storm);
+    println!("pack flow: {}", serde_json::to_string(&serde_json::json!({ "pts": r["pts"], "end": r["flow"]["end"], "legs": r["flow"]["legs"].as_array().unwrap().iter().map(|l| l["id"].clone()).collect::<Vec<_>>(), "cells": r["flow"]["cells"] })).unwrap());
+    println!("whole: {:?} end {:?} legs {:?}", &whole.pts[..whole.pts.len().min(6)], whole.reason, whole.legs.iter().map(|l| (l.link, l.at, l.to)).collect::<Vec<_>>());
+    let pts: Vec<[f64; 2]> = serde_json::from_value(r["pts"].clone()).unwrap();
+    let k = pts.iter().zip(&whole.pts).position(|(a, b)| (a[0] - b[0]).abs() > 0.01 || (a[1] - b[1]).abs() > 0.01).unwrap_or(pts.len().min(whole.pts.len()));
+    println!("they part at point {k}: pack {:?} whole {:?}; before it {:?}", pts.get(k), whole.pts.get(k), whole.pts.get(k.saturating_sub(1)));
+    println!("pack: {} pts, cells {:?}, length {}; whole: {} pts, cells {:?}, hops {}, length {}", pts.len(), r["flow"]["cells"], r["flow"]["length_ft"], whole.pts.len(), whole.cells, whole.hops, whole.length_ft);
+    for (name, g) in ["dem_abp", "dem_res", "dem_site"].iter().map(|n| (n, support::dem(n))) {
+        println!("{name}: x {}..{} y {}..{}", g.x0, g.x0 + (g.w - 1) as f64 * g.cell, g.y0, g.y0 + (g.h - 1) as f64 * g.cell);
+    }
+}
+
+/// A diagnostic: a large window of a grid, asked for after a small one, against the raster.
+#[test]
+#[ignore]
+fn a_window_asked_after_a_small_one_is_whole() {
+    let Some(pack) = pack() else { return };
+    let boot = std::fs::read(pack.join("boot.bin")).unwrap();
+    let entries = sbmm_core::pack::read_bundle(&boot).unwrap();
+    let m = sbmm_core::pack::Manifest::from_json(std::str::from_utf8(entries.iter().find(|e| e.0 == "manifest").unwrap().1).unwrap()).unwrap();
+    let mut s = sbmm_core::survey::Survey::from_manifest(&m, "h").unwrap();
+    let (cx, cy) = (6_372_600.0, 2_127_750.0);
+    let get = |s: &mut sbmm_core::survey::Survey, k: usize, b: [f64; 4]| loop {
+        match s.window(k, b, 2) {
+            Ok(w) => break w.unwrap(),
+            Err(files) => files.iter().for_each(|f| {
+                s.put(f, &std::fs::read(pack.join(format!("{f}.bin"))).unwrap()).unwrap();
+            }),
+        }
+    };
+    let small = get(&mut s, 0, [cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0]);
+    let big = get(&mut s, 0, [cx - 700.0, cy - 700.0, cx + 700.0, cy + 700.0]);
+    let g = support::dem("dem_abp");
+    let mut wrong = 0;
+    for j in big.j0..big.j0 + big.sh {
+        for i in big.i0..big.i0 + big.sw {
+            let (a, b) = (big.node(i as i64, j as i64), g.gz(i as i64, j as i64) as f32);
+            if a.to_bits() != b.to_bits() && !(a.is_nan() && b.is_nan()) {
+                wrong += 1;
+            }
+        }
+    }
+    println!("small {}x{} at {},{}; big {}x{} at {},{}: {wrong} nodes differ from the raster", small.sw, small.sh, small.i0, small.j0, big.sw, big.sh, big.i0, big.j0);
+}

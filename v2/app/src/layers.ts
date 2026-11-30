@@ -380,7 +380,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       del.onclick = () => { tools.remove(m.id); card.hidden = true; };
       const ed = el("button", "", "Edit shape");
       ed.onclick = () => { tools.edit(m.id); card.hidden = true; };
-      acts.append(ed, ren, del);
+      // a raindrop's run is what its trace found: it is not reshaped by hand
+      if (m.kind === "raindrop") acts.append(ren, del); else acts.append(ed, ren, del);
       volumeOf(f, acts, table, turn);
       card.insertBefore(acts, table.nextSibling);
       return;

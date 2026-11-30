@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 sbmm-core = { path = "../sbmm-core" }
+sbmm-kernels = { path = "../sbmm-kernels" }
+sbmm-compute = { path = "../sbmm-compute" }
 serde.workspace = true
 serde_json.workspace = true
 png = "0.17"

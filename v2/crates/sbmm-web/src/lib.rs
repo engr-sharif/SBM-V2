@@ -636,6 +636,12 @@ impl Engine {
         serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
     }
 
+    /// The layers whose names want drawing: loaded, named, and with no picture
+    /// of their names yet (the engine's own unlisted layers among them).
+    pub fn unnamed(&self) -> Vec<String> {
+        (0..self.layers.list.len()).filter(|&i| self.layers.label_texts(i).is_some()).map(|i| self.layers.list[i].decl.id.clone()).collect()
+    }
+
     /// The names a layer wants drawn and has no picture of yet, as a JSON array
     /// of `[name, style]` (empty when there is nothing to do; the styles are
     /// `catalog::Naming`'s). The page draws them and answers with
@@ -676,7 +682,7 @@ impl Engine {
             .list
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.decl.id != layers::SKETCH)
+            .filter(|(_, l)| !layers::unlisted(&l.decl.id))
             .map(|(i, l)| {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
@@ -693,6 +699,10 @@ impl Engine {
     pub fn set_layer(&mut self, id: &str, on: bool, opacity: f32) -> bool {
         let Some(i) = self.layers.find(id) else { return false };
         self.layers.set(&self.queue, i, on, opacity.clamp(0.0, 1.0));
+        // the runs' pipes and ponds go with the runs
+        if let Some(w) = self.layers.find(layers::WATER).filter(|_| id == layers::WORK) {
+            self.layers.set(&self.queue, w, on, opacity.clamp(0.0, 1.0));
+        }
         self.dirty = true;
         true
     }

@@ -286,6 +286,14 @@ pub struct SourceGrid {
     pub cell: f64,
     pub w: u32,
     pub h: u32,
+    /// How its heights were written: `z = zmin + (v - 1) * step`, in the
+    /// numbers the survey's own raster gives (a tile's are these rounded to
+    /// single precision, which is enough to draw with and one bit short of
+    /// what an analysis of the raster itself would read).
+    #[serde(default)]
+    pub zmin: f64,
+    #[serde(default)]
+    pub step: f64,
 }
 
 impl SourceGrid {

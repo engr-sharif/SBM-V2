@@ -120,7 +120,7 @@ async function start(): Promise<void> {
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: { render(): void } | undefined;
-  const tools = attachTools(canvas, engine, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
   panel = attachLayers(canvas, engine, stream, kick, tools);
 
   // the page's panels, as the engine needs to know them: no name is placed under one

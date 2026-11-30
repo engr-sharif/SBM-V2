@@ -1,4 +1,4 @@
-// The tools: distance, area and point, and what the user has made with them.
+// The tools: distance, area, point and the raindrop, and what the user has made with them.
 //
 // The engine holds the work and the tool in hand and works out every number;
 // this is the bar, the keys, the line that says what the tool has measured so
@@ -7,6 +7,7 @@
 // middle of a sketch, in plan or in 3D.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import type { Compute } from "./compute.ts";
 
 export type Made = { id: number; kind: string; name: string; text: string; rows: [string, string][] };
 export type Tools = {
@@ -30,15 +31,20 @@ const HINT: Record<string, string> = {
   area: "click round the area · double-click or Enter to finish · Esc to stop",
   point: "click a place · Esc to stop",
   edit: "drag a point · double-click the line to add one, a point to remove it · Esc when done",
+  raindrop: "click where the water sets down · Esc to stop",
 };
+/** The raindrop is the page's own tool: a click is a job for the worker, not a point of a sketch. */
+const RAINDROP = "raindrop";
 
 /** `changed` is called whenever what the user has made is different. */
-export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, changed: () => void): Tools {
+export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: Compute, kick: () => void, changed: () => void): Tools {
   const bar = document.getElementById("tools")!;
   const mode = document.getElementById("mode")!;
   const toastEl = document.getElementById("toast")!;
   const [undoBtn, redoBtn] = [document.getElementById("undo") as HTMLButtonElement, document.getElementById("redo") as HTMLButtonElement];
   let tool = "";
+  /** Raindrops being traced. */
+  let tracing = 0;
 
   let toastTimer = 0;
   const toast = (text: string) => {
@@ -50,7 +56,10 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
 
   /** The line at the foot of the view, from the engine's account of the tool in hand. */
   const say = () => {
-    const s = JSON.parse(engine.tool_state()) as { kind: string; points: number; text: string; detail: string; snap?: string | null } | null;
+    type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null };
+    const s = tool === RAINDROP || tracing
+      ? { kind: RAINDROP, points: 0, text: tracing ? "tracing…" : "", detail: "lidar ground · storm drains taken to work" } as Said
+      : JSON.parse(engine.tool_state()) as Said | null;
     mode.hidden = !s;
     if (!s) return;
     const [b, v, d, hint] = mode.children as unknown as HTMLElement[];
@@ -73,13 +82,35 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
 
   const take = (kind: string) => {
     // taking up a tool, or putting one down, also stops a shape being changed
-    tool = engine.tool(kind === tool ? "" : kind) ? kind : "";
+    if (kind === RAINDROP) {
+      engine.tool("");
+      tool = tool === RAINDROP ? "" : RAINDROP;
+    } else tool = engine.tool(kind === tool ? "" : kind) ? kind : "";
     buttons();
     say();
     kick();
   };
+  /** Set a drop of water down at a place on the view and keep where it goes. */
+  const drop = async (x: number, y: number) => {
+    const g = engine.pick(x, y);
+    if (!g.length) { toast("No ground there."); return; }
+    tracing++;
+    say();
+    try {
+      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1] });
+      if (engine.work_add_flow(JSON.stringify(run))) {
+        const ft = (v: number) => `${Math.round(v).toLocaleString("en-US")} ft`;
+        toast(run.flow.pipe_ft > 0 ? `${ft(run.flow.length_ft)} over the ground, ${ft(run.flow.pipe_ft)} in pipes` : `${ft(run.flow.length_ft)} over the ground`);
+      }
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      toast(why.charAt(0).toUpperCase() + why.slice(1));
+    }
+    tracing--;
+    after();
+  };
   const finish = () => {
-    if (!tool) return;
+    if (!tool || tool === RAINDROP) return;
     if (engine.tool_finish() < 0) toast(tool === "area" ? "An area needs three points." : "A distance needs two points.");
     else after();
   };
@@ -107,11 +138,12 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     else if (k === "d") take("distance");
     else if (k === "a") take("area");
     else if (k === "p") take("point");
+    else if (k === "r") take(RAINDROP);
     else if (engine.editing() >= 0 && (k === "escape" || k === "enter")) { engine.edit(-1); buttons(); say(); kick(); e.stopPropagation(); }
     else if (!tool) return;
     else if (k === "escape") { take(tool); e.stopPropagation(); }
     else if (k === "enter") finish();
-    else if (k === "backspace") { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
+    else if (k === "backspace" && tool !== RAINDROP) { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
   }, true);
 
   // Alt held: aim at the ground itself, not at the nearest vertex
@@ -164,12 +196,13 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     edit(id) { tool = ""; engine.edit(id); buttons(); say(); kick(); },
     click(x, y) {
       if (engine.editing() >= 0) return;
+      if (tool === RAINDROP) { void drop(x, y); return; }
       const r = engine.tool_click(x, y);
       if (r < 0) toast("No ground there.");
       else if (r > 0) after();
       else { say(); kick(); }
     },
-    move(x, y) { if (engine.editing() >= 0) return; engine.tool_move(x, y); say(); kick(); },
+    move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP) return; engine.tool_move(x, y); say(); kick(); },
     finish() { if (engine.editing() < 0) finish(); },
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },

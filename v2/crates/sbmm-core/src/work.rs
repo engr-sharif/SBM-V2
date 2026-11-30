@@ -32,6 +32,98 @@ pub struct Feature {
     pub name: String,
     /// World feet. An area's ring is not closed here: the last point joins the first.
     pub pts: Vec<[f64; 2]>,
+    /// For a line that water traced rather than a hand drew: what the trace found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Box<Flow>>,
+}
+
+/// A raindrop's run: where water set down at the line's first point goes.
+///
+/// Everything else a feature says is worked out when it is asked for. This is
+/// not: it is the answer of an analysis — of the ground and the storm drains as
+/// they were taken to be — and it is KEPT, so opening a session never runs an
+/// analysis, and a run says years later what it assumed. Its points are the
+/// feature's own; a run is not reshaped, it is traced again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    /// The passages through pipes, in the order the water takes them.
+    #[serde(default)]
+    pub legs: Vec<Leg>,
+    /// The ponds it fills on the way (each to where it spills or is drained).
+    #[serde(default)]
+    pub ponds: Vec<Pond>,
+    /// Feet over the ground, and feet in pipes: two quantities, one measured
+    /// off the survey and one off a drawing, and never added.
+    pub length_ft: f64,
+    #[serde(default)]
+    pub pipe_ft: f64,
+    /// From the ground where it set down to the last surveyed ground it reached.
+    #[serde(default)]
+    pub fall_ft: Option<f64>,
+    /// How it ended: `"nodata"` (it left the surveyed ground: the lake, or the
+    /// survey's limit), `"pond"` (a pond with no way out in reach), `"steps"`
+    /// (it was stopped at the length cap).
+    pub end: String,
+    /// Whether it left through an outfall of the storm network.
+    #[serde(default)]
+    pub outfall: bool,
+    /// Whether the storm drains were taken to work.
+    #[serde(default)]
+    pub storm: bool,
+    /// The cell of each grid it was traced on, feet, in the order it met them.
+    #[serde(default)]
+    pub cells: Vec<f64>,
+}
+
+/// One passage through a pipe.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Leg {
+    /// The point of the run where the water leaves the ground: `pts[at]` is at
+    /// the inlet, and `pts[at + 1]` where it comes out.
+    pub at: usize,
+    pub id: String,
+    pub name: String,
+    pub length_ft: f64,
+    /// The pipe as it is drawn, from where the water goes in to where it comes out.
+    pub pts: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pond {
+    /// The water's level when it is full, and its greatest depth.
+    pub level: f64,
+    pub depth_ft: f64,
+    pub area_ft2: f64,
+    pub volume_ft3: f64,
+    /// The pipe that drains it, if one does (it spills over its rim otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Its shore: the first ring, and the islands in it.
+    pub rings: Vec<Vec<[f64; 2]>>,
+}
+
+impl Flow {
+    /// The run over the ground, in the stretches between its passages through
+    /// pipes: one line through both would draw water running over the ground
+    /// along a pipe, which is the one thing a run must not say.
+    pub fn stretches<'a>(&self, pts: &'a [[f64; 2]]) -> Vec<&'a [[f64; 2]]> {
+        let mut cuts: Vec<usize> = self.legs.iter().map(|l| l.at).filter(|&a| a < pts.len()).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out = Vec::new();
+        let mut from = 0;
+        for c in cuts {
+            if c >= from {
+                out.push(&pts[from..=c]);
+            }
+            from = c + 1;
+        }
+        if from < pts.len() {
+            out.push(&pts[from..]);
+        }
+        out.retain(|s| s.len() > 1);
+        out
+    }
 }
 
 /// One change to the store, as it is remembered: enough to undo it and to do it again.
@@ -74,11 +166,13 @@ impl Store {
 
     /// The name a new feature of this kind gets: "Distance 3".
     fn name_for(&self, kind: Kind) -> String {
-        let word = match kind {
+        self.numbered(match kind {
             Kind::Point => "Point",
             Kind::Line => "Distance",
             Kind::Area => "Area",
-        };
+        })
+    }
+    fn numbered(&self, word: &str) -> String {
         let n = self.features.iter().filter_map(|f| f.name.strip_prefix(word)?.trim().parse::<u32>().ok()).max().unwrap_or(0);
         format!("{word} {}", n + 1)
     }
@@ -95,7 +189,19 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() } };
+        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None };
+        self.features.push(f.clone());
+        self.did(Edit::Add(f, self.features.len() - 1));
+        Some(self.next)
+    }
+
+    /// Add a raindrop's run: a line, with what its trace found. One edit, like any other.
+    pub fn add_flow(&mut self, name: &str, pts: &[[f64; 2]], flow: Flow) -> Option<u64> {
+        if pts.len() < 2 || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.next += 1;
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)) };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -128,7 +234,8 @@ impl Store {
             Kind::Line => 2,
             Kind::Area => 3,
         };
-        if pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) || f.pts == pts {
+        // a run is what a trace found: it is not reshaped by hand
+        if f.flow.is_some() || pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) || f.pts == pts {
             return false;
         }
         let before = f.clone();
@@ -201,17 +308,58 @@ impl Store {
     }
 
     /// The features as a layer to draw and to pick: classes 0 line, 1 area,
-    /// 2 point; a feature's place in the layer is its place in the store.
-    /// `label` gives what is written beside each.
+    /// 2 point, 3 a raindrop's run over the ground; a feature's place in the
+    /// layer is its place in the store. `label` gives what is written beside each.
     pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
         for f in &self.features {
             let text = label(f);
-            match f.kind {
-                Kind::Point => l.push_point(2, &text, f.pts[0]),
-                Kind::Line => l.push_line(0, &text, &[&f.pts]),
-                Kind::Area => l.push_polygon(1, &text, &[(&f.pts, false)]),
+            match (f.kind, &f.flow) {
+                (Kind::Point, _) => l.push_point(2, &text, f.pts[0]),
+                (Kind::Line, Some(flow)) => {
+                    // (a run that is all pipe has no stretch of ground: its points keep its place)
+                    let mut runs = flow.stretches(&f.pts);
+                    if runs.is_empty() {
+                        runs.push(&f.pts);
+                    }
+                    l.push_line(3, &text, &runs);
+                }
+                (Kind::Line, None) => l.push_line(0, &text, &[&f.pts]),
+                (Kind::Area, _) => l.push_polygon(1, &text, &[(&f.pts, false)]),
             }
+        }
+        l
+    }
+
+    /// What the runs have beside their lines, as a second layer: classes 0 a
+    /// pipe the water goes through, 1 a pond it fills, 2 where the drop set
+    /// down. `pipe` and `pond` give what is written on each.
+    pub fn water(&self, pipe: impl Fn(&Leg) -> String, pond: impl Fn(&Pond) -> String) -> VectorLayer {
+        let mut l = VectorLayer::default();
+        for f in &self.features {
+            let Some(flow) = &f.flow else { continue };
+            for p in &flow.ponds {
+                let Some(shore) = p.rings.first().filter(|r| r.len() >= 3) else { continue };
+                // a ring inside the shore is an island; one outside it is more of the same pond
+                let inside = |r: &Vec<[f64; 2]>| {
+                    let (x, y) = (r[0][0], r[0][1]);
+                    let mut c = false;
+                    let mut j = shore.len() - 1;
+                    for i in 0..shore.len() {
+                        if (shore[i][1] > y) != (shore[j][1] > y) && x < (shore[j][0] - shore[i][0]) * (y - shore[i][1]) / (shore[j][1] - shore[i][1]) + shore[i][0] {
+                            c = !c;
+                        }
+                        j = i;
+                    }
+                    c
+                };
+                let rings: Vec<(&[[f64; 2]], bool)> = p.rings.iter().enumerate().filter(|(_, r)| r.len() >= 3).map(|(i, r)| (&r[..], i > 0 && inside(r))).collect();
+                l.push_polygon(1, &pond(p), &rings);
+            }
+            for g in &flow.legs {
+                l.push_line(0, &pipe(g), &[&g.pts]);
+            }
+            l.push_point(2, "", f.pts[0]);
         }
         l
     }
@@ -652,6 +800,51 @@ mod tests {
         assert!(rows[1].starts_with("\"MW, north\",point,") && rows[1].contains(",1405.00,"));
         assert!(rows[2].starts_with("Distance 1,distance,") && rows[2].contains(",300.00,301.50,"));
         assert!(rows[3].contains(",400.00,,10000.0,0.2296,"));
+    }
+
+    #[test]
+    fn a_raindrop_s_run_is_kept_as_traced_and_drawn_in_its_stretches() {
+        let mut s = Store::default();
+        s.add(Kind::Line, "", &[at(0.0, 0.0), at(10.0, 0.0)]);
+        // over the ground to an inlet at point 2, out of the pipe at point 3, and on
+        let pts = [at(0.0, 0.0), at(10.0, 0.0), at(20.0, 0.0), at(120.0, 50.0), at(130.0, 50.0), at(140.0, 60.0)];
+        let flow = Flow {
+            legs: vec![Leg { at: 2, id: "p1".into(), name: "pond culvert".into(), length_ft: 112.0, pts: vec![at(20.0, 0.0), at(60.0, 40.0), at(120.0, 50.0)] }],
+            ponds: vec![Pond { level: 1394.5, depth_ft: 3.08, area_ft2: 400.0, volume_ft3: 600.0, via: Some("p1".into()), rings: vec![vec![at(0.0, -10.0), at(30.0, -10.0), at(30.0, 10.0), at(0.0, 10.0)], vec![at(10.0, -2.0), at(14.0, -2.0), at(14.0, 2.0)]] }],
+            length_ft: 44.1,
+            pipe_ft: 112.0,
+            fall_ft: Some(21.5),
+            end: "nodata".into(),
+            outfall: true,
+            storm: true,
+            cells: vec![1.0],
+        };
+        let id = s.add_flow("", &pts, flow.clone()).unwrap();
+        assert_eq!(s.get(id).unwrap().name, "Raindrop 1");
+        assert_eq!(flow.stretches(&pts), vec![&pts[..3], &pts[3..]], "the ground either side of the pipe, never across it");
+        // in the layer it keeps its place, as one line of two runs in the class of runs
+        let l = s.layer(|f| f.name.clone());
+        assert_eq!((l.features.len(), l.features[1].class, l.features[1].parts), (2, 3, 2));
+        // and beside it: the pond with its island, the pipe as it is drawn, and where the drop set down
+        let w = s.water(|g| format!("in pipe · {:.0} ft", g.length_ft), |p| format!("{:.1} ft", p.level));
+        let said: Vec<(crate::vector::Kind, u16, &str)> = w.features.iter().map(|f| (f.kind, f.class, f.label.as_str())).collect();
+        assert_eq!(said, [(crate::vector::Kind::Polygon, 1, "1394.5 ft"), (crate::vector::Kind::Line, 0, "in pipe · 112 ft"), (crate::vector::Kind::Point, 2, "")]);
+        assert!(w.parts[1].hole && w.contains(&w.features[0], O[0] + 5.0, O[1]) && !w.contains(&w.features[0], O[0] + 12.0, O[1] - 0.5), "the island is not water");
+        // it is not reshaped by hand; it is renamed, removed and brought back like anything else
+        assert!(!s.reshape(id, &pts[..4]) && s.rename(id, "North ditch"));
+        s.remove(id);
+        s.undo();
+        assert_eq!(s.get(id).unwrap().flow.as_deref(), Some(&flow));
+        // and a session keeps what the trace found, word for word; a plain feature carries none of it
+        let json = s.to_json();
+        let mut t = Store::default();
+        t.load(&json).unwrap();
+        assert_eq!(t.features(), s.features());
+        assert!(!serde_json::to_string(&s.features()[0]).unwrap().contains("flow"));
+        // a run that is all pipe still has its place in the layer
+        let mut u = Store::default();
+        u.add_flow("", &pts[..2], Flow { legs: vec![Leg { at: 0, pts: vec![pts[0], pts[1]], ..Default::default() }], ..Default::default() }).unwrap();
+        assert_eq!(u.layer(|_| String::new()).features.len(), 1);
     }
 
     #[test]

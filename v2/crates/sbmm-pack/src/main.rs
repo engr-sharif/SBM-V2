@@ -355,6 +355,213 @@ fn mb(b: u64) -> String {
     format!("{:.2} MB", b as f64 / 1e6)
 }
 
+/// A grid's own tiles (`sbmm_core::survey`): beside each tile of its level
+/// that does not hold purely this grid's values, a tile saying where — the
+/// height rule gives a node to the first grid with ground there, so a grid
+/// with a hole, or one later in the stack, is not what its level's tiles say.
+/// Answers the tiles and how many nodes they take out and put in.
+fn own_tiles(stack: &[Grid], g: &Grid, z: i32, have: &[(u32, u32)]) -> (Vec<HeightTile>, usize, usize) {
+    use sbmm_core::survey::{AS_TILE, NONE};
+    let (n, span) = (NODES as i64, TILE as i64 * g.cell);
+    let made: Vec<(HeightTile, usize, usize)> = have
+        .par_iter()
+        .filter_map(|&(x, y)| {
+            let mut d = vec![AS_TILE; (n * n) as usize];
+            let (mut out, mut put) = (0, 0);
+            for j in 0..n {
+                for i in 0..n {
+                    let (dx, dy) = (x as i64 * span + i * g.cell, y as i64 * span + j * g.cell);
+                    // only the grid's own nodes are its business
+                    if dx < g.ox || dy < g.oy || dx > g.ox + (g.w - 1) * g.cell || dy > g.oy + (g.h - 1) * g.cell {
+                        continue;
+                    }
+                    let (tile, mine) = (sample(stack, dx, dy).0, g.at(dx, dy));
+                    match mine {
+                        None if tile != 0 => {
+                            d[(j * n + i) as usize] = NONE;
+                            out += 1;
+                        }
+                        Some(v) if v != tile => {
+                            assert!(v != NONE, "a height that is the mark for none");
+                            d[(j * n + i) as usize] = v;
+                            put += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (out + put > 0).then(|| (HeightTile::new(z, x, y, g.zmin as f32, g.step as f32, d), out, put))
+        })
+        .collect();
+    let (out, put) = made.iter().fold((0, 0), |a, t| (a.0 + t.1, a.1 + t.2));
+    (made.into_iter().map(|t| t.0).collect(), out, put)
+}
+
+/// Every grid read back from the pack on disk the way an analysis reads it —
+/// its level's tiles and its `own/…` chunk, through `sbmm_core::survey` — and
+/// held against the raster, node for node: all of it, not a sample.
+fn verify_survey(out: &Path, stack: &[Grid], man: &Manifest) -> R<bool> {
+    let mut s = sbmm_core::survey::Survey::from_manifest(man, "h").ok_or("no survey heights in the manifest")?;
+    s.keep = usize::MAX / 2;
+    let mut ok = true;
+    for (k, g) in stack.iter().enumerate() {
+        let whole = [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
+        let mut asked = 0;
+        let w = loop {
+            match s.window(k, whole, 0) {
+                Ok(w) => break w.ok_or(format!("{}: no window", g.name))?,
+                Err(files) => {
+                    for f in &files {
+                        if !s.put(f, &fs::read(out.join("http").join(format!("{f}.bin"))).map_err(|e| format!("{f}: {e}"))?).map_err(|e| format!("{f}: {e}"))? {
+                            return Err(format!("{}: asked for {f}, which is not a file of the survey's", g.name));
+                        }
+                    }
+                    // what was asked for and given must not be asked for again
+                    asked += 1;
+                    if asked > 3 {
+                        return Err(format!("{}: still lacking {} files after they were given", g.name, files.len()));
+                    }
+                }
+            }
+        };
+        let mut wrong = 0usize;
+        let mut kinds = [0usize; 3];
+        let mut worst = 0f32;
+        let mut first: Option<(i64, i64)> = None;
+        for j in 0..g.h {
+            for i in 0..g.w {
+                let want = g.at(g.ox + i * g.cell, g.oy + j * g.cell).map(|v| (g.zmin + (v as f64 - 1.0) * g.step) as f32);
+                let got = w.z[(j * g.w + i) as usize];
+                if want.map_or(!got.is_nan(), |z| z != got) {
+                    wrong += 1;
+                    first.get_or_insert((i, j));
+                    match want {
+                        None => kinds[0] += 1,
+                        Some(_) if got.is_nan() => kinds[1] += 1,
+                        Some(z) => {
+                            kinds[2] += 1;
+                            worst = worst.max((z - got).abs());
+                        }
+                    }
+                }
+            }
+        }
+        if wrong > 0 {
+            println!("  {}: {} with no ground of its own read as ground, {} with ground read as none, {} read as another value (by up to {worst} ft); the first at node {first:?}", g.name, kinds[0], kinds[1], kinds[2]);
+        }
+        println!("grid {} as an analysis reads it from the pack: {} nodes, {wrong} differ from the raster", g.name, g.w * g.h);
+        ok &= wrong == 0 && (w.sw as i64, w.sh as i64) == (g.w, g.h);
+    }
+    Ok(ok)
+}
+
+/// The rasters as the kernels take them: whole grids, finest first, row 0 south.
+fn kernel_stack(stack: &[Grid], origin: [f64; 2]) -> Vec<sbmm_kernels::Grid> {
+    stack
+        .iter()
+        .map(|g| {
+            let (w, h) = (g.w as usize, g.h as usize);
+            let mut z = vec![f32::NAN; w * h];
+            for j in 0..h {
+                for i in 0..w {
+                    let v = g.v[(h - 1 - j) * w + i];
+                    if v != 0 {
+                        z[j * w + i] = (g.zmin + (v as f64 - 1.0) * g.step) as f32;
+                    }
+                }
+            }
+            sbmm_kernels::Grid::whole(origin[0] + g.ox as f64, origin[1] + g.oy as f64, g.cell as f64, w, h, z)
+        })
+        .collect()
+}
+
+/// The packed storm network, read back from disk and held against its source
+/// and against the rasters by other code than made it: every structure and
+/// conduit is there; the ground at each structure is the raster's; a moved
+/// pipe mouth is on a node of the raster, at or below the surveyed invert,
+/// within the search distance, and no node nearer is.
+fn verify_storm(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &sbmm_core::pack::Manifest) -> R<bool> {
+    let Ok(text) = fs::read_to_string(repo.join("data/storm_network.json")) else { return Ok(true) };
+    let src: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let Some((_, file)) = man.chunks.get(sbmm_compute::storm::CHUNK) else {
+        println!("storm network: not in the manifest");
+        return Ok(false);
+    };
+    let bytes = fs::read(out.join("http").join(format!("{file}.bin"))).map_err(|e| e.to_string())?;
+    let net = sbmm_compute::storm::from_json(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?;
+    let mut bad: Vec<String> = Vec::new();
+    let (sn, sc) = (src["nodes"].as_array().map_or(0, |a| a.len()), src["conduits"].as_array().map_or(0, |a| a.len()));
+    if (net.nodes.len(), net.links.len()) != (sn, sc) {
+        bad.push(format!("{} structures and {} conduits, the source has {sn} and {sc}", net.nodes.len(), net.links.len()));
+    }
+    // a raster's value at one of its own nodes, feet
+    let node = |g: &Grid, i: i64, j: i64| -> Option<f64> { g.at(g.ox + i * g.cell, g.oy + j * g.cell).map(|v| g.zmin + (v as f64 - 1.0) * g.step) };
+    // the app's elevation at a point: the first grid, finest first, with ground there (bilinear; one corner will do where some are missing)
+    let elev = |x: f64, y: f64| -> Option<(usize, f64)> {
+        stack.iter().enumerate().find_map(|(k, g)| {
+            let (fx, fy) = ((x - origin[0] - g.ox as f64) / g.cell as f64, (y - origin[1] - g.oy as f64) / g.cell as f64);
+            if fx < 0.0 || fy < 0.0 || fx > (g.w - 1) as f64 || fy > (g.h - 1) as f64 {
+                return None;
+            }
+            let (i, j) = ((fx.floor() as i64).min(g.w - 2), (fy.floor() as i64).min(g.h - 2));
+            let c = [node(g, i, j), node(g, i + 1, j), node(g, i, j + 1), node(g, i + 1, j + 1)];
+            let (u, v) = (fx - i as f64, fy - j as f64);
+            match c {
+                [Some(a), Some(b), Some(cc), Some(d)] => Some((k, a * (1.0 - u) * (1.0 - v) + b * u * (1.0 - v) + cc * (1.0 - u) * v + d * u * v)),
+                _ => c.iter().flatten().next().map(|z| (k, *z)),
+            }
+        })
+    };
+    let mut moved = 0;
+    for (n, s) in net.nodes.iter().zip(src["nodes"].as_array().into_iter().flatten()) {
+        if s["id"] != n.id.as_str() || s["x"].as_f64() != Some(n.x) || s["y"].as_f64() != Some(n.y) || s["invert_ft"].as_f64() != n.invert_ft {
+            bad.push(format!("{}: not the source's structure", n.id));
+            continue;
+        }
+        let here = elev(n.x, n.y);
+        match (n.ground_ft, here) {
+            (Some(g), Some((_, z))) if (g - z).abs() <= 0.006 => {}
+            (None, None) => {}
+            (g, z) => bad.push(format!("{}: ground {g:?}, the raster says {:?}", n.id, z.map(|z| z.1))),
+        }
+        let Some(m) = &n.mouth else { continue };
+        let (Some(inv), Some((k, ground))) = (n.invert_ft, here) else {
+            bad.push(format!("{}: a pipe mouth with no invert or no ground", n.id));
+            continue;
+        };
+        if ground <= inv {
+            bad.push(format!("{}: a pipe mouth where the ground ({ground:.2}) is not above the invert ({inv:.2})", n.id));
+        }
+        let Some(d) = m.moved_ft else { continue };
+        moved += 1;
+        // on a node of that raster, at or below the invert, in reach, and the nearest such
+        let g = &stack[k];
+        let (i, j) = (((m.x - origin[0] - g.ox as f64) / g.cell as f64).round() as i64, ((m.y - origin[1] - g.oy as f64) / g.cell as f64).round() as i64);
+        let on = (origin[0] + (g.ox + i * g.cell) as f64 - m.x).abs() < 1e-6 && (origin[1] + (g.oy + j * g.cell) as f64 - m.y).abs() < 1e-6;
+        let z = node(g, i, j);
+        if !on || z.is_none_or(|z| z > inv + 1e-9) || (d - (m.x - n.x).hypot(m.y - n.y)).abs() > 1e-6 || d > 30.0 {
+            bad.push(format!("{}: its mouth is not a raster node at or below the invert within 30 ft ({:?} at {d:.1} ft)", n.id, z));
+        }
+        let reach = (30.0 / g.cell as f64).ceil() as i64 + 1;
+        let (ci, cj) = (((n.x - origin[0] - g.ox as f64) / g.cell as f64).round() as i64, ((n.y - origin[1] - g.oy as f64) / g.cell as f64).round() as i64);
+        let nearer = (-reach..=reach).flat_map(|b| (-reach..=reach).map(move |a| (ci + a, cj + b))).any(|(a, b)| {
+            let (x, y) = (origin[0] + (g.ox + a * g.cell) as f64, origin[1] + (g.oy + b * g.cell) as f64);
+            node(g, a, b).is_some_and(|z| z <= inv) && (x - n.x).hypot(y - n.y) < d - 1e-6
+        });
+        if nearer {
+            bad.push(format!("{}: a node at or below the invert is nearer than its mouth", n.id));
+        }
+    }
+    for (l, s) in net.links.iter().zip(src["conduits"].as_array().into_iter().flatten()) {
+        let ends = (net.nodes.get(l.from).map(|n| n.id.as_str()), net.nodes.get(l.to).map(|n| n.id.as_str()));
+        if s["id"] != l.id.as_str() || (s["from"].as_str(), s["to"].as_str()) != ends || s["length_ft"].as_f64() != Some(l.length_ft) || s["pts"].as_array().map_or(0, |a| a.len()) != l.pts.len() {
+            bad.push(format!("{}: not the source's conduit", l.id));
+        }
+    }
+    println!("storm network: {} structures, {} conduits, {moved} pipe mouths moved: {}", net.nodes.len(), net.links.len(), if bad.is_empty() { "ok".to_string() } else { bad.join("; ") });
+    Ok(bad.is_empty())
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("sbmm-pack: {e}");
@@ -380,6 +587,21 @@ fn run() -> R<()> {
     let index = parse_index(&fs::read_to_string(repo.join("datajs/tiles/index.js")).map_err(|e| format!("index.js: {e}"))?)?;
 
     let (hchunks, srcs) = build_heights(&stack);
+    // ---- beside them, each grid's own tiles: what an analysis of ONE grid reads (`sbmm_core::survey`)
+    let mut ochunks: Vec<Chunk> = Vec::new();
+    for g in &stack {
+        let z = (g.cell as f64).log2().round() as i32;
+        let have: Vec<(u32, u32)> = hchunks.iter().filter(|c| c.z == z).map(|c| (c.x, c.y)).collect();
+        let (tiles, out, put) = own_tiles(&stack, g, z, &have);
+        let layer: &'static str = Box::leak(sbmm_core::survey::own_layer(&g.name).into_boxed_str());
+        let before = ochunks.len();
+        ochunks.extend(tiles.into_iter().map(|t| {
+            let bytes = t.to_bytes(DEFLATE);
+            Chunk { layer, z, x: t.x, y: t.y, name: chunk_name(&bytes), bytes }
+        }));
+        let bytes: usize = ochunks[before..].iter().map(|c| c.bytes.len()).sum();
+        println!("grid {}: its level's tiles carry another grid's ground at {out} nodes where it has none, and another value than its own at {put}: {} own tiles, {}", g.name, ochunks.len() - before, mb(bytes as u64));
+    }
     println!("height tiles built in {:.1} s", t0.elapsed().as_secs_f64());
     for (z, sc) in &srcs {
         let s: Vec<String> = stack.iter().zip(sc).map(|(g, n)| format!("{} {}", g.name, n)).collect();
@@ -445,6 +667,16 @@ fn run() -> R<()> {
         l.tiles.sort_by_key(|t| (t.1, t.0));
     }
     layers.insert("h".to_string(), Layer { kind: "height".into(), mime: None, zmin: stack[0].zmin as f32, step: stack[0].step as f32, levels: hl, origin: None, water: None });
+    for g in &stack {
+        let name = sbmm_core::survey::own_layer(&g.name);
+        let mut tiles: Vec<TileRef> = ochunks.iter().filter(|c| c.layer == name).map(|c| TileRef(c.x, c.y, c.bytes.len() as u32, c.name.clone())).collect();
+        if tiles.is_empty() {
+            continue;
+        }
+        tiles.sort_by_key(|t| (t.1, t.0));
+        let z = (g.cell as f64).log2().round() as i32;
+        layers.insert(name, Layer { kind: "own".into(), mime: None, zmin: g.zmin as f32, step: g.step as f32, levels: BTreeMap::from([(z, Level { cell: g.cell as f64, partial: true, tiles })]), origin: None, water: None });
+    }
     layers.insert("ortho".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: ol, origin: None, water: None });
     if let Some(w) = &world {
         layers.insert("w".to_string(), Layer { kind: "height".into(), mime: None, zmin: world::WZMIN as f32, step: world::WSTEP as f32, levels: wl, origin: Some(w.wo), water: Some(w.water) });
@@ -473,7 +705,7 @@ fn run() -> R<()> {
     }
     let mut man = Manifest {
         extent: ext[0].is_finite().then_some(ext),
-        grids: stack.iter().map(|g| sbmm_core::pack::SourceGrid { name: g.name.clone(), x0: origin[0] + g.ox as f64, y0: origin[1] + g.oy as f64, cell: g.cell as f64, w: g.w as u32, h: g.h as u32 }).collect(),
+        grids: stack.iter().map(|g| sbmm_core::pack::SourceGrid { name: g.name.clone(), x0: origin[0] + g.ox as f64, y0: origin[1] + g.oy as f64, cell: g.cell as f64, w: g.w as u32, h: g.h as u32, zmin: g.zmin, step: g.step }).collect(),
         lonlat: fs::read_to_string(repo.join("data/affine.json")).ok().and_then(|t| serde_json::from_str(&t).ok()),
         chunks: BTreeMap::new(),
         version: 1,
@@ -487,7 +719,19 @@ fn run() -> R<()> {
 
     // ---- the read-only map layers and the catalog (not tiles: keyed chunks)
     let lay = layers::build(&repo, &stack, origin)?;
-    let vchunks: Vec<(String, String, Vec<u8>)> = lay.chunks(origin).into_iter().map(|(k, b)| (k, chunk_name(&b), b)).collect();
+    let mut vchunks: Vec<(String, String, Vec<u8>)> = lay.chunks(origin).into_iter().map(|(k, b)| (k, chunk_name(&b), b)).collect();
+    // ---- the storm network as an analysis takes it: prepared over these same rasters
+    match fs::read_to_string(repo.join("data/storm_network.json")) {
+        Ok(text) => {
+            let d: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("data/storm_network.json: {e}"))?;
+            let net = sbmm_compute::storm::from_source(&d, &kernel_stack(&stack, origin))?;
+            let moved: Vec<String> = net.nodes.iter().filter_map(|n| Some(format!("{} {:.1} ft", n.id, n.mouth.as_ref()?.moved_ft?))).collect();
+            println!("storm network: {} structures, {} conduits; pipe mouths the lidar did not see, moved onto ground it did: {}", net.nodes.len(), net.links.len(), if moved.is_empty() { "none".into() } else { moved.join(", ") });
+            let b = sbmm_compute::storm::to_json(&net).into_bytes();
+            vchunks.push((sbmm_compute::storm::CHUNK.to_string(), chunk_name(&b), b));
+        }
+        Err(_) => println!("no data/storm_network.json: the storm network is not packed"),
+    }
     {
         let kb: Vec<(String, Vec<u8>)> = vchunks.iter().map(|c| (c.0.clone(), c.2.clone())).collect();
         layers::guard_cultural(&repo, &kb, origin)?;
@@ -504,7 +748,7 @@ fn run() -> R<()> {
     fs::create_dir_all(out.join("http")).map_err(|e| e.to_string())?;
     fs::create_dir_all(out.join("file")).map_err(|e| e.to_string())?;
     let mut uniq: HashMap<&str, &[u8]> = HashMap::new();
-    for (name, bytes) in all.iter().map(|c| (&c.name, &c.bytes)).chain(vchunks.iter().map(|c| (&c.1, &c.2))) {
+    for (name, bytes) in all.iter().map(|c| (&c.name, &c.bytes)).chain(ochunks.iter().map(|c| (&c.name, &c.bytes))).chain(vchunks.iter().map(|c| (&c.1, &c.2))) {
         if let Some(prev) = uniq.insert(name, bytes) {
             if prev != &bytes[..] {
                 return Err(format!("hash prefix collision on {name}"));
@@ -562,6 +806,8 @@ fn run() -> R<()> {
             ok &= world::verify(w, &out, &wchunks, &ichunks);
         }
         ok &= layers::verify(&repo, &out, &stack, origin, &man)?;
+        ok &= verify_storm(&repo, &out, &stack, origin, &man)?;
+        ok &= verify_survey(&out, &stack, &man)?;
         println!("verified in {:.1} s total", t0.elapsed().as_secs_f64());
         if !ok {
             return Err("verification failed".into());

@@ -33,15 +33,14 @@ const drawing = new Set<string>();
  *  the engine is asked each time which names it is missing, so a layer whose
  *  geometry arrives again is named again. */
 export function nameLayers(engine: Engine, scale: number, kick: () => void): void {
-  const tree = JSON.parse(engine.layers()) as { layers: { id: string; loaded: boolean }[] };
-  for (const l of tree.layers) {
-    if (!l.loaded || drawing.has(l.id)) continue;
-    const texts = JSON.parse(engine.label_texts(l.id)) as [string, string][];
+  for (const id of engine.unnamed()) {
+    if (drawing.has(id)) continue;
+    const texts = JSON.parse(engine.label_texts(id)) as [string, string][];
     if (!texts.length) continue;
-    drawing.add(l.id);
+    drawing.add(id);
     void draw(texts, scale)
-      .then(a => { if (a) { engine.put_label_atlas(l.id, a.picture, a.rects, scale); kick(); } })
-      .finally(() => drawing.delete(l.id));
+      .then(a => { if (a) { engine.put_label_atlas(id, a.picture, a.rects, scale); kick(); } })
+      .finally(() => drawing.delete(id));
   }
 }
 

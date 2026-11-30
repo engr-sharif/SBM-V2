@@ -232,6 +232,15 @@ impl<T: Laid> Batch<T> {
 /// The ids of the engine's own layers: the user's features, and the sketch in hand.
 pub const WORK: &str = "mywork/features";
 pub const SKETCH: &str = "mywork/sketch";
+/// What the raindrops' runs have beside their lines: pipes, ponds, where each set down.
+/// It goes on and off with the user's features and is not listed apart from them.
+pub const WATER: &str = "mywork/water";
+/// A layer of the engine's own that the layer tree does not list and the pick does not answer for.
+pub fn unlisted(id: &str) -> bool {
+    id == SKETCH || id == WATER
+}
+const RUN: &str = "#4FC3F7";
+const PIPE: &str = "#7FA7C9";
 
 /// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`);
 /// the sketch has a fourth, the mark the page points with.
@@ -259,8 +268,15 @@ fn own_layers() -> Vec<LayerDecl> {
         label_priority: priority,
         provenance: None,
     };
+    use sbmm_core::catalog::Naming;
+    // a pond is named once it is big enough on the view to be read; a pipe, as a note
+    let named = |mut c: Class, style: &str, min_px: f32| {
+        c.naming = Some(Naming { style: style.into(), min_px, ..Default::default() });
+        c
+    };
     vec![
-        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true)], 20.0),
+        decl(WATER, "Water", vec![named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false)], 19.0),
+        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), class("raindrop", RUN, 2.8, None, None, None, true)], 20.0),
         decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false)], 0.0),
     ]
 }
@@ -718,7 +734,7 @@ impl Layers {
     pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64, at: [f32; 2]) -> Vec<Found> {
         let mut out = Vec::new();
         for (li, l) in self.list.iter().enumerate().rev() {
-            let (Some(x_), true) = (l.loaded.as_ref(), l.on && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
+            let (Some(x_), true) = (l.loaded.as_ref(), l.on && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
             for h in x_.index.near(&x_.vector, x, y, reach) {
                 if self.only_a_name(li, h.feature) {
                     continue;
@@ -744,7 +760,7 @@ impl Layers {
     /// features — which (the store knows what that one is called).
     pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Option<([f64; 2], String, Option<u32>)> {
         let mut best: Option<([f64; 2], f64, String, Option<u32>)> = None;
-        for (li, l) in self.list.iter().enumerate().filter(|(_, l)| l.on && l.opacity > 0.0 && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
+        for (li, l) in self.list.iter().enumerate().filter(|(_, l)| l.on && l.opacity > 0.0 && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
             let Some(v) = l.loaded.as_ref() else { continue };
             for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && !self.only_a_name(li, h.feature)) {
                 if let Some((p, d)) = v.vector.nearest_vertex(h.feature, x, y).filter(|n| n.1 <= reach && best.as_ref().is_none_or(|b| n.1 < b.1)) {
