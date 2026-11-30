@@ -53,29 +53,59 @@ called ported:
   hosted and installed app, and script files for a folder opened from disk;
 - no analytics, no CDNs, no network calls from the app.
 
-## 3. The proof (done)
+## 3. The proof (done), and the streamed engine (phase 1, in progress)
 
 Before committing the plan to Rust and WebGPU, the riskiest part was built:
-`v2/` holds a Rust workspace whose engine draws the real 2-ft site terrain
-(21.6 million survey nodes) with the 1.5-ft photograph on it.
+`v2/` holds a Rust workspace whose engine draws the real site with the
+photograph on it. It first loaded the grid whole; it now **streams**: the page
+downloads a 0.43 MB boot bundle, draws, and fetches the rest by need.
 
-![the whole site, one draw call, WebGPU](img/spike_overview_webgpu.png)
+![plan view: the same scene from above, WebGL2](img/engine_plan_webgl2.png)
+
+![low over the mine, WebGPU](img/engine_near_webgpu.png)
 
 Same machine, same software renderer, 1440 × 900:
 
-| | current app | V2 engine proof |
+| | current app | V2 engine |
 |---|---|---|
+| download before the first frame | 84.2 MB | **0.43 MB** |
+| first frame after the page opens | 6.6 s | **0.19 s** (WebGPU), 0.67 s (WebGL2) |
+| whole test session (three views, both zooms) | 84.2 MB | 7.7–8.3 MB, 454–484 files |
 | draw calls for the ground | one per tile (9–30) | **1** |
-| triangles, site overview | 840,000 (std) – 2,690,000 (high) | 188,000 |
-| frame, ground only | 1,008 ms (std) – 3,299 ms (high) | **137 ms** (WebGL2), 204 ms (WebGPU) |
-| engine CPU per frame | tens of ms of JavaScript | **0.3–0.6 ms** |
+| triangles | 840,000 (std) – 2,690,000 (high) | 203,000 (site) – 584,000 (low over the mine) |
+| frame, site overview | 1,008 ms (std) – 3,299 ms (high) | **171 ms** (WebGL2), 227 ms (WebGPU) |
+| frame, low over the mine | — | 327 ms (WebGL2), 410 ms (WebGPU) |
+| frame, plan view at 0.5 ft/px | Leaflet (a different renderer) | 247 ms (WebGL2), 299 ms (WebGPU) |
+| engine CPU per settled frame | tens of ms of JavaScript | **0.1–0.6 ms** |
 | works on WebGPU and WebGL2 | WebGL2 only | both, verified by reading pixels back |
 
-It is a proof, not the product: no streaming yet (it loads the grid whole), no
-layers, flat shading. What it settles: the toolchain builds here, the newest
-wgpu runs in the browser on both backends, the level-of-detail rules hold
-(tested natively: the patches tile the ground exactly, neighbours differ by at
-most one level), and the frame cost is where the plan needs it.
+What is in it:
+
+- **the pack** (`sbmm-pack`, `sbmm-core/src/pack.rs`): heights as the survey's
+  16-bit integers in 257 × 257 tiles (predicted, byte-split, deflated: 16.5 MB
+  for every level of all three grids), the photographs as JPEG tiles (15.3 MB),
+  a manifest, and two transports written from one build — `http/*.bin` and
+  `file/*.js`. Every decoded height is checked against the source grids: 0
+  mismatches;
+- **the ground** (`sbmm-core/src/terrain.rs`): continuous level of detail over
+  whatever tiles are resident; it refines only into tiles it holds and asks for
+  the ones it lacks, so the picture is always whole and sharpens as data lands;
+- **the photograph** (`sbmm-core/src/pages.rs`): a page table on the GPU says,
+  for every spot, which loaded picture is the finest; the shader looks it up
+  per pixel. The plan view and the 3D view are the same lookup;
+- **the light**: per pixel from the survey's own heights, and the photograph
+  shown as photographed — multiplied by (light now) ÷ (light then), exactly 1
+  until the sun is moved.
+
+26 native tests cover the rules (the patches tile the ground exactly once,
+neighbours differ by at most one level, streaming converges, eviction never
+takes what a frame is using, the codec round-trips and refuses damaged data).
+
+Known and not yet done: while tiles are still arriving a seam can open between
+two levels (no skirts yet); uploads are not yet spread over a per-frame budget,
+so settling a new view under the software renderer takes seconds; anisotropic
+filtering of the photograph is built and off on software renderers (it doubled
+the frame there; on a GPU it is nearly free).
 
 ## 4. The scoreboard
 

@@ -11,8 +11,8 @@
 //! easting of 6.37 million feet has half a foot of resolution in an `f32`.
 
 pub mod camera;
-pub mod height;
-pub mod lod;
 pub mod pack;
+pub mod pages;
+pub mod terrain;
 
 pub use glam;

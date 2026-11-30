@@ -7,34 +7,44 @@
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::camera::Camera;
 use sbmm_core::glam::{DVec3, Vec3};
-use sbmm_core::height::{HeightPyramid, MinMaxTree};
-use sbmm_core::lod::{self, LodConfig, Patch};
+use sbmm_core::pack::{self, HeightTile, Manifest, NODES};
+use sbmm_core::pages::ImagePager;
+use sbmm_core::terrain::{Ground, LodConfig, Patch, TileId, TileIndex, PATCH_QUADS};
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
-const MAX_LEVELS: usize = 12;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Layers of the two array textures: how many tiles are resident at once.
+const HEIGHT_LAYERS: u32 = 224;
+const IMAGE_LAYERS: u32 = 256;
+/// The boot bundle carries every tile at or above this level; they are never evicted.
+const PIN_Z: i32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     view_proj: [f32; 16],
     eye: [f32; 4],
-    grid: [f32; 4],
-    zq: [f32; 4],
+    hq: [f32; 4],
     sun: [f32; 4],
+    sun0: [f32; 4],
     misc: [f32; 4],
-    drape: [f32; 4],
-    lvl: [[u32; 4]; MAX_LEVELS],
+    img: [f32; 4],
 }
 
-struct Terrain {
-    pyramid: HeightPyramid,
-    tree: MinMaxTree,
-    bind: wgpu::BindGroup,
-    lvl: [[u32; 4]; MAX_LEVELS],
-    /// south-west corner and size of the draped image, world ft
-    drape: Option<[f64; 4]>,
+/// The streamed ground and its picture.
+struct World {
+    origin: DVec3,
+    ground: Ground,
+    pager: ImagePager,
     heights: wgpu::Texture,
+    images: wgpu::Texture,
+    table: wgpu::Texture,
+    bind: wgpu::BindGroup,
+    /// chunk key -> file name
+    names: HashMap<String, String>,
+    /// what the last frame asked for, most wanted first: `"<key> <name>"`
+    wanted: Vec<String>,
 }
 
 #[wasm_bindgen]
@@ -57,19 +67,28 @@ pub struct Engine {
     instances: wgpu::Buffer,
     instance_cap: u64,
     sampler: wgpu::Sampler,
-    blank: wgpu::TextureView,
 
-    terrain: Option<Terrain>,
+    world: Option<World>,
     camera: Camera,
     cfg: LodConfig,
-    z_scale: f32,
     lod_tint: bool,
+    imagery: bool,
+    /// Longest-to-shortest footprint the photograph is filtered over: 1 = off.
+    aniso: f32,
+    /// towards the sun now, and in the photograph
     sun: Vec3,
-    stats: [f64; 8],
+    sun0: Vec3,
+    stats: [f64; 10],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
     JsValue::from_str(&e.to_string())
+}
+
+/// Unit vector towards a sun at a compass azimuth and an elevation, degrees.
+fn sun_dir(az: f32, el: f32) -> Vec3 {
+    let (a, e) = (az.to_radians(), el.to_radians());
+    Vec3::new(a.sin() * e.cos(), a.cos() * e.cos(), e.sin())
 }
 
 #[wasm_bindgen]
@@ -101,12 +120,7 @@ impl Engine {
         let info = adapter.get_info();
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("sbmm"),
-                required_features: wgpu::Features::empty(),
-                required_limits: limits,
-                ..Default::default()
-            })
+            .request_device(&wgpu::DeviceDescriptor { label: Some("sbmm"), required_features: wgpu::Features::empty(), required_limits: limits, ..Default::default() })
             .await
             .map_err(js_err)?;
 
@@ -126,10 +140,13 @@ impl Engine {
         surface.configure(&device, &config);
         let depth = make_depth(&device, config.width, config.height);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("terrain"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()),
-        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(include_str!("terrain.wgsl").into()) });
+        let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain"),
             entries: &[
@@ -139,31 +156,13 @@ impl Engine {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                tex(1, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                tex(2, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                tex(4, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("terrain"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("terrain"),
             layout: Some(&pl),
@@ -172,15 +171,11 @@ impl Engine {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 8,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 16,
+                        array_stride: std::mem::size_of::<Patch>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![1 => Uint32x4],
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Uint32x4],
                     }),
                 ],
             },
@@ -209,34 +204,22 @@ impl Engine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-
-        let cfg = LodConfig::default();
-        let (grid_vb, grid_ib, grid_indices) = make_grid(&device, &queue, cfg.leaf / 2);
+        let (grid_vb, grid_ib, grid_indices) = make_grid(&device, &queue, PATCH_QUADS);
         let instance_cap = 4096u64;
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("patches"),
-            size: instance_cap * 16,
+            size: instance_cap * std::mem::size_of::<Patch>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ortho"),
+            label: Some("pages"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
-        let blank_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("blank"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let blank = blank_tex.create_view(&Default::default());
 
         Ok(Engine {
             surface,
@@ -256,22 +239,16 @@ impl Engine {
             instances,
             instance_cap,
             sampler,
-            blank,
-            terrain: None,
-            camera: Camera {
-                target: DVec3::ZERO,
-                azimuth: 0.0,
-                elevation: 0.7,
-                range: 3000.0,
-                fov_y: 0.96,
-                aspect: width as f64 / height.max(1) as f64,
-                viewport_h: height as f64,
-            },
-            cfg,
-            z_scale: 1.0,
+            world: None,
+            camera: Camera { target: DVec3::ZERO, azimuth: 0.0, elevation: 0.7, range: 3000.0, fov_y: 0.96, aspect: width as f64 / height.max(1) as f64, viewport_h: height as f64 },
+            cfg: LodConfig::default(),
             lod_tint: false,
-            sun: Vec3::new(0.0, -0.84, 0.54).normalize(),
-            stats: [0.0; 8],
+            imagery: true,
+            aniso: 1.0,
+            // the photograph was taken at a late-January midday: sun due south, 33 degrees up
+            sun: sun_dir(180.0, 33.0),
+            sun0: sun_dir(180.0, 33.0),
+            stats: [0.0; 10],
         })
     }
 
@@ -279,90 +256,119 @@ impl Engine {
         format!("{} · {}", self.backend, self.adapter_name)
     }
 
-    /// The ground: `w * h` quantised nodes, row 0 = SOUTH.
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_heights(&mut self, x0: f64, y0: f64, cell: f64, zmin: f32, step: f32, w: u32, h: u32, data: &[u16]) -> Result<(), JsValue> {
-        let t0 = now();
-        let pyramid = HeightPyramid::build(x0, y0, cell, zmin, step, w, h, data.to_vec(), self.cfg.levels + 1);
-        let tree = MinMaxTree::build(&pyramid, self.cfg.leaf, self.cfg.levels);
-
-        // every level in one atlas: level 0 on the left, the rest stacked beside it
-        let w1 = pyramid.levels.get(1).map(|l| l.w).unwrap_or(0);
-        let (aw, ah) = (w + w1, h + 16);
-        let max = self.device.limits().max_texture_dimension_2d;
-        if aw > max || ah > max {
-            return Err(JsValue::from_str(&format!("height atlas {aw}x{ah} exceeds this device's {max}")));
+    /// The chunks of a bundle, as `[key, bytes, key, bytes, ...]`.
+    pub fn bundle_entries(bytes: &[u8]) -> Result<js_sys::Array, JsValue> {
+        let out = js_sys::Array::new();
+        for (k, v) in pack::read_bundle(bytes).map_err(js_err)? {
+            out.push(&JsValue::from_str(k));
+            out.push(&js_sys::Uint8Array::from(v));
         }
-        let heights = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("heights"),
-            size: wgpu::Extent3d { width: aw, height: ah, depth_or_array_layers: 1 },
-            mip_level_count: 1,
+        Ok(out)
+    }
+
+    /// The pack's manifest: what exists. Creates the GPU side of the world.
+    pub fn set_manifest(&mut self, json: &str) -> Result<(), JsValue> {
+        let m = Manifest::from_json(json).map_err(js_err)?;
+        let hi = TileIndex::from_manifest(&m, "h").ok_or_else(|| JsValue::from_str("the pack has no height layer"))?;
+        let ii = TileIndex::from_manifest(&m, "ortho").ok_or_else(|| JsValue::from_str("the pack has no ortho layer"))?;
+        let mut names = HashMap::new();
+        for (name, layer) in &m.layers {
+            for (&z, lv) in &layer.levels {
+                for t in &lv.tiles {
+                    names.insert(pack::tile_key(name, z, t.0, t.1), t.3.clone());
+                }
+            }
+        }
+        let array = |label, format, side, layers, usage| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let max = self.device.limits().max_texture_array_layers;
+        let heights = array("heights", wgpu::TextureFormat::R16Uint, NODES, HEIGHT_LAYERS.min(max), wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let images = array(
+            "images",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            pack::TILE,
+            IMAGE_LAYERS.min(max),
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let pager = ImagePager::new(ii, IMAGE_LAYERS.min(max), PIN_Z);
+        let side = pager.table_side();
+        let levels = (pager.index.z_hi - pager.index.z_lo + 1) as u32;
+        let table = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("page table"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Uint,
+            format: wgpu::TextureFormat::R32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let mut lvl = [[0u32; 4]; MAX_LEVELS];
-        let mut y = 0u32;
-        for (k, l) in pyramid.levels.iter().enumerate().take(MAX_LEVELS) {
-            let (ox, oy) = if k == 0 { (0, 0) } else { (w, y) };
-            if k > 0 {
-                y += l.h;
-            }
-            lvl[k] = [ox, oy, l.w, l.h];
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &heights, mip_level: 0, origin: wgpu::Origin3d { x: ox, y: oy, z: 0 }, aspect: wgpu::TextureAspect::All },
-                bytemuck::cast_slice(&l.data),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(l.w * 2), rows_per_image: Some(l.h) },
-                wgpu::Extent3d { width: l.w, height: l.h, depth_or_array_layers: 1 },
-            );
-        }
-        let bind = self.bind(&heights, &self.blank);
-        let (zlo, zhi) = pyramid.range();
-        self.camera.target = DVec3::new(x0 + w as f64 * cell * 0.5, y0 + h as f64 * cell * 0.5, ((zlo + zhi) * 0.5) as f64);
-        self.terrain = Some(Terrain { pyramid, tree, bind, lvl, drape: None, heights });
-        self.stats[6] = now() - t0;
+        let view = |t: &wgpu::Texture, d| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d), ..Default::default() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view(&heights, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(&images, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view(&table, wgpu::TextureViewDimension::D2)) },
+            ],
+        });
+        let origin = DVec3::new(m.origin[0], m.origin[1], 0.0);
+        let ground = Ground::new(hi, HEIGHT_LAYERS.min(max), PIN_Z);
+        self.world = Some(World { origin, ground, pager, heights, images, table, bind, names, wanted: Vec::new() });
         Ok(())
     }
 
-    /// Drape a picture over the ground. `source` is an `ImageBitmap`.
-    pub fn set_drape(&mut self, source: web_sys::ImageBitmap, x0: f64, y0: f64, w_ft: f64, h_ft: f64) -> Result<(), JsValue> {
-        let (w, h) = (source.width(), source.height());
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("drape"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+    /// A height chunk has arrived. False when there is no room for it this frame.
+    pub fn put_height(&mut self, bytes: &[u8]) -> Result<bool, JsValue> {
+        let Some(w) = self.world.as_mut() else { return Ok(false) };
+        let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
+        let Some(layer) = w.ground.insert(&t) else { return Ok(false) };
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &w.heights, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&t.data),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(NODES * 2), rows_per_image: Some(NODES) },
+            wgpu::Extent3d { width: NODES, height: NODES, depth_or_array_layers: 1 },
+        );
+        Ok(true)
+    }
+
+    /// An image chunk has arrived, already decoded by the browser.
+    pub fn put_image(&mut self, z: i32, x: u32, y: u32, source: web_sys::ImageBitmap) -> bool {
+        let Some(w) = self.world.as_mut() else { return false };
+        let Some(layer) = w.pager.insert(TileId { z, x, y }) else { return false };
         self.queue.copy_external_image_to_texture(
             &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(source), origin: wgpu::Origin2d::ZERO, flip_y: false },
             wgpu::CopyExternalImageDestInfo {
-                texture: &tex,
+                texture: &w.images,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
                 aspect: wgpu::TextureAspect::All,
                 color_space: wgpu::PredefinedColorSpace::Srgb,
                 premultiplied_alpha: false,
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: pack::TILE, height: pack::TILE, depth_or_array_layers: 1 },
         );
-        let view = tex.create_view(&Default::default());
-        if let Some(t) = self.terrain.as_mut() {
-            t.drape = Some([x0, y0, w_ft, h_ft]);
-        }
-        let bind = self.terrain.as_ref().map(|t| self.bind(&t.heights, &view));
-        if let (Some(t), Some(b)) = (self.terrain.as_mut(), bind) {
-            t.bind = b;
-        }
-        Ok(())
+        true
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// What the last frame asked for, most wanted first: `"<key> <file name>"`.
+    pub fn wanted(&self) -> Vec<String> {
+        self.world.as_ref().map(|w| w.wanted.clone()).unwrap_or_default()
+    }
+
     pub fn set_camera(&mut self, tx: f64, ty: f64, tz: f64, azimuth: f64, elevation: f64, range: f64) {
         self.camera.target = DVec3::new(tx, ty, tz);
         self.camera.azimuth = azimuth;
@@ -370,16 +376,22 @@ impl Engine {
         self.camera.range = range;
     }
 
-    /// The orbit target, so a page can start from where the ground is.
-    pub fn target(&self) -> Vec<f64> {
-        vec![self.camera.target.x, self.camera.target.y, self.camera.target.z]
-    }
-
-    pub fn set_options(&mut self, pixel_error: f32, z_scale: f32, lod_tint: bool) {
+    pub fn set_options(&mut self, pixel_error: f32, z_scale: f32, lod_tint: bool, imagery: bool) {
         self.cfg.pixel_error = pixel_error;
-        self.z_scale = z_scale;
         self.cfg.z_scale = z_scale;
         self.lod_tint = lod_tint;
+        self.imagery = imagery;
+    }
+
+    /// Anisotropic filtering of the photograph, 1 (off) to 8. Nearly free on a
+    /// GPU; on a software renderer it costs more than the rest of the frame.
+    pub fn set_anisotropy(&mut self, ratio: f32) {
+        self.aniso = ratio.clamp(1.0, 8.0);
+    }
+
+    /// Where the sun is, compass azimuth and elevation in degrees.
+    pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
+        self.sun = sun_dir(azimuth, elevation.clamp(4.0, 90.0));
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -391,43 +403,65 @@ impl Engine {
         self.camera.viewport_h = self.config.height as f64;
     }
 
-    /// Draw one frame. Returns
-    /// `[patches, triangles, select ms, frame cpu ms, visited, culled, build ms, range0]`.
+    /// Draw one frame. Returns `[patches, triangles, select ms, frame cpu ms,
+    /// visited, culled, height tiles resident, image tiles resident, wanted, range0]`.
     pub fn frame(&mut self) -> Result<Vec<f64>, JsValue> {
         let t0 = now();
-        let Some(t) = self.terrain.as_ref() else {
+        let Some(w) = self.world.as_mut() else {
             return Ok(self.stats.to_vec());
         };
-        let origin = DVec3::new(t.pyramid.x0, t.pyramid.y0, 0.0);
         let mut cam = self.camera;
-        cam.target.z *= self.z_scale as f64;
-        let view = cam.view(origin);
-        let sel = lod::select(&t.pyramid, &t.tree, &view, &self.cfg);
+        cam.target.z *= self.cfg.z_scale as f64;
+        let view = cam.view(w.origin);
+        let sel = w.ground.select(&view, &self.cfg);
+        let images = w.pager.want(&sel, view.px_per_rad);
+        w.wanted.clear();
+        for (name, list) in [("h", &sel.wanted), ("ortho", &images)] {
+            for id in list.iter() {
+                let key = pack::tile_key(name, id.z, id.x, id.y);
+                if let Some(file) = w.names.get(&key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
+        }
+        if w.pager.dirty {
+            w.pager.dirty = false;
+            let side = w.pager.table_side();
+            for (k, level) in w.pager.table().iter().enumerate() {
+                let s = side >> k;
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &w.table, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    bytemuck::cast_slice(level),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 4), rows_per_image: Some(s) },
+                    wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+                );
+            }
+        }
         let t1 = now();
 
         let n = sel.patches.len() as u64;
+        let stride = std::mem::size_of::<Patch>() as u64;
         if n > self.instance_cap {
             self.instance_cap = n.next_power_of_two();
             self.instances = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("patches"),
-                size: self.instance_cap * 16,
+                size: self.instance_cap * stride,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
         }
         self.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice::<Patch, u8>(&sel.patches));
 
-        let top = (self.cfg.levels - 1).min(t.tree.levels.len() as u32 - 1);
-        let d = t.drape.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let gi = &w.ground.index;
+        let pi = &w.pager.index;
         let g = Globals {
             view_proj: view.view_proj.to_cols_array(),
             eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, sel.range0],
-            grid: [(t.pyramid.x0 - origin.x) as f32, (t.pyramid.y0 - origin.y) as f32, t.pyramid.cell as f32, self.z_scale],
-            zq: [t.pyramid.zmin - origin.z as f32, t.pyramid.step, self.cfg.morph_start, (self.cfg.leaf / 2) as f32],
-            sun: [self.sun.x, self.sun.y, self.sun.z, 0.42],
-            misc: [top as f32, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, t.drape.is_some() as u32 as f32],
-            drape: [(d[0] - origin.x) as f32, (d[1] - origin.y) as f32, (1.0 / d[2]) as f32, (1.0 / d[3]) as f32],
-            lvl: t.lvl,
+            hq: [gi.zmin, gi.step, self.cfg.morph_start, self.cfg.z_scale],
+            sun: [self.sun.x, self.sun.y, self.sun.z, 0.38],
+            sun0: [self.sun0.x, self.sun0.y, self.sun0.z, 1.0],
+            misc: [gi.z_hi as f32, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
+            img: [pi.z_lo as f32, (pi.z_hi - pi.z_lo + 1) as f32, w.pager.table_side() as f32, self.aniso],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -458,48 +492,41 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &t.bind, &[]);
-            pass.set_vertex_buffer(0, self.grid_vb.slice(..));
-            pass.set_vertex_buffer(1, self.instances.slice(..n * 16));
-            pass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..self.grid_indices, 0, 0..n as u32);
+            if n > 0 {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &w.bind, &[]);
+                pass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..n * stride));
+                pass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..self.grid_indices, 0, 0..n as u32);
+            }
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
 
-        let q = (self.cfg.leaf / 2) as f64;
-        self.stats = [n as f64, n as f64 * q * q * 2.0, t1 - t0, now() - t0, sel.visited as f64, sel.culled as f64, self.stats[6], sel.range0 as f64];
+        let q = PATCH_QUADS as f64;
+        self.stats = [
+            n as f64,
+            n as f64 * q * q * 2.0,
+            t1 - t0,
+            now() - t0,
+            sel.visited as f64,
+            sel.culled as f64,
+            w.ground.resident() as f64,
+            w.pager.resident() as f64,
+            w.wanted.len() as f64,
+            sel.range0 as f64,
+        ];
         Ok(self.stats.to_vec())
     }
-}
 
-#[wasm_bindgen]
-impl Engine {
-    /// Resolves when the GPU has finished the work submitted so far — the honest
-    /// end of a frame, for measuring.
+    /// Resolves when the GPU has finished the work submitted so far.
     pub fn gpu_idle(&self) -> js_sys::Promise {
         let queue = self.queue.clone();
         js_sys::Promise::new(&mut move |resolve, _reject| {
             queue.on_submitted_work_done(move || {
                 let _ = resolve.call0(&JsValue::NULL);
             });
-        })
-    }
-}
-
-impl Engine {
-    fn bind(&self, heights: &wgpu::Texture, ortho: &wgpu::TextureView) -> wgpu::BindGroup {
-        let hv = heights.create_view(&Default::default());
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terrain"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hv) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(ortho) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
         })
     }
 }
