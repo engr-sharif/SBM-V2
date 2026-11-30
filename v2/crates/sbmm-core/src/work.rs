@@ -35,6 +35,83 @@ pub struct Feature {
     /// For a line that water traced rather than a hand drew: what the trace found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Box<Flow>>,
+    /// For a line that is a fence: how the section along it is cut and drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence: Option<Box<Fence>>,
+}
+
+/// A fence: a section through the borings along the feature's line. This is
+/// all that is kept of one. Which holes are on it, the ground along it and the
+/// drawing are worked out from the line, these and the logs when they are
+/// asked for — so opening a session runs nothing, and a fence follows its line
+/// when the line is reshaped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fence {
+    /// A boring within this many feet of the line, either side, is on the fence.
+    pub swath_ft: f64,
+    /// How many times larger heights are drawn than distances.
+    pub ve: f64,
+    /// The holes the fence was drawn through, in order: then those are on it
+    /// and no others, whatever the swath.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<String>,
+}
+
+impl Default for Fence {
+    fn default() -> Fence {
+        Fence { swath_ft: 150.0, ve: 2.0, through: Vec::new() }
+    }
+}
+
+impl Fence {
+    /// The same fence with its numbers made ones a section can be cut with: a
+    /// swath of 1 to 2,000 ft, heights 1 to 20 times the distances.
+    pub fn sane(mut self) -> Fence {
+        self.swath_ft = if self.swath_ft.is_finite() { self.swath_ft.clamp(1.0, 2000.0) } else { 150.0 };
+        self.ve = if self.ve.is_finite() { self.ve.clamp(1.0, 20.0) } else { 2.0 };
+        self
+    }
+
+    /// The ground a boring is on the fence within, as one outline: the line
+    /// moved the swath to its left, and back along itself the swath to its
+    /// right, with a corner where the line bends (a sharp bend's corner is
+    /// held to three swaths out, so a hairpin does not throw a spike across
+    /// the site). Nothing for a fence through named holes: it has no swath.
+    pub fn band(&self, pts: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
+        if !self.through.is_empty() {
+            return None;
+        }
+        // the line without points that repeat: a stretch of no length has no side
+        let mut line: Vec<[f64; 2]> = Vec::new();
+        for p in pts {
+            if line.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1e-6) {
+                line.push(*p);
+            }
+        }
+        if line.len() < 2 {
+            return None;
+        }
+        // the unit normal to the left of each stretch
+        let left: Vec<[f64; 2]> = line.windows(2).map(|w| { let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]); let len = dx.hypot(dy); [-dy / len, dx / len] }).collect();
+        let n = line.len();
+        let out: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let (a, b) = (left[i.saturating_sub(1)], left[i.min(n - 2)]);
+                let (mx, my) = (a[0] + b[0], a[1] + b[1]);
+                let m = mx.hypot(my);
+                if m < 1e-9 {
+                    return a; // the line doubles back on itself: the corner is the stretch's own side
+                }
+                // the corner where the two sides meet: along the bisector, further out the sharper the bend
+                let k = (1.0 / (m / 2.0)).min(3.0) / m;
+                [mx * k, my * k]
+            })
+            .collect();
+        let side = |sign: f64| -> Vec<[f64; 2]> { (0..n).map(|i| [line[i][0] + out[i][0] * self.swath_ft * sign, line[i][1] + out[i][1] * self.swath_ft * sign]).collect() };
+        let mut ring = side(1.0);
+        ring.extend(side(-1.0).into_iter().rev());
+        Some(ring)
+    }
 }
 
 /// A raindrop's run: where water set down at the line's first point goes.
@@ -202,7 +279,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None };
+        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None, fence: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -214,10 +291,38 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)) };
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)), fence: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
+    }
+
+    /// Add a fence: a line, and how the section along it is cut. One edit.
+    pub fn add_fence(&mut self, name: &str, pts: &[[f64; 2]], fence: Fence) -> Option<u64> {
+        if pts.len() < 2 || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.next += 1;
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Fence") } else { name.to_string() }, pts: pts.to_vec(), flow: None, fence: Some(Box::new(fence.sane())) };
+        self.features.push(f.clone());
+        self.did(Edit::Add(f, self.features.len() - 1));
+        Some(self.next)
+    }
+
+    /// Cut a fence differently: another swath, another exaggeration. False if
+    /// the feature is not a fence or nothing would change.
+    pub fn set_fence(&mut self, id: u64, swath_ft: f64, ve: f64) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        let Some(was) = f.fence.as_deref() else { return false };
+        let now = Fence { swath_ft, ve, through: was.through.clone() }.sane();
+        if *was == now {
+            return false;
+        }
+        let before = f.clone();
+        f.fence = Some(Box::new(now));
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
     }
 
     pub fn remove(&mut self, id: u64) -> bool {
@@ -328,30 +433,31 @@ impl Store {
         };
         for f in list {
             // this app's own feature, or the current app's
-            let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>)> = if f.get("kind").is_some() {
-                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow))
+            let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>)> = if f.get("kind").is_some() {
+                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane()))))
             } else {
                 let pts: Vec<[f64; 2]> = f["pts"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 let name = f["name"].as_str().unwrap_or("").to_string();
                 match f["type"].as_str().unwrap_or("") {
-                    "line" | "profile" | "ink" => Some((Kind::Line, name, pts, None)),
-                    "area" | "volume" => Some((Kind::Area, name, pts, None)),
-                    "spot" => Some((Kind::Point, name, pts, None)),
-                    "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))))),
+                    "line" | "profile" | "ink" => Some((Kind::Line, name, pts, None, None)),
+                    "area" | "volume" => Some((Kind::Area, name, pts, None, None)),
+                    "spot" => Some((Kind::Point, name, pts, None, None)),
+                    "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))), None)),
+                    "fence" => Some((Kind::Line, name, pts, None, Some(Box::new(fence_of_v1(&f["props"]))))),
                     other => {
                         leave(&mut out, if other.is_empty() { "unnamed kind" } else { other });
                         None
                     }
                 }
             };
-            let Some((kind, name, pts, flow)) = read else { continue };
+            let Some((kind, name, pts, flow, fence)) = read else { continue };
             if pts.len() < fewest(kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
                 leave(&mut out, "without points");
                 continue;
             }
             self.next += 1;
-            let name = if name.is_empty() { self.name_for(kind) } else { name };
-            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow };
+            let name = if !name.is_empty() { name } else if fence.is_some() { self.numbered("Fence") } else { self.name_for(kind) };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -383,12 +489,16 @@ impl Store {
     }
 
     /// The features as a layer to draw and to pick: classes 0 line, 1 area,
-    /// 2 point, 3 a raindrop's run over the ground; a feature's place in the
+    /// 2 point, 3 a raindrop's run over the ground, 4 a fence's line; a feature's place in the
     /// layer is its place in the store. `label` gives what is written beside each.
     pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
         for f in &self.features {
             let text = label(f);
+            if f.fence.is_some() {
+                l.push_line(4, &text, &[&f.pts]);
+                continue;
+            }
             match (f.kind, &f.flow) {
                 (Kind::Point, _) => l.push_point(2, &text, f.pts[0]),
                 (Kind::Line, Some(flow)) => {
@@ -407,11 +517,16 @@ impl Store {
     }
 
     /// What the runs have beside their lines, as a second layer: classes 0 a
-    /// pipe the water goes through, 1 a pond it fills, 2 where the drop set
+    /// pipe the water goes through, 1 a pond it fills, 4 the ground a fence
+    /// takes its borings from (3 is the engine's own: a way out), 2 where the drop set
     /// down. `pipe` and `pond` give what is written on each.
     pub fn water(&self, pipe: impl Fn(&Leg) -> String, pond: impl Fn(&Pond) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
         for f in &self.features {
+            // the ground a fence takes its borings from
+            if let Some(band) = f.fence.as_ref().and_then(|x| x.band(&f.pts)) {
+                l.push_polygon(4, "", &[(&band[..], false)]);
+            }
             let Some(flow) = &f.flow else { continue };
             for p in &flow.ponds {
                 let Some(shore) = p.rings.first().filter(|r| r.len() >= 3) else { continue };
@@ -438,6 +553,18 @@ impl Store {
         }
         l
     }
+}
+
+/// A fence as the current app kept it (`props` of a `fence` feature): its
+/// swath, its exaggeration and the holes it was drawn through.
+fn fence_of_v1(p: &serde_json::Value) -> Fence {
+    let d = Fence::default();
+    Fence {
+        swath_ft: p["swath_ft"].as_f64().unwrap_or(d.swath_ft),
+        ve: p["ve"].as_f64().unwrap_or(d.ve),
+        through: p["through"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+    }
+    .sane()
 }
 
 /// A raindrop's run as the current app kept it (`props` of a `flow` feature).
@@ -482,6 +609,7 @@ fn describe(e: &Edit) -> String {
         Edit::Add(f, _) => format!("add {}", f.name),
         Edit::Remove(f, _) => format!("delete {}", f.name),
         Edit::Change(a, b) if a.name != b.name => format!("rename {}", b.name),
+        Edit::Change(a, b) if a.fence != b.fence => format!("recut {}", b.name),
         Edit::Change(_, b) => format!("edit {}", b.name),
         Edit::Many(all) => format!("open {} features", all.len()),
     }
@@ -650,7 +778,14 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
                     p.extend(m.z0.map(|z| ("ground_ft".to_string(), json!(r2(z)))));
                 }
                 Kind::Line => {
-                    p.insert("tool".into(), json!("distance"));
+                    p.insert("tool".into(), json!(if f.fence.is_some() { "fence" } else { "distance" }));
+                    if let Some(x) = &f.fence {
+                        p.insert("swath_ft".into(), json!(x.swath_ft));
+                        p.insert("vertical_exaggeration".into(), json!(x.ve));
+                        if !x.through.is_empty() {
+                            p.insert("through".into(), json!(x.through));
+                        }
+                    }
                     p.insert("length_ft".into(), json!(r2(m.length)));
                     p.extend(m.surface.map(|s| ("surface_length_ft".to_string(), json!(r2(s)))));
                     p.extend(m.z0.map(|z| ("ground_start_ft".to_string(), json!(r2(z)))));
@@ -684,7 +819,7 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
 
 
 /// The layers of a drawing exchange file, and each one's colour (AutoCAD's index).
-const DXF_LAYERS: [(&str, u8); 6] = [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8)];
+const DXF_LAYERS: [(&str, u8); 8] = [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8), ("FENCE", 6), ("FENCE-SWATH", 8)];
 
 /// The features as a drawing: ASCII DXF, release 12 (the flavour everything
 /// reads), in raw State Plane feet — what a drafter opens beside the survey.
@@ -717,6 +852,7 @@ pub fn dxf(features: &[Feature]) -> String {
     let mut names: Vec<(usize, [f64; 2], String)> = Vec::new();
     for f in features {
         let layer = match (f.kind, &f.flow) {
+            _ if f.fence.is_some() => 6,
             (_, Some(_)) => 3,
             (Kind::Line, _) => 0,
             (Kind::Area, _) => 1,
@@ -724,6 +860,13 @@ pub fn dxf(features: &[Feature]) -> String {
         };
         names.push((layer, f.pts[0], f.name.clone()));
         match (f.kind, &f.flow) {
+            // a fence: its line, and the ground it takes its borings from
+            _ if f.fence.is_some() => {
+                poly(&mut ent, 6, &f.pts, false);
+                if let Some(band) = f.fence.as_ref().and_then(|x| x.band(&f.pts)) {
+                    poly(&mut ent, 7, &band, true);
+                }
+            }
             (_, Some(flow)) => {
                 for s in flow.stretches(&f.pts) {
                     poly(&mut ent, 3, s, false);
@@ -780,6 +923,7 @@ pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
         let name = if f.name.contains([',', '"', '\n']) { format!("\"{}\"", f.name.replace('"', "\"\"")) } else { f.name.clone() };
         let (kind, len, area) = match f.kind {
             Kind::Point => ("point", None, None),
+            Kind::Line if f.fence.is_some() => ("fence", Some(m.length), None),
             Kind::Line => ("distance", Some(m.length), None),
             Kind::Area => ("area", Some(m.length), Some(m.area)),
         };
@@ -1125,6 +1269,75 @@ mod tests {
         let mut u = Store::default();
         u.add_flow("", &pts[..2], Flow { legs: vec![Leg { at: 0, pts: vec![pts[0], pts[1]], ..Default::default() }], ..Default::default() }).unwrap();
         assert_eq!(u.layer(|_| String::new()).features.len(), 1);
+    }
+
+    #[test]
+    fn a_fence_is_a_line_and_how_its_section_is_cut() {
+        let pts = [[0.0, 0.0], [300.0, 0.0], [300.0, 400.0]];
+        let mut s = Store::default();
+        assert_eq!(s.add_fence("", &pts[..1], Fence::default()), None, "a fence needs a line");
+        // numbers a section cannot be cut with are made ones it can
+        let id = s.add_fence("", &pts, Fence { swath_ft: 0.0, ve: 500.0, through: Vec::new() }).unwrap();
+        let f = s.get(id).unwrap();
+        assert_eq!((f.name.as_str(), f.kind, f.fence.as_deref()), ("Fence 1", Kind::Line, Some(&Fence { swath_ft: 1.0, ve: 20.0, through: Vec::new() })));
+        // cut differently: one edit, undone and done again; the same cut again is no edit
+        assert!(s.set_fence(id, 150.0, 2.0) && !s.set_fence(id, 150.0, 2.0));
+        assert_eq!(s.undo().as_deref(), Some("recut Fence 1"));
+        assert_eq!(s.get(id).unwrap().fence.as_ref().unwrap().swath_ft, 1.0);
+        s.redo();
+        assert_eq!(s.get(id).unwrap().fence.as_deref(), Some(&Fence::default()));
+        let line = s.add(Kind::Line, "", &pts).unwrap();
+        assert!(!s.set_fence(line, 10.0, 1.0), "a distance is not a fence");
+        // it follows its line when the line is reshaped
+        assert!(s.reshape(id, &pts[..2]) && s.get(id).unwrap().fence.is_some());
+        s.undo();
+
+        // the ground it takes its borings from: one outline, the swath either side, a corner where the line bends
+        let band = Fence::default().band(&pts).unwrap();
+        let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+        assert_eq!(band.len(), 6);
+        for (got, want) in band.iter().zip([[0.0, 150.0], [150.0, 150.0], [150.0, 400.0], [450.0, 400.0], [450.0, -150.0], [0.0, -150.0]]) {
+            assert!(near(*got, want), "{got:?} {want:?}");
+        }
+        // a straight line: a rectangle; a point repeated is not a stretch; a hairpin's corner is held in
+        assert_eq!(Fence::default().band(&[[0.0, 0.0], [0.0, 0.0], [100.0, 0.0]]).unwrap(), vec![[0.0, 150.0], [100.0, 150.0], [100.0, -150.0], [0.0, -150.0]]);
+        let pin = Fence::default().band(&[[0.0, 0.0], [1000.0, 0.0], [0.0, 10.0]]).unwrap();
+        assert!(pin.iter().all(|p| (p[0] - 1000.0).hypot(p[1]) <= 150.0 * 3.0 + 1e-6 || p[0] < 1000.0), "{pin:?}");
+        assert!(Fence::default().band(&pts[..1]).is_none());
+        assert!(Fence { through: vec!["SB-9".into(), "SB-10".into()], ..Fence::default() }.band(&pts).is_none(), "through named holes there is no swath");
+
+        // drawn in its own class, with its bands beside it in the second layer
+        let l = s.layer(|f| f.name.clone());
+        assert_eq!((l.features[0].class, l.features[0].kind, l.features[1].class), (4, crate::vector::Kind::Line, 0));
+        let w = s.water(|_| String::new(), |_| String::new());
+        assert_eq!(w.features.iter().filter(|f| f.class == 4 && f.kind == crate::vector::Kind::Polygon).count(), 1);
+
+        // kept in a session and read back; the current app's fence is opened as one
+        let mut t = Store::default();
+        assert_eq!(t.load(&s.to_json()).unwrap(), 2);
+        assert_eq!(t.features()[0].fence, s.features()[0].fence);
+        assert!(!serde_json::to_string(&s.features()[1]).unwrap().contains("fence"), "a distance says nothing of fences");
+        let v1 = r#"{"features":[{"name":"Fence — SB-9 to SB-11","type":"fence","pts":[[0,0],[463.7,0],[869.19,10]],"props":{"swath_ft":0,"ve":5,"through":["SB-9","SB-10","SB-11"],"n_holes":3}},{"type":"fence","pts":[[0,0],[10,0]],"props":{}}]}"#;
+        let got = t.open(v1).unwrap();
+        assert_eq!((got.took, got.left.len()), (2, 0));
+        let f = &t.features()[2];
+        assert_eq!((f.name.as_str(), f.fence.as_ref().unwrap().through.join(" "), f.fence.as_ref().unwrap().ve), ("Fence — SB-9 to SB-11", "SB-9 SB-10 SB-11".to_string(), 5.0));
+        assert_eq!((t.features()[3].name.as_str(), t.features()[3].fence.as_deref()), ("Fence 2", Some(&Fence::default())));
+
+        // out: a line that says it is a fence and how it is cut, on its own layers of a drawing, a row of the table
+        struct Flat;
+        impl Surface for Flat {
+            fn height(&self, _: f64, _: f64) -> Option<f64> {
+                Some(100.0)
+            }
+        }
+        let g: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Flat, None)).unwrap();
+        let p = &g["features"][0]["properties"];
+        assert_eq!((p["tool"].as_str(), p["swath_ft"].as_f64(), p["vertical_exaggeration"].as_f64(), p.get("through")), (Some("fence"), Some(150.0), Some(2.0), None));
+        assert_eq!(g["features"][1]["properties"]["tool"], "distance");
+        let d = dxf(s.features());
+        assert!(d.contains("\r\nFENCE\r\n") && d.contains("\r\nFENCE-SWATH\r\n") && d.contains("\r\nSBMM-DISTANCE\r\n"));
+        assert!(csv(s.features(), &Flat).lines().nth(1).unwrap().starts_with("Fence 1,fence,"));
     }
 
     #[test]

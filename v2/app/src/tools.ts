@@ -13,6 +13,8 @@ export type Made = { id: number; kind: string; name: string; text: string; rows:
 export type Tools = {
   /** Say a line to the user, for a moment (the one place such lines are said). */
   say(text: string, ms?: number): void;
+  /** Cut a fence differently: its swath and its exaggeration. One edit. */
+  setFence(id: number, swath_ft: number, ve: number): void;
   /** A tool is in hand: clicks on the view are its. */
   active(): boolean;
   click(x: number, y: number): void;
@@ -46,6 +48,7 @@ const HINT: Record<string, string> = {
   point: "click a place · Esc to stop",
   edit: "drag a point · double-click the line to add one, a point to remove it · Esc when done",
   raindrop: "click where the water sets down · Esc to stop",
+  fence: "click along the borings (a click snaps to one) · double-click or Enter to cut the section · Esc to stop",
 };
 /** The raindrop is the page's own tool: a click is a job for the worker, not a point of a sketch. */
 const RAINDROP = "raindrop";
@@ -170,8 +173,13 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   (mode.children[2] as HTMLElement).onclick = () => { if (tool === RAINDROP) flipDrains(); };
   const finish = () => {
     if (!tool || tool === RAINDROP) return;
-    if (engine.tool_finish() < 0) toast(tool === "area" ? "An area needs three points." : "A distance needs two points.");
-    else after();
+    const id = engine.tool_finish();
+    if (id < 0) { toast(tool === "area" ? "An area needs three points." : tool === "fence" ? "A fence needs two points." : "A distance needs two points."); return; }
+    const fence = tool === "fence";
+    // a fence is drawn once and then looked at: the tool is put down, and what was made is shown
+    if (fence) { tool = ""; engine.tool(""); }
+    after();
+    if (fence) api.onMade(id);
   };
   const undo = () => {
     // with a sketch in hand, undo takes back its last point
@@ -198,6 +206,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     else if (k === "a") take("area");
     else if (k === "p") take("point");
     else if (k === "r") take(RAINDROP);
+    else if (k === "f") take("fence");
     else if (k === "s" && tool === RAINDROP) flipDrains();
     else if (engine.editing() >= 0 && (k === "escape" || k === "enter")) { engine.edit(-1); buttons(); say(); kick(); e.stopPropagation(); }
     else if (!tool) return;
@@ -252,6 +261,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
 
   const api: Tools = {
     say: toast,
+    setFence(id, swath, ve) { if (engine.work_set_fence(id, swath, ve)) after(); },
     water: () => ({ storm: water.storm, broken: [...water.broken] }),
     setBroken(id, broken) {
       water.broken = water.broken.filter(x => x !== id);

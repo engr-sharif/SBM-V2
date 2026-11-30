@@ -11,11 +11,13 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, csv, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Flow, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, csv, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
     kind: Kind,
+    /// The line being drawn is a fence's.
+    fence: bool,
     pts: Vec<[f64; 2]>,
     hover: Option<[f64; 2]>,
 }
@@ -61,6 +63,9 @@ fn word(k: Kind) -> &'static str {
 fn label(f: &Feature, m: &Measure) -> String {
     if let Some(flow) = &f.flow {
         return format!("{} · {}", f.name, length_text(flow.length_ft + flow.pipe_ft));
+    }
+    if f.fence.is_some() {
+        return format!("{} · {}", f.name, length_text(m.length));
     }
     match f.kind {
         Kind::Line => length_text(m.length),
@@ -320,10 +325,12 @@ impl Stage {
 
 #[wasm_bindgen]
 impl Engine {
-    /// Take up a tool — `"distance"`, `"area"` or `"point"` — or put it down (anything else).
-    /// A sketch in hand is dropped. True if a tool is now in hand.
+    /// Take up a tool — `"distance"`, `"area"`, `"point"` or `"fence"` (a line
+    /// that is kept as a section through the borings along it) — or put it
+    /// down (anything else). A sketch in hand is dropped. True if a tool is now in hand.
     pub fn tool(&mut self, kind: &str) -> bool {
-        self.tool = kind_of(kind).map(|kind| Tool { kind, pts: Vec::new(), hover: None });
+        let fence = kind == "fence";
+        self.tool = kind_of(if fence { "line" } else { kind }).map(|kind| Tool { kind, fence, pts: Vec::new(), hover: None });
         self.editing = None;
         self.snapped = None;
         self.snap_name = None;
@@ -381,8 +388,8 @@ impl Engine {
     /// (a distance needs two points, an area three).
     pub fn tool_finish(&mut self) -> f64 {
         let Some(t) = self.tool.as_mut() else { return -1.0 };
-        let (kind, pts) = (t.kind, std::mem::take(&mut t.pts));
-        let id = self.work.add(kind, "", &pts);
+        let (kind, fence, pts) = (t.kind, t.fence, std::mem::take(&mut t.pts));
+        let id = if fence { self.work.add_fence("", &pts, Fence::default()) } else { self.work.add(kind, "", &pts) };
         if id.is_none() {
             // not enough yet: the points stay
             self.tool.as_mut().unwrap().pts = pts;
@@ -425,7 +432,8 @@ impl Engine {
             Kind::Area if pts.len() == 2 => (length_text(m.length), String::new()),
             _ => (String::new(), String::new()),
         };
-        serde_json::json!({ "kind": word(kind), "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string()
+        let kind = if self.tool.as_ref().is_some_and(|t| t.fence) { "fence" } else { word(kind) };
+        serde_json::json!({ "kind": kind, "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string()
     }
 
     /// Snap to the vertices of what is drawn (on by default), or do not.
@@ -511,7 +519,8 @@ impl Engine {
         done
     }
 
-    /// What the user has made: `[{id, kind, name, text, rows}]`, in the order of
+    /// What the user has made: `[{id, kind, name, text, rows}]` (a fence also
+    /// `fence`: its line and how its section is cut), in the order of
     /// the layer `mywork/features` (a feature's place here is its feature
     /// number there). `rows` is its card, a `[label, value]` a fact.
     pub fn work(&self) -> String {
@@ -521,11 +530,17 @@ impl Engine {
             .iter()
             .map(|f| {
                 let m = self.measured(f.kind, &f.pts);
-                let (kind, rows) = match &f.flow {
-                    Some(flow) => ("raindrop", run_rows(flow)),
-                    None => (word(f.kind), rows(f.kind, &f.pts, &m)),
+                let (kind, rows) = match (&f.flow, &f.fence) {
+                    (Some(flow), _) => ("raindrop", run_rows(flow)),
+                    // a fence's card is the page's: it is made from the logs, which the engine does not hold
+                    (None, Some(_)) => ("fence", Vec::new()),
+                    (None, None) => (word(f.kind), rows(f.kind, &f.pts, &m)),
                 };
-                serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows })
+                let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows });
+                if let Some(x) = &f.fence {
+                    o["fence"] = serde_json::json!({ "pts": f.pts, "swath_ft": x.swath_ft, "ve": x.ve, "through": x.through });
+                }
+                o
             })
             .collect();
         serde_json::Value::Array(out).to_string()
@@ -558,6 +573,36 @@ impl Engine {
             }
             None => 0.0,
         }
+    }
+
+    /// Cut a fence differently: its swath (feet either side of its line) and
+    /// how many times larger heights are drawn than distances. One edit.
+    pub fn work_set_fence(&mut self, id: f64, swath_ft: f64, ve: f64) -> bool {
+        let done = self.work.set_fence(id as u64, swath_ft, ve);
+        if done {
+            self.sync_work();
+        }
+        done
+    }
+
+    /// Keep a fence through named places: `pts` flat (`[x, y, …]`), in the
+    /// order of `names`. Its section takes those holes and no others. Answers
+    /// its id, 0 if the points do not make a line.
+    pub fn work_add_fence(&mut self, pts: &[f64], names: Vec<String>, name: &str) -> f64 {
+        let pts: Vec<[f64; 2]> = pts.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+        match self.work.add_fence(name, &pts, Fence { through: names, ..Fence::default() }) {
+            Some(id) => {
+                self.sync_work();
+                id as f64
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The ground at a place (world feet), as the view has it now; NaN where
+    /// there is none. What a line's profile is made of.
+    pub fn ground_at(&self, x: f64, y: f64) -> f64 {
+        self.world.as_ref().and_then(|w| Lands(&w.sources, 1.0).height(x, y)).unwrap_or(f64::NAN)
     }
 
     pub fn work_remove(&mut self, id: f64) -> bool {

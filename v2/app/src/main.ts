@@ -12,6 +12,7 @@ import { nameLayers } from "./labels.ts";
 import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
+import { attachSection, type Section } from "./section.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -136,14 +137,16 @@ async function start(): Promise<void> {
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: { render(): void } | undefined;
-  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
+  let section: Section | null = null;
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); });
+  section = attachSection(engine, stream, tools, kick);
   const locate = attachLocate(engine, kick, tools.say);
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick));
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -194,7 +197,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

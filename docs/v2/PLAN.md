@@ -431,8 +431,24 @@ is held to the current app's own for eleven fences at three widths: the
 projections, the ground, the correlation, the rows, the CSV and the DXF
 exactly, the drawing element for element (18,828 of them) except where the
 current app prints one text over another, which it does 70 times; there the
-later text goes to its line's tooltip. Not yet: the fence as a thing drawn on
-the view and kept, its card, its strip in 3D.
+later text goes to its line's tooltip.
+
+**The fence, on the view.** *Fence* is a tool like Distance: a line is drawn
+along the borings (a click near a hole snaps to it, so a fence can be drawn
+through them) and kept as a feature of its own kind — the line, and how its
+section is cut: a swath either side and an exaggeration, each change one edit.
+Nothing else is kept. When it is looked at, the borings within the swath are
+found from the layer that has logs (which comes on), their logs are fetched a
+hole a chunk, the ground along the line is the view's own, and the module
+draws the section into a drawer across the foot of the view; the engine frames
+the fence in the part of the view above the drawer, since a drawer is a sheet
+across it. The card says what the section found; the section leaves as CSV
+and as a section-coordinate DXF; the line and its swath go out with the rest
+of the work (GeoJSON, DXF, the table) and are kept in a session, and the
+current app's fences open as fences. Drawn through SB-9, SB-10 and SB-11 it
+answers the recorded numbers: stations 0 / 463.70 / 869.19 ft, 5 class bands
+over 2 spans, 9 units matched. Not yet: a fence through holes named in words,
+its strip standing in the 3D view, the TEM behind it.
 
 About 150 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
@@ -486,8 +502,8 @@ distance / area / point / raindrop, snapping, reshaping, GeoJSON (WGS84 and
 State Plane), CSV and DXF R12 out, and session files: this app's own, and the
 current app's `.sbmm.json` opened INTO what is here as one edit — a line, a
 profile and a redline as lines, an area and a volume as areas, a spot as a
-point, a raindrop's run as it was traced; what V2 does not keep yet
-(dimensions, text, design surfaces, sections, fences, photographs) is counted
+point, a raindrop's run as it was traced, a fence as a fence; what V2 does not
+keep yet (dimensions, text, design surfaces, sections, photographs) is counted
 and said, never dropped in silence.
 
 **4 — Kernels.** All 23 compute kinds in Rust (4 are today, 7 partly), each

@@ -737,6 +737,12 @@ impl Engine {
         serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Where a layer's point features are: `[x, y]` a feature, flat, in feature
+    /// order (NaN for one that is not a point); empty until its geometry has arrived.
+    pub fn feature_points(&self, id: &str) -> Vec<f64> {
+        self.layers.find(id).and_then(|i| self.layers.feature_points(i)).unwrap_or_default()
+    }
+
     /// The layers whose names want drawing: loaded, named, and with no picture
     /// of their names yet (the engine's own unlisted layers among them).
     pub fn unnamed(&self) -> Vec<String> {

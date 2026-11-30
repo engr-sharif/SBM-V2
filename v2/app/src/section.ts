@@ -1,0 +1,204 @@
+// A fence's section: the drawer across the foot of the view that shows it.
+//
+// A fence is a line the user has drawn, kept with how its section is cut (a
+// swath either side, an exaggeration). Everything else is worked out here when
+// it is looked at: which borings are within the swath (from the layer that has
+// logs), their logs (a chunk a hole, fetched when wanted), the ground along
+// the line (the view's own), and the drawing (fence.ts, which is held to the
+// current app's). Nothing of it is kept: a session opens without working
+// anything out, and a fence follows its line.
+//
+// The drawer is a sheet across the view, so the engine frames the fence in the
+// part of the view above it (`free_band`).
+
+import type { Engine } from "./pkg/sbmm_web.js";
+import type { Stream } from "./stream.ts";
+import type { Tools } from "./tools.ts";
+import type { Hole } from "./borelog.ts";
+import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Fence, type FenceRow, type XY } from "./fence.ts";
+
+const WORK = "mywork/features";
+const SWATHS = [25, 50, 100, 150, 250, 400];
+type Kept = { pts: XY[]; swath_ft: number; ve: number; through: string[] };
+type Made = { id: number; kind: string; name: string; fence?: Kept };
+type Row = { id: string; logs: string | null; loaded: boolean; on: boolean; opacity: number };
+
+export type Section = {
+  /** Show a fence's section (its id), working it out if need be. */
+  open(id: number): Promise<void>;
+  close(): void;
+  /** The fence whose section is shown, or null. */
+  shown(): number | null;
+  /** A fence's card: what its section found. */
+  rows(id: number): Promise<FenceRow[]>;
+  /** Something the user has made changed: the section shown follows it, or goes with its fence. */
+  refresh(): void;
+  /** For the harness: what the section shown found. */
+  said(): { id: number; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number } | null;
+};
+
+const save = (text: string, name: string, type: string) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+const fileName = (s: string) => s.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "fence";
+
+export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick: () => void): Section {
+  const el = document.createElement("aside");
+  el.id = "section";
+  el.className = "glass";
+  el.hidden = true;
+  el.setAttribute("aria-label", "Section along a fence");
+  el.innerHTML =
+    `<header><b></b><span class="what"></span>` +
+    `<label>Swath <select class="sw" title="A boring within this many feet of the line, either side, is on the fence"></select></label>` +
+    `<label>Heights <select class="ve" title="How many times larger heights are drawn than distances"></select></label>` +
+    `<button class="csv" title="The holes, their horizons and the class bands, as a table">CSV</button>` +
+    `<button class="dxf" title="The section as a drawing: X is the station, Y the elevation, feet">DXF</button>` +
+    `<button class="close" aria-label="Close">×</button></header><div class="draw"></div>`;
+  document.body.append(el);
+  const [name, what] = [el.querySelector<HTMLElement>("b")!, el.querySelector<HTMLElement>(".what")!];
+  const [sw, ve] = [el.querySelector<HTMLSelectElement>(".sw")!, el.querySelector<HTMLSelectElement>(".ve")!];
+  const draw = el.querySelector<HTMLElement>(".draw")!;
+  for (const v of VE_CHOICES) ve.append(new Option(`${v}×`, String(v)));
+
+  const made = (id: number): Made | undefined => (JSON.parse(engine.work()) as Made[]).find(m => m.id === id && m.kind === "fence");
+  const ground = (x: number, y: number): number | null => { const z = engine.ground_at(x, y); return Number.isFinite(z) ? z : null; };
+
+  // ---- the borings on a fence, with their logs
+  const logs = new Map<string, Hole | null>();
+  const logOf = async (key: string): Promise<Hole | null> => {
+    if (!logs.has(key)) {
+      const bytes = await stream.fetchChunk(key).catch(() => null);
+      logs.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as Hole) : null);
+    }
+    return logs.get(key) ?? null;
+  };
+  const rowsWithLogs = () => (JSON.parse(engine.layers()) as { layers: Row[] }).layers.filter(l => l.logs);
+  const holesOn = async (k: Kept): Promise<Hole[]> => {
+    const out: Hole[] = [];
+    for (const l of rowsWithLogs()) {
+      // the borings are wanted to cut a section through them: their layer comes on, and is waited for
+      if (!l.loaded) {
+        engine.set_layer(l.id, true, l.opacity || 1);
+        kick();
+        for (let k = 0; k < 400 && !rowsWithLogs().find(r => r.id === l.id)?.loaded; k++) await new Promise(r => setTimeout(r, 50));
+      }
+      const names = JSON.parse(engine.feature_names(l.id)) as string[];
+      const xy = engine.feature_points(l.id);
+      // where each is, is enough to say which are on the fence; only those logs are fetched
+      const light = names.map((id, i) => ({ id, x: xy[i * 2]!, y: xy[i * 2 + 1]! })).filter(h => Number.isFinite(h.x)) as unknown as Hole[];
+      const on = projectHoles(light, k.pts, k.swath_ft, k.through.length ? k.through : undefined);
+      for (const h of await Promise.all(on.map(p => logOf(l.logs! + p.id)))) if (h) out.push(h);
+    }
+    return out;
+  };
+
+  // ---- a fence worked out: kept until its line or its cut changes
+  const worked = new Map<number, { sig: string; fence: Fence | null }>();
+  const work = async (m: Made): Promise<Fence | null> => {
+    const k = m.fence!;
+    const sig = JSON.stringify(k);
+    const had = worked.get(m.id);
+    if (had?.sig === sig) return had.fence;
+    const holes = await holesOn(k);
+    const fence = derive({ pts: k.pts, swath_ft: k.swath_ft, ve: k.ve, ...(k.through.length ? { through: k.through } : {}) }, holes, ground);
+    worked.set(m.id, { sig, fence });
+    return fence;
+  };
+
+  /** The width a drawing has in the drawer: its box less its padding (the scroll bar's gutter is always kept). */
+  const room = () => { const c = getComputedStyle(draw); return Math.floor(draw.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight)); };
+  let shown: number | null = null;
+  let turn = 0;
+  let last: ReturnType<Section["said"]> = null;
+  const paint = async (again = false): Promise<void> => {
+    const id = shown;
+    const m = id === null ? undefined : made(id);
+    if (id === null || !m) { close(); return; }
+    const mine = ++turn;
+    if (again) worked.delete(id);
+    name.textContent = m.name;
+    const k = m.fence!;
+    // the swath it has, even one that is not a choice (a fence opened from a file)
+    sw.replaceChildren(...[...new Set([...SWATHS, k.swath_ft])].sort((a, b) => a - b).map(v => new Option(`${v} ft`, String(v))));
+    sw.value = String(k.swath_ft);
+    sw.disabled = k.through.length > 0;
+    if (![...ve.options].some(o => Number(o.value) === k.ve)) ve.append(new Option(`${k.ve}×`, String(k.ve)));
+    ve.value = String(k.ve);
+    const f = await work(m);
+    if (mine !== turn || shown !== id) return;
+    if (!f) { what.textContent = ""; draw.textContent = "No section: the line has no length."; last = null; return; }
+    const w = Math.max(360, room());
+    const d = drawFence(f, { w });
+    draw.innerHTML = d.svg;
+    const n = f.holes.length;
+    what.textContent = `${n} ${n === 1 ? "boring" : "borings"} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
+    last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h };
+  };
+  // the ground along the line is the view's own: once the view has flown to the fence and its ground has
+  // arrived at that scale, the section is worked out once more on it
+  let settle = 0;
+  const whenSettled = () => {
+    clearInterval(settle);
+    let calm = 0, tries = 0;
+    settle = window.setInterval(() => {
+      calm = !stream.inFlight && !stream.waiting && engine.calm() ? calm + 1 : 0;
+      if (calm >= 3 || ++tries > 80) { clearInterval(settle); if (shown !== null) void paint(true); }
+    }, 250);
+  };
+
+  const close = () => {
+    if (el.hidden) return;
+    clearInterval(settle);
+    shown = null;
+    last = null;
+    turn++;
+    el.hidden = true;
+    draw.replaceChildren();
+    document.body.classList.remove("sectioned");
+  };
+  const open = async (id: number): Promise<void> => {
+    const list = JSON.parse(engine.work()) as Made[];
+    const i = list.findIndex(m => m.id === id && m.kind === "fence");
+    if (i < 0) return;
+    const fresh = shown !== id;
+    shown = id;
+    el.hidden = false;
+    document.body.classList.add("sectioned");
+    if (fresh) {
+      draw.textContent = "Working out the section…";
+      // the fence in sight above the drawer (the drawer is a sheet across the view: the engine frames clear of it)
+      await new Promise(r => requestAnimationFrame(r));
+      if (engine.fly_to_layer(WORK, i)) kick();
+      whenSettled();
+    }
+    await paint();
+  };
+
+  const cut = () => {
+    if (shown === null) return;
+    tools.setFence(shown, Number(sw.value) || DEFAULTS.swath_ft, Number(ve.value) || DEFAULTS.ve);
+  };
+  sw.onchange = cut;
+  ve.onchange = cut;
+  el.querySelector<HTMLElement>(".close")!.onclick = close;
+  el.querySelector<HTMLElement>(".csv")!.onclick = () => { const m = shown === null ? undefined : made(shown); const f = m && worked.get(m.id)?.fence; if (m && f) save(fenceCsv(f), `${fileName(m.name)}.csv`, "text/csv"); };
+  el.querySelector<HTMLElement>(".dxf")!.onclick = () => { const m = shown === null ? undefined : made(shown); const f = m && worked.get(m.id)?.fence; if (m && f) save(fenceDxf(f), `${fileName(m.name)}_section.dxf`, "application/dxf"); };
+  // the drawing is made for the width it is shown at
+  let sized = 0;
+  new ResizeObserver(() => { clearTimeout(sized); sized = window.setTimeout(() => { if (shown !== null && last && Math.abs(last.w - Math.max(360, room())) > 8) void paint(); }, 150); }).observe(draw);
+  addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) close(); });
+
+  return {
+    open,
+    close,
+    shown: () => shown,
+    rows: async id => { const m = made(id); return m ? fenceRows(await work(m)) : []; },
+    refresh: () => { if (shown !== null) void paint(); },
+    said: () => last,
+  };
+}

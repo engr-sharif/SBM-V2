@@ -284,6 +284,23 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card .lmmore summary { cursor: pointer; font-size: 11px; color: var(--dim); }
 #card .lmmore summary:hover { color: var(--text); }
 
+/* a fence's section: a drawer across the foot of the view, clear of the scale bar */
+#section { position: absolute; left: 14px; right: 14px; bottom: 52px; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
+#section[hidden] { display: none; }
+#section > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#section > header b { font-weight: 600; white-space: nowrap; }
+#section > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+#section > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+#section select, #section > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#section select:disabled { opacity: 0.5; cursor: default; }
+#section > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#section > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
+#section .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
+#section .draw svg { display: block; margin: 0 auto; max-width: none; }
+/* with the drawer open the panel and the card keep to the part of the view above it */
+body.sectioned #layers { max-height: calc(54% - 114px); }
+body.sectioned #card { max-height: calc(54% - 28px); }
+
 /* ---- a phone. Last in the file: these win over the rules above ---- */
 @media (max-width: 600px) {
   /* a phone: the panel takes the width and the height down to the tools, over the brand and the view's own buttons (its own cross closes it); the card is a sheet above the tools */
@@ -291,6 +308,10 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
   #card, #card.haslog { left: 14px; right: 14px; top: auto; bottom: 108px; width: auto; max-width: none; max-height: 48%; z-index: 2; }
   #brand span { display: none; }
   #coords { display: none; }
+  #section { bottom: 108px; max-height: 50%; }
+  #section > header { flex-wrap: wrap; row-gap: 5px; }
+  #section > header .what { flex-basis: 40%; }
+  body.sectioned #card { display: none; }
   /* where the sun is sits beside the two switches instead of under them */
   #ground { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; }
   #ground .pick, #ground .lg { grid-column: 1 / -1; }

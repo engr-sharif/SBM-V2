@@ -207,6 +207,61 @@ for (const mode of modes) {
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
+    // ---- a fence: a line drawn through three borings (each click snaps to its hole) is kept as a section through them
+    const span = await S(async () => {
+      const E = SBV2.engine, id = JSON.parse(E.layers()).layers.find(l => l.logs).id;
+      const was = { cam: Array.from(E.camera()) };
+      E.set_layer(id, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !JSON.parse(E.layers()).layers.find(l => l.id === id).loaded; k++) await new Promise(r => setTimeout(r, 50));
+      const names = JSON.parse(E.feature_names(id)), xy = E.feature_points(id);
+      const at = n => { const i = names.indexOf(n); return [xy[i * 2], xy[i * 2 + 1]]; };
+      const [a, b] = [at("SB-9"), at("SB-11")];
+      E.fly((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0, 90, 1500, 0); SBV2.kick();
+      await SBV2.settled();
+      const find = n => { for (let y = 60; y < innerHeight - 60; y += 3) for (let x = 300; x < innerWidth - 80; x += 3) if (JSON.parse(E.pick_features(x, y)).some(o => o.name === n && o.px !== null && o.px < 3)) return [x, y]; return null; };
+      return { id, was, pts: ["SB-9", "SB-10", "SB-11"].map(find), points: xy.length / 2 };
+    });
+    if (span.pts.every(Boolean)) {
+      await page.keyboard.press("f");
+      const armed = await S(() => ({ pressed: document.querySelector('[data-tool="fence"]').getAttribute("aria-pressed"), mode: document.getElementById("mode").textContent }));
+      for (const [x, y] of span.pts) { await page.mouse.move(x - 4, y + 3); await page.mouse.click(x - 4, y + 3); }
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !!document.querySelector("#section .draw svg") && !!SBV2.section.said(), null, { timeout: 60000 }).catch(() => {});
+      await S(() => SBV2.settled());
+      await page.waitForFunction(() => [...document.querySelectorAll("#card dl dt")].some(dt => /^Holes/.test(dt.textContent)), null, { timeout: 30000 }).catch(() => {});
+      const fence = await S(() => {
+        const E = SBV2.engine, sec = document.getElementById("section"), r = sec.getBoundingClientRect(), d = sec.querySelector(".draw"), svg = d.querySelector("svg");
+        const m = JSON.parse(E.work()).find(m => m.kind === "fence");
+        return { said: SBV2.section.said(), what: sec.querySelector(".what").textContent, made: m && { name: m.name, text: m.text, swath: m.fence.swath_ft, ve: m.fence.ve, pts: m.fence.pts.length }, rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), head: document.querySelector("#card header")?.textContent ?? "", box: [r.left, r.top, r.right, r.bottom], view: [innerWidth, innerHeight], svg: [svg.getBoundingClientRect().width, d.clientWidth, d.scrollWidth], marks: svg.querySelectorAll("*").length, tool: document.getElementById("mode").hidden, kept: /"fence"/.test(localStorage.getItem("sbv2.work.v1") ?? ""), band: JSON.parse(E.labels()).length >= 0 };
+      });
+      const sta = fence.said?.holes.map(h => h.sta) ?? [];
+      await page.screenshot({ path: path.join(SHOTS, `${mode}_fence.png`) });
+      check(mode, "a fence drawn through three borings snaps to each and is kept as their section: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 units matched", armed.pressed === "true" && /fence/.test(armed.mode) && !!fence.said && fence.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && Math.abs(sta[0]) < 0.05 && Math.abs(sta[1] - 463.70) < 0.05 && Math.abs(sta[2] - 869.19) < 0.05 && fence.said.holes.every(h => Math.abs(h.off) < 0.05) && fence.said.bands === 5 && fence.said.units === 9 && fence.said.left === 0 && fence.made?.name === "Fence 1" && fence.made.swath === 150 && fence.made.ve === 2 && fence.made.pts === 3 && /^3 borings · 869 ft/.test(fence.what) && fence.tool && fence.kept, `${fence.said?.holes.map(h => `${h.id} ${h.sta.toFixed(2)}`).join(", ")} · ${fence.said?.bands} bands, ${fence.said?.units} units · ${fence.what}`);
+      check(mode, "its section is a drawer across the foot of the view that fits it, and its card says what the section found", /Fence 1/.test(fence.head) && fence.rows["Holes in the swath"] === "3" && /^869\.2 ft/.test(fence.rows["Alignment"] ?? "") && fence.rows["Class bands"] === "5 over 2 spans" && fence.rows["Units correlated"] === "9" && fence.box[0] >= 0 && fence.box[2] <= fence.view[0] && fence.box[3] <= fence.view[1] && fence.box[1] > fence.view[1] * 0.4 && fence.svg[0] <= fence.svg[1] && fence.svg[2] <= fence.svg[1] && fence.marks > 300, `${JSON.stringify(fence.box)} · drawing ${Math.round(fence.svg[0])} px in ${fence.svg[1]} · ${fence.marks} marks`);
+      // cut differently: one edit, undone
+      await page.selectOption("#section .ve", "5");
+      await page.waitForFunction(h => (SBV2.section.said()?.h ?? 0) > h * 1.5, fence.said.h, { timeout: 30000 }).catch(() => {});
+      const tall = await S(() => ({ h: SBV2.section.said()?.h, ve: JSON.parse(SBV2.engine.work()).find(m => m.kind === "fence").fence.ve }));
+      await S(() => document.getElementById("undo").click());
+      await page.waitForFunction(h => Math.abs((SBV2.section.said()?.h ?? 0) - h) < 2, fence.said.h, { timeout: 30000 }).catch(() => {});
+      const back = await S(() => ({ h: SBV2.section.said()?.h, ve: JSON.parse(SBV2.engine.work()).find(m => m.kind === "fence").fence.ve, said: document.getElementById("toast").textContent }));
+      // and gone with its fence
+      const gone = await S(async was => {
+        const E = SBV2.engine;
+        for (const f of JSON.parse(E.work())) if (f.kind === "fence") E.work_remove(f.id);
+        localStorage.setItem("sbv2.work.v1", E.work_json());
+        SBV2.section.refresh();
+        await new Promise(r => setTimeout(r, 100));
+        const out = { hidden: document.getElementById("section").hidden, shown: SBV2.section.shown(), body: document.body.classList.contains("sectioned") };
+        document.getElementById("card").hidden = true;
+        E.set_layer(was.id, false, 1);
+        E.fly(was.was.cam[0], was.was.cam[1], was.was.cam[3], was.was.cam[4], was.was.cam[5], 0); SBV2.kick();
+        await SBV2.settled();
+        return out;
+      }, span);
+      check(mode, "a fence is cut differently as one edit, undone; and its drawer goes with it", tall.ve === 5 && tall.h > fence.said.h * 1.5 && back.ve === 2 && Math.abs(back.h - fence.said.h) < 2 && /^Undid: recut Fence 1/.test(back.said) && gone.hidden && gone.shown === null && !gone.body, `heights ${fence.said.h} -> ${tall.h} -> ${back.h} px · "${back.said}"`);
+    } else check(mode, "a fence drawn through three borings snaps to each and is kept as their section: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 units matched", false, `the holes were not found on the view: ${JSON.stringify(span.pts)}`);
+
     // ---- a pond too small to name from far is found by name, framed, and named there
     await page.keyboard.press("/");
     await page.keyboard.type("green pond");

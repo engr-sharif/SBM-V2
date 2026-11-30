@@ -5,6 +5,7 @@
 // once, and the panel, the chip and the card are three views of it.
 
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
+import type { Section } from "./section.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
@@ -50,7 +51,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void): { render(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section): { render(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -542,6 +543,22 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ed.onclick = () => { tools.edit(m.id); card.hidden = true; };
       // a raindrop's run is what its trace found: it is not reshaped by hand
       if (m.kind === "raindrop") acts.append(ren, del); else acts.append(ed, ren, del);
+      // a fence: its section is across the foot of the view, and what it found is here
+      if (m.kind === "fence") {
+        const sec = el("button", "", "Section");
+        sec.title = "The section along this fence, across the foot of the view";
+        sec.onclick = () => void section.open(m.id);
+        acts.prepend(sec);
+        void section.open(m.id);
+        void section.rows(m.id).then(rows => {
+          if (turn !== showing) return;
+          for (const [k, v, tip] of rows) {
+            const dd = el("dd", "", v);
+            if (tip) dd.title = tip;
+            table.append(el("dt", "", k), dd);
+          }
+        });
+      }
       volumeOf(f, acts, table, turn);
       card.insertBefore(acts, table.nextSibling);
       return;
