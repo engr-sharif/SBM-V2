@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/sbmm-core", "crates/sbmm-web"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+glam = { version = "0.30", default-features = false, features = ["std"] }
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 1

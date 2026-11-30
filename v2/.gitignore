@@ -1,0 +1,8 @@
+target/
+app/node_modules/
+app/dist/
+pkg/
+spike/data/
+spike/pkg/
+spike/*.png
+spike/run.log

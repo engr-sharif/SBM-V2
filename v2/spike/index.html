@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>engine spike</title>
+<style>html,body{margin:0;height:100%;background:#0b1013;overflow:hidden}canvas{width:100vw;height:100vh;display:block}
+#hud{position:fixed;left:10px;top:10px;font:12px ui-monospace,monospace;color:#cfe;background:#000a;padding:6px 8px;border-radius:6px;white-space:pre}</style>
+<canvas id="c"></canvas><div id="hud">loading…</div>
+<script type="module">
+import init, { Engine } from "./pkg/sbmm_web.js";
+const q = new URLSearchParams(location.search);
+const hud = document.getElementById("hud"), canvas = document.getElementById("c");
+const dpr = +q.get("dpr") || 1;
+const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+canvas.width = W; canvas.height = H;
+const T = {}; let t = performance.now();
+const mark = k => { const n = performance.now(); T[k] = +(n - t).toFixed(1); t = n; };
+await init(); mark("wasm");
+const eng = await Engine.create(canvas, W, H, q.has("gl")); mark("device");
+const meta = await (await fetch("data/site.json")).json();
+const buf = await (await fetch("data/site.u16")).arrayBuffer(); mark("fetch");
+eng.set_heights(meta.x0, meta.y0, meta.cell, meta.zmin, meta.step, meta.w, meta.h, new Uint16Array(buf)); mark("heights");
+if (!q.has("nodrape")) {
+  const om = await (await fetch("data/ortho_site.json")).json();
+  const blob = await (await fetch("data/ortho_site.jpg")).blob();
+  const bmp = await createImageBitmap(blob, { resizeWidth: 4096, resizeQuality: "high" });
+  eng.set_drape(bmp, om.x0, om.y0, om.x1 - om.x0, om.y1 - om.y0); mark("drape");
+}
+eng.set_options(+q.get("px") || 3, +q.get("z") || 1.5, q.has("tint"));
+const tgt = eng.target();
+// the mine area, roughly
+const cam = { x: 6371500, y: 2129200, z: 1400, az: 0.5, el: 0.55, r: 3500 };
+const apply = () => eng.set_camera(cam.x, cam.y, cam.z, cam.az, cam.el, cam.r);
+apply();
+let last = eng.frame(); mark("first-frame");
+const probeCv = document.createElement("canvas"); probeCv.width = 160; probeCv.height = 100; const pctx = probeCv.getContext("2d", { willReadFrequently: true });
+window.SP = { eng, cam, apply, T, backend: eng.backend(), tgt,
+  // what the canvas actually holds: drawn into a 2D canvas in the same task as the frame
+  probe() { apply(); eng.frame(); pctx.drawImage(canvas, 0, 0, 160, 100); const d = pctx.getImageData(0, 0, 160, 100).data; let lit = 0, sum = 0; const seen = new Set();
+    for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; sum += v; if (v > 60) lit++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); }
+    return { lit: +(lit / (d.length / 4)).toFixed(3), mean: +(sum / (d.length / 4) / 3).toFixed(1), colours: seen.size, url: probeCv.toDataURL("image/png") }; },
+  // N frames, each forced to completion by reading a pixel back: true ms per frame on either backend
+  timed(n, daz) { const ms = []; for (let k = 0; k < n; k++) { cam.az += daz; apply(); const t0 = performance.now(); eng.frame(); pctx.drawImage(canvas, 0, 0, 2, 2); pctx.getImageData(0, 0, 1, 1); ms.push(performance.now() - t0); } return ms; },
+  frame() { apply(); return (last = eng.frame()); },
+  // N frames of an orbit; resolves with per-frame wall ms (rAF to rAF) and the engine's own cpu ms
+  orbit(n, daz) { return new Promise(res => { const wall = [], cpu = [], tris = []; let p = performance.now(), k = 0;
+      const step = () => { cam.az += daz; apply(); const s = eng.frame(); const now = performance.now(); wall.push(now - p); p = now; cpu.push(s[3]); tris.push(s[1]);
+        if (++k < n) requestAnimationFrame(step); else res({ wall, cpu, tris, patches: s[0] }); };
+      requestAnimationFrame(step); }); } };
+const show = () => hud.textContent = `${eng.backend()}\n${W}x${H}\npatches ${last[0]}  tris ${(last[1]/1e3).toFixed(0)}k\nselect ${last[2].toFixed(2)} ms  frame cpu ${last[3].toFixed(2)} ms\n` + JSON.stringify(T);
+show();
+let drag = null;
+canvas.onpointerdown = e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointerup = () => drag = null;
+canvas.onpointermove = e => { if (!drag) return; cam.az += (e.clientX - drag[0]) * 0.005; cam.el = Math.min(1.57, Math.max(0.05, cam.el + (e.clientY - drag[1]) * 0.005)); drag = [e.clientX, e.clientY]; req(); };
+canvas.onwheel = e => { cam.r *= Math.exp(e.deltaY * 0.001); req(); };
+let pending = false; const req = () => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; SP.frame(); show(); }); };
+window.READY = true;
+</script>

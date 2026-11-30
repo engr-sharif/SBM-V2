@@ -1,0 +1,164 @@
+# SBMM Site Explorer V2 — the plan
+
+Written 2026-11-30, after measuring the current app (`BASELINE.md`), taking its
+inventory (`INVENTORY.md`) and proving the new engine on the real site (§3).
+This is the contract for the rewrite. It is updated in place as phases land.
+
+## 1. What holds the current app back
+
+The app works and is correct; three things in how it is built cap how fast and
+how good it can get. None of them is a bug to fix. They are the design.
+
+1. **Two renderers.** The map is Leaflet on a 2D canvas; the 3D view is three.js.
+   Everything exists twice: two pick engines, two label engines, two drape
+   systems, two style systems, a parity test to keep them in step. A layer is
+   re-draped on the CPU every time the 3D scene is rebuilt (4,000–6,000
+   polylines, up to 913,000 ground samples).
+2. **Data is parsed, not streamed.** Every payload is base64 text inside a
+   script. A first visit downloads **84 MB** before anything is on screen, and
+   the app holds **410 MB** of memory after boot.
+3. **One thread, and logic only a browser can test.** Drawing, layout, parsing
+   and tile building share the main thread. Because the logic lives in browser
+   code, proving a change takes a browser: the full test matrix is two hours.
+
+## 2. What V2 is
+
+**One engine, written in Rust, that draws the map and the 3D view as the same
+scene — and a thin TypeScript shell around it.**
+
+| | current | V2 |
+|---|---|---|
+| language | 63,000 lines of plain JavaScript, no types, no modules | **Rust** for the engine and every compute kernel (compiled to WebAssembly; the same code also runs natively for tests and tools). **WGSL** shaders. **TypeScript** (strict) for the interface |
+| graphics | Leaflet canvas + three.js r160 (WebGL2) | **wgpu**: WebGPU where the browser has it, WebGL2 where it does not, from one set of shaders; chosen at start by a self-test |
+| 2D and 3D | two programs kept in step | **one scene, one camera.** The map is the 3D scene seen from above; going from plan to 3D is a camera move |
+| ground | a mesh built per tile on the CPU, 1.5–2.7 million triangles | **one grid mesh, drawn once**; the GPU displaces it from the survey's own 16-bit heights. Level of detail is continuous (no pop, no seam), ~200,000 triangles |
+| layers | objects rebuilt and re-draped when anything changes | **data resident on the GPU**, draped by the shader. Switching a layer is a flag |
+| data | base64 in scripts, all at boot | **a binary pack streamed by need**; first frame from about 2 MB |
+| threads | one | the engine draws in its own worker where the browser allows; compute in a pool; the page thread only runs the interface |
+| picking, labels | one implementation per view | **one each**: a spatial index and a label engine in Rust |
+| tests | 32,000 lines of browser harness, 2 h | rules proven **natively in milliseconds** (`cargo test`); a small browser suite for what only a browser can show |
+
+### What does not change
+
+These are carried over as written, and each gets a test before its feature is
+called ported:
+
+- every published number: Pile 1 at **278.4 yd³**, EA's printed areas, the water
+  and drainage references. A kernel is ported only when the same golden passes;
+- the coordinate system, the DEM stack order, "analysis and display read the
+  same heights";
+- the cultural-resources gate, the password gate, the watermark burned into
+  every export, session files from v2 to v8 loading, the voice rules;
+- **double-click still works.** The data pack has two transports: HTTP for the
+  hosted and installed app, and script files for a folder opened from disk;
+- no analytics, no CDNs, no network calls from the app.
+
+## 3. The proof (done)
+
+Before committing the plan to Rust and WebGPU, the riskiest part was built:
+`v2/` holds a Rust workspace whose engine draws the real 2-ft site terrain
+(21.6 million survey nodes) with the 1.5-ft photograph on it.
+
+![the whole site, one draw call, WebGPU](img/spike_overview_webgpu.png)
+
+Same machine, same software renderer, 1440 × 900:
+
+| | current app | V2 engine proof |
+|---|---|---|
+| draw calls for the ground | one per tile (9–30) | **1** |
+| triangles, site overview | 840,000 (std) – 2,690,000 (high) | 188,000 |
+| frame, ground only | 1,008 ms (std) – 3,299 ms (high) | **137 ms** (WebGL2), 204 ms (WebGPU) |
+| engine CPU per frame | tens of ms of JavaScript | **0.3–0.6 ms** |
+| works on WebGPU and WebGL2 | WebGL2 only | both, verified by reading pixels back |
+
+It is a proof, not the product: no streaming yet (it loads the grid whole), no
+layers, flat shading. What it settles: the toolchain builds here, the newest
+wgpu runs in the browser on both backends, the level-of-detail rules hold
+(tested natively: the patches tile the ground exactly, neighbours differ by at
+most one level), and the frame cost is where the plan needs it.
+
+## 4. The scoreboard
+
+"10× faster" is these rows. Baselines are measured (`BASELINE.md`, software
+renderer, 4 cores); targets are what each phase is held to.
+
+| | baseline | target | by phase |
+|---|---|---|---|
+| download before the first frame (hosted, first visit) | 84.2 MB | ≤ 3 MB | 1 |
+| boot to first interaction | 6.6 s | ≤ 0.7 s | 1–2 |
+| memory after boot | 410 MB | ≤ 120 MB | 1–2 |
+| frame, every layer on (software renderer) | 4,676 ms | ≤ 300 ms | 2 |
+| frame on a real GPU | not measurable here | 120 fps at 1440p, no frame over 16 ms while moving | 2, on the RTX machine |
+| switching a layer | 44–680 ms | under one frame | 2 |
+| longest main-thread block while moving | 179 ms (tasks of 5–9 s on software GL) | ≤ 4 ms | 1 |
+| drainage map, 2 ft | 5.8 s | instant for the shipped defaults (baked); ≤ 1.5 s recomputed | 4 |
+| proving a change (quick loop) | 129 s, plus 2 h of browser matrix | ≤ 20 s natively, ≤ 15 min of browser | 0–4 |
+
+## 5. Phases
+
+Each phase ends with something that runs and a row of the scoreboard measured.
+The current app stays at the repository root, untouched and passing, as the
+reference until the cut-over; V2 grows under `v2/`.
+
+**0 — Foundations.** *Done:* baseline, inventory, toolchain, the engine proof.
+
+**1 — The engine.** The data pack (format, the Rust builder that makes it from
+`data/`, both transports); paged streaming of heights, photographs and shade;
+the camera rig with inertia; the sky and the "as photographed" light carried
+over from the current app; a frame scheduler that spends a fixed budget per
+frame on uploads so nothing hitches; hosting in a worker; the backend
+self-test. *Exit:* the terrain view matches the current app's fidelity check
+(brightness 1.00 of the photograph) at 10× the frame rate, first frame from
+≤ 3 MB.
+
+**2 — Layers.** Lines, points, polygons, labels and rasters as GPU-resident,
+shader-draped layers; the spatial index and the pick; selection; the readout
+and legend registry; the layer tree. Then every read-only project layer (the
+23 data modules: decision units, piles, EA's GIS and CAD, storm network,
+samples, datasets, trees, built features, site areas, cultural). *Exit:* every
+layer row of the current app draws in V2, in plan and in 3D, from one
+declaration.
+
+**3 — Work.** The feature store with undo and redo, sessions (v2–v8 load),
+snapping, drawing, measuring, the modify tools, sheets and sheet marking,
+exports (GeoJSON, DXF, CSV), reports.
+
+**4 — Kernels.** All 23 compute kinds in Rust (4 are today, 7 partly), each
+proven natively against its golden; SIMD and threads where the browser allows;
+the shipped analyses baked at build time.
+
+**5 — The suites.** Water, storm, drainage and runoff; borings, logs and the
+fence; the TEM suite; EA design and the cap design; field mode, touch, the
+offline copy.
+
+**6 — The wow.** A continuous plan-to-3D transition; real terrain and imagery
+beyond the survey from public sources (USGS 3DEP lidar, NAIP); the lidar point
+cloud itself as a layer; water that visibly flows along the computed paths;
+time of day; saved camera paths.
+
+**7 — Cut-over.** V2 moves to the root, the current app is archived, CI and the
+handover file are rewritten.
+
+Order of work inside a phase is by what the next thing needs; the port ledger in
+`INVENTORY.md` is the checklist (90 modules, 23 kernels, the layer rows).
+
+## 6. Decisions taken, and the ones that are yours
+
+Taken (say so if any is wrong):
+
+1. **Rust + WebGPU/WebGL2 + TypeScript**, as above.
+2. **The 144 MB single HTML file is replaced by a folder** you unzip and
+   double-click, plus the hosted/installed app. One file cannot stream; a folder
+   can, and still needs no server.
+3. **Oldest browser supported: anything with WebGL2** (2017 onward). WebGPU is
+   used where present.
+4. **The current app is frozen** except for fixes; new features go to V2.
+
+Yours, none of them blocking:
+
+- **Hosting V2 for a phone.** The repository is public; switching GitHub Pages
+  on makes the site data reachable by link, as it is for the original. Say when
+  you want it on.
+- **The RTX machine.** GPU frame time cannot be measured on the build machine
+  (it has no GPU). When phase 1 lands there will be a page to open and a number
+  to paste back.
