@@ -152,6 +152,9 @@ pub struct Engine {
     /// The place the view was last asked to frame (`fly_to_layer`), until the
     /// hand moves the view: it is framed again when a sheet comes over it or goes.
     framed: Option<(String, i32)>,
+    /// The feature whose card is open (`keep_in_sight`), until the hand moves
+    /// the view: if a sheet comes over it, the view moves it clear.
+    sighted: Option<(String, i32)>,
     snap: bool,
     snapped: Option<[f64; 2]>,
     snap_name: Option<String>,
@@ -427,6 +430,7 @@ impl Engine {
             stage: None,
             flow: false,
             framed: None,
+            sighted: None,
             snap: true,
             snapped: None,
             snap_name: None,
@@ -768,6 +772,8 @@ impl Engine {
         if sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked) != was {
             if let Some((id, feature)) = self.framed.clone() {
                 self.frame_place(&id, feature);
+            } else if let Some((id, feature)) = self.sighted.clone() {
+                self.bring_in_sight(&id, feature);
             }
         }
     }
@@ -896,6 +902,7 @@ impl Engine {
     pub fn pointer(&mut self, kind: u32, x: f64, y: f64, t_ms: f64) {
         let (p, t) = (DVec2::new(x, y), t_ms / 1000.0);
         self.framed = None;
+        self.sighted = None;
         self.with_ground(|rig, s| match kind {
             0 => rig.grab(p, t, s),
             1 => rig.drag(p, t),
@@ -909,12 +916,14 @@ impl Engine {
     /// Zoom about a pixel: the range is multiplied by `exp(amount)`, eased.
     pub fn zoom(&mut self, x: f64, y: f64, amount: f64) {
         self.framed = None;
+        self.sighted = None;
         self.with_ground(|rig, s| rig.zoom(DVec2::new(x, y), amount, s));
     }
 
     /// Two fingers: `begin` when they land, then their midpoint, spread and angle as they move.
     pub fn pinch(&mut self, begin: bool, x: f64, y: f64, spread: f64, angle: f64) {
         self.framed = None;
+        self.sighted = None;
         self.with_ground(|rig, s| if begin { rig.pinch_begin(DVec2::new(x, y), spread, angle, s) } else { rig.pinch_move(DVec2::new(x, y), spread, angle) });
     }
 
@@ -923,6 +932,7 @@ impl Engine {
     pub fn fly(&mut self, x: f64, y: f64, azimuth: f64, elevation: f64, range: f64, seconds: f64) {
         let some = |v: f64| (!v.is_nan()).then_some(v);
         self.framed = None;
+        self.sighted = None;
         let target = (!x.is_nan() && !y.is_nan()).then(|| DVec3::new(x, y, self.rig.cam.target.z));
         let pose = Pose { target, azimuth: some(azimuth).map(f64::to_radians), elevation: some(elevation).map(f64::to_radians), range: some(range) };
         self.rig.fly_to(pose, some(seconds));
@@ -962,6 +972,40 @@ impl Engine {
         found
     }
 
+    /// A feature is being looked at (its card is open): keep it in sight. If a
+    /// sheet across the view is over it — the card itself, on a phone — or
+    /// comes over it, the view moves, at the scale it has, to put it in the
+    /// middle of what the sheet leaves. A feature already in sight is left
+    /// where it is. Until the hand moves the view.
+    pub fn keep_in_sight(&mut self, id: &str, feature: i32) -> bool {
+        self.sighted = Some((id.to_string(), feature));
+        self.bring_in_sight(id, feature)
+    }
+
+    /// True if the view was moved.
+    fn bring_in_sight(&mut self, id: &str, feature: i32) -> bool {
+        // a place the view is flying to frame is on its way into sight already
+        if self.framed.is_some() {
+            return false;
+        }
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
+        let size = self.rig.size();
+        let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
+        let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let Some(z) = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(at.x, at.y)) else { return false };
+        let (on, front) = self.rig.cam.project(DVec3::new(at.x, at.y, z), size);
+        // in sight: within the band, a finger's width clear of its edges
+        if front && on.y >= band[0] + 24.0 && on.y <= band[1] - 24.0 {
+            return false;
+        }
+        let ft_px = self.rig.cam.ft_per_px() * self.scale;
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation);
+        let zl = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, zl)), azimuth: None, elevation: None, range: None }, None);
+        self.dirty = true;
+        true
+    }
+
     /// The flight of `fly_to_layer`: the place in the middle of what can be
     /// seen of the view — where a sheet lies across the view (a card on a
     /// phone), the part clear of it.
@@ -989,6 +1033,7 @@ impl Engine {
     /// Fly to the whole site, in plan, north up.
     pub fn home(&mut self) {
         self.framed = None;
+        self.sighted = None;
         if let Some((t, r)) = self.home {
             self.rig.fly_to(Pose { target: Some(t), azimuth: Some(0.0), elevation: Some(std::f64::consts::FRAC_PI_2), range: Some(r) }, None);
             self.dirty = true;
@@ -998,6 +1043,7 @@ impl Engine {
     /// Straight down with north up, or back to a tilted view.
     pub fn set_plan(&mut self, plan: bool) {
         self.framed = None;
+        self.sighted = None;
         self.rig.set_plan(plan);
         self.dirty = true;
     }

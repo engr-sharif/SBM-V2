@@ -517,6 +517,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     stageOn(null);
     if (!f) { card.hidden = true; return; }
     card.hidden = false;
+    // what the card is about stays in sight: where the card is a sheet across the view, the view moves it clear
+    if (engine.keep_in_sight(f.layer, f.feature)) kick();
     card.classList.remove("haslog");
     card.replaceChildren();
     const head = el("header");

@@ -103,6 +103,36 @@ check("a tap on a decision unit opens its card as a sheet inside the screen, abo
 await page.screenshot({ path: path.join(SHOTS, "phone_card.png") });
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#card .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 
+// ---- a tap low on the screen: the card would cover what was tapped, so the view moves it into sight above the card
+const low = await S(async () => {
+  const E = SBV2.engine;
+  document.getElementById("card").hidden = true;
+  // the smallest decision unit, put four fifths of the way down the screen
+  const boxes = [0, 1, 2, 3, 4, 5].map(i => { const f = E.ring("framework/dus", i), xs = [], ys = []; for (let k = 0; k < f.length; k += 2) { xs.push(f[k]); ys.push(f[k + 1]); } return { i, mid: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2], size: Math.max(...xs) - Math.min(...xs) }; }).filter(b => b.size > 0).sort((a, b) => a.size - b.size);
+  const b = boxes[0];
+  E.fly(b.mid[0], b.mid[1], 0, 90, 1800, 0); SBV2.kick();
+  await SBV2.settled();
+  const ftPx = E.camera()[6];
+  E.fly(b.mid[0], b.mid[1] + innerHeight * 0.3 * ftPx, 0, 90, 1800, 0); SBV2.kick();
+  await SBV2.settled();
+  const at = [innerWidth / 2, innerHeight * 0.8];
+  const hit = JSON.parse(E.pick_features(at[0], at[1])).find(o => o.layer === "framework/dus" && o.inside);
+  return { ...b, x: at[0], y: at[1], name: hit?.name ?? "", feature: hit?.feature ?? -1, ftPx };
+});
+if (low.name) {
+  await page.touchscreen.tap(low.x, low.y);
+  await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  await S(() => SBV2.settled());
+}
+const seen = await S(low => {
+  // in plan with north up, where a place is on the screen follows from the camera
+  const c = SBV2.engine.camera(), top = document.getElementById("card").getBoundingClientRect().top;
+  return { head: document.querySelector("#card header")?.textContent ?? "", top, at: [innerWidth / 2 + (low.mid[0] - c[0]) / c[6], innerHeight / 2 - (low.mid[1] - c[1]) / c[6]], range: c[5] };
+}, low);
+check("a tap low on the screen opens the card, and the view moves what was tapped into sight above it, at the scale it had", !!low.name && low.feature === low.i && seen.head.includes(low.name) && low.y > seen.top && Math.abs(seen.at[0] - boot.inner[0] / 2) < 6 && Math.abs(seen.at[1] - seen.top / 2) < 6 && Math.abs(seen.range - 1800) < 20, `${low.name} tapped at y ${Math.round(low.y)}, the card's top at ${Math.round(seen.top)}; now at ${seen.at.map(Math.round).join(", ")}`);
+await S(() => { document.getElementById("card").hidden = true; });
+
 // ---- a boring found by name: the panel steps aside, and the log fits the sheet
 await page.touchscreen.tap(...(await S(() => { const r = document.getElementById("layersBtn").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 await page.waitForTimeout(200);
