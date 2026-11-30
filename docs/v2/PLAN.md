@@ -606,6 +606,10 @@ frame's globals: the ground's vertex shader lowers what is inside the
 rectangle, its fragment shader looks the block up at (east, north, feet
 lowered). So deepening the cut, or moving it, asks for nothing and works
 nothing out: the slider moves and the next frame is the cut at that depth.
+And it stays UNDER THE MIDDLE OF THE VIEW as the view is moved (unless it is
+let go, when it stays where it was): pan across the survey and the ground
+opens where the view looks, its sides a section through the model wherever
+they now stand.
 Straight down on a sounding the floor's pixel is the scale's own colour for
 the slice's value there (62, 192, 183 drawn for 58, 194, 187 at 30 ft), on
 both renderers.
@@ -639,8 +643,7 @@ measured (interpolated, over measured), the slice's depth ruled across both,
 the model's own ground, and the nearest boring's logged contact where one is
 within 150 ft. The sounding it is read beside is a click away.
 
-Not yet: the cut's rectangle dragged on the view, sections standing alone,
-the exports.
+Not yet: sections standing alone, the exports.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something

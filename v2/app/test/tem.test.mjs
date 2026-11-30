@@ -17,8 +17,8 @@ const check = (what, ok, note = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${
 
 // ---- a setting, and the job it asks for
 const def = settingFrom(null);
-check("with nothing kept, the slice is the current app's own: 30 ft below ground, blended, kriged", JSON.stringify(def) === JSON.stringify({ datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null }), JSON.stringify(def));
-check("a kept setting is read back", JSON.stringify(settingFrom(JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120] }))) === JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120] }));
+check("with nothing kept, the slice is the current app's own: 30 ft below ground, blended, kriged", JSON.stringify(def) === JSON.stringify({ datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null, follow: true }), JSON.stringify(def));
+check("a kept setting is read back", JSON.stringify(settingFrom(JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120], follow: false }))) === JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120], follow: false }));
 check("a cut kept with no rectangle, or one with no area, is no cut", settingFrom(JSON.stringify({ cut: true })).cut === false && settingFrom(JSON.stringify({ cut: true, rect: [5, 5, 5, 9] })).rect === null && settingFrom(JSON.stringify({ cut: true, rect: [0, 0, "a", 9] })).cut === false);
 check("the cut is not part of what is asked of the worker: moving it asks for nothing", JSON.stringify(jobOf({ ...def, cut: true, rect: [0, 0, 9, 9] })) === JSON.stringify(jobOf(def)));
 

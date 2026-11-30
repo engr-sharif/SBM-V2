@@ -45,7 +45,7 @@ export type Slice = {
 /** The measured models as the pack has them (`g/tem`). */
 export type Models = { n: number; nl: number; id: string[]; x: number[]; y: number[]; z: number[]; top_ft: number[]; bot_ft: number[]; r: number[]; unit: string };
 /** Where the slice is cut and how the model is gridded: what the controls set. */
-export type Setting = { datum: "depth" | "elev"; depth: number; elev: number | null; blend: boolean; method: "krig" | "idw" | "nn" | "mc"; /** The ground cut open to the slice, and the rectangle of it that is (world feet: x0, y0, x1, y1). */ cut: boolean; rect: [number, number, number, number] | null };
+export type Setting = { datum: "depth" | "elev"; depth: number; elev: number | null; blend: boolean; method: "krig" | "idw" | "nn" | "mc"; /** The ground cut open to the slice, and the rectangle of it that is (world feet: x0, y0, x1, y1). */ cut: boolean; rect: [number, number, number, number] | null; /** The cut stays under the middle of the view as the view moves. */ follow: boolean };
 /** The model as a block, as the worker answers it: slices by depth, a step of the slice's scale a cell. */
 export type Block = { values: { rect: [number, number, number, number] }; layers: number; deep_ft: number; steps: string };
 /** A map derived from the same grid: an interval of the model as one value a node, or the top of its conductor. */
@@ -144,7 +144,7 @@ export function jobOf(s: Setting): Record<string, unknown> {
 
 /** A setting as it was kept, or the current app's own (`DEF`: 30 ft below ground, blended, kriged). */
 export function settingFrom(text: string | null): Setting {
-  const d: Setting = { datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null };
+  const d: Setting = { datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null, follow: true };
   let was: Partial<Setting> = {};
   try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<Setting>; } catch { return d; }
   return {
@@ -155,6 +155,7 @@ export function settingFrom(text: string | null): Setting {
     method: METHODS.some(m => m[0] === was.method) ? was.method! : d.method,
     cut: was.cut === true && rectOk(was.rect),
     rect: rectOk(was.rect) ? [was.rect[0], was.rect[1], was.rect[2], was.rect[3]] : null,
+    follow: was.follow !== false,
   };
 }
 
@@ -370,8 +371,13 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   cutRow.title = "Lower a rectangle of the ground to the slice: its floor is the slice at its own depth, its sides the model down through the ground. Seen once the view is tilted.";
   const here = el("button", "here", "Here");
   here.title = "Move the cut to the middle of the view";
+  const follow = el("input");
+  follow.type = "checkbox";
+  const followRow = el("label", "opt");
+  followRow.append(follow, "under the view");
+  followRow.title = "The cut stays under the middle of the view: move the view, and the ground opens where it looks";
   const cuts = el("div", "opts");
-  cuts.append(cutRow, here);
+  cuts.append(cutRow, followRow, here);
   box.append(seg, range, said, opts, cuts, note);
 
   /** The controls say what is set; the slider's ends come from the model once one has been answered. */
@@ -393,7 +399,9 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     method.value = set.method;
     cut.checked = set.cut;
     cut.disabled = !shown;
-    here.hidden = !set.cut;
+    follow.checked = set.follow;
+    followRow.hidden = !set.cut;
+    here.hidden = !set.cut || set.follow;
     box.classList.toggle("busy", busy);
     const now = S.current();
     if (now) {
@@ -432,6 +440,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
       void needBlock();
     } else engine.clear_cut();
     kick();
+    if (s.cut && s.follow && S.on && !following) following = requestAnimationFrame(track);
   };
   /** Put the cut about the middle of the view: a square two fifths of the view high, 120 to 900 ft. */
   const place = (): [number, number, number, number] | null => {
@@ -439,6 +448,25 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     if (!model?.rect) return null;
     const [x = 0, y = 0, , , , , ftPx = 1] = engine.camera();
     return cutAt(model.rect, x, y, Math.min(900, Math.max(120, ftPx * canvas.clientHeight * 0.4)));
+  };
+  // THE CUT UNDER THE VIEW. While it follows, each frame asks where the view looks and, if that has moved,
+  // tells the engine the rectangle there: the ground opens under the middle of the view as it is moved, its
+  // sides a section through the model wherever they now stand. Nothing is asked of the worker for it.
+  let following = 0;
+  let seen = "";
+  const track = () => {
+    following = 0;
+    const s = S.set;
+    if (!S.on || !s.cut || !s.follow) return;
+    following = requestAnimationFrame(track);
+    const model = (S.shown?.values as { rect?: [number, number, number, number] } | undefined)?.rect;
+    const [x = 0, y = 0, , , , , ftPx = 1] = engine.camera();
+    const at = `${Math.round(x)},${Math.round(y)},${ftPx.toPrecision(3)}`;
+    // a view looking somewhere the model is not leaves the cut where it was
+    if (!model || at === seen || !(x > model[0] && x < model[2] && y > model[1] && y < model[3])) return;
+    seen = at;
+    const rect = place();
+    if (rect && rect.join() !== s.rect?.join()) { S.set = { ...s, rect }; applyCut(); }
   };
   /** The grid a derived map reads is the slice's: a change of it is a change of the map. */
   const change = (c: Partial<Setting>): Promise<void> => {
@@ -457,6 +485,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     if (tilt > 80) { engine.fly(NaN, NaN, NaN, 48, NaN, 0.8); kick(); }
   };
   here.onclick = () => { const rect = place(); if (rect) void change({ rect }); };
+  follow.onchange = () => { seen = ""; void change({ follow: follow.checked }); };
   byDepth.onclick = () => void change({ datum: "depth" });
   byElev.onclick = () => {
     const shown = S.shown;

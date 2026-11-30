@@ -888,6 +888,7 @@ for (const mode of modes) {
       E.fly(cx, cy, 0, 90, 500, 0); kick();
       await SBV2.settled(60000);
       const r = SBV2.canvas.getBoundingClientRect(), mid = [r.width / 2, r.height / 2];
+      localStorage.removeItem("sbv2.tem.v1");
       const out = { before: JSON.parse(E.cut()), draped: px(mid[0], mid[1]), here: box.querySelector(".here").hidden, files: C.net.files };
       tick.click();
       out.asked = await until(() => JSON.parse(E.cut()).volume);
@@ -895,7 +896,7 @@ for (const mode of modes) {
       E.fly(cx, cy, 0, 90, 500, 0); kick();
       await SBV2.settled(60000);
       const cut = JSON.parse(E.cut());
-      out.cut = cut.cut; out.volume = cut.volume; out.kept = T.setting().cut; out.hereShown = !box.querySelector(".here").hidden;
+      out.cut = cut.cut; out.volume = cut.volume; out.kept = T.setting().cut;
       const inside = cut.cut && cx > cut.cut.rect[0] && cx < cut.cut.rect[2] && cy > cut.cut.rect[1] && cy < cut.cut.rect[3];
       out.inside = inside;
       // the floor of the cut is the slice at its own depth, in its scale's own colour, solid
@@ -924,12 +925,22 @@ for (const mode of modes) {
       // a level slice cuts to an elevation
       await T.set({ datum: "elev", elev: 1250 });
       out.level = JSON.parse(E.cut()).cut;
-      // moved to the middle of the view
+      // the cut is under the middle of the view: the view is moved, and the ground opens where it now looks
+      const centre = () => { const r = JSON.parse(E.cut()).cut.rect; return [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]; };
+      const asked = C.net.files;
       E.fly(cx + 200, cy - 100, 0, 90, 500, 0); kick();
       await SBV2.settled(60000);
+      await until(() => Math.abs(centre()[0] - (cx + 200)) <= 1, 5000);
+      out.followed = [centre()[0] - (cx + 200), centre()[1] - (cy - 100), C.net.files - asked, T.setting().follow, box.querySelector(".here").hidden];
+      // let go, it stays where it was as the view moves on; "Here" brings it to the middle of the view
+      [...box.querySelectorAll("label.opt input")].find(i => /under the view/.test(i.parentElement.textContent)).click();
+      E.fly(cx + 60, cy + 150, 0, 90, 500, 0); kick();
+      await SBV2.settled(60000);
+      await new Promise(r => setTimeout(r, 300));
+      out.stayed = [centre()[0] - (cx + 200), centre()[1] - (cy - 100), box.querySelector(".here").hidden];
       box.querySelector(".here").click();
-      const moved = JSON.parse(E.cut()).cut.rect;
-      out.moved = [(moved[0] + moved[2]) / 2 - (cx + 200), (moved[1] + moved[3]) / 2 - (cy - 100)];
+      out.moved = [centre()[0] - (cx + 60), centre()[1] - (cy + 150)];
+      await T.set({ follow: true });
       // closed again: the ground is the ground, and the layer off takes the cut with it
       tick.click();
       out.closed = JSON.parse(E.cut()).cut;
@@ -946,8 +957,8 @@ for (const mode of modes) {
       out.refused = [E.set_cut(0, 0, 0, 10, false, 5), E.set_cut(0, 0, 10, 10, false, 0), E.clear_cut()];
       return out;
     });
-    check(mode, "the ground is cut open to the slice: a rectangle of the survey's surface is lowered and wears the model under it, its floor the slice at its own depth in the scale's own colour", cutc.before.cut === null && cutc.here && cutc.asked && cutc.inside && cutc.kept && cutc.hereShown && cutc.cut.value === 30 && !cutc.cut.level && cutc.volume.size.join() === "69,79,128" && Math.abs(cutc.volume.deep_ft - 393.7) < 0.1 && cutc.floor30.off <= 22 && cutc.floor150.off <= 22 && Math.max(...cutc.floor30.px.map((c, j) => Math.abs(c - cutc.floor150.px[j]))) > 30, `cut ${JSON.stringify(cutc.cut?.rect)} · block ${cutc.volume?.size.join(" x ")} to ${cutc.volume?.deep_ft} ft · 30 ft: ${cutc.floor30.value?.toFixed(2)} Ω·m drawn ${cutc.floor30.px} for ${cutc.floor30.want} (draped it was ${cutc.draped}) · 150 ft: ${cutc.floor150.value?.toFixed(2)} Ω·m drawn ${cutc.floor150.px} for ${cutc.floor150.want}`);
-    check(mode, "deepening the cut asks for nothing: the engine is told a number as the slider moves; a level slice cuts to an elevation; the cut is moved to the middle of the view, closed, and goes with its layer", cutc.atOnce === 150 && cutc.blockFiles === 0 && cutc.level?.level === true && cutc.level.value === 1250 && Math.abs(cutc.moved[0]) <= 1 && Math.abs(cutc.moved[1]) <= 1 && cutc.closed === null && cutc.offWithLayer === null && cutc.backWithLayer && cutc.end === null && cutc.refused.join() === "false,false,false" && cutc.outside.ground > 1000, `closed ${JSON.stringify(cutc.closed)} · off with its layer ${JSON.stringify(cutc.offWithLayer)}, back ${cutc.backWithLayer} · ground beside it ${cutc.outside.ground?.toFixed(1)} ft · at once ${cutc.atOnce} ft · ${cutc.blockFiles} files · level ${JSON.stringify(cutc.level)} · moved off by ${cutc.moved.map(v => v.toFixed(1))} ft`);
+    check(mode, "the ground is cut open to the slice: a rectangle of the survey's surface is lowered and wears the model under it, its floor the slice at its own depth in the scale's own colour", cutc.before.cut === null && cutc.here && cutc.asked && cutc.inside && cutc.kept && cutc.cut.value === 30 && !cutc.cut.level && cutc.volume.size.join() === "69,79,128" && Math.abs(cutc.volume.deep_ft - 393.7) < 0.1 && cutc.floor30.off <= 22 && cutc.floor150.off <= 22 && Math.max(...cutc.floor30.px.map((c, j) => Math.abs(c - cutc.floor150.px[j]))) > 30, `cut ${JSON.stringify(cutc.cut?.rect)} · block ${cutc.volume?.size.join(" x ")} to ${cutc.volume?.deep_ft} ft · 30 ft: ${cutc.floor30.value?.toFixed(2)} Ω·m drawn ${cutc.floor30.px} for ${cutc.floor30.want} (draped it was ${cutc.draped}) · 150 ft: ${cutc.floor150.value?.toFixed(2)} Ω·m drawn ${cutc.floor150.px} for ${cutc.floor150.want}`);
+    check(mode, "deepening the cut asks for nothing: the engine is told a number as the slider moves; a level slice cuts to an elevation; the cut stays under the middle of the view as the view moves (and where it was, let go), is closed, and goes with its layer", cutc.atOnce === 150 && cutc.blockFiles === 0 && cutc.level?.level === true && cutc.level.value === 1250 && Math.abs(cutc.followed[0]) <= 1 && Math.abs(cutc.followed[1]) <= 1 && cutc.followed[2] === 0 && cutc.followed[3] === true && cutc.followed[4] === true && Math.abs(cutc.stayed[0]) <= 1 && Math.abs(cutc.stayed[1]) <= 1 && cutc.stayed[2] === false && Math.abs(cutc.moved[0]) <= 1 && Math.abs(cutc.moved[1]) <= 1 && cutc.closed === null && cutc.offWithLayer === null && cutc.backWithLayer && cutc.end === null && cutc.refused.join() === "false,false,false" && cutc.outside.ground > 1000, `closed ${JSON.stringify(cutc.closed)} · off with its layer ${JSON.stringify(cutc.offWithLayer)}, back ${cutc.backWithLayer} · ground beside it ${cutc.outside.ground?.toFixed(1)} ft · at once ${cutc.atOnce} ft · ${cutc.blockFiles} files · level ${JSON.stringify(cutc.level)} · followed the view to within ${cutc.followed.slice(0, 2).map(v => Number(v).toFixed(1))} ft, ${cutc.followed[2]} files · let go, stayed (${cutc.stayed.slice(0, 2).map(v => Number(v).toFixed(1))}) · "Here" off by ${cutc.moved.map(v => v.toFixed(1))} ft`);
 
     await S(async () => { SBV2.engine.set_layer("invest/tem_soundings", true, 1); SBV2.kick(); for (let k = 0; k < 200 && !SBV2.engine.fly_to_layer("invest/tem_soundings", -1); k++) await new Promise(r => setTimeout(r, 100)); SBV2.kick(); return SBV2.settled(60000); });
     await page.screenshot({ path: path.join(SHOTS, `${mode}_tem.png`) });
