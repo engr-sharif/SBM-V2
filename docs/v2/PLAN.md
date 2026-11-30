@@ -124,34 +124,52 @@ Since then (same phase):
   the pick needs no read-back.
 
 - **layers (phase 2, begun)**: a layer is declared once, in a catalog, and that
-  one declaration is the map layer, the 3D layer, the legend and the pick.
-  Thirty-six of the current app's read-only layers are converted and verified
-  against their sources (decision units, waste piles, the storm network, EA's
-  design and boundary GIS, the 2026 survey, site areas, samples, the datasets,
-  the survey contours). Nothing is draped vertex by vertex: a segment is one
-  instance, and each pixel it covers finds the point of ground it shows and
-  asks how far that point is from the line — so a line lies exactly on the
-  ground at every level of detail, is hidden by a hill in front of it, and is
-  a pixel wide at any distance. Switching a layer is a flag. The page has the
-  layer panel with legends, a chip naming what the pointer is on, and a card
-  with the feature's attributes, fetched when asked for;
+  one declaration is the map layer, the 3D layer, the legend, the names and the
+  pick. Fifty-seven of the current app's read-only layers are converted and
+  verified against their sources (decision units, waste piles, the storm
+  network, EA's design and boundary GIS, EA's native CAD in its 21 groups, the
+  2026 survey, site areas, samples, the datasets, the survey contours).
+  Nothing is draped vertex by vertex: a segment is one instance, and each
+  pixel it covers finds the point of ground it shows and asks how far that
+  point is from the line — so a line lies exactly on the ground at every level
+  of detail, is hidden by a hill in front of it, and is a pixel wide at any
+  distance. Switching a layer is a flag.
+  - *Only what is in view is drawn.* A layer's instances are arranged once by
+    place, in cells with a box around each; a frame draws the runs the view
+    can see. A layer of thousands of segments is also kept reduced at 1 to 32
+    ft, and the coarsest set whose error is under three quarters of a pixel is
+    the one drawn. EA's CAD contours are 444,000 segments: a close view of
+    them draws about 8,000, the whole site about 60,000.
+  - *Names.* Placement and collision are in the engine, the same in plan and
+    in 3D: the more important name is kept, a point's name steps round its
+    neighbours, nothing is placed under a panel, and a name behind a hill is
+    not shown. The page draws the text (a browser sets type well) into one
+    picture a layer; the engine draws quads from it on whole pixels. The
+    current app prints none of these names on the map.
+  - *The page* has the layer panel (find a layer by name, opacity, zoom to,
+    legends; what was on is remembered), a chip naming what the pointer is on,
+    and a card with the feature's attributes, fetched when asked for, that
+    flies to the feature;
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 
 ![layers on the ground, tilted, WebGL2](img/layers_3d_webgl2.png)
 
 Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
-portable folder over `file://`; 49 checks each): first frame from a **1.07 MB**
-bundle; a whole session of zooming, tilting, orbiting and switching layers
-streams about 12 MB. On the software renderer a low tilted view to the horizon
-is 636,000 triangles and about 0.6 s with no layers, 1.0 s with three on: the
-software renderer pays for every pixel a layer's boxes cover, which a GPU does
-not notice. That number is the one to watch as layers are added (line
-simplification by zoom and stencilled fills are the two known cuts).
+portable folder over `file://`): first frame from a **1.10 MB** bundle; a
+whole session of zooming, tilting, orbiting and switching layers streams about
+12 MB. On the software renderer a low tilted view to the horizon is 636,000
+triangles and about 0.6 s with no layers. A layer costs the software renderer
+about 20 microseconds a segment in view — half in its vertex stage, half in
+rasterising — so the two default layers add a tenth of a second and the
+survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
+that work in well under a millisecond; the numbers that matter are the ones
+from a real one, and the diagnostics line is there to collect them.
 
-66 native tests cover the rules. Known and not yet done: labels on the view;
-the engine still runs on the page's thread; the photograph is sharpened at
-grazing angles only on a real GPU.
+79 native tests cover the rules. Known and not yet done: the engine still
+runs on the page's thread (draping a very large layer is a visible pause when
+it arrives); CAD text is not drawn; the photograph is sharpened at grazing
+angles only on a real GPU.
 
 ## 4. The scoreboard
 

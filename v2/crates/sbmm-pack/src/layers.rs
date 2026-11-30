@@ -412,6 +412,23 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         Some(d) => design.extend(design_gis(&d, read(repo, "data/design/surfaces.json")?.as_ref())),
         None => skip("EA design GIS", "data/design_gis.json"),
     }
+    match read_cad(repo)? {
+        Some((core, feats)) => {
+            let (cad, reports) = cad_layers(&core, &feats);
+            for r in &reports {
+                let text: usize = r.text.iter().map(|t| t.1).sum();
+                println!("layers: cad_{}: {} in the payload, {} suppressed, {} text not packed, {} hatch boundaries and {} block inserts packed", r.key, r.source, r.suppressed, text, r.hatch, r.block);
+                for (c, m) in &r.merged {
+                    println!("layers: cad_{}: class {c:?} draws {}", r.key, m.join(", "));
+                }
+                for (n, k) in &r.off_colour {
+                    println!("layers: cad_{}: {k} feature(s) of {n} carry a colour other than their class's", r.key);
+                }
+            }
+            design.extend(cad);
+        }
+        None => skip("EA native CAD", "datajs/d_cad_native.js"),
+    }
     // Investigations, in the tree's order: the samples, the survey sub-group,
     // the site areas, then the static Datasets sub-group at the bottom.
     // Row ids are made in REGISTRATION order (samples, datasets, survey, site
@@ -859,6 +876,320 @@ fn design_gis(d: &J, surfaces: Option<&J>) -> Vec<Layer> {
     out
 }
 
+// ---- EA's native CAD (js/cadnative.js)
+
+/// The sub-heading every CAD layer sits under in the design group.
+pub const CAD_SUB: &str = "EA CAD (native)";
+/// The engine's style table holds at most this many classes per layer.
+pub const MAX_CLASSES: usize = 16;
+/// js/cadnative.js `DEFAULT_LAYER_OFF` (planner rulings F1 / D2): EA's sheet
+/// viewport frames, the AutoCAD match lines and a detail call-out with its
+/// leader parked out in the lake. All three are annotation about the drawings,
+/// not anything on the ground, and the current app hides them by default. A
+/// pack has no Layer manager to bring them back from, so they are left out of
+/// it altogether rather than shipped as a class nobody can see.
+pub const CAD_SUPPRESSED: [&str; 3] = ["G-ANNO-SYMB", "G-ANNO-MATC", "G-ANNO-DETL-PROP"];
+/// js/cadnative.js `RELABEL`: the CAD groups whose shipped label collides with
+/// a curated layer's say which one they are.
+const CAD_RELABEL: [(&str, &str); 6] = [
+    ("exc", "Limits of excavation — CAD linework"),
+    ("du", "Decision units — CAD linework"),
+    ("haul", "Haul and access routes — CAD linework"),
+    ("staging", "Stockpile and staging — CAD linework"),
+    ("tree", "Trees and vegetation — CAD linework"),
+    ("contour", "Contours — CAD (EA drafting)"),
+];
+/// js/cadnative.js `render`'s `isDesign` list ("repo" and "borrow" are in that
+/// list too, but the payload has no group by either name).
+const CAD_DESIGN: [&str; 5] = ["exc", "daylight", "grade", "staging", "haul"];
+/// What `SBMM.popups.forCad` reads off a feature, in the order it prints them.
+const CAD_POPUP: [&str; 17] = ["layer", "type", "block", "text", "depth_ft", "depth_uncertain", "depth_source", "z_min", "z_max", "z", "attribs", "linetype", "lineweight", "pattern", "file", "handle", "also_in"];
+
+/// The JSON a datajs payload assigns: `SBMM_DATA["<key>"]=<json>;`.
+pub fn js_assigned(s: &str, key: &str) -> R<J> {
+    let tag = format!("SBMM_DATA[\"{key}\"]=");
+    let at = s.find(&tag).ok_or_else(|| format!("no {tag} in the payload"))? + tag.len();
+    let body = s[at..].trim_end();
+    let body = body.strip_suffix(';').unwrap_or(body);
+    serde_json::from_str(body).map_err(|e| format!("{key}: {e}"))
+}
+
+/// EA's CAD as the current app holds it once both halves are in: the eager
+/// core (`datajs/d_cad_native.js`) and the deferred half it names in
+/// `lazy_payload` (`datajs/d_<name>.js`, the feature list as one JSON string),
+/// concatenated in that order — the order js/cadnative.js `index()` files the
+/// features in, and so the order each group draws them in. The pre-v31 shape
+/// (the string inline under `lazy`) is read too.
+pub fn read_cad(repo: &Path) -> R<Option<(J, Vec<J>)>> {
+    let p = repo.join("datajs/d_cad_native.js");
+    if !p.exists() {
+        return Ok(None);
+    }
+    let core = js_assigned(&fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?, "cad_native")?;
+    let text = match (core.get("lazy").s(), core.get("lazy_payload").s()) {
+        (Some(s), _) => Some(s.to_string()),
+        (None, Some(k)) => {
+            let lp = repo.join(format!("datajs/d_{k}.js"));
+            match js_assigned(&fs::read_to_string(&lp).map_err(|e| format!("{}: {e}", lp.display()))?, k)? {
+                J::Str(s) => Some(s),
+                _ => return Err(format!("{}: the deferred half is not a JSON string", lp.display())),
+            }
+        }
+        _ => None,
+    };
+    let mut feats: Vec<J> = core.get("features").arr().to_vec();
+    if let Some(t) = text {
+        let lz: J = serde_json::from_str(&t).map_err(|e| format!("cad_native_lazy: {e}"))?;
+        feats.extend(lz.arr().iter().cloned());
+    }
+    Ok(Some((core, feats)))
+}
+
+/// How the current app strokes one CAD layer: the colour EA gave its entities
+/// (ByLayer resolved, read off the features), the width js/cadnative.js
+/// `render` gives an open line (1.9 design, 1.0 otherwise) or a closed outline
+/// (2.0 / 1.1), and the daylight group's dash. No fill: that module never fills.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadStyle {
+    pub color: String,
+    pub width: f32,
+    pub dash: Option<[f32; 2]>,
+    /// The layer has block inserts, drawn as a dot.
+    pub point: bool,
+}
+
+impl CadStyle {
+    fn draws_like(&self, o: &CadStyle) -> bool {
+        self.color == o.color && self.width == o.width && self.dash == o.dash
+    }
+    fn class(&self, name: &str) -> Class {
+        // a block insert: L.circleMarker radius 2.2, a dark 1-px edge, fill at .9
+        let point = self.point.then(|| Symbol { shape: "circle".into(), size: 4.4, color: col(&self.color, 0.9), outline: Some("#0D1215".into()) });
+        class(name, stroke(&self.color, 1.0, self.width, 0.0, self.dash), None, point)
+    }
+}
+
+/// The style of one CAD layer from the features of it that are packed. A
+/// layer whose entities carry more than one colour takes its commonest (the
+/// first seen on a tie); a class has one colour. Its width follows the
+/// commonest of open lines and closed outlines among its lines.
+pub fn cad_style(group: &str, feats: &[&J]) -> CadStyle {
+    let design = CAD_DESIGN.contains(&group);
+    let mut colours: Vec<(String, usize)> = Vec::new();
+    let (mut open, mut closed, mut point) = (0usize, 0usize, false);
+    for f in feats {
+        let c = f.get("color").s().unwrap_or("#cccccc").to_uppercase();
+        match colours.iter_mut().find(|e| e.0 == c) {
+            Some(e) => e.1 += 1,
+            None => colours.push((c, 1)),
+        }
+        match f.get("kind").s() {
+            Some("point") | Some("block") => point = true,
+            _ if f.get("closed").truthy() => closed += 1,
+            _ => open += 1,
+        }
+    }
+    let mut best = 0;
+    for (i, e) in colours.iter().enumerate() {
+        if e.1 > colours[best].1 {
+            best = i;
+        }
+    }
+    let color = colours.get(best).map(|e| e.0.clone()).unwrap_or_else(|| "#CCCCCC".into());
+    let is_closed = closed > open;
+    let width = match (design, is_closed) {
+        (true, true) => 2.0,
+        (true, false) => 1.9,
+        (false, true) => 1.1,
+        (false, false) => 1.0,
+    };
+    let dash = (group == "daylight" && !is_closed).then_some([5.0, 3.0]);
+    CadStyle { color, width, dash, point }
+}
+
+/// One class of a CAD layer: its name, how it draws and which CAD layers
+/// (indices into the list it was made from) are drawn in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadClass {
+    pub name: String,
+    pub style: CadStyle,
+    pub members: Vec<usize>,
+}
+
+/// One class per CAD layer `(name, style, features)`, in the order given, while
+/// that fits the style table. Over it, CAD layers the app draws identically
+/// (same colour, width and dash; nothing is filled) share the class of the
+/// first of them; still over it, the least populated classes go into a last
+/// class called "other", drawn as its most populated member.
+pub fn cad_merge(layers: &[(String, CadStyle, usize)], max: usize) -> Vec<CadClass> {
+    let one: Vec<CadClass> = layers.iter().enumerate().map(|(i, l)| CadClass { name: l.0.clone(), style: l.1.clone(), members: vec![i] }).collect();
+    if one.len() <= max {
+        return one;
+    }
+    let mut out: Vec<CadClass> = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        match out.iter_mut().find(|c| c.style.draws_like(&l.1)) {
+            Some(c) => {
+                c.members.push(i);
+                c.style.point |= l.1.point;
+            }
+            None => out.push(CadClass { name: l.0.clone(), style: l.1.clone(), members: vec![i] }),
+        }
+    }
+    if out.len() <= max {
+        return out;
+    }
+    let pop = |c: &CadClass| c.members.iter().map(|&i| layers[i].2).sum::<usize>();
+    let mut rank: Vec<usize> = (0..out.len()).collect();
+    rank.sort_by(|&a, &b| pop(&out[b]).cmp(&pop(&out[a])).then(a.cmp(&b)));
+    let keep: HashSet<usize> = rank[..max - 1].iter().copied().collect();
+    let (mut kept, mut rest): (Vec<CadClass>, Vec<CadClass>) = (Vec::new(), Vec::new());
+    for (i, c) in out.into_iter().enumerate() {
+        if keep.contains(&i) {
+            kept.push(c);
+        } else {
+            rest.push(c);
+        }
+    }
+    let mut lead = &rest[0];
+    for c in &rest[1..] {
+        if pop(c) > pop(lead) {
+            lead = c;
+        }
+    }
+    let mut style = lead.style.clone();
+    style.point = rest.iter().any(|c| c.style.point);
+    let mut members: Vec<usize> = rest.iter().flat_map(|c| c.members.iter().copied()).collect();
+    members.sort();
+    kept.push(CadClass { name: "other".into(), style, members });
+    kept
+}
+
+/// What happened to one CAD group on its way into the pack.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CadReport {
+    pub key: String,
+    /// Features the payload files under this group (what the app draws for it).
+    pub source: usize,
+    pub suppressed: usize,
+    /// Text entities, per CAD layer, not packed.
+    pub text: Vec<(String, usize)>,
+    pub hatch: usize,
+    pub block: usize,
+    /// Kinds the app does not draw.
+    pub other: usize,
+    /// Merged classes: the class and the CAD layers drawn in it.
+    pub merged: Vec<(String, Vec<String>)>,
+    /// CAD layers drawn in a colour other than their class's: (layer, features).
+    pub off_colour: Vec<(String, usize)>,
+}
+
+/// The CAD layers: one per UI group of the payload (js/cadnative.js `build`,
+/// in its order), one class per EA CAD layer. Every line, closed outline,
+/// hatch boundary and leader is a line — a closed one closed by repeating its
+/// first vertex, never a polygon: the app draws CAD outlines unfilled and only
+/// the stroke takes a click, and a polygon would answer a click anywhere
+/// inside it. A block insert is a point. Text is not packed.
+pub fn cad_layers(core: &J, feats: &[J]) -> (Vec<Layer>, Vec<CadReport>) {
+    let meta = core.get("meta");
+    let (mut layers, mut reports) = (Vec::new(), Vec::new());
+    for spec in meta.get("groups").arr() {
+        let key = spec.get("key").s().unwrap_or("");
+        let mut rep = CadReport { key: key.into(), ..Default::default() };
+        let mut by_layer: Vec<(String, Vec<&J>)> = Vec::new();
+        let mut kept: Vec<&J> = Vec::new();
+        for f in feats.iter().filter(|f| f.get("group").s() == Some(key)) {
+            rep.source += 1;
+            let name = f.get("layer").s().unwrap_or("").to_string();
+            if CAD_SUPPRESSED.contains(&name.as_str()) {
+                rep.suppressed += 1;
+                continue;
+            }
+            match f.get("kind").s() {
+                Some("text") => {
+                    match rep.text.iter_mut().find(|t| t.0 == name) {
+                        Some(t) => t.1 += 1,
+                        None => rep.text.push((name, 1)),
+                    }
+                    continue;
+                }
+                Some("hatch") => rep.hatch += 1,
+                Some("block") => rep.block += 1,
+                Some("line") | Some("leader") | Some("point") => {}
+                _ => {
+                    rep.other += 1;
+                    continue;
+                }
+            }
+            kept.push(f);
+            match by_layer.iter_mut().find(|e| e.0 == name) {
+                Some(e) => e.1.push(f),
+                None => by_layer.push((name, vec![f])),
+            }
+        }
+        if by_layer.is_empty() {
+            reports.push(rep);
+            continue;
+        }
+        let styles: Vec<(String, CadStyle, usize)> = by_layer.iter().map(|(n, fs)| (n.clone(), cad_style(key, fs), fs.len())).collect();
+        let classes = cad_merge(&styles, MAX_CLASSES);
+        for c in classes.iter().filter(|c| c.members.len() > 1) {
+            rep.merged.push((c.name.clone(), c.members.iter().map(|&i| styles[i].0.clone()).collect()));
+        }
+        let mut class_of: HashMap<&str, u16> = HashMap::new();
+        for (ci, c) in classes.iter().enumerate() {
+            for &i in &c.members {
+                class_of.insert(styles[i].0.as_str(), ci as u16);
+            }
+        }
+        let label = CAD_RELABEL.iter().find(|r| r.0 == key).map(|r| r.1.to_string()).unwrap_or_else(|| jstr(spec.get("label")));
+        let label = format!("{label} ({})", jstr(spec.get("count")));
+        let text: usize = rep.text.iter().map(|t| t.1).sum();
+        let prov = format!(
+            "{} — native CAD, group \"{key}\" (datajs/d_cad_native.js and its deferred half). One class per EA CAD layer, coloured as EA drew it (ByLayer resolved). Closed outlines and hatch boundaries are drawn as lines, unfilled, as the current app draws them; {text} text entities are not packed; {} features on {} are left out as paper annotation.",
+            jstr(meta.get("source")),
+            rep.suppressed,
+            CAD_SUPPRESSED.join(", ")
+        );
+        let mut l = Layer::new(&format!("design/cad_{key}"), Some(CAD_SUB), &label, false, classes.iter().map(|c| c.style.class(&c.name)).collect(), Some(prov));
+        for (name, fs) in &by_layer {
+            let ci = class_of[name.as_str()];
+            let want = &classes[ci as usize].style.color;
+            let off = fs.iter().filter(|f| f.get("color").s().map(|c| c.to_uppercase()) != Some(want.clone())).count();
+            if off > 0 {
+                rep.off_colour.push((name.clone(), off));
+            }
+        }
+        // in the payload's own order, which is the order the app draws them in
+        for f in kept {
+            let name = f.get("layer").s().unwrap_or("");
+            let ci = class_of[name];
+            let p = J::Obj(CAD_POPUP.iter().filter(|k| !matches!(f.get(k), J::Null)).map(|k| (k.to_string(), f.get(k).clone())).collect());
+            match f.get("kind").s() {
+                Some("point") | Some("block") => {
+                    if let Some(at) = xy(f.get("coords")) {
+                        l.point(ci, name, at, p);
+                    }
+                }
+                _ => l.line(ci, name, &[cad_run(f)], p),
+            }
+        }
+        layers.push(l);
+        reports.push(rep);
+    }
+    (layers, reports)
+}
+
+/// A CAD line's vertices, closed by repeating the first when the entity is
+/// closed and the source did not already repeat it.
+pub fn cad_run(f: &J) -> Vec<[f64; 2]> {
+    let mut pts = path(f.get("coords"));
+    if f.get("closed").truthy() && pts.len() > 1 && pts.first() != pts.last() {
+        pts.push(pts[0]);
+    }
+    pts
+}
+
 // ---- storm drainage (js/storm.js)
 
 const STORM: &str = "#7FA7C9";
@@ -1227,7 +1558,7 @@ fn ground_ref(stack: &[Grid], origin: [f64; 2], x: f64, y: f64) -> bool {
     false
 }
 
-fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog) -> HashMap<String, Vec<RefF>> {
+fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: Option<&[serde_json::Value]>) -> HashMap<String, Vec<RefF>> {
     use serde_json::Value as V;
     let mut m: HashMap<String, Vec<RefF>> = HashMap::new();
     let arr = |v: &V| v.as_array().cloned().unwrap_or_default();
@@ -1422,6 +1753,101 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog) -> Ha
             m.insert(decl.id.clone(), pts.iter().filter_map(|p| RefF::new(Kind::Point, 0, vs(&p["id"]), vec![(vec![[p["x"].as_f64()?, p["y"].as_f64()?]], false)])).collect());
         }
     }
+    if let Some(feats) = cad {
+        for decl in cat.layers.iter().filter(|l| l.id.starts_with("design/cad_")) {
+            let key = &decl.id["design/cad_".len()..];
+            let mine: Vec<&V> = feats.iter().filter(|f| f["group"] == key && cad_drawn(f)).collect();
+            // the class, restated from the class names the catalog gave this layer: its
+            // own name; failing that (merged) the class stroked in the layer's commonest
+            // colour; failing that "other"
+            let mut colour_of: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+            for f in &mine {
+                let e = colour_of.entry(vs(&f["layer"])).or_default();
+                let c = f["color"].as_str().unwrap_or("#cccccc").to_uppercase();
+                match e.iter_mut().find(|x| x.0 == c) {
+                    Some(x) => x.1 += 1,
+                    None => e.push((c, 1)),
+                }
+            }
+            let class_of = |layer: &str| -> u16 {
+                if let Some(i) = decl.classes.iter().position(|c| c.name == layer) {
+                    return i as u16;
+                }
+                let cs = &colour_of[layer];
+                let top = cs.iter().fold(&cs[0], |a, b| if b.1 > a.1 { b } else { a });
+                let by_colour = decl.classes.iter().position(|c| c.name != "other" && c.stroke.as_ref().is_some_and(|s| s.color == top.0));
+                by_colour.or_else(|| decl.classes.iter().position(|c| c.name == "other")).unwrap_or(usize::MAX) as u16
+            };
+            let out = mine
+                .iter()
+                .filter_map(|f| {
+                    let layer = vs(&f["layer"]);
+                    let class = class_of(&layer);
+                    match f["kind"].as_str() {
+                        Some("point") | Some("block") => RefF::new(Kind::Point, class, layer, vec![(vec![vpt(&f["coords"])?], false)]),
+                        _ => {
+                            let mut run = vpath(&f["coords"]);
+                            if f["closed"] == true && run.len() > 1 && run[0] != run[run.len() - 1] {
+                                run.push(run[0]);
+                            }
+                            RefF::new(Kind::Line, class, layer, vec![(run, false)])
+                        }
+                    }
+                })
+                .collect();
+            m.insert(decl.id.clone(), out);
+        }
+    }
+    m
+}
+
+/// Both halves of EA's CAD payload read again as serde_json values: the UI
+/// groups the core declares, and the features — the core's, then the deferred
+/// half's (a JSON string holding the list). The payload files 52 features
+/// under a group "survey" that it declares no row for; the app never draws
+/// them, and neither does the pack.
+fn cad_values(repo: &Path) -> Option<(Vec<String>, Vec<serde_json::Value>)> {
+    let after = |s: &str, key: &str| -> Option<serde_json::Value> {
+        let tag = format!("SBMM_DATA[\"{key}\"]=");
+        let rest = s[s.find(&tag)? + tag.len()..].trim_end();
+        serde_json::from_str(rest.strip_suffix(';').unwrap_or(rest)).ok()
+    };
+    let core = after(&fs::read_to_string(repo.join("datajs/d_cad_native.js")).ok()?, "cad_native")?;
+    let mut feats = core["features"].as_array().cloned().unwrap_or_default();
+    let lazy = match (&core["lazy"], core["lazy_payload"].as_str()) {
+        (serde_json::Value::String(t), _) => Some(t.clone()),
+        (_, Some(k)) => after(&fs::read_to_string(repo.join(format!("datajs/d_{k}.js"))).ok()?, k)?.as_str().map(|t| t.to_string()),
+        _ => None,
+    };
+    if let Some(t) = lazy {
+        let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+        feats.extend(v.as_array().cloned().unwrap_or_default());
+    }
+    let groups = core["meta"]["groups"].as_array().map(|a| a.iter().map(|g| vs(&g["key"])).collect()).unwrap_or_default();
+    Some((groups, feats))
+}
+
+/// Is a CAD feature one the pack carries: not on a suppressed layer, and a kind
+/// the current app draws other than text.
+fn cad_drawn(f: &serde_json::Value) -> bool {
+    !CAD_SUPPRESSED.contains(&f["layer"].as_str().unwrap_or("")) && matches!(f["kind"].as_str(), Some("line" | "leader" | "hatch" | "point" | "block"))
+}
+
+/// Per CAD group: `[features, on a suppressed layer, text, carried]`.
+fn cad_tally<'a>(feats: impl Iterator<Item = &'a serde_json::Value>) -> HashMap<String, [usize; 4]> {
+    let mut m: HashMap<String, [usize; 4]> = HashMap::new();
+    for f in feats {
+        let t = m.entry(vs(&f["group"])).or_default();
+        t[0] += 1;
+        if CAD_SUPPRESSED.contains(&f["layer"].as_str().unwrap_or("")) {
+            t[1] += 1;
+        } else if f["kind"] == "text" {
+            t[2] += 1;
+        }
+        if cad_drawn(f) {
+            t[3] += 1;
+        }
+    }
     m
 }
 
@@ -1460,7 +1886,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         Ok(b)
     };
     let cat = Catalog::from_json(std::str::from_utf8(&file("catalog")?).map_err(|e| e.to_string())?)?;
-    let refs = reference(repo, stack, origin, &cat);
+    let cad = cad_values(repo);
+    let refs = reference(repo, stack, origin, &cat, cad.as_ref().map(|c| &c.1[..]));
+    let mut cad_rows: Vec<(String, usize, usize, usize, usize)> = Vec::new();
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
     let (mut tot_b, mut tot_f) = (0u64, 0usize);
@@ -1528,12 +1956,50 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             }
         }
         let verts = v.coords.len();
+        if d.id.starts_with("design/cad_") {
+            cad_rows.push((d.id.clone(), v.features.len(), verts, vb.len(), pb.len()));
+        }
         tot_b += (vb.len() + pb.len()) as u64;
         tot_f += v.features.len();
         println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", d.id, v.features.len(), verts, vb.len(), if d.on { "on" } else { "off" }, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
         ok &= bad.is_empty();
     }
     println!("{} layers, {} features, {} bytes of geometry and attributes", cat.layers.len(), tot_f, tot_b);
+    // EA's CAD: the count each layer must carry, from the payload the app reads and
+    // again from the plain JSON the builder writes beside it (data/design/cad_native.json)
+    if !cad_rows.is_empty() || cad.is_some() {
+        let pay = cad.as_ref().map(|c| cad_tally(c.1.iter())).unwrap_or_default();
+        let json: HashMap<String, [usize; 4]> = vread(repo, "data/design/cad_native.json").and_then(|j| j["features"].as_array().map(|a| cad_tally(a.iter()))).unwrap_or_default();
+        println!("\nEA native CAD: payload features, less the suppressed layers ({}) and text, against the chunk", CAD_SUPPRESSED.join(", "));
+        println!("{:<22} {:>7} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  check", "layer", "payload", "supp", "text", "expect", "packed", "vertices", "geom B", "attr B");
+        let (mut tf, mut tv, mut tb) = (0usize, 0usize, 0usize);
+        for (id, nf, nv, gb, ab) in &cad_rows {
+            let key = &id["design/cad_".len()..];
+            let t = pay.get(key).copied().unwrap_or_default();
+            let mut bad = Vec::new();
+            if t[3] != t[0] - t[1] - t[2] {
+                bad.push(format!("{} features of kinds the app does not draw", t[0] - t[1] - t[2] - t[3]));
+            }
+            if *nf != t[3] {
+                bad.push(format!("{nf} packed, payload says {}", t[3]));
+            }
+            if !json.is_empty() && json.get(key).copied().unwrap_or_default() != t {
+                bad.push(format!("data/design/cad_native.json says {:?}", json.get(key)));
+            }
+            println!("{:<22} {:>7} {:>6} {:>6} {:>7} {:>7} {:>8} {:>9} {:>9}  {}", id, t[0], t[1], t[2], t[3], nf, nv, gb, ab, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
+            ok &= bad.is_empty();
+            (tf, tv, tb) = (tf + nf, tv + nv, tb + gb + ab);
+        }
+        // every declared group with anything to carry has its layer
+        for key in cad.as_ref().map(|c| &c.0[..]).unwrap_or_default() {
+            let t = pay.get(key).copied().unwrap_or_default();
+            if t[3] > 0 && !cad_rows.iter().any(|r| r.0 == format!("design/cad_{key}")) {
+                println!("design/cad_{key}: {} features to carry and no layer", t[3]);
+                ok = false;
+            }
+        }
+        println!("{} CAD layers, {tf} features, {tv} vertices, {tb} bytes of geometry and attributes", cad_rows.len());
+    }
     println!("\npolygon areas (acres): triangles of the chunk against the source rings' shoelace, outer minus holes");
     println!("{:<44} {:>14} {:>14} {:>14} {:>9}", "layer", "triangles", "rings (1/128)", "rings (raw)", "rel");
     for (id, t, l, r, rel) in &areas {
@@ -1690,6 +2156,82 @@ mod tests {
         assert_eq!(serde_json::to_string(&j).unwrap(), s);
         assert_eq!(serde_json::to_string(&j.without(&["alpha"])).unwrap(), r#"{"zeta":1,"mid":{"b":1,"a":2}}"#);
         assert_eq!((js_num(1330.0), js_num(1341.55), col("#ff4a2e", 0.11)), ("1330".to_string(), "1341.55".to_string(), "#FF4A2E1C".to_string()));
+    }
+
+    #[test]
+    fn a_datajs_payload_reads_as_the_json_it_assigns() {
+        let core = js_assigned("window.SBMM_DATA=window.SBMM_DATA||{};SBMM_DATA[\"cad_native\"]={\"a\":[1,2]};\n", "cad_native").unwrap();
+        assert_eq!(core.get("a").arr().len(), 2);
+        // the deferred half is a JSON string holding JSON
+        let lz = js_assigned(r#"window.SBMM_DATA=window.SBMM_DATA||{};SBMM_DATA["cad_native_lazy"]="[{\"layer\":\"0\"}]";"#, "cad_native_lazy").unwrap();
+        let inner: J = serde_json::from_str(lz.s().unwrap()).unwrap();
+        assert_eq!(inner.at(0).get("layer").s(), Some("0"));
+        assert!(js_assigned("SBMM_DATA[\"other\"]={};", "cad_native").is_err());
+    }
+
+    fn cad_f(layer: &str, kind: &str, color: &str, closed: bool) -> J {
+        serde_json::from_str(&format!(r#"{{"layer":"{layer}","kind":"{kind}","color":"{color}","closed":{closed},"coords":[[0,0],[10,0],[10,10]]}}"#)).unwrap()
+    }
+
+    #[test]
+    fn a_cad_layer_is_styled_as_the_app_draws_it() {
+        let (a, b, c) = (cad_f("L", "line", "#0000ff", false), cad_f("L", "line", "#00FF00", true), cad_f("L", "line", "#0000FF", true));
+        let s = cad_style("misc", &[&a, &b, &c]);
+        assert_eq!((s.color.as_str(), s.width, s.dash, s.point), ("#0000FF", 1.1, None, false), "the commonest colour; closed outlines are the majority");
+        assert_eq!(cad_style("exc", &[&a]).width, 1.9);
+        assert_eq!(cad_style("exc", &[&b, &c]).width, 2.0);
+        assert_eq!(cad_style("daylight", &[&a]).dash, Some([5.0, 3.0]));
+        assert_eq!(cad_style("daylight", &[&b]).dash, None, "the app dashes only an open daylight line");
+        let blk = cad_f("L", "block", "#7F1F00", false);
+        let cl = cad_style("misc", &[&blk]).class("L");
+        assert_eq!(cl.point.as_ref().map(|p| (p.size, p.color.as_str())), Some((4.4, "#7F1F00E6")));
+        assert!(cl.fill.is_none(), "CAD is never filled");
+    }
+
+    #[test]
+    fn cad_classes_merge_identical_styles_then_the_least_populated() {
+        let st = |c: &str| CadStyle { color: c.into(), width: 1.0, dash: None, point: false };
+        let few: Vec<(String, CadStyle, usize)> = (0..3).map(|i| (format!("L{i}"), st("#111111"), 1)).collect();
+        assert_eq!(cad_merge(&few, 16).len(), 3, "under the table: one class per CAD layer even when they draw alike");
+        // five layers, two of them drawn alike, into a table of four
+        let five = vec![("A".to_string(), st("#111111"), 5), ("B".into(), st("#222222"), 9), ("C".into(), st("#111111"), 1), ("D".into(), st("#333333"), 2), ("E".into(), st("#444444"), 3)];
+        let m = cad_merge(&five, 4);
+        assert_eq!(m.iter().map(|c| (c.name.as_str(), c.members.clone())).collect::<Vec<_>>(), [("A", vec![0, 2]), ("B", vec![1]), ("D", vec![3]), ("E", vec![4])]);
+        // and into a table of three: the least populated (D, 2) and the next (E, 3) go to "other", drawn as E
+        let m = cad_merge(&five, 3);
+        assert_eq!(m.iter().map(|c| (c.name.as_str(), c.members.clone())).collect::<Vec<_>>(), [("A", vec![0, 2]), ("B", vec![1]), ("other", vec![3, 4])]);
+        assert_eq!(m[2].style.color, "#444444");
+    }
+
+    #[test]
+    fn cad_layers_leave_out_paper_annotation_and_text_and_keep_the_payload_order() {
+        let core: J = serde_json::from_str(r##"{"meta":{"source":"EA","groups":[
+            {"key":"anno","label":"Annotation and labels","count":5,"layers":["D-NOTE","G-ANNO-SYMB"]},
+            {"key":"exc","label":"Limits of excavation","count":1,"layers":["X"]},
+            {"key":"topo","label":"Existing topography","count":1,"layers":["T"]}]}}"##).unwrap();
+        let feats: Vec<J> = serde_json::from_str(r##"[
+            {"group":"anno","layer":"D-NOTE","kind":"line","type":"LWPOLYLINE","color":"#A55200","closed":true,"coords":[[0,0],[10,0],[10,10]],"file":"C-BASE","handle":"1A","aci":31,"lineweight":35,"linetype":"Continuous"},
+            {"group":"anno","layer":"G-ANNO-SYMB","kind":"line","type":"LWPOLYLINE","color":"#00FF00","closed":true,"coords":[[0,0],[5,0],[5,5],[0,0]]},
+            {"group":"anno","layer":"D-NOTE","kind":"text","type":"MTEXT","color":"#A55200","text":"NOTE","coords":[1,1]},
+            {"group":"anno","layer":"V-SITE-MISC","kind":"block","type":"INSERT","block":"SITE UNKNOWN","color":"#7F1F00","coords":[2,3],"z":1336.0},
+            {"group":"anno","layer":"D-NOTE","kind":"leader","type":"MULTILEADER","color":"#A55200","closed":false,"coords":[[0,0,9],[3,4,9]]},
+            {"group":"exc","layer":"X","kind":"hatch","type":"HATCH","color":"#0000FF","closed":true,"pattern":"ANSI31","coords":[[0,0],[4,0],[4,4],[0,0]]},
+            {"group":"topo","layer":"T","kind":"text","type":"TEXT","color":"#FFFFFF","coords":[0,0]}]"##).unwrap();
+        let (layers, reps) = cad_layers(&core, &feats);
+        assert_eq!(layers.len(), 2, "a group left with nothing to draw has no layer");
+        let a = &layers[0];
+        assert_eq!((a.decl.id.as_str(), a.decl.label.as_str(), a.decl.sub.as_deref(), a.decl.on), ("design/cad_anno", "Annotation and labels (5)", Some(CAD_SUB), false));
+        assert_eq!(a.decl.classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["D-NOTE", "V-SITE-MISC"]);
+        assert_eq!(a.geom.features.iter().map(|f| (f.kind, f.class, f.label.as_str())).collect::<Vec<_>>(), [(Kind::Line, 0, "D-NOTE"), (Kind::Point, 1, "V-SITE-MISC"), (Kind::Line, 0, "D-NOTE")]);
+        assert_eq!(a.geom.parts[0].len, 4, "a closed outline is a closed line: its first vertex repeated");
+        assert_eq!(serde_json::to_string(&a.props[0]).unwrap(), r#"{"layer":"D-NOTE","type":"LWPOLYLINE","linetype":"Continuous","lineweight":35,"file":"C-BASE","handle":"1A"}"#, "what the popup shows, in its order");
+        assert_eq!(serde_json::to_string(&a.props[1]).unwrap(), r#"{"layer":"V-SITE-MISC","type":"INSERT","block":"SITE UNKNOWN","z":1336.0}"#);
+        assert_eq!((reps[0].source, reps[0].suppressed, reps[0].text.clone(), reps[0].block), (5, 1, vec![("D-NOTE".to_string(), 1)], 1));
+        let x = &layers[1];
+        assert_eq!(x.decl.label, "Limits of excavation — CAD linework (1)");
+        assert_eq!((x.geom.features[0].kind, x.geom.parts[0].len, reps[1].hatch), (Kind::Line, 4, 1), "a hatch is its boundary, unfilled");
+        assert_eq!(x.decl.classes[0].stroke.as_ref().unwrap().width, 2.0);
+        assert_eq!(reps[2].text, vec![("T".to_string(), 1)]);
     }
 
     fn repo() -> std::path::PathBuf {

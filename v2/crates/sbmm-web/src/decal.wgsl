@@ -66,10 +66,11 @@ struct LineOut {
     @location(2) @interpolate(flat) info: vec2<f32>,   // x = feet along the run at a; y = class
 }
 
-// The rectangle on screen that bounds a box, with its long side along `u` (a
-// unit vector in pixels). The part of the box behind the eye is cut off at the
-// near plane first: an edge that crosses the plane contributes the point where
-// it crosses, so a line running past the camera is bounded by what is in view.
+// The rectangle on screen that bounds a set of points and the edges between
+// them, with its long side along `u` (a unit vector in pixels). What is behind
+// the eye is cut off at the near plane first: an edge that crosses the plane
+// contributes the point where it crosses, so a line running past the camera is
+// bounded by what is in view.
 struct Bound {
     lo: vec2<f32>,
     hi: vec2<f32>,
@@ -98,28 +99,23 @@ fn bound_edge(b: Bound, p: vec4<f32>, q: vec4<f32>, u: vec2<f32>) -> Bound {
 @vertex
 fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location(2) zr: vec4<f32>, @location(3) ids: vec2<u32>) -> LineOut {
     let c = min(ids.y, CLASSES - 1u);
-    let d = ab.zw - ab.xy;
-    let dir = d / max(length(d), 1e-4);
-    let n = vec2<f32>(-dir.y, dir.x);
     let half_px = (S.line[c].x * 0.5 + S.line[c].y + 1.0) * G.misc.x;
-    // the box's eight corners: bit 0 = side, bit 1 = top, bit 2 = end
-    var cs: array<vec4<f32>, 8>;
+    // The ground under the segment is somewhere on the upright sheet between its
+    // two ends, from the lowest ground to the highest: four corners. A pixel is
+    // drawn if its ground point is within the line's half-width of the segment,
+    // and that point is then within the same few PIXELS of the sheet on screen
+    // (a pixel is as wide at the point as at the sheet beside it, to a part in
+    // a hundred). So the sheet is bounded on screen and the bound is widened by
+    // the half-width in pixels: no box, and no corner that is not needed.
+    var cs: array<vec4<f32>, 4>;
     for (var e = 0; e < 2; e++) {
         let end = mix(ab.xy, ab.zw, f32(e));
-        // a pixel is wider the deeper it is: size this end of the box for the deeper of its top and bottom
-        let lo = vec3<f32>(end, zr.x * G.hq.w);
-        let hi = vec3<f32>(end, zr.y * G.hq.w);
-        let vz = max(max(dot(lo - G.eye.xyz, G.cam_f.xyz), dot(hi - G.eye.xyz, G.cam_f.xyz)), G.fog.y);
-        let hw = half_px * vz * px_ft() * 1.08 + 0.02;
-        let along = dir * (f32(e) * 2.0 - 1.0) * hw;
-        for (var k = 0; k < 4; k++) {
-            let xy = end + along + n * (f32(k & 1) * 2.0 - 1.0) * hw;
-            cs[e * 4 + k] = G.view_proj * vec4<f32>(xy, select(lo.z, hi.z, k > 1), 1.0);
-        }
+        cs[e * 2] = G.view_proj * vec4<f32>(end, zr.x * G.hq.w, 1.0);
+        cs[e * 2 + 1] = G.view_proj * vec4<f32>(end, zr.y * G.hq.w, 1.0);
     }
-    // the line's own direction on screen, between the middles of the box's two ends
-    var m0 = (cs[0] + cs[1] + cs[2] + cs[3]) * 0.25;
-    var m1 = (cs[4] + cs[5] + cs[6] + cs[7]) * 0.25;
+    // the line's own direction on screen, between the middles of the sheet's two ends
+    var m0 = (cs[0] + cs[1]) * 0.5;
+    var m1 = (cs[2] + cs[3]) * 0.5;
     if (m0.w < G.fog.y && m1.w >= G.fog.y) { m0 = mix(m0, m1, (G.fog.y - m0.w) / (m1.w - m0.w)); }
     if (m1.w < G.fog.y && m0.w >= G.fog.y) { m1 = mix(m1, m0, (G.fog.y - m1.w) / (m0.w - m1.w)); }
     var u = vec2<f32>(1.0, 0.0);
@@ -128,12 +124,17 @@ fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location
         if (dot(along, along) > 1e-6) { u = normalize(along); }
     }
     var b = Bound(vec2<f32>(1e9), vec2<f32>(-1e9), false);
-    for (var k = 0; k < 8; k++) {
+    for (var k = 0; k < 4; k++) {
         b = bound_point(b, cs[k], u);
-        if ((k & 1) == 0) { b = bound_edge(b, cs[k], cs[k | 1], u); }
-        if ((k & 2) == 0) { b = bound_edge(b, cs[k], cs[k | 2], u); }
-        if ((k & 4) == 0) { b = bound_edge(b, cs[k], cs[k | 4], u); }
     }
+    b = bound_edge(b, cs[0], cs[1], u);
+    b = bound_edge(b, cs[2], cs[3], u);
+    b = bound_edge(b, cs[0], cs[2], u);
+    b = bound_edge(b, cs[1], cs[3], u);
+    // (`half_px` already holds a pixel for the soft edge)
+    let pad = half_px * 1.05 + 0.5;
+    b.lo -= vec2<f32>(pad);
+    b.hi += vec2<f32>(pad);
     // a line that grazes the eye can be bounded far beyond the view: keep the rectangle a sane size
     let reach = length(G.fog.zw) * 2.0;
     b.lo = max(b.lo, vec2<f32>(-reach));

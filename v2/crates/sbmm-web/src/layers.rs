@@ -12,8 +12,9 @@
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::catalog::{colour, Catalog, LayerDecl};
 use sbmm_core::drape::{self, FillInst, LineInst, PointInst};
-use sbmm_core::camera::Camera;
-use sbmm_core::glam::{DVec2, DVec3};
+use sbmm_core::batch::{self, Cell};
+use sbmm_core::camera::{Camera, View};
+use sbmm_core::glam::{DVec2, DVec3, Vec3};
 use sbmm_core::labels::{self, Label};
 use sbmm_core::rig::Surface;
 use sbmm_core::vector::{Index, VectorLayer};
@@ -83,12 +84,12 @@ fn style_of(decl: &LayerDecl, opacity: f32) -> Style {
 struct Loaded {
     vector: VectorLayer,
     index: Index,
-    lines: Option<(wgpu::Buffer, u32)>,
-    /// The same linework reduced for far views: `(tolerance in feet, instances, count)`,
+    lines: Option<Batch>,
+    /// The same linework reduced for far views: `(tolerance in feet, instances)`,
     /// finest first. Only a layer with a great many segments has any.
-    coarse: Vec<(f64, wgpu::Buffer, u32)>,
-    fills: Option<(wgpu::Buffer, u32)>,
-    points: Option<(wgpu::Buffer, u32)>,
+    coarse: Vec<(f64, Batch)>,
+    fills: Option<Batch>,
+    points: Option<Batch>,
     /// The ground's version this was draped on.
     draped_at: u64,
     /// The layer's distinct names, and for each named feature `(feature, name, anchor)`.
@@ -104,7 +105,28 @@ struct Loaded {
 /// A layer with at least this many segments is also kept reduced, at these
 /// tolerances (feet).
 const REDUCE_FROM: usize = 1500;
-const REDUCED_AT: [f64; 4] = [1.0, 3.0, 9.0, 27.0];
+const REDUCED_AT: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+
+/// Instances on the GPU, arranged so a frame draws only the runs in view
+/// (`sbmm_core::batch`).
+struct Batch {
+    buf: wgpu::Buffer,
+    cells: Vec<Cell>,
+}
+
+/// About this many instances to a cell.
+const PER_CELL: usize = 192;
+
+fn line_box(l: &LineInst) -> ([f32; 3], [f32; 3]) {
+    ([l.a[0].min(l.b[0]), l.a[1].min(l.b[1]), l.zmin], [l.a[0].max(l.b[0]), l.a[1].max(l.b[1]), l.zmax])
+}
+fn fill_box(f: &FillInst) -> ([f32; 3], [f32; 3]) {
+    let p = f.p;
+    ([p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1]), f.zmin], [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1]), f.zmax])
+}
+fn point_box(p: &PointInst) -> ([f32; 3], [f32; 3]) {
+    ([p.xy[0], p.xy[1], p.z], [p.xy[0], p.xy[1], p.z])
+}
 
 /// One name on the view, as the shader reads it.
 #[repr(C)]
@@ -385,24 +407,27 @@ impl Layers {
     }
 
     fn drape(&self, device: &wgpu::Device, queue: &wgpu::Queue, l: &mut Loaded, ground: &dyn Surface, version: u64) {
-        let d = drape::drape(&l.vector, self.origin, ground);
-        let v = wgpu::BufferUsages::VERTEX;
-        let make = |label, bytes: &[u8], n: usize, old: Option<(wgpu::Buffer, u32)>| -> Option<(wgpu::Buffer, u32)> {
-            if n == 0 {
+        let mut d = drape::drape(&l.vector, self.origin, ground);
+        // arranged by place, then uploaded: into the same buffer again when it is
+        // big enough (a re-drape changes heights, rarely counts)
+        fn make<T: bytemuck::Pod>(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, items: &mut [T], bounds: fn(&T) -> ([f32; 3], [f32; 3]), old: Option<Batch>) -> Option<Batch> {
+            if items.is_empty() {
                 return None;
             }
-            // the same buffer again when it is big enough: a re-drape changes heights, rarely counts
-            match old {
-                Some((b, _)) if b.size() >= bytes.len() as u64 => {
-                    queue.write_buffer(&b, 0, bytes);
-                    Some((b, n as u32))
+            let cells = batch::arrange(items, bounds, PER_CELL);
+            let bytes: &[u8] = bytemuck::cast_slice(items);
+            let buf = match old {
+                Some(b) if b.buf.size() >= bytes.len() as u64 => {
+                    queue.write_buffer(&b.buf, 0, bytes);
+                    b.buf
                 }
-                _ => Some((buffer(device, queue, label, v, bytes), n as u32)),
-            }
-        };
-        l.lines = make("lines", bytemuck::cast_slice(&d.lines), d.lines.len(), l.lines.take());
-        l.fills = make("fills", bytemuck::cast_slice(&d.fills), d.fills.len(), l.fills.take());
-        l.points = make("points", bytemuck::cast_slice(&d.points), d.points.len(), l.points.take());
+                _ => buffer(device, queue, label, wgpu::BufferUsages::VERTEX, bytes),
+            };
+            Some(Batch { buf, cells })
+        }
+        l.lines = make(device, queue, "lines", &mut d.lines, line_box, l.lines.take());
+        l.fills = make(device, queue, "fills", &mut d.fills, fill_box, l.fills.take());
+        l.points = make(device, queue, "points", &mut d.points, point_box, l.points.take());
         // a layer of thousands of segments is also kept reduced, for views in
         // which most of them are smaller than a pixel
         l.coarse.clear();
@@ -413,10 +438,10 @@ impl Layers {
                 if segs.len() * 10 > last * 7 {
                     continue; // not enough fewer to be worth a level
                 }
-                let inst = drape::lines(&l.vector, &segs, self.origin, ground);
+                let mut inst = drape::lines(&l.vector, &segs, self.origin, ground);
                 last = segs.len();
-                if !inst.is_empty() {
-                    l.coarse.push((tol, buffer(device, queue, "lines, reduced", v, bytemuck::cast_slice(&inst)), inst.len() as u32));
+                if let Some(b) = make(device, queue, "lines, reduced", &mut inst, line_box, None) {
+                    l.coarse.push((tol, b));
                 }
             }
         }
@@ -436,43 +461,58 @@ impl Layers {
     }
 
     /// Draw every layer that is on, in catalog order: fills, then lines; then every layer's points on top.
-    /// `detail` is the smallest thing worth drawing, in feet: about half a pixel
-    /// of the nearest ground in view.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64, detail: f64) -> u32 {
+    /// Draw the layers that are on: of each, the runs the view can see.
+    /// `detail` is the smallest thing worth drawing, in feet (most of a pixel of
+    /// the nearest ground in view); `z_scale` the vertical scale of the view.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, view: &View, z_scale: f32, ft_per_px: f64, detail: f64) -> u32 {
         let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
+        // a cell's box as the view's planes read it; widened by what a line's width or a symbol can reach past its place
+        let off = [(self.origin[0] - view.origin.x) as f32, (self.origin[1] - view.origin.y) as f32, -view.origin.z as f32];
+        let reach = (ft_per_px * 24.0) as f32;
+        let seen = |c: &Cell| {
+            let lo = Vec3::new(c.lo[0] + off[0] - reach, c.lo[1] + off[1] - reach, c.lo[2] * z_scale + off[2]);
+            let hi = Vec3::new(c.hi[0] + off[0] + reach, c.hi[1] + off[1] + reach, c.hi[2] * z_scale + off[2]);
+            !view.culls_aabb(lo, hi)
+        };
+        let mut runs: Vec<(u32, u32)> = Vec::new();
         let mut drawn = 0;
+        let mut go = |pass: &mut wgpu::RenderPass<'a>, b: &'a Batch, indices: u32| {
+            batch::runs(&b.cells, seen, &mut runs);
+            if runs.is_empty() {
+                return;
+            }
+            pass.set_vertex_buffer(1, b.buf.slice(..));
+            for &(first, n) in &runs {
+                pass.draw_indexed(0..indices, 0, first..first + n);
+                drawn += n;
+            }
+        };
         for l in self.list.iter().filter(shown) {
             let x = l.loaded.as_ref().unwrap();
-            if let Some((b, n)) = &x.fills {
+            if let Some(b) = &x.fills {
                 pass.set_pipeline(&self.fills);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.prism_vb.slice(..));
-                pass.set_vertex_buffer(1, b.slice(..*n as u64 * std::mem::size_of::<FillInst>() as u64));
                 pass.set_index_buffer(self.prism_ib.slice(..), wgpu::IndexFormat::Uint16);
-                pass.draw_indexed(0..24, 0, 0..*n);
-                drawn += n;
+                go(pass, b, 24);
             }
             // the most reduced linework whose error cannot be seen
-            let reduced = x.coarse.iter().rev().find(|c| c.0 <= detail).map(|c| (&c.1, &c.2));
-            if let Some((b, n)) = reduced.or(x.lines.as_ref().map(|l| (&l.0, &l.1))) {
+            let reduced = x.coarse.iter().rev().find(|c| c.0 <= detail).map(|c| &c.1);
+            if let Some(b) = reduced.or(x.lines.as_ref()) {
                 pass.set_pipeline(&self.lines);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.quad_vb.slice(..));
-                pass.set_vertex_buffer(1, b.slice(..*n as u64 * std::mem::size_of::<LineInst>() as u64));
                 pass.set_index_buffer(self.quad_ib.slice(..), wgpu::IndexFormat::Uint16);
-                pass.draw_indexed(0..6, 0, 0..*n);
-                drawn += n;
+                go(pass, b, 6);
             }
         }
         for l in self.list.iter().filter(shown) {
-            if let Some((b, n)) = &l.loaded.as_ref().unwrap().points {
+            if let Some(b) = &l.loaded.as_ref().unwrap().points {
                 pass.set_pipeline(&self.points);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.quad_vb.slice(..));
-                pass.set_vertex_buffer(1, b.slice(..*n as u64 * std::mem::size_of::<PointInst>() as u64));
                 pass.set_index_buffer(self.quad_ib.slice(..), wgpu::IndexFormat::Uint16);
-                pass.draw_indexed(0..6, 0, 0..*n);
-                drawn += n;
+                go(pass, b, 6);
             }
         }
         drawn

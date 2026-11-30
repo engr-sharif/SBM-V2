@@ -160,7 +160,7 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
-    stats: [f64; 13],
+    stats: [f64; 14],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
@@ -385,7 +385,7 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
-            stats: [0.0; 13],
+            stats: [0.0; 14],
         })
     }
 
@@ -1028,6 +1028,7 @@ impl Engine {
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        let layer_instances;
         {
             // the layers, over the picture and reading the depth the ground left
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1038,10 +1039,11 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // half a pixel of ground; in a tilted view the ground nearest the eye is about twice as fine as the target's
+            // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
+            // tilted view the ground nearest the eye is about twice as fine as the target's
             let ft_px = self.rig.cam.ft_per_px() * self.scale;
-            let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.25 } else { 0.5 };
-            self.layers.draw(&mut pass, ft_px, detail);
+            let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.375 } else { 0.75 };
+            layer_instances = self.layers.draw(&mut pass, &view, self.cfg.z_scale, ft_px, detail);
             self.layers.draw_labels(&mut pass);
         }
         self.queue.submit([enc.finish()]);
@@ -1052,6 +1054,7 @@ impl Engine {
         self.stats[2] = t1 - t0;
         self.stats[3] = now() - t0;
         self.stats[11] = 1.0;
+        self.stats[13] = layer_instances as f64;
         Ok(self.stats.to_vec())
     }
 
