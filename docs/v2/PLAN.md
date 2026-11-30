@@ -123,16 +123,35 @@ Since then (same phase):
 - sky, haze with distance, skirts under patch edges, heights kept on the CPU so
   the pick needs no read-back.
 
-Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
-portable folder over `file://`; 40 checks each): first frame from a **1.04 MB**
-bundle; a low tilted view to the horizon is 636,000 triangles and 590 ms
-(WebGL2) on the software renderer; a whole session of zooming, tilting and
-orbiting streams about 12 MB.
+- **layers (phase 2, begun)**: a layer is declared once, in a catalog, and that
+  one declaration is the map layer, the 3D layer, the legend and the pick.
+  Thirty-six of the current app's read-only layers are converted and verified
+  against their sources (decision units, waste piles, the storm network, EA's
+  design and boundary GIS, the 2026 survey, site areas, samples, the datasets,
+  the survey contours). Nothing is draped vertex by vertex: a segment is one
+  instance, and each pixel it covers finds the point of ground it shows and
+  asks how far that point is from the line — so a line lies exactly on the
+  ground at every level of detail, is hidden by a hill in front of it, and is
+  a pixel wide at any distance. Switching a layer is a flag. The page has the
+  layer panel with legends, a chip naming what the pointer is on, and a card
+  with the feature's attributes, fetched when asked for;
+- **the gate**: the current app's password gate, key for key (a browser
+  unlocked there is unlocked here).
 
-63 native tests cover the rules. Known and not yet done: the engine still runs
-on the page's thread; the photograph is sharpened at grazing angles only on a
-real GPU (anisotropic filtering doubles a software frame); the survey's winter
-photograph and the public summer one differ in colour at the survey's edge.
+![layers on the ground, tilted, WebGL2](img/layers_3d_webgl2.png)
+
+Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
+portable folder over `file://`; 49 checks each): first frame from a **1.07 MB**
+bundle; a whole session of zooming, tilting, orbiting and switching layers
+streams about 12 MB. On the software renderer a low tilted view to the horizon
+is 636,000 triangles and about 0.6 s with no layers, 1.0 s with three on: the
+software renderer pays for every pixel a layer's boxes cover, which a GPU does
+not notice. That number is the one to watch as layers are added (line
+simplification by zoom and stencilled fills are the two known cuts).
+
+66 native tests cover the rules. Known and not yet done: labels on the view;
+the engine still runs on the page's thread; the photograph is sharpened at
+grazing angles only on a real GPU.
 
 ## 4. The scoreboard
 
