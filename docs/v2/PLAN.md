@@ -156,10 +156,24 @@ Since then (same phase):
     legends; what was on is remembered), a chip naming what the pointer is on,
     and a card with the feature's attributes, fetched when asked for, that
     flies to the feature;
+- **work (phase 3, begun)**: the store of what the user makes changes only
+  through four edits, each of which knows its own inverse, so undo and redo are
+  a property of the store and not something a tool implements. Distance, area
+  and point are the first tools on it. A feature's numbers are not stored:
+  they are worked out from its points and the ground when asked for (plan
+  length, the same path walked over the ground, rise and grade, area,
+  perimeter, lowest and highest ground). The user's features and the sketch in
+  hand are two layers of the engine's own — draped, named and picked by the
+  same code as every other — so drawing is the same in plan and in 3D, and a
+  drag still moves the view in the middle of a sketch;
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 
 ![layers on the ground, tilted, WebGL2](img/layers_3d_webgl2.png)
+
+![names in plan: decision units, site areas, wells and borings](img/names_plan_webgl2.png)
+
+![a distance, an area and a point, measured in plan and seen in 3D](img/measure_3d_webgl2.png)
 
 Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
 portable folder over `file://`): first frame from a **1.10 MB** bundle; a
@@ -173,7 +187,7 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-81 native tests cover the rules. Known and not yet done: the engine still
+86 native tests cover the rules. Known and not yet done: the engine still
 runs on the page's thread (the first use of a level of a very large layer is
 one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
 angles only on a real GPU.
