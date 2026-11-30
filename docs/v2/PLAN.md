@@ -336,7 +336,12 @@ builder makes the mesh in one chunk and `--verify` builds it again from the
 source and reads it back; the view draws it in one call beside the trees, against the
 same depth, fading in with the same tilt. What is measured is the footprint,
 the height and the colour; the roof's shape is not, and its pitch is a common
-one. Not yet: a building's card, fences, poles.
+one. The mesh says which of its triangles are which building (and each one's
+height as the lidar read it, its eave as drawn, its footprint and ground), so
+a building is pointed at like a tree — the ray against its own triangles —
+and its card says "about N ft · lidar" with the number as it was read, beside
+the eave it is drawn to where the two differ. Where a tree and a building are
+both under the pointer the nearer is offered first. Not yet: fences, poles.
 
 **The drainage map is in the pack.** The current app works it out in the
 browser the first time its row is ticked: 5 to 10 s over 21.6 M cells and half
@@ -710,7 +715,7 @@ adapter and holds that it is on WebGPU, that nothing was refused, and that
 the ground is drawn closed and cut open. It was written after the cut's
 shader was refused exactly so, and it fails on that shader.
 
-About 276 native tests cover the rules. Known and not yet done: the photograph is
+About 277 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

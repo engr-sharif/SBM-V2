@@ -36,10 +36,31 @@ pub struct Corner {
     pub rgb: [u8; 3],
 }
 
+/// One thing of a mesh — a building — and which of the triangles are its.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    /// Its triangles end before this one (and begin where the thing before it ends).
+    pub end: u32,
+    /// What it is called (`"Building"`, `"Shed"`).
+    pub label: String,
+    /// What the lidar read above the ground inside its footprint, feet — as it
+    /// was read: a tree over a roof reads as the tree.
+    pub height_ft: f32,
+    /// The eave as it is drawn, above the highest ground at its corners.
+    pub eave_ft: f32,
+    /// Its footprint, square feet, and the highest ground at its corners.
+    pub area_ft2: f32,
+    pub ground_ft: f32,
+    /// The middle of its footprint, world feet.
+    pub at: [f64; 2],
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Solids {
     pub corners: Vec<Corner>,
     pub tris: Vec<[u32; 3]>,
+    /// What the triangles are, in their order; empty for a mesh that does not say.
+    pub things: Vec<Thing>,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -163,10 +184,61 @@ impl Solids {
         Some(eave)
     }
 
+    /// Every triangle since the thing before is this thing.
+    pub fn thing(&mut self, label: &str, height_ft: f32, eave_ft: f32, area_ft2: f32, ground_ft: f32, at: [f64; 2]) {
+        self.things.push(Thing { end: self.tris.len() as u32, label: label.into(), height_ft, eave_ft, area_ft2, ground_ft, at });
+    }
+
+    /// The footprint's area, square feet (either way round, closed or not).
+    pub fn footprint_ft2(ring: &[[f64; 2]]) -> f64 {
+        area2(ring).abs() / 2.0
+    }
+
+    /// The thing a ray meets first within `far` feet of its start: its place
+    /// in `things`, and how far along the ray. `d` is a unit direction;
+    /// heights are stretched by `z_scale`, as the ground's are. A mesh that
+    /// does not say what its triangles are has nothing to point at.
+    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64)> {
+        if self.things.is_empty() {
+            return None;
+        }
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut best: Option<(usize, f64)> = None;
+        for (k, t) in self.tris.iter().enumerate() {
+            let [a, b, c] = t.map(|i| { let p = self.corners[i as usize].p; [p[0], p[1], p[2] * z_scale] });
+            // Moller-Trumbore, both faces: a wall is met from either side
+            let (e1, e2) = (sub(b, a), sub(c, a));
+            let h = cross(d, e2);
+            let det = dot(e1, h);
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let s = sub(o, a);
+            let u = dot(s, h) / det;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = cross(s, e1);
+            let v = dot(d, q) / det;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let at = dot(e2, q) / det;
+            if at >= 0.0 && at <= far && best.is_none_or(|b| at < b.1) {
+                best = Some((k, at));
+            }
+        }
+        let (k, at) = best?;
+        let thing = self.things.partition_point(|t| t.end as usize <= k);
+        (thing < self.things.len()).then_some((thing, at))
+    }
+
     /// `SBS1`, how many corners and triangles, the origin the places are
     /// counted from; then 20 bytes a corner (place as three floats from the
     /// origin, facing as three signed bytes, colour as three bytes) and three
-    /// indices a triangle.
+    /// indices a triangle. A mesh that says what its triangles are goes on:
+    /// how many things, then each — where its triangles end, its height, eave,
+    /// footprint and ground as floats, its middle from the origin, its label.
     pub fn to_bytes(&self, origin: [f64; 2]) -> Vec<u8> {
         let mut out = Vec::with_capacity(28 + self.corners.len() * CORNER + self.tris.len() * 12);
         out.extend_from_slice(MAGIC);
@@ -188,7 +260,28 @@ impl Solids {
                 out.extend_from_slice(&i.to_le_bytes());
             }
         }
+        if !self.things.is_empty() {
+            out.extend_from_slice(&(self.things.len() as u32).to_le_bytes());
+            for t in &self.things {
+                out.extend_from_slice(&t.end.to_le_bytes());
+                for v in [t.height_ft, t.eave_ft, t.area_ft2, t.ground_ft, (t.at[0] - origin[0]) as f32, (t.at[1] - origin[1]) as f32] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                let label = &t.label.as_bytes()[..t.label.len().min(255)];
+                out.push(label.len() as u8);
+                out.extend_from_slice(label);
+            }
+        }
         out
+    }
+
+    /// Where the corners and the triangles are in a mesh's bytes: `(corners, triangles)`.
+    pub fn spans(b: &[u8]) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        let u = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize);
+        let (nc, nt) = (u(4)?, u(8)?);
+        let base = 28 + nc.checked_mul(CORNER)?;
+        let end = base.checked_add(nt.checked_mul(12)?)?;
+        (end <= b.len()).then_some((28..base, base..end))
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Solids, PackError> {
@@ -201,7 +294,8 @@ impl Solids {
         let u = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
         let (nc, nt) = (u(4), u(8));
         let origin = [f64::from_le_bytes(b[12..20].try_into().unwrap()), f64::from_le_bytes(b[20..28].try_into().unwrap())];
-        if b.len() != 28 + nc * CORNER + nt * 12 {
+        let body = nc.checked_mul(CORNER).and_then(|c| nt.checked_mul(12).and_then(|t| c.checked_add(t)?.checked_add(28))).ok_or(PackError::Corrupt("a mesh's counts are not counts"))?;
+        if b.len() < body || (b.len() > body && b.len() < body + 4) {
             return Err(PackError::Corrupt("a mesh's length is not its counts"));
         }
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
@@ -216,7 +310,27 @@ impl Solids {
         if tris.iter().flatten().any(|&i| i as usize >= nc) {
             return Err(PackError::Corrupt("a mesh's triangle names a corner there is not"));
         }
-        Ok(Solids { corners, tris })
+        // what the triangles are, where the mesh says
+        let mut things = Vec::new();
+        if b.len() > body {
+            let bad = PackError::Corrupt("a mesh's things are not what it counts");
+            let n = u(body);
+            let mut at = body + 4;
+            for _ in 0..n {
+                if b.len() < at + 29 {
+                    return Err(bad);
+                }
+                let len = b[at + 28] as usize;
+                let label = std::str::from_utf8(b.get(at + 29..at + 29 + len).ok_or(PackError::Corrupt("a mesh's things are not what it counts"))?).map_err(|_| PackError::Corrupt("a mesh's label is not text"))?;
+                things.push(Thing { end: u(at) as u32, label: label.into(), height_ft: f(at + 4), eave_ft: f(at + 8), area_ft2: f(at + 12), ground_ft: f(at + 16), at: [origin[0] + f(at + 20) as f64, origin[1] + f(at + 24) as f64] });
+                at += 29 + len;
+            }
+            let ordered = things.windows(2).all(|w| w[0].end <= w[1].end) && things.last().is_none_or(|t| t.end as usize <= nt);
+            if at != b.len() || !ordered {
+                return Err(bad);
+            }
+        }
+        Ok(Solids { corners, tris, things })
     }
 }
 
@@ -268,6 +382,47 @@ mod tests {
         // a shed is held to a shed's height; a sliver is not a building
         assert_eq!(Solids::default().building(&[[0.0, 0.0], [10.0, 0.0], [10.0, 12.0], [0.0, 12.0]], [0.0, 0.0], 30.0, [0; 3]), Some(10.0));
         assert_eq!(Solids::default().building(&[[0.0, 0.0], [10.0, 0.0], [10.0, 0.01]], [0.0, 0.0], 9.0, [0; 3]), None);
+    }
+
+    #[test]
+    fn a_ray_meets_the_building_in_front_and_says_which() {
+        let mut s = Solids::default();
+        let house = |x: f64| [[x, 0.0], [x + 40.0, 0.0], [x + 40.0, 24.0], [x, 24.0]];
+        s.building(&house(0.0), [100.0, 100.0], 12.0, [200, 60, 40]);
+        s.thing("Building", 12.0, 12.0, 960.0, 100.0, [20.0, 12.0]);
+        s.building(&house(100.0), [100.0, 100.0], 9.0, [90, 90, 90]);
+        s.thing("Shed", 30.0, 9.0, 960.0, 100.0, [120.0, 12.0]);
+        // along the row at wall height, from the west: the first house's west wall, 50 ft off
+        let west = s.pick([-50.0, 12.0, 105.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        assert_eq!(west.0, 0);
+        assert!((west.1 - 50.0).abs() < 1e-9);
+        // from between them looking east: the second; and its label is its own
+        let east = s.pick([60.0, 12.0, 105.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        assert_eq!((east.0, s.things[east.0].label.as_str()), (1, "Shed"));
+        assert!((east.1 - 40.0).abs() < 1e-9);
+        // straight down on the first one's ridge (a fifth of 24 ft above a 12-ft eave)
+        let down = s.pick([20.0, 12.0, 500.0], [0.0, 0.0, -1.0], 1.0, 1e4).unwrap();
+        assert_eq!(down.0, 0);
+        assert!((down.1 - (500.0 - 116.8)).abs() < 1e-6, "{}", down.1);
+        // over the roofs, beside the row, or nearer than the wall: nothing
+        assert_eq!(s.pick([-50.0, 12.0, 130.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
+        assert_eq!(s.pick([-50.0, 40.0, 105.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
+        assert_eq!(s.pick([-50.0, 12.0, 105.0], [1.0, 0.0, 0.0], 1.0, 49.0), None);
+        // heights stretch with the ground's
+        assert_eq!(s.pick([-50.0, 12.0, 210.0], [1.0, 0.0, 0.0], 2.0, 1e4).map(|h| h.0), Some(0));
+        // a mesh that does not say what its triangles are has nothing to point at
+        let mute = Solids { things: Vec::new(), ..s.clone() };
+        assert_eq!(mute.pick([-50.0, 12.0, 105.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
+        // and what it says travels: the things, after the triangles; a mesh without them reads as it always did
+        let o = [-1000.0, -1000.0];
+        let b = s.to_bytes(o);
+        let back = Solids::from_bytes(&b).unwrap();
+        assert_eq!(back.things, s.things);
+        let (corners, tris) = Solids::spans(&b).unwrap();
+        assert_eq!((corners.len(), tris.len()), (s.corners.len() * 20, s.tris.len() * 12));
+        assert_eq!(Solids::from_bytes(&mute.to_bytes(o)).unwrap().things.len(), 0);
+        assert!(Solids::from_bytes(&b[..b.len() - 2]).is_err());
+        assert_eq!(Solids::footprint_ft2(&house(0.0)), 960.0);
     }
 
     #[test]

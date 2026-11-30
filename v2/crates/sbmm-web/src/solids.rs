@@ -8,6 +8,8 @@ pub struct Built {
     bind: wgpu::BindGroup,
     /// The mesh, once it has arrived: corners, indices, how many indices.
     mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// The mesh itself: what a pointer is asked against.
+    solids: Option<Solids>,
     pub shown: bool,
 }
 
@@ -47,7 +49,7 @@ impl Built {
             multiview_mask: None,
             cache: None,
         });
-        Built { pipeline, bind, mesh: None, shown: false }
+        Built { pipeline, bind, mesh: None, solids: None, shown: false }
     }
 
     /// The mesh has arrived. The pack's corner is the GPU's corner, byte for
@@ -55,15 +57,25 @@ impl Built {
     pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], origin: [f64; 2]) -> Result<usize, String> {
         let s = Solids::from_bytes(bytes).map_err(|e| format!("buildings: {e}"))?;
         let again = s.to_bytes(origin);
-        let (nc, nt) = (s.corners.len(), s.tris.len());
-        let (corners, tris) = (&again[28..28 + nc * 20], &again[28 + nc * 20..]);
+        let nt = s.tris.len();
+        let (c, t) = Solids::spans(&again).ok_or("buildings: a mesh with no corners or triangles to draw")?;
+        let (corners, tris) = (&again[c], &again[t]);
         let make = |label, usage, b: &[u8]| {
             let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: b.len().max(4).next_multiple_of(4) as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             queue.write_buffer(&buf, 0, b);
             buf
         };
         self.mesh = Some((make("buildings", wgpu::BufferUsages::VERTEX, corners), make("buildings", wgpu::BufferUsages::INDEX, tris), nt as u32 * 3));
+        self.solids = Some(s);
         Ok(nt)
+    }
+
+    /// The building a ray meets first within `far` feet (the ground behind
+    /// it), while the buildings are shown: its place among them, how far along
+    /// the ray, and what the mesh says of it.
+    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64, &sbmm_core::solids::Thing)> {
+        let s = self.solids.as_ref().filter(|_| self.shown)?;
+        s.pick(o, d, z_scale, far).map(|(i, at)| (i, at, &s.things[i]))
     }
 
     /// How many triangles; `None` until the mesh has arrived.

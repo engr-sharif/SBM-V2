@@ -137,10 +137,10 @@ impl Forest {
     }
 
     /// The tree a ray meets first within `far` feet (the ground behind it):
-    /// its place in the table, and the tree.
-    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, trees::Tree)> {
+    /// its place in the table, how far along the ray, and the tree.
+    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64, trees::Tree)> {
         let s = self.stand.as_ref()?;
-        trees::pick(&s.list, o, d, z_scale, far).map(|(i, _)| (i, s.list[i]))
+        trees::pick(&s.list, o, d, z_scale, far).map(|(i, at)| (i, at, s.list[i]))
     }
 
     /// How many trees there are; `None` until the table has arrived.

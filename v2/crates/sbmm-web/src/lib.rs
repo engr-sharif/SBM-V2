@@ -1015,20 +1015,34 @@ impl Engine {
                 serde_json::json!({ "layer": l.id, "label": l.label, "feature": f.feature, "name": f.label, "px": px, "inside": f.inside, "props": l.props })
             }));
         }
-        // a tree standing in front of that ground, while the trees are shown. After everything
-        // else, and only ever "inside": where trees stand they are under every pointer.
-        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0) {
-            let far = ground.map_or(f64::INFINITY, |p| (p - o).length());
-            let d = d.normalize();
-            if let Some((i, t)) = self.forest.pick([o.x, o.y, o.z], [d.x, d.y, d.z], self.cfg.z_scale as f64, far) {
+        // what STANDS in front of that ground, while it is shown: a building, a tree — the nearer
+        // first. After everything on the ground, and only ever "inside": where trees stand they
+        // are under every pointer, and a hover names none of them.
+        let far = ground.map_or(f64::INFINITY, |p| (p - o).length());
+        let (dn, zs) = (d.normalize(), self.cfg.z_scale as f64);
+        let (ro, rd) = ([o.x, o.y, o.z], [dn.x, dn.y, dn.z]);
+        let mut standing: Vec<(f64, serde_json::Value)> = Vec::new();
+        if let Some((layer, _, true)) = self.layers.solids() {
+            if let Some((i, at, t)) = self.built.pick(ro, rd, zs, far) {
                 let l = &self.layers.list[layer].decl;
-                let form = sbmm_core::trees::form_name(t.form);
-                out.push(serde_json::json!({
-                    "layer": l.id, "label": l.label, "feature": i, "name": format!("{form} · {} ft", (t.h as f64).round()), "px": null, "inside": true, "props": null,
-                    "tree": { "x": t.x, "y": t.y, "ground_ft": t.z, "height_ft": t.h, "crown_ft": t.r * 2.0, "form": form },
-                }));
+                standing.push((at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": t.label, "px": null, "inside": true, "props": null,
+                    "building": { "x": t.at[0], "y": t.at[1], "ground_ft": t.ground_ft, "height_ft": t.height_ft, "eave_ft": t.eave_ft, "area_ft2": t.area_ft2 },
+                })));
             }
         }
+        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0) {
+            if let Some((i, at, t)) = self.forest.pick(ro, rd, zs, far) {
+                let l = &self.layers.list[layer].decl;
+                let form = sbmm_core::trees::form_name(t.form);
+                standing.push((at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": format!("{form} · {} ft", (t.h as f64).round()), "px": null, "inside": true, "props": null,
+                    "tree": { "x": t.x, "y": t.y, "ground_ft": t.z, "height_ft": t.h, "crown_ft": t.r * 2.0, "form": form },
+                })));
+            }
+        }
+        standing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.extend(standing.into_iter().map(|s| s.1));
         serde_json::Value::Array(out).to_string()
     }
 

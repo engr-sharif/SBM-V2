@@ -142,14 +142,21 @@ pub fn buildings(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Vec
             .unwrap_or_default();
         let under: Vec<f64> = ring.iter().filter_map(|p| ground(stack, origin, p[0], p[1])).collect();
         let rgb = [0, 1, 2].map(|k| b["rgb"][k].as_u64().unwrap_or(200).min(255) as u8);
+        let height = b["h_ft"].as_f64().unwrap_or(0.0) as f32;
         let stands = (!under.is_empty()).then(|| {
             let (lo, hi) = under.iter().fold((f64::MAX, f64::MIN), |a, z| (a.0.min(*z), a.1.max(*z)));
-            mesh.building(&ring, [lo as f32, hi as f32], b["h_ft"].as_f64().unwrap_or(0.0) as f32, rgb)
+            mesh.building(&ring, [lo as f32, hi as f32], height, rgb).map(|e| (e, hi as f32))
         });
         match stands.flatten() {
-            Some(e) => {
+            Some((e, hi)) => {
                 stood += 1;
                 eaves = [eaves[0].min(e), eaves[1].max(e)];
+                // what these triangles are, for a pointer on them
+                let shed = f.is_some_and(|f| f["properties"]["cad_layer"].as_str().unwrap_or("").contains("SHED"));
+                let open = if ring.len() > 1 && ring.first() == ring.last() { &ring[..ring.len() - 1] } else { &ring[..] };
+                let n = open.len().max(1) as f64;
+                let mid = [open.iter().map(|p| p[0]).sum::<f64>() / n, open.iter().map(|p| p[1]).sum::<f64>() / n];
+                mesh.thing(if shed { "Shed" } else { "Building" }, height, e, sbmm_core::solids::Solids::footprint_ft2(open) as f32, hi, mid);
             }
             None => left += 1,
         }
@@ -165,7 +172,12 @@ pub fn verify_buildings(repo: &Path, stack: &[Grid], origin: [f64; 2], chunk: &[
         return Err(format!("{BUILDINGS}: not the mesh the sources make"));
     }
     let m = sbmm_core::solids::Solids::from_bytes(chunk).map_err(|e| format!("{BUILDINGS}: {e}"))?;
-    Ok(format!("{stood} buildings ({left} left out), {} triangles, eaves {:.1} to {:.1} ft above their ground", m.tris.len(), eaves[0], eaves[1]))
+    // every triangle is some building's, and each building says its own footprint
+    if m.things.len() != stood || m.things.last().map(|t| t.end as usize) != Some(m.tris.len()) || m.things.iter().any(|t| !(t.area_ft2 > 2.0) || !(t.eave_ft >= 6.5 && t.eave_ft <= 22.0)) {
+        return Err(format!("{BUILDINGS}: its triangles are not {stood} buildings', each with a footprint and an eave"));
+    }
+    let sheds = m.things.iter().filter(|t| t.label == "Shed").count();
+    Ok(format!("{stood} buildings ({sheds} of them sheds; {left} left out), {} triangles each one building's, eaves {:.1} to {:.1} ft above their ground", m.tris.len(), eaves[0], eaves[1]))
 }
 
 #[cfg(test)]

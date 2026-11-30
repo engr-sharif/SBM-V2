@@ -24,7 +24,7 @@ type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; lab
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
-type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string } };
+type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number } };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -442,7 +442,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const found = under(x, y);
     // a click on a TEM map where nothing else is: what the model says down that point
     // (a tree is under every pointer where trees stand: it does not stand in the reading's way)
-    const p = found.some(f => !f.tree) ? [] : Array.from(engine.pick(x, y));
+    const p = found.some(f => !f.tree && !f.building) ? [] : Array.from(engine.pick(x, y));
     if (p.length && tem.reads(p[0]!, p[1]!)) void probeAt(p[0]!, p[1]!);
     else void show(found);
   });
@@ -673,6 +673,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     go.onclick = () => {
       // (a tree has no outline to frame: the view goes to where it stands)
       if (f.tree) { engine.fly(f.tree.x, f.tree.y, NaN, NaN, Math.max(120, f.tree.height_ft * 4), NaN); kick(); }
+      else if (f.building) { engine.fly(f.building.x, f.building.y, NaN, NaN, Math.max(150, Math.sqrt(f.building.area_ft2) * 4), NaN); kick(); }
       else if (engine.fly_to_layer(f.layer, f.feature)) kick();
     };
     const x = el("button", "close", "×");
@@ -740,6 +741,22 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ];
       for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
       table.after(el("p", "note", "from the lidar's canopy · form is the crown's shape, not a species"));
+      return;
+    }
+    // a building: EA's footprint, the lidar's height
+    if (f.building) {
+      const b = f.building, ft = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const rows: [string, string][] = [
+        ["Height", `about ${Math.round(b.height_ft)} ft · lidar`],
+        ["Footprint", `${Math.round(b.area_ft2).toLocaleString("en-US")} sq ft`],
+        ["Ground", `${ft(b.ground_ft)} ft`],
+        ["Easting", Math.round(b.x).toLocaleString("en-US")],
+        ["Northing", Math.round(b.y).toLocaleString("en-US")],
+      ];
+      // (a tree over a roof reads as the tree, and a roof the lidar missed as nothing: the eave is drawn within what a building's is)
+      if (Math.abs(b.eave_ft - b.height_ft) > 0.05) rows.splice(1, 0, ["Drawn", `${ft(b.eave_ft)} ft to the eave`]);
+      for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
+      table.after(el("p", "note", "footprint from EA's CAD · height is the lidar's canopy inside it · roof shape not surveyed"));
       return;
     }
     const acts = el("div", "acts");

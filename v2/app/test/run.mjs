@@ -1306,6 +1306,37 @@ for (const mode of modes) {
       return out;
     }, tpick);
     check(mode, "a tree is pointed at as it stands, and its card says what the lidar's canopy says of it", !!tpick.hit && tpick.hit.last && /^(Broadleaf|Conifer|Brush) · \d+ ft$/.test(tpick.hit.t.name) && tpick.hit.t.px === null && tpick.off === null && tpick.above === null && tcard.head.startsWith(tpick.hit.t.name) && tcard.rows["Height"] === `${tpick.hit.t.tree.height_ft.toFixed(1)} ft` && /^\d+ ft across$/.test(tcard.rows["Crown"] ?? "") && tcard.rows["Form"] === tpick.hit.t.tree.form.toLowerCase() && /ft$/.test(tcard.rows["Ground"] ?? "") && /not a species/.test(tcard.note), JSON.stringify({ hit: tpick.hit, off: tpick.off, above: tpick.above, card: tcard }));
+    // a building is pointed at the same way: EA's footprint at the lidar's height says which it is
+    const bpick = await S(async () => {
+      const E = SBV2.engine, ID = "base/buildings", cam = Array.from(E.camera()), was = JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+      const first = () => { for (let j = 0.3; j < 0.8; j += 0.02) for (let i = 0.3; i < 0.8; i += 0.01) { const f = JSON.parse(E.pick_features(i * W, j * H)); const b = f.find(o => o.building); if (b) return { x: i * W, y: j * H, b, before: f.indexOf(b) }; } return null; };
+      // the houses of the residential lots, from the south-west
+      E.set_layer(ID, true, 1); E.fly(6370760, 2129580, 30, 35, 420, 0); SBV2.kick();
+      for (let k = 0; k < 400 && !(JSON.parse(E.layers()).layers.find(l => l.id === ID).solids > 0); k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); }
+      await SBV2.settled(60000);
+      const hit = first();
+      E.set_layer(ID, false, 1); SBV2.kick();
+      await SBV2.settled(60000);
+      const off = first();
+      E.set_layer(ID, true, 1); SBV2.kick();
+      await SBV2.settled(60000);
+      return { hit, off, cam, was: was.on, at: hit && [r.left + hit.x, r.top + hit.y] };
+    });
+    if (bpick.at) await page.mouse.click(bpick.at[0], bpick.at[1]);
+    await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dt").length > 0, null, { timeout: 30000 }).catch(() => {});
+    const bcard = await S(async p => {
+      const E = SBV2.engine;
+      if (![...document.querySelectorAll("#card dt")].some(d => d.textContent === "Footprint")) [...document.querySelectorAll("#card footer button")].find(b => /^(Building|Shed)$/.test(b.textContent))?.click();
+      await new Promise(r => setTimeout(r, 300));
+      const out = { head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" };
+      document.querySelector("#card .close")?.click();
+      E.set_layer("base/buildings", p.was, 1);
+      E.fly(p.cam[0], p.cam[1], p.cam[3], p.cam[4], p.cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return out;
+    }, bpick);
+    check(mode, "a building is pointed at as it stands, and its card says EA's footprint and the lidar's height", !!bpick.hit && /^(Building|Shed)$/.test(bpick.hit.b.name) && bpick.hit.b.px === null && bpick.hit.b.building.area_ft2 > 50 && bpick.off === null && bcard.head.startsWith(bpick.hit.b.name) && bcard.rows["Height"] === `about ${Math.round(bpick.hit.b.building.height_ft)} ft · lidar` && bcard.rows["Footprint"] === `${Math.round(bpick.hit.b.building.area_ft2).toLocaleString("en-US")} sq ft` && /ft$/.test(bcard.rows["Ground"] ?? "") && /roof shape not surveyed/.test(bcard.note), JSON.stringify({ hit: bpick.hit, off: bpick.off, card: bcard }));
     await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
 
     // an orbit: right-drag turns about the point it began on
