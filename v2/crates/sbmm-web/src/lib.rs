@@ -994,12 +994,20 @@ impl Engine {
         let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
         let Some(z) = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(at.x, at.y)) else { return false };
         let (on, front) = self.rig.cam.project(DVec3::new(at.x, at.y, z), size);
-        // in sight: within the band, a finger's width clear of its edges
-        if front && on.y >= band[0] + 24.0 && on.y <= band[1] - 24.0 {
+        // nothing lies across the view, or the thing's middle is not on the view at all (a lake, a boundary,
+        // a contour clicked at its edge): no sheet has covered it, and the view is left alone
+        if (band[0] <= 0.0 && band[1] >= size.y) || !front || on.x < 0.0 || on.x > size.x || on.y < 0.0 || on.y > size.y {
             return false;
         }
+        // in sight: within the band, a finger's width clear of its edges
+        if on.y >= band[0] + 24.0 && on.y <= band[1] - 24.0 {
+            return false;
+        }
+        // up or down only: it stays as far across the view as it was
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
-        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation);
+        let az = self.rig.cam.azimuth;
+        let across = DVec2::new(az.cos(), -az.sin()) * ((on.x - size.x * 0.5) * ft_px);
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, az, self.rig.cam.elevation) - across;
         let zl = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
         self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, zl)), azimuth: None, elevation: None, range: None }, None);
         self.dirty = true;
