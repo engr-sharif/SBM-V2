@@ -9,6 +9,7 @@ import { gate } from "./gate.ts";
 import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
 import { nameLayers } from "./labels.ts";
+import { attachGround } from "./ground.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -122,6 +123,7 @@ async function start(): Promise<void> {
   let panel: { render(): void } | undefined;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
   panel = attachLayers(canvas, engine, stream, compute, kick, tools);
+  const ground = attachGround(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
   const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode")];
@@ -150,6 +152,7 @@ async function start(): Promise<void> {
     if (stats[11]) {
       frames++;
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
+      ground.frame();
       lastDrawn = t;
       stream.request();
     } else {
@@ -172,7 +175,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

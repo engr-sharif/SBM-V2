@@ -12,6 +12,7 @@ struct Globals {
     cam_u: vec4<f32>, // xyz = its up, scaled to the top of the view
     cam_f: vec4<f32>, // xyz = forward; w = eye to target, feet
     fog: vec4<f32>,   // x = 1 / (feet over which haze builds beyond the target), 0 = none
+    wear: vec4<f32>,  // x = what the ground wears (0 photograph, 1 relief, 2 slope, 3 aspect, 4 elevation); y = contour interval, feet (0 = none); zw = the elevations the colours run between
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;

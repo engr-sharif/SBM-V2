@@ -867,3 +867,41 @@ mod tests {
         assert!(!s.patches.is_empty());
     }
 }
+
+/// The interval display contours are drawn at when a pixel of the view is
+/// `ft_per_px` feet of ground: the round number at or above six pixels' worth.
+pub fn contour_interval(ft_per_px: f64) -> f64 {
+    let want = ft_per_px * 6.0;
+    [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0].into_iter().find(|v| *v >= want).unwrap_or(1000.0)
+}
+
+/// How steep a ground is at a point, and which way it faces: `(slope, facing)`
+/// in degrees. The slope is the angle from level. The facing is the compass
+/// bearing the ground falls towards (0 north, 90 east) — the way water set
+/// down there would start — and means nothing where the ground is level.
+/// Central differences `d` feet either side; `None` where any of the four has
+/// no ground.
+pub fn slope_facing(h: impl Fn(f64, f64) -> Option<f64>, x: f64, y: f64, d: f64) -> Option<(f64, f64)> {
+    let gx = (h(x + d, y)? - h(x - d, y)?) / (2.0 * d);
+    let gy = (h(x, y + d)? - h(x, y - d)?) / (2.0 * d);
+    Some((gx.hypot(gy).atan().to_degrees(), (-gx).atan2(-gy).to_degrees().rem_euclid(360.0)))
+}
+
+#[cfg(test)]
+mod ground_reading {
+    use super::*;
+
+    #[test]
+    fn a_slope_is_read_with_the_way_it_faces() {
+        // a plane rising one in ten to the east: 5.71 degrees, and it faces west
+        let (s, f) = slope_facing(|x, _| Some(100.0 + 0.1 * x), 50.0, 50.0, 2.0).unwrap();
+        assert!((s - 5.7106).abs() < 1e-3 && (f - 270.0).abs() < 1e-9, "{s} {f}");
+        // rising to the north-east: it faces south-west
+        let (s, f) = slope_facing(|x, y| Some(x + y), 0.0, 0.0, 1.0).unwrap();
+        assert!((s - 54.7356).abs() < 1e-3 && (f - 225.0).abs() < 1e-9, "{s} {f}");
+        // no ground at one of the four: no reading
+        assert!(slope_facing(|x, _| (x < 51.0).then_some(1.0), 50.0, 50.0, 2.0).is_none());
+        // contours: six pixels' worth, rounded up to a number a drawing uses
+        assert_eq!([0.1, 0.25, 0.5, 1.0, 3.0, 10.0, 40.0].map(contour_interval), [1.0, 2.0, 5.0, 10.0, 20.0, 100.0, 500.0]);
+    }
+}

@@ -258,7 +258,28 @@ worker buys nothing that can be measured here, and would cost every call from
 the page its answer in the same task; it stays in the plan (§2) for when a
 real GPU's numbers say the page's thread is what limits a frame.
 
-129 native tests cover the rules. Known and not yet done: the photograph is
+**What the ground wears.** The photograph, or a reading of the lidar itself:
+relief, slope (0–45°, the current app's scale), the way the ground faces, and
+elevation — with contours over any of them. None of it is a raster that is
+computed, stored or streamed: the terrain shader works each out per pixel from
+the height tiles it is already drawing, so a change is the next frame, the sun
+relights it, and it is there at every zoom from the whole site to a foot a
+pixel. (The current app computes each as a job, per grid, and keeps the
+picture.) The slope and the facing are the gradient at the lattice's nodes,
+mixed between a cell's four corners, so the colour does not show the cells it
+was read from; a colour that means a value takes the relief lightly, and level
+ground is exactly the legend's colour. The facing is the bearing the ground
+FALLS towards, and ground within a degree of level has none. Contours are a
+pixel wide whatever the slope, every fifth heavier, at an interval that
+follows the zoom (six pixels of ground, up to the next of 1, 2, 5, 10 …), and
+thin out where they would run together. They are for looking at; the contours
+that go into a drawing are the kernel's, as before. The pointer reads the
+slope (degrees and per cent) or the facing while the ground wears it, from the
+finest ground in memory. Measured on the software renderer the photograph's
+frame is unchanged and a reading costs about a third more (sixteen more
+height lookups a pixel).
+
+131 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

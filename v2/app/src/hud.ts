@@ -8,6 +8,8 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getEl
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const n1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
 export type Hud = { frame(stats: Float64Array | number[], ms: number): void; idle(): void };
 
 export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, kick: () => void, backend: string, timings: Record<string, number>): Hud {
@@ -50,7 +52,11 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     if (!at) { coords.textContent = "—"; return; }
     const p = engine.pick(at[0], at[1]);
     // beyond the survey the ground is public data: the reading says so
-    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${p[3] ? "" : "  · USGS 3DEP"}` : "—";
+    // and while the ground wears a reading of itself, the reading at the pointer
+    const wear = (JSON.parse(engine.ground()) as { wear: string }).wear;
+    const [slope = NaN, facing = NaN] = [p[4], p[5]];
+    const more = !p.length || isNaN(slope) ? "" : wear === "slope" ? `  ·  <b>${n1.format(slope)}°</b> (${n0.format(Math.tan((slope * Math.PI) / 180) * 100)} %)` : wear === "aspect" ? (slope < 1 ? "  ·  level" : `  ·  faces <b>${COMPASS[Math.round(facing / 45) % 8]}</b> ${n0.format(facing)}°`) : "";
+    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
   };
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(read); } };
   canvas.addEventListener("pointermove", e => { const r = canvas.getBoundingClientRect(); at = [e.clientX - r.left, e.clientY - r.top]; ask(); });

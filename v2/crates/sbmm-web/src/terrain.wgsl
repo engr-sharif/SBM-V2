@@ -108,9 +108,57 @@ fn ramp(t: f32) -> vec3<f32> {
     return mix(c, d, (t - 0.66) / 0.34);
 }
 
+// A colour scale of six stops, as the current app draws it: 0 = slope (0 to 45
+// degrees), 1 = elevation (low to high). The stops are the legend's own, so they
+// are mixed as the legend mixes them and only then taken into the light's space.
+fn scale(which: i32, t: f32) -> vec3<f32> {
+    var s: array<vec3<f32>, 6>;
+    if (which == 0) {
+        s = array<vec3<f32>, 6>(vec3<f32>(46.0, 89.0, 58.0), vec3<f32>(122.0, 168.0, 82.0), vec3<f32>(222.0, 199.0, 84.0), vec3<f32>(226.0, 133.0, 62.0), vec3<f32>(204.0, 66.0, 57.0), vec3<f32>(131.0, 54.0, 122.0));
+    } else {
+        s = array<vec3<f32>, 6>(vec3<f32>(38.0, 84.0, 105.0), vec3<f32>(64.0, 130.0, 109.0), vec3<f32>(141.0, 166.0, 92.0), vec3<f32>(216.0, 187.0, 122.0), vec3<f32>(190.0, 138.0, 96.0), vec3<f32>(236.0, 232.0, 227.0));
+    }
+    let f = clamp(t, 0.0, 1.0) * 5.0;
+    let k = min(i32(floor(f)), 4);
+    return pow(mix(s[k], s[k + 1], f - f32(k)) / 255.0, vec3<f32>(2.2));
+}
+
+// the colour of a compass bearing, degrees: the wheel at 55 % saturation and lightness
+fn wheel(deg: f32) -> vec3<f32> {
+    let k = (vec3<f32>(0.0, 8.0, 4.0) + deg / 30.0) % 12.0;
+    let a = 0.55 * 0.45;
+    return pow(vec3<f32>(0.55) - a * max(vec3<f32>(-1.0), min(min(k - 3.0, 9.0 - k), vec3<f32>(1.0))), vec3<f32>(2.2));
+}
+
 // slope of the bilinear patch over one cell: corner values a b / c d, f inside it
 fn slope(a: f32, b: f32, c: f32, d: f32, f: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(mix(b - a, d - c, f.y), mix(c - a, d - b, f.x));
+}
+
+// The ground's gradient AT a node, in height steps per cell: central differences, one-sided at
+// a tile's edge and beside NoData. Mixed between a cell's four corners it is continuous across
+// cells, which the slope of one cell's own patch is not — a colour that means a slope must not
+// show the lattice it was read from.
+// `by` is the lattice's spacing in this tile's nodes: 1 for the tile's own level, 2 for the
+// next level's (whose nodes are this one's even nodes), which a morphing patch is on its way to.
+fn grad_at(n: vec2<i32>, layer: u32, by: i32) -> vec2<f32> {
+    let c = f32(hq(n, layer));
+    var l = f32(hq(n + vec2<i32>(-by, 0), layer));
+    var r = f32(hq(n + vec2<i32>(by, 0), layer));
+    var d = f32(hq(n + vec2<i32>(0, -by), layer));
+    var u = f32(hq(n + vec2<i32>(0, by), layer));
+    var span = vec2<f32>(2.0);
+    if (n.x - by < 0 || l == 0.0) { l = c; span.x -= 1.0; }
+    if (n.x + by > 256 || r == 0.0) { r = c; span.x -= 1.0; }
+    if (n.y - by < 0 || d == 0.0) { d = c; span.y -= 1.0; }
+    if (n.y + by > 256 || u == 0.0) { u = c; span.y -= 1.0; }
+    return vec2<f32>(r - l, u - d) / (max(span, vec2<f32>(1.0)) * f32(by));
+}
+
+// that gradient at a point of the tile: mixed between the four nodes of the cell `n`, `f` inside it
+fn grad_in(n: vec2<i32>, f: vec2<f32>, layer: u32, by: i32) -> vec2<f32> {
+    return mix(mix(grad_at(n, layer, by), grad_at(n + vec2<i32>(by, 0), layer, by), f.x),
+               mix(grad_at(n + vec2<i32>(0, by), layer, by), grad_at(n + vec2<i32>(by, by), layer, by), f.x), f.y);
 }
 
 // open water: the sky off a still surface, more of it the lower the eye
@@ -148,6 +196,7 @@ fn fs(i: VOut) -> FOut {
     // cover the long side, up to 8 to 1, so a road seen at a low angle stays a road
     // (`img.w` is that ratio; 1 on a software renderer, where the extra taps cost a frame)
     let ft_per_px = max(min(length(wdx), length(wdy)), max(length(wdx), length(wdy)) / G.img.w);
+    let ew = fwidth(i.elev);   // feet of height across a pixel: what a contour's width is measured in
 
     let level = i.ids.x;
     let layer = i.ids.y;
@@ -160,7 +209,13 @@ fn fs(i: VOut) -> FOut {
     if (a == 0u || b == 0u || c == 0u || d == 0u) { discard; }   // a cell that touches NoData is not ground
     if (covered(i.world.xy) > 0.995) { discard; }                // well inside the survey, the survey is the ground
 
-    var g = slope(f32(a), f32(b), f32(c), f32(d), i.node - vec2<f32>(nb)) * (S.hq.y / cell);
+    let wear = i32(G.wear.x + 0.5);
+    let fc = i.node - vec2<f32>(nb);
+    var g = slope(f32(a), f32(b), f32(c), f32(d), fc) * (S.hq.y / cell);
+    if (wear != 0) {
+        // a reading of the ground's shape: its gradient, continuous from cell to cell
+        g = grad_in(nb, fc, layer, 1) * (S.hq.y / cell);
+    }
     if (i.morph > 0.002) {
         // the same slope on the next level's lattice (its nodes are this level's even nodes)
         let n2 = clamp((nb / 2) * 2, vec2<i32>(0), vec2<i32>(254));
@@ -169,7 +224,8 @@ fn fs(i: VOut) -> FOut {
         let c2 = hq(n2 + vec2<i32>(0, 2), layer);
         let d2 = hq(n2 + vec2<i32>(2, 2), layer);
         if (a2 != 0u && b2 != 0u && c2 != 0u && d2 != 0u) {
-            let g2 = slope(f32(a2), f32(b2), f32(c2), f32(d2), (i.node - vec2<f32>(n2)) * 0.5) * (S.hq.y / (2.0 * cell));
+            var g2 = slope(f32(a2), f32(b2), f32(c2), f32(d2), (i.node - vec2<f32>(n2)) * 0.5) * (S.hq.y / (2.0 * cell));
+            if (wear != 0) { g2 = grad_in(n2, (i.node - vec2<f32>(n2)) * 0.5, layer, 2) * (S.hq.y / cell); }
             g = mix(g, g2, i.morph);
         }
     }
@@ -180,8 +236,21 @@ fn fs(i: VOut) -> FOut {
 
     // the photograph, through the page table
     var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now;
+    // a colour that MEANS a value takes the relief lightly: level ground is exactly the legend's colour
+    let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
         col = water(i.world);
+    } else if (wear == 1) {
+        col = vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9);
+    } else if (wear == 2) {
+        col = scale(0, degrees(atan(length(g))) / 45.0) * shade;
+    } else if (wear == 3) {
+        // the way the ground falls: 0 north, 90 east. Ground within a degree of level has no facing worth
+        // a colour (on a 1-ft survey it is the survey's own noise), and takes one by three degrees
+        let facing = degrees(atan2(-g.x, -g.y));
+        col = mix(vec3<f32>(0.22), wheel(facing + 360.0), smoothstep(0.0175, 0.052, length(g))) * shade;
+    } else if (wear == 4) {
+        col = scale(1, (i.elev - G.wear.z) / max(G.wear.w - G.wear.z, 1.0)) * shade;
     } else if (G.misc.w > 0.5) {
         let at = i.world.xy - S.org.xy;
         // The level this pixel should be sampled at, and the page the table has for it: its own,
@@ -209,6 +278,21 @@ fn fs(i: VOut) -> FOut {
                 col = photo * mix(1.0, clamp(now / then, 0.3, 1.7), G.sun0.w);
             }
         }
+    }
+    if (G.wear.y > 0.0 && i.elev > S.org.z) {
+        // contours: a line where the height crosses a multiple of the interval, a pixel wide whatever
+        // the slope, every fifth one heavier; they thin out where they would run together, and level
+        // ground that happens to sit ON a multiple is not a line
+        let iv = G.wear.y;
+        let per = ew / iv;                                              // intervals crossed in a pixel
+        let d1 = abs(fract(i.elev / iv + 0.5) - 0.5) / max(per, 1e-6);  // pixels to the nearest line
+        let d5 = abs(fract(i.elev / (iv * 5.0) + 0.5) - 0.5) / max(per * 0.2, 1e-6);
+        let real = smoothstep(0.0004, 0.002, per);
+        let a1 = (1.0 - smoothstep(0.35, 1.05, d1)) * (1.0 - smoothstep(0.10, 0.30, per)) * 0.42;
+        let a5 = (1.0 - smoothstep(0.75, 1.55, d5)) * (1.0 - smoothstep(0.50, 1.50, per)) * 0.72;
+        var ink = vec3<f32>(0.035, 0.025, 0.015);
+        if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
+        col = mix(col, ink, max(a1, a5) * real);
     }
     if (G.misc.z > 0.5) {
         let t = fract((f32(level) + i.morph) * 0.5);

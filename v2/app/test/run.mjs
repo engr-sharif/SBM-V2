@@ -343,6 +343,50 @@ for (const mode of modes) {
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 4 && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
+    // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them
+    await page.mouse.move(700, 430);
+    const worn = await S(async () => {
+      const E = SBV2.engine, wait = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
+      const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return +(n / (a.length / 4)).toFixed(3); };
+      const chroma = d => { const v = []; for (let i = 0; i < d.length; i += 4) v.push(Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])); v.sort((a, b) => a - b); return v[v.length >> 1]; };
+      const photo = shot(), out = { pick: Array.from(E.pick(700, 430)) };
+      for (const w of ["relief", "slope", "aspect", "elevation"]) {
+        document.querySelector(`#ground .pick button[data-wear=${w}]`).click();
+        const d = shot();
+        await wait();
+        out[w] = { differ: differ(photo, d), chroma: chroma(d), on: document.querySelector("#ground .pick [aria-checked=true]")?.textContent, legend: document.querySelector("#ground .lg").hidden ? "" : document.querySelector("#ground .lg .t").textContent, read: document.getElementById("coords").textContent };
+        if (w === "slope" || w === "aspect") { SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: 700 + (w === "slope" ? 1 : 2), clientY: 430, bubbles: true })); await wait(); out[w].read = document.getElementById("coords").textContent; }
+      }
+      out.kept = localStorage.getItem("sbv2.ground.v1");
+      out.refused = E.set_ground("nonsense", true);
+      SBV2.ground.set("photo", false);
+      const plain = shot();
+      dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
+      const lined = shot();
+      await wait();
+      const g = JSON.parse(E.ground());
+      out.contours = { differ: differ(plain, lined), said: document.querySelector("#ground .ct em").textContent, interval: g.interval, ftPx: E.camera()[6], lo: g.lo, hi: g.hi, box: document.querySelector("#ground .ct input").checked };
+      dispatchEvent(new KeyboardEvent("keydown", { key: "g" }));
+      out.next = JSON.parse(E.ground()).wear;
+      SBV2.ground.set("photo", false);
+      out.back = differ(photo, shot());
+      return out;
+    });
+    await page.screenshot({ path: path.join(SHOTS, `${mode}_ground.png`) });
+    {
+      const w = worn, nice = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000], c = w.contours;
+      const ok = w.relief.differ > 0.5 && w.relief.chroma < 14 && w.slope.differ > 0.5 && w.slope.chroma > 30 && w.aspect.chroma > 30 && w.elevation.chroma > 20
+        && w.slope.on === "Slope" && /^0°15°30°45°\+$/.test(w.slope.legend) && w.aspect.legend === "NESWN" && / ft$/.test(w.elevation.legend) && w.relief.legend === ""
+        && /° \(\d+ %\)/.test(w.slope.read) && /faces [NESW]+ \d+°|level/.test(w.aspect.read)
+        && w.pick.length === 6 && w.pick[4] >= 0 && w.pick[4] < 90 && w.pick[5] >= 0 && w.pick[5] < 360
+        && /"wear":"elevation"/.test(w.kept) && w.refused === false
+        && c.differ > 0.01 && c.differ < 0.6 && c.box && c.said === `every ${c.interval} ft` && c.interval === nice.find(v => v >= c.ftPx * 6) && c.lo < 1330 && c.hi > 1500 && c.lo % 20 === 0
+        && w.next === "relief" && w.back === 0;
+      check(mode, "the ground wears relief, slope, facing or elevation with a legend and a reading at the pointer, and contours that follow the zoom", ok, `relief ${w.relief.differ}/${w.relief.chroma}, slope ${w.slope.differ}/${w.slope.chroma} "${w.slope.read}", facing ${w.aspect.chroma} "${w.aspect.read}", elevation ${w.elevation.chroma} ${w.elevation.legend}; contours ${c.differ} ${c.said} at ${c.ftPx.toFixed(2)} ft/px, ${c.lo}–${c.hi} ft; back ${w.back}`);
+    }
+
     // a file is opened INTO what is here, as one edit: the current app's session (what this app keeps is taken, the
     // rest counted and said), and this app's own; a file that is not one is refused in words
     const opened = await S(async s0 => {

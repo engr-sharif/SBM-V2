@@ -46,7 +46,12 @@ struct Globals {
     cam_u: [f32; 4],
     cam_f: [f32; 4],
     fog: [f32; 4],
+    wear: [f32; 4],
 }
+
+/// What the ground can wear: the photograph, or a reading of the lidar itself
+/// worked out in the shader from the same heights that are drawn.
+const WEARS: [&str; 5] = ["photo", "relief", "slope", "aspect", "elevation"];
 
 /// Before any ground has arrived.
 struct NoGround;
@@ -167,6 +172,11 @@ pub struct Engine {
     cfg: LodConfig,
     lod_tint: bool,
     imagery: bool,
+    /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
+    wear: u32,
+    contours: bool,
+    /// Lowest and highest surveyed ground, feet: what the elevation colours run between.
+    elev: [f32; 2],
     /// Switches for finding faults: bit 0 = the country is not tucked under the survey.
     debug: u32,
     /// Longest-to-shortest footprint the photograph is filtered over: 1 = off.
@@ -182,6 +192,21 @@ fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
 }
 
 /// Unit vector towards a sun at a compass azimuth and an elevation, degrees.
+impl Engine {
+    /// The contour interval for this view, feet.
+    fn interval(&self) -> f64 {
+        sbmm_core::terrain::contour_interval(self.rig.cam.ft_per_px() * self.scale)
+    }
+
+    /// The elevations the colours run between: the survey's own range, out to round numbers.
+    fn elev_range(&self) -> [f32; 2] {
+        if self.elev[0] > self.elev[1] {
+            return [1300.0, 2300.0];
+        }
+        [(self.elev[0] / 20.0).floor() * 20.0, (self.elev[1] / 20.0).ceil() * 20.0]
+    }
+}
+
 fn sun_dir(az: f32, el: f32) -> Vec3 {
     let (a, e) = (az.to_radians(), el.to_radians());
     Vec3::new(a.sin() * e.cos(), a.cos() * e.cos(), e.sin())
@@ -400,6 +425,9 @@ impl Engine {
             dirty: true,
             cfg: LodConfig::default(),
             lod_tint: false,
+            wear: 0,
+            contours: false,
+            elev: [f32::MAX, f32::MIN],
             imagery: true,
             debug: 0,
             aniso: 1.0,
@@ -575,6 +603,13 @@ impl Engine {
         let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
         let Some(layer) = s.ground.insert(&t) else { return Ok(false) };
         self.dirty = true;
+        // the survey's range of ground, from its coarsest level (which is all in at the start)
+        if !s.around && t.z == s.ground.index.z_hi {
+            for v in t.data.iter().filter(|v| **v != 0) {
+                let z = t.zmin + (*v as f32 - 1.0) * t.step;
+                self.elev = [self.elev[0].min(z), self.elev[1].max(z)];
+            }
+        }
         // what is laid on the ground there is laid again when next in view (a cell's apron either side)
         let span = sbmm_core::pack::TILE as f64 * (2.0f64).powi(t.z);
         let o = s.ground.index.origin;
@@ -861,12 +896,22 @@ impl Engine {
         vec![c.target.x, c.target.y, c.target.z / self.cfg.z_scale as f64, c.azimuth.to_degrees().rem_euclid(360.0), c.elevation.to_degrees(), c.range, c.ft_per_px() * self.scale]
     }
 
-    /// The ground under a pixel: `[x, y, elevation, 1 if it is the survey's own ground]`, or empty over the sky.
+    /// The ground under a pixel: `[x, y, elevation, 1 if it is the survey's own
+    /// ground, slope, facing]`, or empty over the sky. The slope is degrees from
+    /// level and the facing the compass bearing the ground falls towards, both
+    /// NaN where the ground has no neighbours to read them from.
     pub fn pick(&self, x: f64, y: f64) -> Vec<f64> {
         let Some(w) = self.world.as_ref() else { return Vec::new() };
         let (o, d) = self.rig.cam.ray(DVec2::new(x, y), self.rig.size());
         match Lands(&w.sources, self.cfg.z_scale).raycast(o, d) {
-            Some(p) => vec![p.x, p.y, p.z / self.cfg.z_scale as f64, w.sources[0].ground.height_at(p.x, p.y).is_some() as u32 as f64],
+            Some(p) => {
+                let own = w.sources[0].ground.height_at(p.x, p.y).is_some();
+                // over the survey's own nodes, two feet either side; over the country's, its own spacing
+                let s = w.sources.iter().find(|s| s.ground.height_at(p.x, p.y).is_some());
+                let read = s.and_then(|s| sbmm_core::terrain::slope_facing(|x, y| s.ground.height_at(x, y).map(f64::from), p.x, p.y, if own { 2.0 } else { 32.0 }));
+                let (slope, facing) = read.unwrap_or((f64::NAN, f64::NAN));
+                vec![p.x, p.y, p.z / self.cfg.z_scale as f64, own as u32 as f64, slope, facing]
+            }
             None => Vec::new(),
         }
     }
@@ -877,6 +922,25 @@ impl Engine {
         self.lod_tint = lod_tint;
         self.imagery = imagery;
         self.dirty = true;
+    }
+
+    /// What the ground wears — `"photo"`, `"relief"`, `"slope"`, `"aspect"` or
+    /// `"elevation"` — and whether contours are drawn on it. False for a name
+    /// that is none of them.
+    pub fn set_ground(&mut self, wear: &str, contours: bool) -> bool {
+        let Some(i) = WEARS.iter().position(|w| *w == wear) else { return false };
+        self.wear = i as u32;
+        self.contours = contours;
+        self.dirty = true;
+        true
+    }
+
+    /// The ground as it is drawn now, JSON: `{wear, contours, interval, lo, hi}`
+    /// — the contour interval in feet for this view, and the elevations the
+    /// elevation colours run between.
+    pub fn ground(&self) -> String {
+        let [lo, hi] = self.elev_range();
+        serde_json::json!({ "wear": WEARS[self.wear as usize], "contours": self.contours, "interval": self.interval(), "lo": lo, "hi": hi }).to_string()
     }
 
     pub fn set_debug(&mut self, bits: u32) {
@@ -947,6 +1011,7 @@ impl Engine {
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
             fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
+            wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;
