@@ -169,8 +169,10 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #tip span { color: var(--dim); }
 #card { position: absolute; right: 68px; top: 14px; width: 300px; max-height: calc(100% - 90px); display: flex; flex-direction: column; overflow: hidden; }
 #card[hidden] { display: none; }
-#card > header { flex-wrap: wrap; }
-#card > header span { color: var(--dim); font-weight: 400; }
+/* the name is whole; what it is of gives way to the two buttons, which stay on the name's line */
+#card > header b { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#card > header span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-weight: 400; }
+#card > header button { flex: none; }
 #card dl { margin: 0; padding: 8px 12px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; overflow-y: auto; font-size: 12px; user-select: text; -webkit-user-select: text; }
 #card dt { color: var(--dim); }
 #card dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -210,12 +212,6 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #fatal p { color: var(--dim); margin: 0 0 10px; }
 #fatal code { font: 12px var(--mono); color: var(--warn); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
-@media (max-width: 600px) {
-  #layers { width: auto; right: 14px; bottom: 50%; }
-  #card { left: 14px; right: 14px; top: auto; bottom: 58px; width: auto; max-height: 45%; }
-  #brand span { display: none; }
-  #coords { display: none; }
-}
 @media (prefers-reduced-motion: reduce) { #progress::before { animation: none; } }
 
 /* what the ground wears */
@@ -261,3 +257,31 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #ground .sun button { border: 0; background: none; padding: 0; margin-top: 2px; font: inherit; font-size: 11px; color: var(--dim); text-decoration: underline dotted; cursor: pointer; }
 #ground .sun button:hover { color: var(--text); }
 #ground .sun button[hidden] { display: none; }
+
+/* ---- a phone. Last in the file: these win over the rules above ---- */
+@media (max-width: 600px) {
+  /* a phone: the panel takes the width and the height down to the tools, over the brand and the view's own buttons (its own cross closes it); the card is a sheet above the tools */
+  #layers { width: auto; right: 14px; top: 14px; max-height: none; bottom: 108px; z-index: 2; }
+  #card, #card.haslog { left: 14px; right: 14px; top: auto; bottom: 108px; width: auto; max-width: none; max-height: 48%; z-index: 2; }
+  #brand span { display: none; }
+  #coords { display: none; }
+  /* where the sun is sits beside the two switches instead of under them */
+  #ground { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; }
+  #ground .pick, #ground .lg { grid-column: 1 / -1; }
+  #ground .ct { grid-column: 1; }
+  #ground .sun { grid-column: 2; grid-row: 3 / span 2; margin-top: 6px; }
+  #ground .sun .st { text-align: right; order: -1; }
+}
+
+/* a finger: rows and switches tall enough to hit */
+@media (pointer: coarse) {
+  #layers .row { padding-top: 9px; padding-bottom: 9px; }
+  #layers .row input { width: 34px; height: 20px; }
+  #layers .row input::after { width: 16px; height: 16px; }
+  #layers .row input:checked::after { transform: translateX(14px); }
+  #ground .ct { padding: 5px 0; margin-top: 4px; }
+  #ground .ct input { width: 18px; height: 18px; }
+  #ground .pick button { padding: 10px 0; }
+  #ground .dome { width: 58px; height: 58px; }
+  #card footer button, #card .acts button { padding-top: 7px; padding-bottom: 7px; }
+}

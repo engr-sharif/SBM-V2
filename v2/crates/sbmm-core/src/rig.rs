@@ -103,6 +103,43 @@ struct Flight {
     hop: f64,
 }
 
+/// How much of the view's width a panel spans before it is a sheet across it.
+pub const SHEET_SPAN: f64 = 0.7;
+
+/// The band of the view that is not under a sheet: `[top, bottom]`, pixels
+/// from the top. A sheet is a panel across the view (`SHEET_SPAN` of its
+/// width or more; `blocked` holds `[x0, y0, x1, y1]`): one whose middle is in
+/// the lower half takes the view from its top down, one in the upper half the
+/// view down to its bottom. Panels at the sides leave the middle of the view
+/// in sight and do not count. Where under a quarter of the height is left the
+/// whole view stands: it is covered, and nothing is gained by framing into a
+/// sliver.
+pub fn free_band(size: DVec2, blocked: &[[f32; 4]]) -> [f64; 2] {
+    let (mut top, mut bottom) = (0.0f64, size.y);
+    for b in blocked {
+        let (x0, y0, x1, y1) = (b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64);
+        if x1.min(size.x) - x0.max(0.0) < size.x * SHEET_SPAN {
+            continue;
+        }
+        if (y0 + y1) * 0.5 >= size.y * 0.5 {
+            bottom = bottom.min(y0.max(0.0));
+        } else {
+            top = top.max(y1.min(size.y));
+        }
+    }
+    if bottom - top < size.y * 0.25 { [0.0, size.y] } else { [top, bottom] }
+}
+
+/// Where the camera looks so that the point of ground `at` is seen `down`
+/// pixels below the middle of the view (above it for a negative number), at
+/// `ft_per_px` feet a pixel there, looking along `azimuth` from `elevation`
+/// above the horizon. Up the screen is along the bearing; a tilted view sees
+/// the ground foreshortened that way, by the sine of the elevation.
+pub fn look_for(at: DVec2, down: f64, ft_per_px: f64, azimuth: f64, elevation: f64) -> DVec2 {
+    let along = DVec2::new(azimuth.sin(), azimuth.cos());
+    at + along * (down * ft_per_px / elevation.sin().max(0.2))
+}
+
 /// A destination: any part left `None` stays as it is.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pose {
@@ -644,6 +681,37 @@ mod tests {
         assert!((r.cam.range - range * 0.5).abs() < 1e-9 && (r.cam.azimuth - az - 0.3).abs() < 1e-9);
         let (q, _) = r.cam.project(world, SIZE);
         assert!((q - (mid + DVec2::new(40.0, 10.0))).length() < 0.01);
+    }
+
+    #[test]
+    fn a_sheet_across_the_view_narrows_where_a_place_is_framed_and_side_panels_do_not() {
+        let phone = DVec2::new(393.0, 660.0);
+        // a card across the bottom of a phone, the tools under it, the view's own buttons at the side
+        let card = [14.0, 235.0, 379.0, 552.0];
+        let tools = [76.0, 562.0, 317.0, 602.0];
+        let nav = [329.0, 221.0, 379.0, 440.0];
+        assert_eq!(free_band(phone, &[card, tools, nav]), [0.0, 235.0]);
+        // nothing across it: the whole view
+        assert_eq!(free_band(phone, &[tools, nav]), [0.0, 660.0]);
+        // a desk: a panel down each side leaves the middle in sight
+        let desk = DVec2::new(1440.0, 900.0);
+        assert_eq!(free_band(desk, &[[14.0, 100.0, 290.0, 840.0], [1072.0, 14.0, 1372.0, 800.0]]), [0.0, 900.0]);
+        // a panel over nearly everything: framing into the sliver left would help nobody
+        assert_eq!(free_band(phone, &[[14.0, 14.0, 379.0, 552.0]]), [0.0, 660.0]);
+        // a bar across the top takes the view above its bottom
+        assert_eq!(free_band(phone, &[[0.0, 0.0, 393.0, 60.0], card]), [60.0, 235.0]);
+
+        // to see a place 100 px above the middle the camera looks 100 px further down the screen: against the bearing
+        let at = DVec2::new(1000.0, 2000.0);
+        let north = look_for(at, -100.0, 2.0, 0.0, FRAC_PI_2);
+        assert!((north - DVec2::new(1000.0, 1800.0)).length() < 1e-9);
+        // looking east, down the screen is west; and a view tilted to 30 degrees sees the ground at half scale that way
+        let east = look_for(at, -100.0, 2.0, FRAC_PI_2, FRAC_PI_2);
+        assert!((east - DVec2::new(800.0, 2000.0)).length() < 1e-9);
+        let tilted = look_for(at, -100.0, 2.0, 0.0, 30f64.to_radians());
+        assert!((tilted - DVec2::new(1000.0, 1600.0)).length() < 1e-6);
+        // in the middle: at the place itself
+        assert_eq!(look_for(at, 0.0, 2.0, 1.0, 1.0), at);
     }
 
     #[test]

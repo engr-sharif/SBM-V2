@@ -145,6 +145,9 @@ pub struct Engine {
     stage: Option<work::Stage>,
     /// Whether water moves on the view (`set_flow`).
     flow: bool,
+    /// The place the view was last asked to frame (`fly_to_layer`), until the
+    /// hand moves the view: it is framed again when a sheet comes over it or goes.
+    framed: Option<(String, i32)>,
     snap: bool,
     snapped: Option<[f64; 2]>,
     snap_name: Option<String>,
@@ -418,6 +421,7 @@ impl Engine {
             editing: None,
             stage: None,
             flow: false,
+            framed: None,
             snap: true,
             snapped: None,
             snap_name: None,
@@ -746,8 +750,15 @@ impl Engine {
     /// Where the page's own panels are over the view: `[x, y, width, height]`
     /// each, CSS pixels. No name is placed under one.
     pub fn set_obstacles(&mut self, rects: &[f32]) {
+        let was = sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked);
         self.layers.blocked = rects.chunks_exact(4).map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]).collect();
         self.dirty = true;
+        // a sheet has come over the place being looked at, or gone: the place is framed in what can be seen
+        if sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked) != was {
+            if let Some((id, feature)) = self.framed.clone() {
+                self.frame_place(&id, feature);
+            }
+        }
     }
 
     /// The names on the last drawn frame: `[{layer, name, box}]`, the box as
@@ -871,6 +882,7 @@ impl Engine {
     /// `kind`: 0 grab the ground, 1 drag it, 2 let go, 3 begin an orbit, 4 orbit.
     pub fn pointer(&mut self, kind: u32, x: f64, y: f64, t_ms: f64) {
         let (p, t) = (DVec2::new(x, y), t_ms / 1000.0);
+        self.framed = None;
         self.with_ground(|rig, s| match kind {
             0 => rig.grab(p, t, s),
             1 => rig.drag(p, t),
@@ -883,11 +895,13 @@ impl Engine {
 
     /// Zoom about a pixel: the range is multiplied by `exp(amount)`, eased.
     pub fn zoom(&mut self, x: f64, y: f64, amount: f64) {
+        self.framed = None;
         self.with_ground(|rig, s| rig.zoom(DVec2::new(x, y), amount, s));
     }
 
     /// Two fingers: `begin` when they land, then their midpoint, spread and angle as they move.
     pub fn pinch(&mut self, begin: bool, x: f64, y: f64, spread: f64, angle: f64) {
+        self.framed = None;
         self.with_ground(|rig, s| if begin { rig.pinch_begin(DVec2::new(x, y), spread, angle, s) } else { rig.pinch_move(DVec2::new(x, y), spread, angle) });
     }
 
@@ -895,6 +909,7 @@ impl Engine {
     /// `seconds` NaN lets the rig choose, 0 is at once.
     pub fn fly(&mut self, x: f64, y: f64, azimuth: f64, elevation: f64, range: f64, seconds: f64) {
         let some = |v: f64| (!v.is_nan()).then_some(v);
+        self.framed = None;
         let target = (!x.is_nan() && !y.is_nan()).then(|| DVec3::new(x, y, self.rig.cam.target.z));
         let pose = Pose { target, azimuth: some(azimuth).map(f64::to_radians), elevation: some(elevation).map(f64::to_radians), range: some(range) };
         self.rig.fly_to(pose, some(seconds));
@@ -929,26 +944,38 @@ impl Engine {
     /// layer), keeping the view's direction. False if the layer's geometry has
     /// not arrived.
     pub fn fly_to_layer(&mut self, id: &str, feature: i32) -> bool {
+        let found = self.frame_place(id, feature);
+        self.framed = found.then(|| (id.to_string(), feature));
+        found
+    }
+
+    /// The flight of `fly_to_layer`: the place in the middle of what can be
+    /// seen of the view — where a sheet lies across the view (a card on a
+    /// phone), the part clear of it.
+    fn frame_place(&mut self, id: &str, feature: i32) -> bool {
         let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
         let size = self.rig.size();
+        let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
         let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
         // tilted, the box is seen from some side: give its diagonal room both ways
         if !self.rig.is_plan() {
             w = w.hypot(h);
             h = w;
         }
-        // the box in the middle three fifths of the view; a single point at a working scale
-        let ft_px = (w / (size.x * 0.6)).max(h / (size.y * 0.6)).max(0.35);
+        // the box in the middle three fifths of what can be seen; a single point at a working scale
+        let ft_px = (w / (size.x * 0.6)).max(h / ((band[1] - band[0]) * 0.6)).max(0.35);
         let range = self.rig.cam.range * ft_px / (self.rig.cam.ft_per_px() * self.scale);
-        let (x, y) = ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
-        let z = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(x, y)).unwrap_or(self.rig.cam.target.z);
-        self.rig.fly_to(Pose { target: Some(DVec3::new(x, y, z)), azimuth: None, elevation: None, range: Some(range) }, None);
+        let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation);
+        let z = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, z)), azimuth: None, elevation: None, range: Some(range) }, None);
         self.dirty = true;
         true
     }
 
     /// Fly to the whole site, in plan, north up.
     pub fn home(&mut self) {
+        self.framed = None;
         if let Some((t, r)) = self.home {
             self.rig.fly_to(Pose { target: Some(t), azimuth: Some(0.0), elevation: Some(std::f64::consts::FRAC_PI_2), range: Some(r) }, None);
             self.dirty = true;
@@ -957,6 +984,7 @@ impl Engine {
 
     /// Straight down with north up, or back to a tilted view.
     pub fn set_plan(&mut self, plan: bool) {
+        self.framed = None;
         self.rig.set_plan(plan);
         self.dirty = true;
     }

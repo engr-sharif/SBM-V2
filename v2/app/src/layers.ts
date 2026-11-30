@@ -51,6 +51,7 @@ const WORK = "mywork/features";
 
 export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void): { render(): void } {
   const panel = document.getElementById("layers")!;
+  const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
   const toggle = document.getElementById("layersBtn")!;
   const open: Record<string, boolean> = {};
@@ -107,6 +108,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   /** Go to a place: its layer on, the view on it, its card open. */
   const goTo = (p: { layer: string; i: number; name: string }, l: Layer) => {
+    // on a phone the panel is over the place being gone to: it steps aside
+    if (phone.matches && !panel.hidden) toggle.click();
     engine.set_layer(p.layer, true, l.opacity);
     kick();
     remember();
@@ -286,6 +289,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   stream.onLayers = render;
   toggle.onclick = () => { panel.hidden = !panel.hidden; toggle.setAttribute("aria-pressed", String(!panel.hidden)); };
+  // on a phone the panel would cover the view it is about: it starts closed, one tap away
+  if (phone.matches) { panel.hidden = true; toggle.setAttribute("aria-pressed", "false"); }
   panel.querySelector<HTMLElement>(".close")!.onclick = () => toggle.click();
   addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || (e.target as HTMLElement).matches?.("input, textarea")) return;

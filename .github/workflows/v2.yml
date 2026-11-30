@@ -5,6 +5,7 @@
 #   pack      the data pack built from the repository's rasters, every height verified
 #   app       the engine compiled to WebAssembly, the page type-checked and built twice
 #   browser   the built app driven on WebGL2 and from file:// (software renderer)
+#   phone     the hosted build on a phone's screen, with fingers
 #
 # The portable build — a folder that opens by double-clicking index.html — is
 # uploaded as the artifact `sbmm-v2-portable`.
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   v2:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: v2
@@ -74,6 +75,10 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs gl,file
+
+      - name: Browser, on a phone
+        working-directory: v2/app
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs
 
       - name: Upload the portable build
         if: always()

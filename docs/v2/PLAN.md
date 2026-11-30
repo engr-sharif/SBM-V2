@@ -373,6 +373,23 @@ drawn and *Moving water* is on; it is off where the renderer is software or
 the system asks for less motion, and then each is the still line it was, to
 the pixel. With it off, or nothing to move, a view at rest draws nothing.
 
+**The sun.** A small dome in the layers panel is the sky seen from above,
+north up, with the sun as a dot to drag (or to turn and raise with the arrow
+keys): the photograph is relit from the lidar, the relief and the solids are
+lit, and the sky follows. It starts where the sun was when the photograph was
+taken — the south, 33 degrees up, which is the one light the photograph's own
+shadows agree with — and *As photographed* puts it back to the pixel.
+
+**A phone.** The same page: the layers panel starts closed and opens over the
+whole view down to the tools; a card is a sheet across the bottom; rows and
+switches are sized for a finger. A place that is gone to is framed in the
+part of the view a sheet leaves in sight — the engine knows where the page's
+panels are, and frames again when a sheet comes or goes, until a hand moves
+the view. `test/phone.mjs` drives the hosted build on a phone's screen with
+taps, one finger and two: it is up after 1.13 MB of the pack (the current
+app's first view needs 84), the page cannot be scrolled out from under its
+own chrome, and the panel, the card and a boring's log fit the screen.
+
 **Boring logs.** What was logged down each of the 44 holes of the 2025
 investigation travels as a chunk of its own (13 kB at most), fetched when the
 hole is asked about; `--verify` reads each back as the source's own record.
