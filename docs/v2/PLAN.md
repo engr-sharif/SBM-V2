@@ -409,7 +409,30 @@ node against the current app's own module for every hole: the CSV and the
 rows are identical, the strip element for element except where the current
 app prints one text over another — there the later one is left to the
 shape's tooltip, which is the rule the current app's log window already
-follows. Not yet: the log window (the sheet at scale, compare), the fence.
+follows. Not yet: the log window (the sheet at scale, compare).
+
+**Lab metals.** What the laboratory found travels as two tables — by hole (77:
+the 2025 borings' and test pits' intervals) and by sample location (140, the
+validated suites) — each with the screening levels it is read against, fetched
+when a feature of a layer that has one is asked about. `--verify` holds each to
+its source and requires every record to be within reach of a feature. The card
+shows the current app's own table: an interval a row, over the ROD in red and
+over the PMB in amber, a non-detect as its detection limit with its qualifier,
+and what a location exceeds by the laboratory table's own lists. The markup is
+a module tested against the current app's for all 217 records, to the
+character.
+
+**The fence, as a module.** The section through the borings along a line —
+which holes are on it and at what station, the ground along it, the class
+bands from the logged contacts, the units matched by family and the
+pinch-outs, the drawing, its CSV and its section-coordinate DXF — is a module
+with no page in it, with the column renderer it draws each hole by. In node it
+is held to the current app's own for eleven fences at three widths: the
+projections, the ground, the correlation, the rows, the CSV and the DXF
+exactly, the drawing element for element (18,828 of them) except where the
+current app prints one text over another, which it does 70 times; there the
+later text goes to its line's tooltip. Not yet: the fence as a thing drawn on
+the view and kept, its card, its strip in 3D.
 
 About 150 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.

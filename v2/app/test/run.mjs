@@ -191,6 +191,22 @@ for (const mode of modes) {
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
+    // ---- what the laboratory found is on the card of the place it was sampled at
+    await page.keyboard.press("/");
+    await page.keyboard.type("W01");
+    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !!document.querySelector("#card dd.metals table"), null, { timeout: 60000 }).catch(() => {});
+    const lab = await S(() => {
+      const c = document.getElementById("card"), m = c.querySelector("dd.metals");
+      const cells = m ? [...m.querySelectorAll("tr")].map(r => [...r.children].map(td => td.textContent + (td.classList.contains("lmrod") ? "!" : td.classList.contains("lmpmb") ? "~" : ""))) : [];
+      const lat = [...c.querySelectorAll("dl dt")].find(dt => /^lat/i.test(dt.textContent))?.nextElementSibling?.textContent ?? "";
+      return { head: c.querySelector("header")?.textContent ?? "", cells, ex: m?.querySelector(".lmex")?.textContent ?? "", key: m?.querySelector(".lmkey")?.textContent ?? "", lat };
+    });
+    check(mode, "a sample location's card carries the laboratory's result: over the ROD in red, a non-detect as its detection limit, and what it exceeds", /W01/.test(lab.head) && lab.cells.length === 2 && lab.cells[0].join() === ",Hg,As,Sb,Tl" && lab.cells[1].join() === "Shallow,1,300D!,2.7J-,1.9J-~,<0.87U" && /^exceeds · ROD Hg · PMB Hg, Sb, Tl$/.test(lab.ex) && /ROD Hg 204/.test(lab.key) && (lab.lat === "" || /^\d+\.\d{6}$/.test(lab.lat)), `${lab.cells[1]?.join(" | ")} · ${lab.ex}${lab.lat ? " · lat " + lab.lat : ""}`);
+    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
+    await S(() => SBV2.settled());
+
     // ---- a pond too small to name from far is found by name, framed, and named there
     await page.keyboard.press("/");
     await page.keyboard.type("green pond");

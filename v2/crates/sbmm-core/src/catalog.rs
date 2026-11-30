@@ -64,6 +64,11 @@ pub struct LayerDecl {
     /// Read only when the feature is asked about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<String>,
+    /// Pack key of a table of laboratory results (`"m/holes"`, `"m/samples"`)
+    /// in which the layer's features are looked up by name, where they are in
+    /// it. Read only when a feature is asked about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metals: Option<String>,
     /// How strongly the layer is drawn when the app is first opened, where
     /// that is not fully (a sheet over a photograph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +228,9 @@ impl Catalog {
             if l.logs.as_ref().is_some_and(|k| !k.starts_with("l/")) {
                 return Err(format!("layer {}: its features' logs have keys under l/", l.id));
             }
+            if l.metals.as_ref().is_some_and(|k| !k.starts_with("m/")) {
+                return Err(format!("layer {}: its table of laboratory results has a key under m/", l.id));
+            }
             if l.opacity.is_some_and(|o| !(o > 0.0 && o <= 1.0)) {
                 return Err(format!("layer {}: an opacity is more than 0 and at most 1", l.id));
             }
@@ -265,6 +273,7 @@ mod tests {
                 trees: None,
                 solids: None,
                 logs: None,
+                metals: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,

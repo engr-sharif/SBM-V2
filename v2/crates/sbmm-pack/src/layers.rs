@@ -324,6 +324,7 @@ impl Layer {
                 trees: None,
                 solids: None,
                 logs: None,
+                metals: None,
                 opacity: None,
                 max_ft_per_px: None,
                 label_max_ft_per_px: None,
@@ -367,6 +368,8 @@ impl Layer {
 pub struct Built {
     pub layers: Vec<Layer>,
     pub catalog: Catalog,
+    /// Chunks that belong to no one layer: `(key, bytes)` (the tables of laboratory results).
+    pub extra: Vec<(String, Vec<u8>)>,
 }
 
 /// The current app's groups, in its order and with the labels its layer tree
@@ -538,6 +541,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             }
         }
     }
+    let extra = metals(repo, &mut layers)?;
     let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
     catalog.check()?;
     let mut names = HashSet::new();
@@ -551,7 +555,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             return Err(format!("layer {} declares a picture and has none, or has one it does not declare", l.decl.id));
         }
     }
-    Ok(Built { layers, catalog })
+    Ok(Built { layers, catalog, extra })
 }
 
 impl Built {
@@ -572,6 +576,7 @@ impl Built {
             }
             out.extend(l.more.iter().cloned());
         }
+        out.extend(self.extra.iter().cloned());
         out.push(("names".to_string(), serde_json::to_string(&self.names()).expect("names serialise").into_bytes()));
         out
     }
@@ -1719,6 +1724,65 @@ fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
     Ok(out)
 }
 
+/// The laboratory's metals, where they are read from, and the two tables they
+/// travel as: by hole (the 2025 borings' and test pits' intervals) and by
+/// sample location (the validated suites).
+const METALS_SRC: &str = "data/lab_metals.json";
+pub const METALS: [(&str, &str); 2] = [("m/holes", "holes"), ("m/samples", "samples")];
+
+/// The lab metals as two chunks, and each layer whose features are in one told
+/// so: a table is `{units, levels, records}` — the screening levels with the
+/// records they screen, so a card needs nothing else. A point dataset is
+/// looked up in the holes, the sample results in the samples; a layer none of
+/// whose features is in its table is not told anything.
+fn metals(repo: &Path, layers: &mut [Layer]) -> R<Vec<(String, Vec<u8>)>> {
+    let Some(d) = read(repo, METALS_SRC)? else {
+        println!("layers: no {METALS_SRC}: no laboratory results on any card");
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (key, section) in METALS {
+        let records = d.get(section);
+        let ids: HashSet<&str> = records.entries().iter().map(|e| e.0.as_str()).collect();
+        let mut said = Vec::new();
+        for l in layers.iter_mut().filter(|l| if section == "samples" { l.decl.id == "invest/samples" } else { l.decl.sub.as_deref() == Some("Datasets") }) {
+            let n = l.geom.features.iter().filter(|f| ids.contains(f.label.as_str())).count();
+            if n > 0 {
+                l.decl.metals = Some(key.to_string());
+                said.push(format!("{} {n} of {}", l.decl.id, l.geom.features.len()));
+            }
+        }
+        let table = obj(vec![("units", d.get("units").clone()), ("levels", d.get("levels").clone()), ("records", records.clone())]);
+        let bytes = serde_json::to_string(&table).expect("a table serialises").into_bytes();
+        println!("layers: lab metals by {section}: {} records, {} bytes; {}", ids.len(), bytes.len(), if said.is_empty() { "no layer has any".to_string() } else { said.join(", ") });
+        out.push((key.to_string(), bytes));
+    }
+    Ok(out)
+}
+
+/// The packed lab metals against their source: each table's records and levels
+/// are the source's own, and every record belongs to a feature of a layer that
+/// was told of the table (a record no card can reach is a record lost).
+fn verify_metals(repo: &Path, cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>, labels: &HashMap<String, Vec<String>>) -> R<Vec<String>> {
+    let Some(src) = vread(repo, METALS_SRC) else { return Ok(Vec::new()) };
+    let mut said = Vec::new();
+    for (key, section) in METALS {
+        let t: serde_json::Value = serde_json::from_slice(&file(key)?).map_err(|e| format!("{key}: {e}"))?;
+        if t["records"] != src[section] || t["levels"] != src["levels"] || t["units"] != src["units"] {
+            return Err(format!("{key} is not the source's {section}"));
+        }
+        let of: Vec<&LayerDecl> = cat.layers.iter().filter(|l| l.metals.as_deref() == Some(key)).collect();
+        let reach: HashSet<&str> = of.iter().filter_map(|l| labels.get(&l.id)).flatten().map(String::as_str).collect();
+        let records = src[section].as_object().ok_or(format!("{METALS_SRC}: no {section}"))?;
+        let lost: Vec<&String> = records.keys().filter(|k| !reach.contains(k.as_str())).collect();
+        if !lost.is_empty() {
+            return Err(format!("{key}: {} records belong to no feature of a layer that has the table ({})", lost.len(), lost.iter().take(4).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        said.push(format!("{key}: {} records, each the source's own, all within reach of {}", records.len(), of.iter().map(|l| l.id.as_str()).collect::<Vec<_>>().join(" + ")));
+    }
+    Ok(said)
+}
+
 /// The key prefix of a boring's log, the dataset whose points have them, and where they are read from.
 pub const LOGS: &str = "l/";
 const LOGS_OF: &str = "borings2025";
@@ -2360,6 +2424,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     let (mut tot_b, mut tot_f) = (0u64, 0usize);
     let mut pictures = 0usize;
     let mut areas = Vec::new();
+    let mut metal_names: HashMap<String, Vec<String>> = HashMap::new();
     for d in &cat.layers {
         // a table of trees, or a mesh, has no geometry to read back: it is itself, against its source
         if let Some(key) = d.trees.as_ref().or(d.solids.as_ref()) {
@@ -2378,6 +2443,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         let pb = file(d.props.as_deref().unwrap_or(""))?;
         let props: Vec<serde_json::Value> = serde_json::from_slice(&pb).map_err(|e| format!("{}: {e}", d.id))?;
         let mut bad: Vec<String> = Vec::new();
+        if d.metals.is_some() {
+            metal_names.insert(d.id.clone(), v.features.iter().map(|f| f.label.clone()).collect());
+        }
         if d.logs.is_some() {
             match verify_logs(repo, d, &v, &file, man) {
                 Ok(said) => println!("{:<44} {said}", d.id),
@@ -2476,6 +2544,13 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         ok &= bad.is_empty();
     }
     println!("{} layers, {} features, {} bytes of geometry and attributes; {} pictures, each the registered sheet byte for byte over its rectangle", cat.layers.len(), tot_f, tot_b, pictures);
+    match verify_metals(repo, &cat, &file, &metal_names) {
+        Ok(said) => said.iter().for_each(|l| println!("lab metals: {l}")),
+        Err(why) => {
+            ok = false;
+            println!("lab metals: FAIL {why}");
+        }
+    }
     // EA's CAD: the count each layer must carry, from the payload the app reads and
     // again from the plain JSON the builder writes beside it (data/design/cad_native.json)
     if !cad_rows.is_empty() || cad.is_some() {

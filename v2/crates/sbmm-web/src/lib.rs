@@ -788,7 +788,8 @@ impl Engine {
     /// for a layer with none); `trees` how many trees a layer of trees has (-1
     /// until their table has arrived; null for any other layer); `solids` the same
     /// for a layer that is a mesh of buildings, in triangles; `logs` the key
-    /// prefix under which a layer's features have their boring logs.
+    /// prefix under which a layer's features have their boring logs; `metals`
+    /// the key of the table its features' laboratory results are in.
     pub fn layers(&self) -> String {
         let layers: Vec<serde_json::Value> = self
             .layers
@@ -803,6 +804,7 @@ impl Engine {
                     "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
+                    "metals": l.decl.metals,
                     "classes": l.decl.classes,
                 })
             })

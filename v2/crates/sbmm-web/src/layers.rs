@@ -277,6 +277,7 @@ fn own_layers() -> Vec<LayerDecl> {
         trees: None,
         solids: None,
         logs: None,
+        metals: None,
         opacity: None,
         max_ft_per_px: None,
         label_max_ft_per_px: None,

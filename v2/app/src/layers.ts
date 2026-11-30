@@ -5,6 +5,7 @@
 // once, and the panel, the chip and the card are three views of it.
 
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
+import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
@@ -15,7 +16,7 @@ import type { Compute } from "./compute.ts";
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
 type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null };
 
@@ -461,6 +462,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     return logs.get(key) ?? null;
   };
+  /** The laboratory's metals for a feature, where its layer has a table and the feature is in it: the table's own markup. */
+  const tables = new Map<string, MetalsTable<HoleMetals | SampleMetals> | null>();
+  const metalsFor = async (f: Found): Promise<string> => {
+    const key = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.metals;
+    if (!key || !f.name) return "";
+    if (!tables.has(key)) {
+      const bytes = await stream.fetchChunk(key).catch(() => null);
+      tables.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as MetalsTable<HoleMetals | SampleMetals>) : null);
+    }
+    const t = tables.get(key);
+    const r = t?.records[f.name];
+    if (!t || !r) return "";
+    return "intervals" in r ? holeHtml(f.name, r, t.levels) : sampleHtml(f.name, r, t.levels);
+  };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
   const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement) => {
     for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
@@ -535,7 +550,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     volumeOf(f, acts, table, turn);
     overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
-    const [log, p] = await Promise.all([logFor(f), propsOf(f.props, f.feature)]);
+    const [log, lab, p] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature)]);
     if (turn !== showing) return;
     // the log is the record; the dataset's row, which was made from it, folds away under it
     let rows: HTMLElement[] | null = null;
@@ -543,6 +558,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       logOn(log, acts, table);
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
       rows = [];
+    }
+    // what the laboratory found: after the log, before the dataset's row
+    if (lab) {
+      const dd = el("dd", "metals");
+      dd.innerHTML = lab;
+      table.append(dd);
     }
     if (!p) return;
     // a storm conduit can be taken as broken: a raindrop then does not go through it
@@ -563,7 +584,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     for (const [k, v] of Object.entries(p)) {
       if (v === null || v === "" || k.startsWith("_")) continue;
-      const pair = [el("dt", "", k.replace(/_/g, " ")), el("dd", "", fmt(v))];
+      // a latitude or a longitude is read to the sixth place (four inches), not to the second
+      const pair = [el("dt", "", k.replace(/_/g, " ")), el("dd", "", typeof v === "number" && /^(lat|lon)/i.test(k) ? v.toFixed(6) : fmt(v))];
       rows?.push(...pair);
       table.append(...pair);
     }
