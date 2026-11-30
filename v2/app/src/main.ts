@@ -172,7 +172,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, timings: T, backend, canvas,
+    engine, stream, compute, tools, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

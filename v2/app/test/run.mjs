@@ -257,6 +257,25 @@ for (const mode of modes) {
     // it is one edit: undone and redone like any other, and kept between visits
     const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
     check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
+    // what it found is on its card as soon as it lands
+    const landed = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", acts: [...document.querySelectorAll("#card .acts button")].map(b => b.textContent) }));
+    check(mode, "a run that has landed shows its card, with no handle to reshape it by", landed.shown && /Raindrop 1/.test(landed.head) && !landed.acts.includes("Edit shape") && landed.acts.includes("Delete"), `${landed.head} · ${landed.acts.join(", ")}`);
+    // the same drop with the south barrel taken as broken goes through the north one; with the
+    // drains left out (S) it fills to the rim and runs over the ground
+    const dropAgain = async () => {
+      const n = await S(() => JSON.parse(SBV2.engine.work()).length);
+      await page.mouse.click(720, 450);
+      await page.waitForFunction(n => JSON.parse(SBV2.engine.work()).length > n && !/tracing/.test(document.getElementById("mode").textContent), n, { timeout: 120000 }).catch(() => {});
+      return S(() => { const f = JSON.parse(SBV2.engine.work()).at(-1); const at = f.rows.findIndex(r => r[0] === "In pipes"); return { chain: at < 0 ? "" : f.rows[at + 1][1], pond: f.rows.filter(r => r[0] === "Pond").map(r => r[1]).join(" | "), drains: f.rows.find(r => r[0] === "Storm drains")?.[1], said: document.getElementById("mode").textContent }; });
+    };
+    await S(() => { document.getElementById("card").hidden = true; SBV2.tools.setBroken("herman_pipe_s", true); });
+    const north = await dropAgain();
+    await S(() => SBV2.tools.setBroken("herman_pipe_s", false));
+    await page.keyboard.press("s");
+    const dry = await dropAgain();
+    await page.keyboard.press("s");
+    const keptWater = await S(() => JSON.parse(localStorage.getItem("sbv2.water.v1")));
+    check(mode, "a conduit taken as broken is not used, and with the drains left out the run goes over the rim", north.chain === "herman pipe n → herman main n" && /1 broken/.test(north.said) && dry.chain === "" && /1,343\.8/.test(dry.pond) && /spills over its rim/.test(dry.pond) && dry.drains === "not counted" && /left out/.test(dry.said) && keptWater.storm === true && keptWater.broken.length === 0, `broken: ${north.chain}; left out: ${dry.pond} (${dry.drains})`);
     await page.keyboard.press("Escape");
     await S(() => { const e = SBV2.engine; for (const f of JSON.parse(e.work())) if (f.kind === "raindrop") e.work_remove(f.id); localStorage.setItem("sbv2.work.v1", e.work_json()); e.home(); SBV2.kick(); return SBV2.settled(); });
 

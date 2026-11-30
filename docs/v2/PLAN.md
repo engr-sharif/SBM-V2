@@ -213,7 +213,10 @@ Since then (same phase):
   fills, one edit to undo. **A drop in the Herman Impoundment fills it to
   1,341.5 ft and leaves through the south barrel and its line: 812.2 ft of
   pipe to the outfall**, the current app's number, from tiles streamed for
-  it (138 files, 5 MB, the first time);
+  it (138 files, 5 MB, the first time). The drains can be left out (the
+  run then fills the impoundment to its rim, 1,343.8 ft, and goes over
+  it) and any conduit taken as broken from its card (the south barrel
+  broken, the water takes the north one); a run's card opens when it lands;
 - **the gate**: the current app's password gate, key for key (a browser
   unlocked there is unlocked here).
 

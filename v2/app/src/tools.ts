@@ -23,9 +23,15 @@ export type Tools = {
   edit(id: number): void;
   /** A feature's shape is being changed: a click on the view is not a pick. */
   editing(): boolean;
+  /** What a raindrop takes the storm drains to be: all of them working or not, and the conduits taken as broken. */
+  water(): { storm: boolean; broken: string[] };
+  setBroken(id: string, broken: boolean): void;
+  /** Called when a tool has made a feature by itself (a raindrop's run has landed). */
+  onMade: (id: number) => void;
 };
 
 const STORE = "sbv2.work.v1";
+const WATER = "sbv2.water.v1";
 const HINT: Record<string, string> = {
   distance: "click to add a point · double-click or Enter to finish · Esc to stop",
   area: "click round the area · double-click or Enter to finish · Esc to stop",
@@ -45,6 +51,14 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   let tool = "";
   /** Raindrops being traced. */
   let tracing = 0;
+  // what a raindrop assumes of the storm drains: remembered between visits
+  const water = { storm: true, broken: [] as string[] };
+  try {
+    const w = JSON.parse(localStorage.getItem(WATER) ?? "null") as { storm?: unknown; broken?: unknown } | null;
+    if (w) { water.storm = w.storm !== false; water.broken = Array.isArray(w.broken) ? w.broken.filter(x => typeof x === "string") : []; }
+  } catch { /* an unreadable preference is the default */ }
+  const keepWater = () => { try { localStorage.setItem(WATER, JSON.stringify(water)); } catch { /* not kept */ } };
+  const drains = () => !water.storm ? "storm drains left out" : water.broken.length ? `storm drains taken to work, ${water.broken.length} broken` : "storm drains taken to work";
 
   let toastTimer = 0;
   const toast = (text: string) => {
@@ -58,7 +72,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const say = () => {
     type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null };
     const s = tool === RAINDROP || tracing
-      ? { kind: RAINDROP, points: 0, text: tracing ? "tracing…" : "", detail: "lidar ground · storm drains taken to work" } as Said
+      ? { kind: RAINDROP, points: 0, text: tracing ? "tracing…" : "", detail: `lidar ground · ${drains()}` } as Said
       : JSON.parse(engine.tool_state()) as Said | null;
     mode.hidden = !s;
     if (!s) return;
@@ -68,6 +82,9 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     // a vertex the pointer has snapped to is named: the point will be exactly on it
     d!.textContent = s.snap ? `on ${s.snap}` : s.detail;
     d!.classList.toggle("snap", !!s.snap);
+    // with the raindrop in hand, the line's own words are the switch for the drains
+    d!.classList.toggle("switch", s.kind === RAINDROP);
+    d!.title = s.kind === RAINDROP ? "Click to take the storm drains to work, or to leave them out (S)" : "";
     hint!.textContent = HINT[s.kind] ?? "";
   };
   const buttons = () => {
@@ -96,9 +113,12 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     if (!g.length) { toast("No ground there."); return; }
     tracing++;
     say();
+    let landed = 0;
     try {
-      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1] });
-      if (engine.work_add_flow(JSON.stringify(run))) {
+      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1], storm: water.storm, broken: water.broken });
+      const id = engine.work_add_flow(JSON.stringify(run));
+      if (id) {
+        landed = id;
         const ft = (v: number) => `${Math.round(v).toLocaleString("en-US")} ft`;
         toast(run.flow.pipe_ft > 0 ? `${ft(run.flow.length_ft)} over the ground, ${ft(run.flow.pipe_ft)} in pipes` : `${ft(run.flow.length_ft)} over the ground`);
       }
@@ -108,7 +128,10 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     }
     tracing--;
     after();
+    if (landed) api.onMade(landed);
   };
+  const flipDrains = () => { water.storm = !water.storm; keepWater(); say(); toast(water.storm ? "Raindrops go through the storm drains." : "Raindrops run over the ground only."); };
+  (mode.children[2] as HTMLElement).onclick = () => { if (tool === RAINDROP) flipDrains(); };
   const finish = () => {
     if (!tool || tool === RAINDROP) return;
     if (engine.tool_finish() < 0) toast(tool === "area" ? "An area needs three points." : "A distance needs two points.");
@@ -139,6 +162,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     else if (k === "a") take("area");
     else if (k === "p") take("point");
     else if (k === "r") take(RAINDROP);
+    else if (k === "s" && tool === RAINDROP) flipDrains();
     else if (engine.editing() >= 0 && (k === "escape" || k === "enter")) { engine.edit(-1); buttons(); say(); kick(); e.stopPropagation(); }
     else if (!tool) return;
     else if (k === "escape") { take(tool); e.stopPropagation(); }
@@ -190,7 +214,15 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   } catch { /* a session that cannot be read is not loaded */ }
   buttons();
 
-  return {
+  const api: Tools = {
+    water: () => ({ storm: water.storm, broken: [...water.broken] }),
+    setBroken(id, broken) {
+      water.broken = water.broken.filter(x => x !== id);
+      if (broken) water.broken.push(id);
+      keepWater();
+      say();
+    },
+    onMade: () => {},
     active: () => tool !== "" || engine.editing() >= 0,
     editing: () => engine.editing() >= 0,
     edit(id) { tool = ""; engine.edit(id); buttons(); say(); kick(); },
@@ -208,4 +240,5 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
   };
+  return api;
 }

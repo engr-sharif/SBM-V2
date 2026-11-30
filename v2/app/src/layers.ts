@@ -394,11 +394,33 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
     const p = await propsOf(f.props, f.feature);
     if (turn !== showing || !p) return;
+    // a storm conduit can be taken as broken: a raindrop then does not go through it
+    if (/^framework\/storm_(cad|inferred)$/.test(f.layer) && typeof p["id"] === "string") {
+      const id = p["id"];
+      const b = el("button");
+      const said = el("dd");
+      const paint = () => {
+        const broken = tools.water().broken.includes(id);
+        b.textContent = broken ? "Take as working" : "Take as broken";
+        said.textContent = broken ? "taken as broken: not used" : "taken to work";
+      };
+      b.onclick = () => { tools.setBroken(id, !tools.water().broken.includes(id)); paint(); };
+      paint();
+      table.append(el("dt", "", "For a raindrop"), said);
+      acts.append(b);
+      if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
+    }
     for (const [k, v] of Object.entries(p)) {
       if (v === null || v === "" || k.startsWith("_")) continue;
       table.append(el("dt", "", k.replace(/_/g, " ")), el("dd", "", fmt(v)));
     }
   }
+  // a run that has landed shows what it found
+  tools.onMade = id => {
+    const made = tools.made();
+    const i = made.findIndex(m => m.id === id);
+    if (i >= 0) void show([{ layer: WORK, label: "Measurements", feature: i, name: made[i]!.name, px: 0, inside: false, props: null }]);
+  };
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });

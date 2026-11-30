@@ -73,6 +73,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #mode .v { font: 600 15px/1 var(--mono); font-variant-numeric: tabular-nums; color: #fff; }
 #mode .d { font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 #mode .d.snap { color: #ffd166; }
+#mode .d.switch { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; pointer-events: auto; }
 #mode em { font: 11.5px/1 var(--sans); font-style: normal; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 #toast { position: absolute; left: 50%; top: 104px; transform: translateX(-50%); padding: 7px 13px; font-size: 12.5px; pointer-events: none; }
 #view.tool { cursor: crosshair; }
