@@ -143,7 +143,8 @@ fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location
     let px = u * q.x + vec2<f32>(-u.y, u.x) * q.y;
     var o: LineOut;
     o.pos = vec4<f32>(px / (G.fog.zw * 0.5), 0.5, 1.0);
-    if (!b.any) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }   // wholly behind the eye
+    // wholly behind the eye, or with no ground under it (an empty range of heights): not drawn
+    if (!b.any || zr.x > zr.y) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     o.clip = o.pos;
     o.ab = ab;
     o.info = vec2<f32>(zr.z, f32(c));
@@ -194,6 +195,7 @@ fn fill_vs(@location(0) corner: vec2<f32>, @location(1) p01: vec4<f32>, @locatio
     if (corner.x > 1.5) { xy = p2z.xy; }
     var o: FillOut;
     o.pos = G.view_proj * vec4<f32>(xy, mix(p2z.z, p2z.w, corner.y) * G.hq.w, 1.0);
+    if (p2z.z > p2z.w) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }   // no ground under it
     o.clip = o.pos;
     o.p01 = p01;
     o.p2c = vec4<f32>(p2z.xy, f32(min(ids.y, CLASSES - 1u)), 0.0);
@@ -240,6 +242,7 @@ fn point_vs(@location(0) corner: vec2<f32>, @location(1) at: vec4<f32>, @locatio
     let half = (S.pt[c].x * 0.5 + 3.0) * G.misc.x;   // room for the halo
     var o: PointOut;
     o.pos = centre + vec4<f32>(corner * half * 2.0 / G.fog.zw * centre.w, 0.0, 0.0);
+    if (at.z < -1.0e8) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }   // no ground under it
     o.uv = vec2<f32>(corner.x, -corner.y) * half;
     let vz = dot(world - G.eye.xyz, G.cam_f.xyz);
     o.info = vec3<f32>(f32(c), vz, vz * px_ft());

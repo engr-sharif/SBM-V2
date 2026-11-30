@@ -127,6 +127,11 @@ impl VectorLayer {
         b
     }
 
+    /// How many edges `segments` would give.
+    pub fn segment_count(&self) -> usize {
+        self.features.iter().filter(|f| f.kind != Kind::Point).flat_map(|f| self.parts_of(f).iter().map(move |p| if f.kind == Kind::Polygon { p.len as usize } else { (p.len as usize).saturating_sub(1) })).sum()
+    }
+
     /// Every edge of every line and polygon outline.
     pub fn segments(&self) -> Vec<Segment> {
         let mut out = Vec::new();

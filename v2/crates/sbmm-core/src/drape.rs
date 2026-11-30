@@ -63,6 +63,69 @@ pub struct PointInst {
     pub class: u32,
 }
 
+/// An instance that is made once, from the layer's geometry, and LAID on the
+/// ground afterwards — and again whenever the ground under it changes. So a
+/// layer can be on the GPU before any of it has been laid, and only the part
+/// in view need ever be.
+pub trait Laid: Pod {
+    /// Where it is: `[x0, y0, x1, y1]`, feet from the pack origin.
+    fn footprint(&self) -> [f32; 4];
+    /// The lowest and highest ground it was last laid on (with the margin), or
+    /// `None` if it has not been laid or there was no ground under it.
+    fn heights(&self) -> Option<(f32, f32)>;
+    /// Find the ground under it. With none, it is marked so and is not drawn.
+    fn lay(&mut self, origin: [f64; 2], ground: &dyn Surface);
+}
+
+/// What `zmin`, `zmax` hold when there is no ground: an empty range. The
+/// shaders draw nothing for it.
+pub const NO_GROUND: (f32, f32) = (1.0, 0.0);
+/// The same for a point's `z`.
+pub const NO_Z: f32 = -1.0e9;
+
+fn abs(p: [f32; 2], origin: [f64; 2]) -> [f64; 2] {
+    [p[0] as f64 + origin[0], p[1] as f64 + origin[1]]
+}
+
+impl Laid for LineInst {
+    fn footprint(&self) -> [f32; 4] {
+        [self.a[0].min(self.b[0]), self.a[1].min(self.b[1]), self.a[0].max(self.b[0]), self.a[1].max(self.b[1])]
+    }
+    fn heights(&self) -> Option<(f32, f32)> {
+        (self.zmin <= self.zmax).then_some((self.zmin, self.zmax))
+    }
+    fn lay(&mut self, origin: [f64; 2], ground: &dyn Surface) {
+        (self.zmin, self.zmax) = span(ground, along_segment(abs(self.a, origin), abs(self.b, origin))).unwrap_or(NO_GROUND);
+    }
+}
+
+impl Laid for FillInst {
+    fn footprint(&self) -> [f32; 4] {
+        let p = self.p;
+        [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1]), p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])]
+    }
+    fn heights(&self) -> Option<(f32, f32)> {
+        (self.zmin <= self.zmax).then_some((self.zmin, self.zmax))
+    }
+    fn lay(&mut self, origin: [f64; 2], ground: &dyn Surface) {
+        let t = [abs(self.p[0], origin), abs(self.p[1], origin), abs(self.p[2], origin)];
+        (self.zmin, self.zmax) = span(ground, over_triangle(t).into_iter()).unwrap_or(NO_GROUND);
+    }
+}
+
+impl Laid for PointInst {
+    fn footprint(&self) -> [f32; 4] {
+        [self.xy[0], self.xy[1], self.xy[0], self.xy[1]]
+    }
+    fn heights(&self) -> Option<(f32, f32)> {
+        (self.z > NO_Z * 0.5).then_some((self.z, self.z))
+    }
+    fn lay(&mut self, origin: [f64; 2], ground: &dyn Surface) {
+        let c = abs(self.xy, origin);
+        self.z = ground.height(c[0], c[1]).map_or(NO_Z, |h| h as f32);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Draped {
     pub lines: Vec<LineInst>,
@@ -129,46 +192,59 @@ fn over_triangle(t: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
 }
 
 /// Line segments (the layer's own, or a reduced set of them: `VectorLayer::segments_at`)
-/// as they are drawn.
-pub fn lines(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2], ground: &dyn Surface) -> Vec<LineInst> {
+/// as instances, not yet laid on any ground.
+pub fn line_insts(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2]) -> Vec<LineInst> {
     let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
-    let mut out = Vec::with_capacity(segments.len());
-    for s in segments {
-        if let Some((zmin, zmax)) = span(ground, along_segment(s.a, s.b)) {
-            let class = layer.features[s.feature as usize].class as u32;
-            out.push(LineInst { a: rel(s.a), b: rel(s.b), zmin, zmax, along: s.along as f32, pad: 0.0, feature: s.feature, class });
-        }
-    }
-    out
+    segments
+        .iter()
+        .map(|s| LineInst { a: rel(s.a), b: rel(s.b), zmin: NO_GROUND.0, zmax: NO_GROUND.1, along: s.along as f32, pad: 0.0, feature: s.feature, class: layer.features[s.feature as usize].class as u32 })
+        .collect()
 }
 
-/// Turn a layer into what is drawn. `origin` is the pack's; `ground` gives
-/// elevations in feet (unscaled). Geometry with no ground under it anywhere
-/// is left out: there is nothing for it to lie on.
-pub fn drape(layer: &VectorLayer, origin: [f64; 2], ground: &dyn Surface) -> Draped {
+/// The triangles of a layer's polygons and its points as instances, not yet
+/// laid on any ground.
+pub fn area_insts(layer: &VectorLayer, origin: [f64; 2]) -> (Vec<FillInst>, Vec<PointInst>) {
     let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
-    let mut out = Draped { lines: lines(layer, &layer.segments(), origin, ground), ..Default::default() };
+    let mut fills = Vec::new();
     for (f, mut t) in layer.triangles() {
         // counter-clockwise, which is what the prism's faces are wound for
         if (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]) < 0.0 {
             t.swap(1, 2);
         }
-        if let Some((zmin, zmax)) = span(ground, over_triangle(t).into_iter()) {
-            out.fills.push(FillInst { p: [rel(t[0]), rel(t[1]), rel(t[2])], zmin, zmax, feature: f, class: layer.features[f as usize].class as u32 });
-        }
+        fills.push(FillInst { p: [rel(t[0]), rel(t[1]), rel(t[2])], zmin: NO_GROUND.0, zmax: NO_GROUND.1, feature: f, class: layer.features[f as usize].class as u32 });
     }
+    let mut points = Vec::new();
     for (fi, f) in layer.features.iter().enumerate() {
         if f.kind != Kind::Point {
             continue;
         }
         for p in layer.parts_of(f) {
-            let c = layer.part(p)[0];
-            if let Some(h) = ground.height(c[0], c[1]) {
-                out.points.push(PointInst { xy: rel(c), z: h as f32, pad: 0.0, feature: fi as u32, class: f.class as u32 });
-            }
+            points.push(PointInst { xy: rel(layer.part(p)[0]), z: NO_Z, pad: 0.0, feature: fi as u32, class: f.class as u32 });
         }
     }
-    out
+    (fills, points)
+}
+
+fn laid<T: Laid>(mut items: Vec<T>, origin: [f64; 2], ground: &dyn Surface) -> Vec<T> {
+    for i in &mut items {
+        i.lay(origin, ground);
+    }
+    items.retain(|i| i.heights().is_some());
+    items
+}
+
+/// Line segments as they are drawn on `ground`: those with ground under them.
+pub fn lines(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2], ground: &dyn Surface) -> Vec<LineInst> {
+    laid(line_insts(layer, segments, origin), origin, ground)
+}
+
+/// A whole layer laid on `ground` at once. `origin` is the pack's; `ground`
+/// gives elevations in feet (unscaled). Geometry with no ground under it
+/// anywhere is left out: there is nothing for it to lie on. (The engine lays
+/// a layer piece by piece instead, as it comes into view: `Laid`.)
+pub fn drape(layer: &VectorLayer, origin: [f64; 2], ground: &dyn Surface) -> Draped {
+    let (fills, points) = area_insts(layer, origin);
+    Draped { lines: lines(layer, &layer.segments(), origin, ground), fills: laid(fills, origin, ground), points: laid(points, origin, ground) }
 }
 
 #[cfg(test)]

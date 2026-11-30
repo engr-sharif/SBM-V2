@@ -72,12 +72,13 @@ pub fn arrange<T: Copy>(items: &mut [T], bounds: impl Fn(&T) -> ([f32; 3], [f32;
     out
 }
 
-/// The runs to draw: the cells `seen` says are in view, neighbours in the
-/// buffer joined into one run. `(first, count)` each.
-pub fn runs(cells: &[Cell], mut seen: impl FnMut(&Cell) -> bool, out: &mut Vec<(u32, u32)>) {
+/// The runs to draw: the cells `seen` says are in view (it is given the cell
+/// and its number), neighbours in the buffer joined into one run. `(first,
+/// count)` each.
+pub fn runs(cells: &[Cell], mut seen: impl FnMut(usize, &Cell) -> bool, out: &mut Vec<(u32, u32)>) {
     out.clear();
-    for c in cells {
-        if !seen(c) {
+    for (i, c) in cells.iter().enumerate() {
+        if !seen(i, c) {
             continue;
         }
         match out.last_mut() {
@@ -139,17 +140,17 @@ mod tests {
         let cells = arrange(&mut p, at, 50);
         let mut out = Vec::new();
         // everything: one run
-        runs(&cells, |_| true, &mut out);
+        runs(&cells, |_, _| true, &mut out);
         assert_eq!(out, vec![(0, 1000)]);
         // the south-west 100 x 100 ft: every point there is drawn, and little else
-        runs(&cells, |c| c.lo[0] <= 100.0 && c.lo[1] <= 100.0, &mut out);
+        runs(&cells, |_, c| c.lo[0] <= 100.0 && c.lo[1] <= 100.0, &mut out);
         let drawn: usize = out.iter().map(|r| r.1 as usize).sum();
         let wanted = p.iter().filter(|q| q[0] <= 100.0 && q[1] <= 100.0).count();
         let got = out.iter().flat_map(|r| &p[r.0 as usize..(r.0 + r.1) as usize]).filter(|q| q[0] <= 100.0 && q[1] <= 100.0).count();
         assert_eq!(got, wanted, "nothing in view is left out");
         assert!(drawn < 400 && out.len() <= 4, "{drawn} drawn in {} runs for {wanted} in view", out.len());
         // nothing in view: nothing drawn
-        runs(&cells, |_| false, &mut out);
+        runs(&cells, |_, _| false, &mut out);
         assert!(out.is_empty());
     }
 
@@ -162,5 +163,34 @@ mod tests {
         let long = cells.iter().find(|c| c.hi[2] == 9.0).unwrap();
         assert!(long.lo[0] == 0.0 && long.hi[0] == 300.0);
         assert!(arrange(&mut Vec::<[f32; 3]>::new(), at, 10).is_empty());
+    }
+
+    /// `SBMM_CHUNK=<a layer's geometry chunk> cargo test --release -p sbmm-core -- --ignored --nocapture timings`
+    #[test]
+    #[ignore]
+    fn timings_of_a_real_layer() {
+        use crate::drape::{line_insts, Laid};
+        use crate::vector::{Index, VectorLayer};
+        use std::time::Instant;
+        let Ok(path) = std::env::var("SBMM_CHUNK") else { return };
+        let bytes = std::fs::read(path).unwrap();
+        let o = [6_368_100.0, 2_122_800.0];
+        let t = Instant::now();
+        let v = VectorLayer::from_bytes(&bytes, o).unwrap();
+        println!("decode            {:>7.1} ms  ({} features, {} segments)", t.elapsed().as_secs_f64() * 1e3, v.features.len(), v.segment_count());
+        let t = Instant::now();
+        let _ix = Index::new(&v);
+        println!("pick index        {:>7.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        for tol in [0.0, 1.0, 4.0, 16.0] {
+            let t = Instant::now();
+            let segs = if tol > 0.0 { v.segments_at(tol) } else { v.segments() };
+            let a = t.elapsed().as_secs_f64() * 1e3;
+            let t = Instant::now();
+            let mut inst = line_insts(&v, &segs, o);
+            let b = t.elapsed().as_secs_f64() * 1e3;
+            let t = Instant::now();
+            let cells = arrange(&mut inst, |i| { let f = i.footprint(); ([f[0], f[1], f32::INFINITY], [f[2], f[3], f32::NEG_INFINITY]) }, 192);
+            println!("level {tol:>4} ft: segments {a:>6.1} ms, instances {b:>6.1} ms, arrange {:>6.1} ms  ({} instances, {} cells)", t.elapsed().as_secs_f64() * 1e3, inst.len(), cells.len());
+        }
     }
 }

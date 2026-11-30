@@ -11,8 +11,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::catalog::{colour, Catalog, LayerDecl};
-use sbmm_core::drape::{self, FillInst, LineInst, PointInst};
 use sbmm_core::batch::{self, Cell};
+use sbmm_core::drape::{self, FillInst, Laid, LineInst, PointInst};
 use sbmm_core::camera::{Camera, View};
 use sbmm_core::glam::{DVec2, DVec3, Vec3};
 use sbmm_core::labels::{self, Label};
@@ -84,22 +84,38 @@ fn style_of(decl: &LayerDecl, opacity: f32) -> Style {
 struct Loaded {
     vector: VectorLayer,
     index: Index,
-    lines: Option<Batch>,
-    /// The same linework reduced for far views: `(tolerance in feet, instances)`,
-    /// finest first. Only a layer with a great many segments has any.
-    coarse: Vec<(f64, Batch)>,
-    fills: Option<Batch>,
-    points: Option<Batch>,
-    /// The ground's version this was draped on.
-    draped_at: u64,
+    /// The linework at each level of detail, finest first: level 0 is every
+    /// segment; the others are reduced for far views (`REDUCED_AT`) and exist
+    /// only for a layer of a great many segments. A level is built the first
+    /// time a view calls for it.
+    lines: Vec<Level>,
+    /// The level this frame draws.
+    line_level: Option<usize>,
+    segments: usize,
+    fills: Option<Batch<FillInst>>,
+    points: Option<Batch<PointInst>>,
     /// The layer's distinct names, and for each named feature `(feature, name, anchor)`.
     texts: Vec<String>,
     named: Vec<(u32, u32, [f64; 2])>,
-    /// The ground under each anchor (unscaled feet), found when the layer is draped.
+    /// The ground under each anchor (unscaled feet), and whether it must be found again.
     named_z: Vec<Option<f32>>,
+    named_stale: bool,
     /// The picture of the names, and where each name is in it: `[u, v, w, h]` of
     /// the texture and `[w, h]` in CSS pixels.
     atlas: Option<(wgpu::BindGroup, Vec<([f32; 4], [f32; 2])>)>,
+}
+
+struct Level {
+    /// Feet: no vertex left out is further than this from the line drawn.
+    tol: f64,
+    state: LevelState,
+}
+
+enum LevelState {
+    Unbuilt,
+    /// Reducing to this tolerance leaves nearly as many segments: the next finer level is drawn instead.
+    NotWorth,
+    Built(Batch<LineInst>),
 }
 
 /// A layer with at least this many segments is also kept reduced, at these
@@ -107,25 +123,110 @@ struct Loaded {
 const REDUCE_FROM: usize = 1500;
 const REDUCED_AT: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 
-/// Instances on the GPU, arranged so a frame draws only the runs in view
-/// (`sbmm_core::batch`).
-struct Batch {
-    buf: wgpu::Buffer,
+/// Instances on the GPU, arranged by place (`sbmm_core::batch`) and LAID ON
+/// THE GROUND BY NEED: a cell is laid the first time it is in view, and again
+/// when the ground under it has changed; a frame draws the runs of laid cells
+/// the view can see. So a layer of half a million segments costs, when it
+/// arrives, one sort; and a frame, what is in view.
+struct Batch<T: Laid> {
+    inst: Vec<T>,
+    /// A cell's heights are those of what has been laid in it (none: `lo > hi`).
     cells: Vec<Cell>,
+    /// Per cell: `LAID`, `STALE`.
+    state: Vec<u8>,
+    buf: wgpu::Buffer,
+    /// This frame's runs.
+    runs: Vec<(u32, u32)>,
 }
 
+const LAID: u8 = 1;
+const STALE: u8 = 2;
 /// About this many instances to a cell.
 const PER_CELL: usize = 192;
 
-fn line_box(l: &LineInst) -> ([f32; 3], [f32; 3]) {
-    ([l.a[0].min(l.b[0]), l.a[1].min(l.b[1]), l.zmin], [l.a[0].max(l.b[0]), l.a[1].max(l.b[1]), l.zmax])
+/// What one frame may spend laying instances on the ground, and what it asks.
+pub struct Laying<'a> {
+    pub queue: &'a wgpu::Queue,
+    pub origin: [f64; 2],
+    pub ground: &'a dyn Surface,
+    /// True once this frame's time for it is spent.
+    pub spent: &'a dyn Fn() -> bool,
+    /// Is a box (pack-relative feet, unscaled heights) in view? `None` heights: not known yet.
+    pub seen: &'a dyn Fn(&[f32; 4], Option<(f32, f32)>) -> bool,
+    /// Set when something in view could not be laid in time: another frame is owed.
+    pub more: bool,
+    pub laid: u32,
 }
-fn fill_box(f: &FillInst) -> ([f32; 3], [f32; 3]) {
-    let p = f.p;
-    ([p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1]), f.zmin], [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1]), f.zmax])
-}
-fn point_box(p: &PointInst) -> ([f32; 3], [f32; 3]) {
-    ([p.xy[0], p.xy[1], p.z], [p.xy[0], p.xy[1], p.z])
+
+impl<T: Laid> Batch<T> {
+    fn new(device: &wgpu::Device, label: &str, mut inst: Vec<T>) -> Option<Batch<T>> {
+        if inst.is_empty() {
+            return None;
+        }
+        let cells = batch::arrange(&mut inst, |i| { let f = i.footprint(); ([f[0], f[1], f32::INFINITY], [f[2], f[3], f32::NEG_INFINITY]) }, PER_CELL);
+        // room for all of it, and nothing in it yet: a cell's instances go up when the cell is laid,
+        // and no cell is drawn before that
+        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: std::mem::size_of_val(&inst[..]) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        Some(Batch { state: vec![0; cells.len()], inst, cells, buf, runs: Vec::new() })
+    }
+
+    /// This frame's runs: the cells in view, laid first where they need it and
+    /// there is time. A cell never laid is not drawn until it is; one that is
+    /// only stale is drawn as it was. Returns how many instances will be drawn.
+    fn prepare(&mut self, lay: &mut Laying) -> u32 {
+        let (cells, state, inst, buf) = (&mut self.cells, &mut self.state, &mut self.inst, &self.buf);
+        let size = std::mem::size_of::<T>();
+        self.runs.clear();
+        let mut drawn = 0;
+        for i in 0..cells.len() {
+            let c = cells[i];
+            let known = (state[i] & LAID != 0).then_some((c.lo[2], c.hi[2]));
+            // laid and nothing in it has ground: nothing to draw, until the ground there changes
+            if known.is_some_and(|z| z.0 > z.1) && state[i] & STALE == 0 {
+                continue;
+            }
+            if !(lay.seen)(&[c.lo[0], c.lo[1], c.hi[0], c.hi[1]], known.filter(|z| z.0 <= z.1)) {
+                continue;
+            }
+            if state[i] != LAID {
+                if (lay.spent)() {
+                    lay.more = true;
+                } else {
+                    let r = c.first as usize..(c.first + c.count) as usize;
+                    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                    for x in &mut inst[r.clone()] {
+                        x.lay(lay.origin, lay.ground);
+                        if let Some(z) = x.heights() {
+                            lo = lo.min(z.0);
+                            hi = hi.max(z.1);
+                        }
+                    }
+                    cells[i].lo[2] = lo;
+                    cells[i].hi[2] = hi;
+                    state[i] = LAID;
+                    lay.queue.write_buffer(buf, (r.start * size) as u64, bytemuck::cast_slice(&inst[r]));
+                    lay.laid += c.count;
+                }
+            }
+            if state[i] & LAID != 0 && cells[i].lo[2] <= cells[i].hi[2] {
+                match self.runs.last_mut() {
+                    Some(r) if r.0 + r.1 == c.first => r.1 += c.count,
+                    _ => self.runs.push((c.first, c.count)),
+                }
+                drawn += c.count;
+            }
+        }
+        drawn
+    }
+
+    /// The ground has changed inside `rect` (pack-relative feet).
+    fn ground_changed(&mut self, rect: &[f32; 4]) {
+        for (c, s) in self.cells.iter().zip(&mut self.state) {
+            if *s & LAID != 0 && c.lo[0] <= rect[2] && c.hi[0] >= rect[0] && c.lo[1] <= rect[3] && c.hi[1] >= rect[1] {
+                *s |= STALE;
+            }
+        }
+    }
 }
 
 /// One name on the view, as the shader reads it.
@@ -381,7 +482,7 @@ impl Layers {
     }
 
     /// A geometry chunk has arrived. True if a layer took it.
-    pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, key: &str, bytes: &[u8], ground: &dyn Surface, ground_version: u64) -> Result<bool, String> {
+    pub fn put(&mut self, device: &wgpu::Device, key: &str, bytes: &[u8]) -> Result<bool, String> {
         let Some(i) = self.list.iter().position(|l| l.decl.chunk == key) else { return Ok(false) };
         let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{key}: {e:?}"))?;
         let index = Index::new(&vector);
@@ -400,105 +501,130 @@ impl Layers {
             });
             named.push((fi as u32, t, at));
         }
-        let mut loaded = Loaded { vector, index, lines: None, coarse: Vec::new(), fills: None, points: None, draped_at: 0, texts, named, named_z: Vec::new(), atlas: None };
-        self.drape(device, queue, &mut loaded, ground, ground_version);
-        self.list[i].loaded = Some(loaded);
+        // made now, laid on the ground as they come into view (`Batch`)
+        let segments = vector.segment_count();
+        let (fills, points) = drape::area_insts(&vector, self.origin);
+        let mut lines = Vec::new();
+        if segments > 0 {
+            lines.push(Level { tol: 0.0, state: LevelState::Unbuilt });
+        }
+        if segments >= REDUCE_FROM {
+            lines.extend(REDUCED_AT.map(|tol| Level { tol, state: LevelState::Unbuilt }));
+        }
+        let (fills, points) = (Batch::new(device, "fills", fills), Batch::new(device, "points", points));
+        self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None });
         Ok(true)
     }
 
-    fn drape(&self, device: &wgpu::Device, queue: &wgpu::Queue, l: &mut Loaded, ground: &dyn Surface, version: u64) {
-        let mut d = drape::drape(&l.vector, self.origin, ground);
-        // arranged by place, then uploaded: into the same buffer again when it is
-        // big enough (a re-drape changes heights, rarely counts)
-        fn make<T: bytemuck::Pod>(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, items: &mut [T], bounds: fn(&T) -> ([f32; 3], [f32; 3]), old: Option<Batch>) -> Option<Batch> {
-            if items.is_empty() {
-                return None;
-            }
-            let cells = batch::arrange(items, bounds, PER_CELL);
-            let bytes: &[u8] = bytemuck::cast_slice(items);
-            let buf = match old {
-                Some(b) if b.buf.size() >= bytes.len() as u64 => {
-                    queue.write_buffer(&b.buf, 0, bytes);
-                    b.buf
-                }
-                _ => buffer(device, queue, label, wgpu::BufferUsages::VERTEX, bytes),
-            };
-            Some(Batch { buf, cells })
-        }
-        l.lines = make(device, queue, "lines", &mut d.lines, line_box, l.lines.take());
-        l.fills = make(device, queue, "fills", &mut d.fills, fill_box, l.fills.take());
-        l.points = make(device, queue, "points", &mut d.points, point_box, l.points.take());
-        // a layer of thousands of segments is also kept reduced, for views in
-        // which most of them are smaller than a pixel
-        l.coarse.clear();
-        let mut last = d.lines.len();
-        if last >= REDUCE_FROM {
-            for tol in REDUCED_AT {
-                let segs = l.vector.segments_at(tol);
-                if segs.len() * 10 > last * 7 {
-                    continue; // not enough fewer to be worth a level
-                }
-                let mut inst = drape::lines(&l.vector, &segs, self.origin, ground);
-                last = segs.len();
-                if let Some(b) = make(device, queue, "lines, reduced", &mut inst, line_box, None) {
-                    l.coarse.push((tol, b));
+    /// The ground has changed inside a box (world feet): what is laid there is laid again when next in view.
+    pub fn ground_changed(&mut self, rect: [f64; 4]) {
+        let r = [(rect[0] - self.origin[0]) as f32, (rect[1] - self.origin[1]) as f32, (rect[2] - self.origin[0]) as f32, (rect[3] - self.origin[1]) as f32];
+        for l in self.list.iter_mut().filter_map(|l| l.loaded.as_mut()) {
+            for v in &mut l.lines {
+                if let LevelState::Built(b) = &mut v.state {
+                    b.ground_changed(&r);
                 }
             }
+            if let Some(b) = &mut l.fills {
+                b.ground_changed(&r);
+            }
+            if let Some(b) = &mut l.points {
+                b.ground_changed(&r);
+            }
+            l.named_stale = true;
         }
-        l.named_z = l.named.iter().map(|n| ground.height(n.2[0], n.2[1]).map(|h| h as f32)).collect();
-        l.draped_at = version;
     }
 
-    /// The ground has changed since some layer was draped: bring ONE layer up
-    /// to date (a frame's worth of work). True if there is more to do.
-    pub fn refresh(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ground: &dyn Surface, version: u64) -> bool {
-        let stale = |l: &Layer| l.on && l.loaded.as_ref().is_some_and(|x| x.draped_at != version);
-        let Some(i) = self.list.iter().position(stale) else { return false };
-        let mut loaded = self.list[i].loaded.take().unwrap();
-        self.drape(device, queue, &mut loaded, ground, version);
-        self.list[i].loaded = Some(loaded);
-        self.list.iter().any(stale)
-    }
-
-    /// Draw every layer that is on, in catalog order: fills, then lines; then every layer's points on top.
-    /// Draw the layers that are on: of each, the runs the view can see.
-    /// `detail` is the smallest thing worth drawing, in feet (most of a pixel of
-    /// the nearest ground in view); `z_scale` the vertical scale of the view.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, view: &View, z_scale: f32, ft_per_px: f64, detail: f64) -> u32 {
-        let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
-        // a cell's box as the view's planes read it; widened by what a line's width or a symbol can reach past its place
+    /// Before a frame: decide what each layer that is on draws — of its fills,
+    /// its points and the one level of its linework this view calls for, the
+    /// cells in view — laying on the ground what needs it while `spent` says
+    /// there is time. `detail` is the smallest thing worth drawing, in feet
+    /// (most of a pixel of the nearest ground in view). Returns how many
+    /// instances will be drawn, how many were laid, and whether another frame
+    /// is owed because something in view is not ready.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &View, z_scale: f32, ft_per_px: f64, detail: f64, ground: &dyn Surface, spent: &dyn Fn() -> bool) -> (u32, u32, bool) {
+        // a box as the view's planes read it, widened by what a line's width or a symbol can reach past its place
         let off = [(self.origin[0] - view.origin.x) as f32, (self.origin[1] - view.origin.y) as f32, -view.origin.z as f32];
         let reach = (ft_per_px * 24.0) as f32;
-        let seen = |c: &Cell| {
-            let lo = Vec3::new(c.lo[0] + off[0] - reach, c.lo[1] + off[1] - reach, c.lo[2] * z_scale + off[2]);
-            let hi = Vec3::new(c.hi[0] + off[0] + reach, c.hi[1] + off[1] + reach, c.hi[2] * z_scale + off[2]);
-            !view.culls_aabb(lo, hi)
+        let seen = |b: &[f32; 4], z: Option<(f32, f32)>| {
+            // not laid yet: its heights are not known, so any the ground could have
+            let (z0, z1) = z.unwrap_or((-2000.0, 20000.0));
+            !view.culls_aabb(Vec3::new(b[0] + off[0] - reach, b[1] + off[1] - reach, z0 * z_scale + off[2]), Vec3::new(b[2] + off[0] + reach, b[3] + off[1] + reach, z1 * z_scale + off[2]))
         };
-        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let mut lay = Laying { queue, origin: self.origin, ground, spent, seen: &seen, more: false, laid: 0 };
         let mut drawn = 0;
-        let mut go = |pass: &mut wgpu::RenderPass<'a>, b: &'a Batch, indices: u32| {
-            batch::runs(&b.cells, seen, &mut runs);
-            if runs.is_empty() {
+        let mut built = false;
+        let origin = self.origin;
+        for l in self.list.iter_mut() {
+            let shown = l.on && l.opacity > 0.0 && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
+            let Some(x) = l.loaded.as_mut().filter(|_| shown) else { continue };
+            if let Some(b) = &mut x.fills {
+                drawn += b.prepare(&mut lay);
+            }
+            if let Some(b) = &mut x.points {
+                drawn += b.prepare(&mut lay);
+            }
+            // the most reduced linework whose error cannot be seen; built the first time it is called for
+            x.line_level = None;
+            let mut k = x.lines.iter().rposition(|v| v.tol <= detail);
+            while let Some(i) = k {
+                match x.lines[i].state {
+                    LevelState::Built(_) => break,
+                    LevelState::NotWorth => k = i.checked_sub(1),
+                    LevelState::Unbuilt if built || (lay.spent)() => {
+                        // one level a frame: meanwhile the nearest one there is, coarser for preference
+                        lay.more = true;
+                        let have = |v: &Level| matches!(v.state, LevelState::Built(_));
+                        k = x.lines[i..].iter().position(have).map(|n| i + n).or_else(|| x.lines[..i].iter().rposition(have));
+                        break;
+                    }
+                    LevelState::Unbuilt => {
+                        let tol = x.lines[i].tol;
+                        let segs = if tol > 0.0 { x.vector.segments_at(tol) } else { x.vector.segments() };
+                        built = true;
+                        x.lines[i].state = if tol > 0.0 && segs.len() * 10 > x.segments * 7 {
+                            LevelState::NotWorth
+                        } else {
+                            Batch::new(device, "lines", drape::line_insts(&x.vector, &segs, origin)).map_or(LevelState::NotWorth, LevelState::Built)
+                        };
+                    }
+                }
+            }
+            if let Some(LevelState::Built(b)) = k.map(|i| &mut x.lines[i].state) {
+                drawn += b.prepare(&mut lay);
+                x.line_level = k;
+            }
+            if x.named_stale {
+                x.named_z = x.named.iter().map(|n| ground.height(n.2[0], n.2[1]).map(|h| h as f32)).collect();
+                x.named_stale = false;
+            }
+        }
+        (drawn, lay.laid, lay.more)
+    }
+
+    /// Draw what `prepare` decided.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64) {
+        let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
+        fn go<'a, T: Laid>(pass: &mut wgpu::RenderPass<'a>, b: &'a Batch<T>, indices: u32) {
+            if b.runs.is_empty() {
                 return;
             }
             pass.set_vertex_buffer(1, b.buf.slice(..));
-            for &(first, n) in &runs {
+            for &(first, n) in &b.runs {
                 pass.draw_indexed(0..indices, 0, first..first + n);
-                drawn += n;
             }
-        };
+        }
         for l in self.list.iter().filter(shown) {
             let x = l.loaded.as_ref().unwrap();
-            if let Some(b) = &x.fills {
+            if let Some(b) = x.fills.as_ref().filter(|b| !b.runs.is_empty()) {
                 pass.set_pipeline(&self.fills);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.prism_vb.slice(..));
                 pass.set_index_buffer(self.prism_ib.slice(..), wgpu::IndexFormat::Uint16);
                 go(pass, b, 24);
             }
-            // the most reduced linework whose error cannot be seen
-            let reduced = x.coarse.iter().rev().find(|c| c.0 <= detail).map(|c| &c.1);
-            if let Some(b) = reduced.or(x.lines.as_ref()) {
+            if let Some(LevelState::Built(b)) = x.line_level.map(|i| &x.lines[i].state) {
                 pass.set_pipeline(&self.lines);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.quad_vb.slice(..));
@@ -507,7 +633,7 @@ impl Layers {
             }
         }
         for l in self.list.iter().filter(shown) {
-            if let Some(b) = &l.loaded.as_ref().unwrap().points {
+            if let Some(b) = l.loaded.as_ref().unwrap().points.as_ref().filter(|b| !b.runs.is_empty()) {
                 pass.set_pipeline(&self.points);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.quad_vb.slice(..));
@@ -515,7 +641,6 @@ impl Layers {
                 go(pass, b, 6);
             }
         }
-        drawn
     }
 
     /// What is at a point of the ground: everything within `reach` feet in the

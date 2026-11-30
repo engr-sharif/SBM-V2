@@ -130,6 +130,15 @@ struct FOut {
     @location(1) depth: vec4<f32>,
 }
 
+// The page table's entry for a point of this ground (feet from its lattice origin) at a level
+// of the table (0 = the finest): 0 when nothing covers it.
+fn page(at: vec2<f32>, li: f32) -> u32 {
+    let side = i32(S.img.z) >> u32(li);
+    let tc = vec2<i32>(floor(at / (256.0 * exp2(S.img.x + li))));
+    if (tc.x < 0 || tc.y < 0 || tc.x >= side || tc.y >= side) { return 0u; }
+    return textureLoad(T, tc, i32(li)).r;
+}
+
 @fragment
 fn fs(i: VOut) -> FOut {
     // screen-space derivatives first: nothing below may sit between them and a discard
@@ -175,11 +184,19 @@ fn fs(i: VOut) -> FOut {
         col = water(i.world);
     } else if (G.misc.w > 0.5) {
         let at = i.world.xy - S.org.xy;
+        // The level this pixel should be sampled at, and the page the table has for it: its own,
+        // or — when that tile is not in memory — the nearest ancestor that is. An ancestor can be
+        // many levels coarser. A pixel of ground seen at a low angle is long, and the level its
+        // SHORT side calls for is often in memory when the one its long side calls for is not:
+        // then that finer page is the better stand-in, unless it is so much finer it would sparkle.
         let li = clamp(floor(log2(max(ft_per_px, 0.0001))) - S.img.x, 0.0, S.img.y - 1.0);
-        let side = i32(S.img.z) >> u32(li);
-        let tc = vec2<i32>(floor(at / (256.0 * exp2(S.img.x + li))));
-        if (tc.x >= 0 && tc.y >= 0 && tc.x < side && tc.y < side) {
-            let e = textureLoad(T, tc, i32(li)).r;
+        let ls = clamp(floor(log2(max(min(length(wdx), length(wdy)), 0.0001))) - S.img.x, 0.0, S.img.y - 1.0);
+        var e = page(at, li);
+        if (ls < li && (e == 0u || f32(e >> 16u) > li)) {
+            let finer = page(at, ls);
+            if (finer != 0u && (e == 0u || finer >> 16u < e >> 16u) && li - f32(finer >> 16u) <= 3.0) { e = finer; }
+        }
+        {
             if (e != 0u) {
                 let psize = 256.0 * exp2(S.img.x + f32(e >> 16u));
                 let uv = fract(at / psize);

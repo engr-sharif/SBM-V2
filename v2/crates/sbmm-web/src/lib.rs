@@ -124,7 +124,6 @@ pub struct Engine {
     reach: wgpu::TextureView,
     layers: layers::Layers,
     /// Counts every change to the resident heights: what a draped layer was draped on.
-    ground_version: u64,
     backend: String,
     adapter_name: String,
     srgb_target: bool,
@@ -160,7 +159,7 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
-    stats: [f64; 14],
+    stats: [f64; 16],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
@@ -349,7 +348,6 @@ impl Engine {
         Ok(Engine {
             reach,
             layers,
-            ground_version: 1,
             surface,
             device,
             queue,
@@ -385,7 +383,7 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
-            stats: [0.0; 14],
+            stats: [0.0; 16],
         })
     }
 
@@ -554,7 +552,11 @@ impl Engine {
         let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
         let Some(layer) = s.ground.insert(&t) else { return Ok(false) };
         self.dirty = true;
-        self.ground_version += 1;
+        // what is laid on the ground there is laid again when next in view (a cell's apron either side)
+        let span = sbmm_core::pack::TILE as f64 * (2.0f64).powi(t.z);
+        let o = s.ground.index.origin;
+        let apron = span / 64.0;
+        self.layers.ground_changed([o[0] + t.x as f64 * span - apron, o[1] + t.y as f64 * span - apron, o[0] + (t.x + 1) as f64 * span + apron, o[1] + (t.y + 1) as f64 * span + apron]);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &s.heights, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&t.data),
@@ -593,7 +595,7 @@ impl Engine {
             self.layers.set_catalog(&self.device, &self.queue, &self.globals, &self.reach, c, [w.origin.x, w.origin.y]);
             return Ok(true);
         }
-        self.layers.put(&self.device, &self.queue, key, bytes, &Lands(&w.sources, 1.0), self.ground_version).map_err(js_err)
+        self.layers.put(&self.device, key, bytes).map_err(js_err)
     }
 
     /// The names a layer wants drawn and has no picture of yet, as a JSON array
@@ -740,6 +742,30 @@ impl Engine {
         let pose = Pose { target, azimuth: some(azimuth).map(f64::to_radians), elevation: some(elevation).map(f64::to_radians), range: some(range) };
         self.rig.fly_to(pose, some(seconds));
         self.dirty = true;
+    }
+
+    /// A diagnostic: the photograph under a point of the ground, per source —
+    /// for each level of its pyramid, whether the pack has a tile there (`1`),
+    /// and whether it is in memory (`2`), finest level first.
+    pub fn image_at(&self, x: f64, y: f64) -> String {
+        let mut out = Vec::new();
+        for s in self.world.iter().flat_map(|w| &w.sources) {
+            let ix = &s.pager.index;
+            let mut levels = Vec::new();
+            for z in ix.z_lo..=ix.z_hi {
+                let t = 256.0 * (2.0f64).powi(z);
+                let (dx, dy) = (x - ix.origin[0], y - ix.origin[1]);
+                let state = if dx < 0.0 || dy < 0.0 {
+                    0
+                } else {
+                    let id = sbmm_core::terrain::TileId { z, x: (dx / t) as u32, y: (dy / t) as u32 };
+                    ix.has(id) as u32 + 2 * s.pager.is_resident(id) as u32
+                };
+                levels.push(format!("{z}:{state}"));
+            }
+            out.push(format!("{} [{}]", s.heights_name, levels.join(" ")));
+        }
+        out.join(" | ")
     }
 
     /// Fly to where a layer is, or one of its features (`feature` < 0: the whole
@@ -897,7 +923,7 @@ impl Engine {
                 } else {
                     s.ground.select(&view, &self.cfg)
                 };
-                let images = s.pager.want(&sel, view.px_per_rad);
+                let images = s.pager.want(&sel, view.px_per_rad, self.aniso);
                 wanted_h.push((s.heights_name.clone(), sel.wanted.clone()));
                 wanted_i.push((s.images_name.clone(), images));
                 if s.pager.dirty {
@@ -967,11 +993,25 @@ impl Engine {
             self.stats[8] = w.wanted.len() as f64;
             t1 = now();
         }
-        // layers draped on ground that has since sharpened are draped again, one a frame, once the view rests
-        if let (Some(w), false, true) = (self.world.as_ref(), moving, self.stats[8] == 0.0) {
-            if self.layers.refresh(&self.device, &self.queue, &Lands(&w.sources, 1.0), self.ground_version) {
-                self.dirty = true;
-            }
+        // what each layer draws this frame: the cells in view, laid on the ground where they need it,
+        // for a few milliseconds a frame (what is left is owed a frame)
+        let ft_px = self.rig.cam.ft_per_px() * self.scale;
+        // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
+        // tilted view the ground nearest the eye is about twice as fine as the target's
+        let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.375 } else { 0.75 };
+        let mut owed = false;
+        if let Some(w) = self.world.as_ref() {
+            let t = now();
+            let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS);
+            self.stats[13] = drawn as f64;
+            self.stats[14] = now() - t;
+            self.stats[15] = laid as f64;
+            owed = more;
+        }
+        if owed {
+            // not everything in view was ready: the page is told the view is not at rest
+            self.dirty = true;
+            self.stats[10] = 1.0;
         }
         // this frame's names
         self.stats[12] = match self.world.as_ref() {
@@ -1028,7 +1068,6 @@ impl Engine {
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        let layer_instances;
         {
             // the layers, over the picture and reading the depth the ground left
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1039,11 +1078,7 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
-            // tilted view the ground nearest the eye is about twice as fine as the target's
-            let ft_px = self.rig.cam.ft_per_px() * self.scale;
-            let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.375 } else { 0.75 };
-            layer_instances = self.layers.draw(&mut pass, &view, self.cfg.z_scale, ft_px, detail);
+            self.layers.draw(&mut pass, ft_px);
             self.layers.draw_labels(&mut pass);
         }
         self.queue.submit([enc.finish()]);
@@ -1054,7 +1089,6 @@ impl Engine {
         self.stats[2] = t1 - t0;
         self.stats[3] = now() - t0;
         self.stats[11] = 1.0;
-        self.stats[13] = layer_instances as f64;
         Ok(self.stats.to_vec())
     }
 
@@ -1169,6 +1203,9 @@ fn make_grid(device: &wgpu::Device, queue: &wgpu::Queue, q: u32) -> (wgpu::Buffe
     queue.write_buffer(&ib, 0, bytemuck::cast_slice(&ix));
     (vb, ib, ix.len() as u32)
 }
+
+/// Milliseconds a frame may spend laying layer instances on the ground.
+const LAY_MS: f64 = 4.0;
 
 fn now() -> f64 {
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))

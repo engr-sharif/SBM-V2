@@ -140,6 +140,12 @@ Since then (same phase):
     ft, and the coarsest set whose error is under three quarters of a pixel is
     the one drawn. EA's CAD contours are 444,000 segments: a close view of
     them draws about 8,000, the whole site about 60,000.
+  - *And only what is in view is laid on the ground.* An instance is made once
+    from the layer's geometry and laid on the ground afterwards: a cell the
+    first time it is in view, and again when the ground under it has changed,
+    for at most four milliseconds a frame. So a layer of half a million
+    segments costs one sort when it arrives (0.1 s here, where laying all of
+    it at once was 0.6 s — and 0.6 s again every time the ground sharpened).
   - *Names.* Placement and collision are in the engine, the same in plan and
     in 3D: the more important name is kept, a point's name steps round its
     neighbours, nothing is placed under a panel, and a name behind a hill is
@@ -158,7 +164,8 @@ Since then (same phase):
 Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
 portable folder over `file://`): first frame from a **1.10 MB** bundle; a
 whole session of zooming, tilting, orbiting and switching layers streams about
-12 MB. On the software renderer a low tilted view to the horizon is 636,000
+6.5 MB (it was 12: imagery is now asked for at the level the shader will
+sample, so ground seen at a low angle no longer fetches tiles it cannot use). On the software renderer a low tilted view to the horizon is 636,000
 triangles and about 0.6 s with no layers. A layer costs the software renderer
 about 20 microseconds a segment in view — half in its vertex stage, half in
 rasterising — so the two default layers add a tenth of a second and the
@@ -166,9 +173,9 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-79 native tests cover the rules. Known and not yet done: the engine still
-runs on the page's thread (draping a very large layer is a visible pause when
-it arrives); CAD text is not drawn; the photograph is sharpened at grazing
+81 native tests cover the rules. Known and not yet done: the engine still
+runs on the page's thread (the first use of a level of a very large layer is
+one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
 angles only on a real GPU.
 
 ## 4. The scoreboard

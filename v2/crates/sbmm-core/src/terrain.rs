@@ -128,9 +128,10 @@ pub struct Selection {
     /// Tiles the view would use if it had them, most wanted first.
     pub wanted: Vec<TileId>,
     /// The nodes that drew something: `[x, y, size]` in feet relative to the
-    /// pack origin, and the squared distance from the eye. What the imagery
+    /// pack origin, the squared distance from the eye, and how far the eye
+    /// stands above the node's ground (as drawn: scaled). What the imagery
     /// pager sizes its requests from.
-    pub drawn: Vec<([f32; 3], f32)>,
+    pub drawn: Vec<([f32; 3], f32, f32)>,
     /// Visibility range of a 1-ft level; level `z` is this times `2^z`.
     pub range0: f32,
     pub visited: u32,
@@ -353,6 +354,7 @@ impl Ground {
         let lo = Vec3::new(x, y, self.index.decode(info.min) * cfg.z_scale - view.origin.z as f32);
         let hi = Vec3::new(x + n as f32, y + n as f32, self.index.decode(info.max) * cfg.z_scale - view.origin.z as f32);
         let d2 = dist2_to_aabb(view.eye_rel, lo, hi);
+        let above = view.eye_rel.z - (lo.z + hi.z) * 0.5;
         let r = s.range0 * cell as f32;
         if z < self.index.z_hi && d2 > r * r {
             return false;
@@ -377,7 +379,7 @@ impl Ground {
             s.patches.push(Patch { tile_x, tile_y, i0: i0 + (k & 1) * PATCH_QUADS, j0: j0 + (k >> 1) * PATCH_QUADS, level: z, layer });
             // only what is DRAWN at this level counts: a node that hands its ground to finer
             // children must not ask for imagery over all of it at its own near distance
-            s.drawn.push(([nx + (k & 1) as f32 * half, ny + (k >> 1) as f32 * half, half], d2));
+            s.drawn.push(([nx + (k & 1) as f32 * half, ny + (k >> 1) as f32 * half, half], d2, above));
         };
 
         let rf = r * 0.5; // the finer level's range

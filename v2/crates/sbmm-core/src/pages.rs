@@ -69,12 +69,24 @@ impl ImagePager {
 
     /// Tiles the frame would use if it had them, nearest first; marks what it
     /// is using so the cache keeps it.
-    pub fn want(&mut self, sel: &Selection, px_per_rad: f64) -> Vec<TileId> {
+    ///
+    /// THE LEVEL ASKED FOR IS THE LEVEL THE SHADER WILL SAMPLE. A pixel of
+    /// ground seen at a low angle is long: `d / px_per_rad` across the view
+    /// and that over the sine of the angle along it. The sampler covers a long
+    /// pixel with up to `aniso` taps of the finer level; past that it must use
+    /// a coarser one, and so the coarser one is what is asked for here. Asking
+    /// by distance alone fetched tiles the shader then would not use, and never
+    /// the ones it wanted.
+    pub fn want(&mut self, sel: &Selection, px_per_rad: f64, aniso: f32) -> Vec<TileId> {
         self.frame += 1;
         let frame = self.frame;
         let mut out: Vec<(f32, TileId)> = Vec::new();
-        for &([x, y, size], d2) in &sel.drawn {
-            let ft_per_px = (d2.sqrt() as f64 / px_per_rad).max(1e-3) / self.sharpness as f64;
+        for &([x, y, size], d2, above) in &sel.drawn {
+            let d = d2.sqrt();
+            // one over the sine of the angle the ground is seen at, taking it for level: at most 64
+            let long = d / above.abs().max(d / 64.0);
+            let stretch = (long / aniso.max(1.0)).max(1.0) as f64;
+            let ft_per_px = (d as f64 / px_per_rad * stretch).max(1e-3) / self.sharpness as f64;
             let z = (ft_per_px.log2().floor() as i32).clamp(self.index.z_lo, self.index.z_hi);
             // every tile of level z under the node, falling back to the level that exists
             let t = 256.0 * (2.0f64).powi(z);
@@ -186,19 +198,35 @@ mod tests {
     }
 
     #[test]
+    fn ground_seen_at_a_low_angle_is_asked_for_at_the_level_its_long_pixels_need() {
+        let mut p = ImagePager::new(index(), 64, 2);
+        p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
+        // 800 ft away: 1 ft across a pixel. From 800 ft up that is level 0;
+        let node = |above: f32| Selection { drawn: vec![([0.0, 0.0, 256.0], (800.0f32).powi(2), above)], ..Default::default() };
+        assert!(p.want(&node(800.0), 800.0, 1.0).iter().all(|t| t.z == 0));
+        // from 100 ft up the pixel is 8 ft long: with one tap, level 3 -> the coarsest there is (2), which is resident;
+        assert!(p.want(&node(100.0), 800.0, 1.0).is_empty());
+        // with 8 taps the finer level serves again; with 4, one level coarser
+        assert!(p.want(&node(100.0), 800.0, 8.0).iter().all(|t| t.z == 0));
+        assert!(p.want(&node(100.0), 800.0, 4.0).iter().all(|t| t.z == 1));
+        // an eye level with the ground (or under it) does not ask for nothing at all
+        assert!(p.want(&node(0.0), 800.0, 8.0).iter().all(|t| t.z == 2) || p.want(&node(0.0), 800.0, 8.0).is_empty());
+    }
+
+    #[test]
     fn it_asks_for_the_level_whose_pixels_match_the_screen() {
         let mut p = ImagePager::new(index(), 64, 2);
         p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
         let px_per_rad = 800.0;
-        let near = Selection { drawn: vec![([0.0, 0.0, 64.0], (300.0f32).powi(2))], ..Default::default() }; // 0.375 ft/px -> level -2 -> clamps to -1
-        let w = p.want(&near, px_per_rad);
+        let near = Selection { drawn: vec![([0.0, 0.0, 64.0], (300.0f32).powi(2), 300.0)], ..Default::default() }; // 0.375 ft/px -> level -2 -> clamps to -1
+        let w = p.want(&near, px_per_rad, 1.0);
         assert!(!w.is_empty() && w.iter().all(|t| t.z == -1), "{w:?}");
-        let far = Selection { drawn: vec![([0.0, 0.0, 256.0], (2000.0f32).powi(2))], ..Default::default() }; // 2.5 ft/px -> level 1
-        let w = p.want(&far, px_per_rad);
+        let far = Selection { drawn: vec![([0.0, 0.0, 256.0], (2000.0f32).powi(2), 2000.0)], ..Default::default() }; // 2.5 ft/px -> level 1
+        let w = p.want(&far, px_per_rad, 1.0);
         assert_eq!(w, vec![TileId { z: 1, x: 0, y: 0 }]);
         // once resident it is no longer asked for
         p.insert(TileId { z: 1, x: 0, y: 0 }).unwrap();
-        assert!(p.want(&far, px_per_rad).is_empty());
+        assert!(p.want(&far, px_per_rad, 1.0).is_empty());
     }
 
     #[test]
@@ -206,8 +234,8 @@ mod tests {
         let mut p = ImagePager::new(index(), 64, 2);
         p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
         // north-east corner: level -1 has no tile there
-        let s = Selection { drawn: vec![([900.0, 900.0, 64.0], 100.0)], ..Default::default() };
-        let w = p.want(&s, 800.0);
+        let s = Selection { drawn: vec![([900.0, 900.0, 64.0], 100.0, 10.0)], ..Default::default() };
+        let w = p.want(&s, 800.0, 1.0);
         assert_eq!(w, vec![TileId { z: 0, x: 3, y: 3 }]);
     }
 
@@ -220,9 +248,9 @@ mod tests {
         // nothing has aged: no room
         assert!(p.insert(TileId { z: 1, x: 0, y: 1 }).is_none());
         // two frames using only the first level-1 tile: the other one ages out
-        let s = Selection { drawn: vec![([0.0, 0.0, 256.0], (2000.0f32).powi(2))], ..Default::default() };
-        p.want(&s, 800.0);
-        p.want(&s, 800.0);
+        let s = Selection { drawn: vec![([0.0, 0.0, 256.0], (2000.0f32).powi(2), 2000.0)], ..Default::default() };
+        p.want(&s, 800.0, 1.0);
+        p.want(&s, 800.0, 1.0);
         assert!(p.insert(TileId { z: 1, x: 0, y: 1 }).is_some());
         assert!(p.is_resident(TileId { z: 2, x: 0, y: 0 }) && p.is_resident(TileId { z: 1, x: 0, y: 0 }) && !p.is_resident(TileId { z: 1, x: 1, y: 0 }));
     }
@@ -232,12 +260,12 @@ mod tests {
         // room for three; the top is pinned and resident, and the view could use sixteen level-0 tiles
         let mut p = ImagePager::new(index(), 3, 2);
         p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
-        let s = Selection { drawn: vec![([0.0, 0.0, 1024.0], (300.0f32).powi(2))], ..Default::default() };
-        let w = p.want(&s, 800.0);
+        let s = Selection { drawn: vec![([0.0, 0.0, 1024.0], (300.0f32).powi(2), 300.0)], ..Default::default() };
+        let w = p.want(&s, 800.0, 1.0);
         assert!(!w.is_empty() && w.len() <= 2, "asked for {} with two layers free", w.len());
         for id in &w {
             assert!(p.insert(*id).is_some(), "and everything asked for fits");
         }
-        assert_eq!(p.want(&s, 800.0), vec![], "full of tiles in use: nothing more is asked for");
+        assert_eq!(p.want(&s, 800.0, 1.0), vec![], "full of tiles in use: nothing more is asked for");
     }
 }
