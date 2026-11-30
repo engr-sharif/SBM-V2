@@ -48,7 +48,7 @@ pub const WATER_GOES: &str = "framework/water_goes";
 
 const SQFT_PER_AC: f64 = 43560.0;
 /// The ponds a map reports start here (`SBMM.water.MIN_POND`: the lidar noise floor).
-const MIN_POND_FT: f64 = 0.25;
+pub const MIN_POND_FT: f64 = 0.25;
 /// The label rasters come back at about this many cells, whatever the grid.
 const OUT_CELLS: f64 = 1.5e6;
 
@@ -67,7 +67,7 @@ const CLASSES: [(&str, &str, &str); 4] = [
 ];
 const WW_FILL_OP: f64 = 0.30;
 /// js/wherewater.js `BARREL_IDS`: what `barrels()` falls back to.
-const BARREL_IDS: [&str; 2] = ["herman_pipe_n", "herman_pipe_s"];
+pub const BARREL_IDS: [&str; 2] = ["herman_pipe_n", "herman_pipe_s"];
 
 // ------------------------------------------------------------ the conduit list
 
@@ -765,9 +765,11 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) ->
     let lake = lake_ring(gis);
     let m = Run::new(&site, net.as_ref(), lake.as_ref(), true, true);
     let s = Run::new(&site, net.as_ref(), lake.as_ref(), false, false);
+    // the area through every cell: the same ground and the same conduit list, asked a second question
+    let flow = crate::accum::layers(&site, net.as_ref(), &m)?;
     drop(site);
     let names = Names::new(net.as_ref(), gis);
-    let out = build_layers(&m, &s, &names);
+    let mut out = build_layers(&m, &s, &names);
     let verts = |l: &Layer| l.geom.coords.len();
     let bytes = |l: &Layer| serde_json::to_string(&l.props).map_or(0, |p| p.len());
     let acres: Vec<String> = m.r.sinks.iter().filter(|x| !x.rings.is_empty()).map(|x| format!("{} {:.2}", sink_id(&m, net.as_ref(), x), m.acres(x.cells as i64))).collect();
@@ -785,6 +787,7 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) ->
     });
     println!("layers: water_goes: {} outlets in 4 classes ({}), {} vertices; kernel {:.1} s, outfalls un-merged, {} loops, {} flats; the drainage map built in {:.1} s",
         out[3].geom.features.len(), classes.join(", "), verts(&out[3]), s.secs, s.r.loops, s.r.flats, t0.elapsed().as_secs_f64());
+    out.extend(flow);
     Ok(out)
 }
 
@@ -801,6 +804,8 @@ pub struct Check {
     of: HashMap<i32, usize>,
     class_cells: Vec<i64>,
     built: Vec<Layer>,
+    /// The flow accumulation over the same run (`accum::Check`), when the pack has its layers.
+    pub flow: Option<crate::accum::Check>,
 }
 
 /// The numbers the current app's harness records (test/kernels.mjs, the
@@ -825,12 +830,13 @@ impl Check {
         let lake = lake_ring(gis.as_ref());
         let m = Run::new(&site, net.as_ref(), lake.as_ref(), true, true);
         let s = Run::new(&site, net.as_ref(), lake.as_ref(), false, false);
+        let flow = crate::accum::Check::new(&site, net.as_ref(), lake.as_ref(), &m, cat)?;
         drop(site);
         let names = Names::new(net.as_ref(), gis.as_ref());
         let built = build_layers(&m, &s, &names);
         let (wcs, of) = ww_classes(&s, &names);
         let class_cells = wcs.iter().map(|c| c.cells).collect();
-        Ok(Some(Check { m, s, net, of, class_cells, built }))
+        Ok(Some(Check { m, s, net, of, class_cells, built, flow }))
     }
 
     /// The layer table's reference for the four layers: the features of the
@@ -844,7 +850,15 @@ impl Check {
             let rf = v.features.iter().filter_map(|f| RefF::new(f.kind, f.class, f.label.clone(), v.parts_of(f).iter().map(|p| (v.part(p).to_vec(), p.hole)).collect())).collect();
             out.insert(l.decl.id.clone(), rf);
         }
+        if let Some(f) = &self.flow {
+            out.extend(f.refs());
+        }
         out
+    }
+
+    /// The merged run (the accumulation's check reads its conduit list and its outlets).
+    pub fn merged(&self) -> &Run {
+        &self.m
     }
 
     /// Read the four layers back from the pack and check them: the recorded

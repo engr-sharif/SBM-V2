@@ -459,7 +459,37 @@ answers the recorded numbers: stations 0 / 463.70 / 869.19 ft, 5 class bands
 over 2 spans, 9 units matched. Not yet: a fence through holes named in words,
 its strip standing in the 3D view, the TEM behind it.
 
-About 150 native tests cover the rules. Known and not yet done: the photograph is
+**Streams, and the area that drains through the ground.** The drainage map
+says where every square foot goes; flow accumulation says how much ground
+drains through it. The kernel is in the library to the bit (D8 and D-infinity,
+the whole site at 4 ft and 2 ft, with the storm network and without: 426,401
+values against the JavaScript, none different; 2 ft in 3.7 s against 5.9 s),
+and the pack ships its answer under the drainage map's heading: the *streams*
+— flow lines with five acres or more above them, a class a Strahler order,
+each drawn from its head down so its water runs when water is let to move —
+and the *area itself* as a picture on the ground, 4 ft a pixel on a log scale
+of acres, its classes the scale's stops (so its legend is the layer's own).
+A stream is a channel on the ground: where a link crosses a pond of the
+drainage map (a depression that fills before it spills) the kernel's line is
+the flood's own shortcut to the pour point, not a channel, and it is not
+drawn — 101 of the 108 links have ground under them, 2.5 of the 12.1 miles
+are across ponds. The verify runs the job again and holds the recorded
+numbers (84.09 ac through the impoundment's two barrels, 197.82 ac the
+largest, 12.10 mi to order 4) and the identity that makes the two maps one
+analysis: summed by the drainage map's own label, every outlet's exits are
+that outlet's catchment, to the square foot. Not yet: the value under the
+pointer, D-infinity as a choice, the design storm that reads this raster.
+
+**The keys, to look up.** A *?* beside the name opens what the keys and the
+gestures do — one panel, put away by a press anywhere else.
+
+**What a card is about stays in sight.** A sheet across the view (a card on a
+phone, a drawer anywhere) covers part of it. When a card opens for something
+the sheet now covers, the view moves it — up or down only, at the scale it
+had — into the part still showing; with nothing across the view, or for
+something whose middle is not on the view at all, nothing moves.
+
+About 165 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

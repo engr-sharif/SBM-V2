@@ -607,9 +607,52 @@ for (const mode of modes) {
       E.set_layer(ID, before.on, before.opacity);
       E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
-      return { before, arrived, lightOn: light(on), lightOff: light(off), inside, nIn, outside, nOut, found, picked, again, sheets: JSON.parse(E.layers()).layers.filter(l => l.picture !== null).length };
+      return { before, arrived, lightOn: light(on), lightOff: light(off), inside, nIn, outside, nOut, found, picked, again, sheets: JSON.parse(E.layers()).layers.filter(l => l.picture !== null && l.id.startsWith("design/sheet_")).length };
     });
     check(mode, "a drawing sheet lies on the ground where it was registered: inside its rectangle and nowhere else", sheet.before.picture === false && !sheet.before.on && Math.abs(sheet.before.opacity - 0.85) < 1e-6 && sheet.arrived.picture === true && sheet.sheets === 14 && sheet.nIn > 40 && sheet.inside / sheet.nIn > 0.4 && sheet.nOut > 20 && sheet.outside === 0 && !sheet.found.includes("design/sheet_c_103") && sheet.picked.join() === "C-103" && sheet.again === 0, `${sheet.sheets} sheets; C-103: ${sheet.inside} of ${sheet.nIn} samples inside changed, ${sheet.outside} of ${sheet.nOut} outside; picked ${sheet.picked.join()}; fetched again ${sheet.again}`);
+
+    // ---- the area that drains through the ground: the streams of the site as lines that run downhill when
+    // water is let to move, and the area itself as a picture over the ground (worked out when the pack was built)
+    const acc = await S(async () => {
+      const E = SBV2.engine, G = SBV2.ground, cam = Array.from(E.camera()), wait = ms => new Promise(r => setTimeout(r, ms));
+      const ST = "framework/accum_streams", RA = "framework/accum_raster";
+      const row = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+      const shot = t => { const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(t); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return g.getImageData(0, 0, 400, 250).data; };
+      const differ = (a, b, by = 24) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > by) n++; return n / (a.length / 4); };
+      const before = [row(ST), row(RA)];
+      const was = G.flow();
+      // the hillside east of the impoundment, from above
+      E.fly(6374300, 2127900, 0, 89, 3500, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const t = performance.now();
+      G.setFlow(true);
+      const idle = differ(shot(t), shot(t + 300));
+      G.setFlow(false);
+      const bare = shot(t);
+      E.set_layer(ST, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !row(ST).loaded; k++) await wait(50);
+      await SBV2.settled(60000);
+      const lines = shot(t);
+      // a stream under the pointer says what it is
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
+      let named = "";
+      for (let j = 0.3; j < 0.75 && !named; j += 0.02) for (let i = 0.3; i < 0.8 && !named; i += 0.01) named = JSON.parse(E.pick_features(i * W, j * H)).find(f => f.layer === ST)?.name ?? "";
+      const still = differ(shot(t), shot(t + 300));
+      G.setFlow(true);
+      const moved = differ(shot(t), shot(t + 300));
+      G.setFlow(false);
+      E.set_layer(RA, true, 0.75); SBV2.kick();
+      for (let k = 0; k < 400 && !row(RA).picture; k++) await wait(50);
+      await SBV2.settled(60000);
+      const washed = differ(lines, shot(t), 12);
+      const arrived = [row(ST), row(RA)];
+      E.set_layer(ST, before[0].on, before[0].opacity); E.set_layer(RA, before[1].on, before[1].opacity);
+      G.setFlow(was);
+      E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { before: before.map(r => [r.on, r.picture]), features: arrived[0].features, classes: arrived[0].classes.map(c => c.name), scale: arrived[1].classes.length, picture: arrived[1].picture, opacity: arrived[1].opacity, drawn: differ(bare, lines), named, idle, still, moved, washed };
+    });
+    check(mode, "the site's streams are lines that run downhill when water is let to move, and the area through the ground is a picture over it", !acc.before[0][0] && !acc.before[1][0] && acc.before[1][1] === false && acc.features === 101 && acc.classes.join() === "order 1,order 2,order 3,order 4" && acc.scale === 5 && acc.picture === true && Math.abs(acc.opacity - 0.75) < 1e-6 && acc.drawn > 0.003 && /^Stream · order [1-4]$/.test(acc.named) && acc.still === 0 && acc.moved > acc.idle + 0.0003 && acc.washed > 0.1, JSON.stringify(acc));
 
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them

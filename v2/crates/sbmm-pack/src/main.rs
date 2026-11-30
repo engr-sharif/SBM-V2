@@ -12,6 +12,7 @@
 //! map layers — vector chunks `v/…`, their attributes `p/…` and the `catalog`
 //! that declares them — are built in `layers.rs`.
 
+mod accum;
 mod drainage;
 mod layers;
 mod trees;

@@ -2453,7 +2453,13 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             }
         }
         // a picture: the file the registration names, byte for byte, over the rectangle it gives
-        if let Some(p) = &d.picture {
+        if let Some(p) = d.picture.as_ref().filter(|_| d.id == crate::accum::RASTER) {
+            // (computed, not read: the accumulation's own check reads it back pixel by pixel)
+            if !drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.pictured(p, &file(&p.chunk).unwrap_or_default())) {
+                bad.push("its picture is not the accumulation made again".into());
+            }
+            pictures += 1;
+        } else if let Some(p) = &d.picture {
             let pb = file(&p.chunk)?;
             let ea: serde_json::Value = serde_json::from_str(&fs::read_to_string(repo.join("data/design_ea.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             let sheet = ea["sheets"].as_object().and_then(|m| m.iter().find(|(k, _)| format!("i/sheet_{}", slug(k)) == p.chunk)).map(|(_, s)| &s["raster"]);
@@ -2543,7 +2549,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", d.id, v.features.len(), verts, vb.len(), if d.on { "on" } else { "off" }, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
         ok &= bad.is_empty();
     }
-    println!("{} layers, {} features, {} bytes of geometry and attributes; {} pictures, each the registered sheet byte for byte over its rectangle", cat.layers.len(), tot_f, tot_b, pictures);
+    println!("{} layers, {} features, {} bytes of geometry and attributes; {} pictures, each the registered sheet (or the raster made again) byte for byte over its rectangle", cat.layers.len(), tot_f, tot_b, pictures);
     match verify_metals(repo, &cat, &file, &metal_names) {
         Ok(said) => said.iter().for_each(|l| println!("lab metals: {l}")),
         Err(why) => {
@@ -2593,6 +2599,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     }
     if let Some(d) = &drain {
         ok &= d.check(&file, &cat, origin)?;
+        if let Some(f) = &d.flow {
+            ok &= f.check(&file, &cat, origin, d.merged())?;
+        }
     }
     // the boot bundle carries the catalog and every on layer's geometry, and no attributes
     let bb = fs::read(out.join("http/boot.bin")).map_err(|e| e.to_string())?;
