@@ -65,6 +65,80 @@ pub fn dem(name: &str) -> &'static Grid {
     &stack()[k]
 }
 
+/// A design surface of `data/design/surfaces.json`, decoded the way a DEM is
+/// (the same terrain-RGB, its step called `zstep`), SOUTH-up.
+pub struct Surface {
+    pub x0: f64,
+    pub y0: f64,
+    pub cell: f64,
+    pub w: usize,
+    pub h: usize,
+    pub z: Vec<f32>,
+    pub zstep: f64,
+    /// The box of the manifest's footprint.
+    pub bbox: [f64; 4],
+}
+
+impl Surface {
+    /// The window a job is handed (`js/refsurf.js` `gridSpec(f, bbox)`): the
+    /// box and one cell around it, clamped to the raster. `(x0, y0, nx, ny, z)`.
+    pub fn window(&self, bbox: [f64; 4]) -> (f64, f64, usize, usize, Vec<f32>) {
+        let c = self.cell;
+        let i0 = (((bbox[0] - self.x0) / c).floor() as i64 - 1).max(0) as usize;
+        let j0 = (((bbox[1] - self.y0) / c).floor() as i64 - 1).max(0) as usize;
+        let i1 = (((bbox[2] - self.x0) / c).ceil() as i64 + 1).min(self.w as i64 - 1) as usize;
+        let j1 = (((bbox[3] - self.y0) / c).ceil() as i64 + 1).min(self.h as i64 - 1) as usize;
+        let (nx, ny) = (i1 - i0 + 1, j1 - j0 + 1);
+        let mut z = Vec::with_capacity(nx * ny);
+        for j in j0..=j1 {
+            z.extend_from_slice(&self.z[j * self.w + i0..j * self.w + i0 + nx]);
+        }
+        (self.x0 + i0 as f64 * c, self.y0 + j0 as f64 * c, nx, ny, z)
+    }
+}
+
+pub fn surface(id: &str) -> Surface {
+    let m = read_json("data/design/surfaces.json");
+    let s = m["surfaces"].as_array().expect("surfaces").iter()
+        .find(|s| s["id"] == id).unwrap_or_else(|| panic!("no design surface {id}"));
+    let r = &s["raster"];
+    let f = |k: &str| r[k].as_f64().unwrap_or_else(|| panic!("{id}: raster.{k}"));
+    let (w, h) = (f("w") as usize, f("h") as usize);
+    let (zmin, zstep) = (f("zmin"), f("zstep"));
+    let png = r["png"].as_str().expect("raster.png");
+    let (pw, ph, ch, line, buf) = rgb(&repo().join("data/design").join(png));
+    assert_eq!((pw, ph), (w, h), "{id}: png vs manifest size");
+    let mut z = vec![0f32; w * h];
+    for row in 0..h {
+        let src = &buf[row * line..];
+        let dst = (h - 1 - row) * w;
+        for cx in 0..w {
+            let v = src[cx * ch] as u32 * 256 + src[cx * ch + 1] as u32;
+            z[dst + cx] = if v == 0 { f32::NAN } else { (zmin + (v as f64 - 1.0) * zstep) as f32 };
+        }
+    }
+    let fp = pts2(&s["footprint"]);
+    let bbox = fp.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+        |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    Surface { x0: f("x0"), y0: f("y0"), cell: f("step"), w, h, z, zstep, bbox }
+}
+
+/// An 8-bit RGB / RGBA PNG: `(width, height, channels, line size, bytes)`.
+fn rgb(path: &std::path::Path) -> (usize, usize, usize, usize, Vec<u8>) {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut dec = png::Decoder::new(&bytes[..]);
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut rd = dec.read_info().expect("png header");
+    let mut buf = vec![0u8; rd.output_buffer_size()];
+    let info = rd.next_frame(&mut buf).expect("png frame");
+    let ch = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        c => panic!("{}: expected RGB/RGBA, got {c:?}", path.display()),
+    };
+    (info.width as usize, info.height as usize, ch, info.line_size, buf)
+}
+
 pub fn pts2(v: &serde_json::Value) -> Vec<[f64; 2]> {
     v.as_array().expect("array").iter()
         .map(|p| [p[0].as_f64().unwrap(), p[1].as_f64().unwrap()]).collect()
