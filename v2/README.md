@@ -18,7 +18,16 @@ wasm-bindgen --target web --out-dir spike/pkg target/wasm32-unknown-unknown/rele
 cd spike && xvfb-run -a -s "-screen 0 1600x1000x24" node run.mjs   # both backends: timings + screenshots
 ```
 
-`spike/` is the test page for the engine described in the plan (§3): it boots
-from `pack/http/boot.bin` and streams the rest. WebGPU draws nothing in headless
-Chromium on a machine with no GPU; it needs a window, which is what `xvfb-run`
-gives it. `?gl=1` forces WebGL2, `?aniso=8` turns anisotropic filtering on.
+`app/` is the page (strict TypeScript, Vite):
+
+```
+cd app && npm ci
+npm run wasm        # the engine -> src/pkg
+npm run check       # tsc
+npm run build       # dist/hosted (serve it) and dist/portable (double-click index.html)
+xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs   # WebGPU, WebGL2 and file://
+```
+
+WebGPU draws nothing in headless Chromium on a machine with no GPU; it needs a
+window, which is what `xvfb-run` gives it. `?gl` forces WebGL2, `?perf` shows
+the frame's numbers (or press `` ` ``), `?aniso=8` turns anisotropic filtering on.

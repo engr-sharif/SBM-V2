@@ -60,7 +60,7 @@ impl TileIndex {
         }
         let z_lo = *l.levels.keys().next()?;
         let z_hi = *l.levels.keys().next_back()?;
-        Some(TileIndex { origin: m.origin, zmin: l.zmin, step: l.step, z_lo, z_hi, tiles, partial })
+        Some(TileIndex { origin: l.origin.unwrap_or(m.origin), zmin: l.zmin, step: l.step, z_lo, z_hi, tiles, partial })
     }
 
     pub fn new(origin: [f64; 2], zmin: f32, step: f32, ids: impl IntoIterator<Item = TileId>, partial: &[i32]) -> TileIndex {
@@ -227,6 +227,12 @@ impl Ground {
 
     /// Choose the patches for one frame.
     pub fn select(&mut self, view: &View, cfg: &LodConfig) -> Selection {
+        self.select_under(view, cfg, None)
+    }
+
+    /// The same, for a ground that lies under another: nodes the other one
+    /// wholly `hides` are neither drawn nor asked for.
+    pub fn select_under(&mut self, view: &View, cfg: &LodConfig, under: Option<&Coverage>) -> Selection {
         self.frame += 1;
         let mut s = Selection { range0: Self::range0(cfg, view.px_per_rad), ..Default::default() };
         let mut wanted: Vec<(f32, TileId)> = Vec::new();
@@ -239,20 +245,24 @@ impl Ground {
             }
             for sy in 0..SUB {
                 for sx in 0..SUB {
-                    self.node(top, t.x * SUB + sx, t.y * SUB + sy, view, cfg, &mut s, &mut wanted);
+                    self.node(top, t.x * SUB + sx, t.y * SUB + sy, view, cfg, under, &mut s, &mut wanted);
                 }
             }
         }
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         wanted.dedup_by_key(|w| w.1);
         s.wanted = wanted.into_iter().map(|w| w.1).collect();
+        // no more than there is room for (see `ImagePager::want`): the nearest get it
+        let frame = self.frame;
+        let room = self.free.len() + self.slots.iter().filter(|(k, v)| k.z < self.pin_z && v.used < frame).count();
+        s.wanted.truncate(room);
         s
     }
 
     /// Returns true when the node's ground is accounted for; false when the
     /// caller must draw it at its own, coarser level.
     #[allow(clippy::too_many_arguments)]
-    fn node(&mut self, z: i32, sx: u32, sy: u32, view: &View, cfg: &LodConfig, s: &mut Selection, wanted: &mut Vec<(f32, TileId)>) -> bool {
+    fn node(&mut self, z: i32, sx: u32, sy: u32, view: &View, cfg: &LodConfig, under: Option<&Coverage>, s: &mut Selection, wanted: &mut Vec<(f32, TileId)>) -> bool {
         s.visited += 1;
         let id = TileId { z, x: sx / SUB, y: sy / SUB };
         let frame = self.frame;
@@ -276,6 +286,11 @@ impl Ground {
             return false;
         }
         if view.culls_aabb(lo, hi) {
+            s.culled += 1;
+            return true;
+        }
+        let (wx, wy) = (self.index.origin[0] + sx as f64 * n, self.index.origin[1] + sy as f64 * n);
+        if under.is_some_and(|c| c.hides(wx, wy, wx + n, wy + n)) {
             s.culled += 1;
             return true;
         }
@@ -312,7 +327,7 @@ impl Ground {
                         let ci = c.sub[((cy % SUB) * SUB + cx % SUB) as usize];
                         // a partial level is complete here, or it is not used here
                         if !(self.index.is_partial(z - 1) && !ci.full) {
-                            done = self.node(z - 1, cx, cy, view, cfg, s, wanted);
+                            done = self.node(z - 1, cx, cy, view, cfg, under, s, wanted);
                         }
                     }
                 }
@@ -322,6 +337,101 @@ impl Ground {
             }
         }
         true
+    }
+}
+
+/// Where a ground has ground: one byte per node of a level, for another layer
+/// to tuck itself under. 255 well inside, falling to 0 at the edge and beyond.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coverage {
+    /// World position of node (0, 0), and the node spacing, feet.
+    pub origin: [f64; 2],
+    pub cell: f64,
+    pub w: u32,
+    pub h: u32,
+    /// Row 0 = south.
+    pub data: Vec<u8>,
+    /// Running count of nodes that are NOT fully inside, summed from the
+    /// south-west: any box can then be asked in four reads.
+    outside: Vec<u32>,
+}
+
+impl Coverage {
+    fn new(origin: [f64; 2], cell: f64, w: u32, h: u32, data: Vec<u8>) -> Coverage {
+        let (wn, hn) = (w as usize, h as usize);
+        let mut outside = vec![0u32; (wn + 1) * (hn + 1)];
+        for j in 0..hn {
+            let mut row = 0u32;
+            for i in 0..wn {
+                row += (data[j * wn + i] != 255) as u32;
+                outside[(j + 1) * (wn + 1) + i + 1] = outside[j * (wn + 1) + i + 1] + row;
+            }
+        }
+        Coverage { origin, cell, w, h, data, outside }
+    }
+
+    /// True when every node in and around the box is fully inside: ground
+    /// drawn under that box by another layer could not be seen.
+    pub fn hides(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+        let i0 = ((x0 - self.origin[0]) / self.cell).floor() as i64;
+        let j0 = ((y0 - self.origin[1]) / self.cell).floor() as i64;
+        let i1 = ((x1 - self.origin[0]) / self.cell).ceil() as i64;
+        let j1 = ((y1 - self.origin[1]) / self.cell).ceil() as i64;
+        if i0 < 0 || j0 < 0 || i1 >= self.w as i64 || j1 >= self.h as i64 {
+            return false;
+        }
+        let at = |i: i64, j: i64| self.outside[j as usize * (self.w as usize + 1) + i as usize];
+        at(i1 + 1, j1 + 1) + at(i0, j0) - at(i0, j1 + 1) - at(i1 + 1, j0) == 0
+    }
+}
+
+impl Ground {
+    /// The coverage at level `z`, once every tile of that level is resident.
+    /// A node counts as inside by how many cells it is from the nearest node
+    /// with no ground: `ramp` cells or more is fully inside.
+    pub fn coverage(&self, z: i32, ramp: u32) -> Option<Coverage> {
+        let ids: Vec<TileId> = self.index.tiles_at(z).collect();
+        if ids.is_empty() || ids.iter().any(|id| !self.slots.contains_key(id)) {
+            return None;
+        }
+        let (x0, y0) = (ids.iter().map(|t| t.x).min()?, ids.iter().map(|t| t.y).min()?);
+        let (x1, y1) = (ids.iter().map(|t| t.x).max()?, ids.iter().map(|t| t.y).max()?);
+        let (w, h) = (((x1 - x0 + 1) * TILE + 1) as usize, ((y1 - y0 + 1) * TILE + 1) as usize);
+        let n = crate::pack::NODES as usize;
+        // distance in cells to the nearest node without ground, by a two-pass chamfer
+        let far = (ramp * 4 + 4) as u16;
+        let mut d = vec![0u16; w * h];
+        for id in &ids {
+            let data = &self.slots[id].data;
+            let (bx, by) = (((id.x - x0) * TILE) as usize, ((id.y - y0) * TILE) as usize);
+            for j in 0..n {
+                for i in 0..n {
+                    if data[j * n + i] != 0 {
+                        d[(by + j) * w + bx + i] = far;
+                    }
+                }
+            }
+        }
+        let at = |d: &[u16], i: isize, j: isize| if i < 0 || j < 0 || i >= w as isize || j >= h as isize { 0 } else { d[j as usize * w + i as usize] };
+        for pass in 0..2 {
+            let fwd = pass == 0;
+            for jj in 0..h as isize {
+                let j = if fwd { jj } else { h as isize - 1 - jj };
+                for ii in 0..w as isize {
+                    let i = if fwd { ii } else { w as isize - 1 - ii };
+                    let s = if fwd { -1 } else { 1 };
+                    // 3 for a step along an axis, 4 for a diagonal: thirds of a cell
+                    let best = (at(&d, i + s, j) + 3).min(at(&d, i, j + s) + 3).min(at(&d, i + s, j + s) + 4).min(at(&d, i - s, j + s) + 4);
+                    let k = j as usize * w + i as usize;
+                    d[k] = d[k].min(best);
+                }
+            }
+        }
+        let full = (ramp * 3) as f32;
+        // the outermost node with ground is one step from none: that is the edge, 0
+        let data = d.iter().map(|&v| ((v.saturating_sub(3) as f32 / full).min(1.0) * 255.0) as u8).collect();
+        let cell = (2.0f64).powi(z);
+        Some(Coverage::new([self.index.origin[0] + (x0 * TILE) as f64 * cell, self.index.origin[1] + (y0 * TILE) as f64 * cell], cell, w as u32, h as u32, data))
     }
 }
 
@@ -547,6 +657,39 @@ mod tests {
         assert!(a != 0 && b != 0);
         let want = 0.5 * (g.index.decode(a) + g.index.decode(b));
         assert!((at(&g, x, y).unwrap() - want).abs() < 1e-3);
+    }
+
+    #[test]
+    fn coverage_is_full_well_inside_and_nothing_at_the_edge_and_waits_for_its_tiles() {
+        let tiles = all_tiles();
+        let mut g = ground(&tiles, 64);
+        assert_eq!(g.coverage(1, 4), None, "not until the level is resident");
+        for t in tiles.iter().filter(|t| t.z == 1) {
+            g.insert(t);
+        }
+        let c = g.coverage(1, 4).unwrap();
+        assert_eq!((c.w, c.h, c.cell), (SIDE / 2 / TILE * TILE + 1, SIDE / 2 / TILE * TILE + 1, 2.0));
+        assert_eq!(c.origin, ORIGIN);
+        let at = |x: u32, y: u32| c.data[(y / 2 * c.w + x / 2) as usize];
+        assert_eq!(at(1000, 1000), 255, "the middle is inside");
+        assert_eq!(at(0, 1000), 0, "the outermost node has nothing beyond it");
+        assert!(at(4, 1000) > 0 && at(4, 1000) < 255, "and the ramp is between: {}", at(4, 1000));
+        assert_eq!(at(8, 1000), 255, "four cells in is fully inside");
+        // a box well inside is hidden; one that reaches the ramp, or leaves the map, is not
+        let o = |x: f64, y: f64| (ORIGIN[0] + x, ORIGIN[1] + y);
+        let hides = |x0: f64, y0: f64, x1: f64, y1: f64| c.hides(o(x0, y0).0, o(x0, y0).1, o(x1, y1).0, o(x1, y1).1);
+        assert!(hides(500.0, 500.0, 900.0, 900.0));
+        assert!(!hides(6.0, 500.0, 900.0, 900.0) && !hides(-64.0, 500.0, 900.0, 900.0) && !hides(500.0, 500.0, 2100.0, 900.0));
+
+        // a ground lying under this one draws nothing where it is hidden
+        let mut below = ground(&tiles, 64);
+        for t in &tiles {
+            below.insert(t);
+        }
+        let v = cam(900.0, 0.9, 0.0, 0.0, 0.3);
+        let (all, some) = (below.select(&v, &LodConfig::default()), below.select_under(&v, &LodConfig::default(), Some(&c)));
+        assert!(some.patches.len() < all.patches.len() / 2, "{} of {} patches left", some.patches.len(), all.patches.len());
+        assert!(!some.patches.is_empty(), "the edge is still drawn");
     }
 
     #[test]

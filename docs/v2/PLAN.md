@@ -60,9 +60,9 @@ Before committing the plan to Rust and WebGPU, the riskiest part was built:
 photograph on it. It first loaded the grid whole; it now **streams**: the page
 downloads a 0.43 MB boot bundle, draws, and fetches the rest by need.
 
-![plan view: the same scene from above, WebGL2](img/engine_plan_webgl2.png)
+![the site in the country around it, WebGL2](img/engine_country_webgl2.png)
 
-![low over the mine, WebGPU](img/engine_near_webgpu.png)
+![plan view: the same scene from above, WebGPU](img/engine_plan_country_webgpu.png)
 
 Same machine, same software renderer, 1440 × 900:
 
@@ -101,11 +101,38 @@ What is in it:
 neighbours differ by at most one level, streaming converges, eviction never
 takes what a frame is using, the codec round-trips and refuses damaged data).
 
-Known and not yet done: while tiles are still arriving a seam can open between
-two levels (no skirts yet); uploads are not yet spread over a per-frame budget,
-so settling a new view under the software renderer takes seconds; anisotropic
-filtering of the photograph is built and off on software renderers (it doubled
-the frame there; on a GPU it is nearly free).
+Since then (same phase):
+
+- **the app** (`v2/app`): a strict-TypeScript page around the engine, built
+  twice from one source — hosted (ES modules, the pack over HTTP) and
+  **portable**, a folder that opens by double-clicking `index.html`: one classic
+  script, the engine and every chunk of the pack as script files, nothing
+  fetched;
+- **the camera** (`sbmm-core/src/rig.rs`): one rule — the ground under the
+  pointer stays under the pointer. Drag pans, the wheel zooms about the cursor,
+  a right-drag orbits about the point it began on, with inertia and eased
+  flights that always settle. The lens follows the tilt: straight down it is a
+  two-degree lens, a true map; tilting opens it to perspective. Plan and 3D are
+  one camera, and an idle view draws no frame;
+- **the country around the survey**: public USGS 3DEP elevation and NAIP 2022
+  imagery out to 12 miles, on the app's own lattice (`tools/world`; it agrees
+  with the survey to a median of -0.09 ft over 665,962 shared nodes). It is a
+  second ground that tucks itself under the survey wherever the survey has
+  ground, Clear Lake is drawn as water, and the reading under the pointer says
+  when it is public data and not the survey;
+- sky, haze with distance, skirts under patch edges, heights kept on the CPU so
+  the pick needs no read-back.
+
+Measured by `v2/app/test/run.mjs` (real pointer events; WebGPU, WebGL2 and the
+portable folder over `file://`; 40 checks each): first frame from a **1.04 MB**
+bundle; a low tilted view to the horizon is 636,000 triangles and 590 ms
+(WebGL2) on the software renderer; a whole session of zooming, tilting and
+orbiting streams about 12 MB.
+
+63 native tests cover the rules. Known and not yet done: the engine still runs
+on the page's thread; the photograph is sharpened at grazing angles only on a
+real GPU (anisotropic filtering doubles a software frame); the survey's winter
+photograph and the public summer one differ in colour at the survey's edge.
 
 ## 4. The scoreboard
 

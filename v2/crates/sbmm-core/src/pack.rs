@@ -266,6 +266,15 @@ pub struct Layer {
     /// Level -> its tiles. A level is `partial` when it exists only over part
     /// of the ground the next coarser level covers.
     pub levels: BTreeMap<i32, Level>,
+    /// The south-west corner of THIS layer's lattice, when it is not the
+    /// pack's: a layer that reaches beyond the survey starts further out. It
+    /// differs from the pack's origin by a whole number of the layer's
+    /// coarsest tiles, so the two lattices share their nodes at every level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[f64; 2]>,
+    /// For heights: ground at or below this elevation is open water.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -394,7 +403,7 @@ mod tests {
         let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]) };
         let mut lv = BTreeMap::new();
         lv.insert(-1, Level { cell: 0.5, partial: true, tiles: vec![TileRef(3, 4, 1200, "abcd".into())] });
-        m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv });
+        m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv, origin: None, water: None });
         assert_eq!(Manifest::from_json(&m.to_json()).unwrap(), m);
     }
 }

@@ -1,0 +1,95 @@
+# V2 — the new engine (v2/). Separate from the matrix: the current app's
+# suite does not run V2 and V2's does not run the current app.
+#
+#   rules     cargo test: the engine's rules and the pack's formats, natively
+#   pack      the data pack built from the repository's rasters, every height verified
+#   app       the engine compiled to WebAssembly, the page type-checked and built twice
+#   browser   the built app driven on WebGL2 and from file:// (software renderer)
+#
+# The portable build — a folder that opens by double-clicking index.html — is
+# uploaded as the artifact `sbmm-v2-portable`.
+name: v2
+
+on:
+  pull_request:
+    paths: ["v2/**", "data/world/**", ".github/workflows/v2.yml"]
+  push:
+    branches: [main]
+    paths: ["v2/**", "data/world/**", ".github/workflows/v2.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: v2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/wasm-bindgen
+            v2/target
+          key: v2-cargo-${{ runner.os }}-${{ hashFiles('v2/Cargo.lock') }}
+          restore-keys: v2-cargo-${{ runner.os }}-
+
+      - name: Rules (cargo test)
+        run: cargo test -p sbmm-core -p sbmm-pack
+
+      - name: Data pack, verified
+        run: cargo run --release -p sbmm-pack -- .. pack "$(git log -1 --format=%cs)" --verify
+
+      - name: wasm-bindgen
+        run: command -v wasm-bindgen || cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+      - name: App (wasm, types, both builds)
+        working-directory: v2/app
+        run: |
+          npm ci
+          npm run wasm
+          npm run check
+          npm run build
+
+      - name: Browser
+        working-directory: v2/app
+        run: |
+          npx playwright install --with-deps chromium
+          xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs gl,file
+
+      - name: Upload the portable build
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbmm-v2-portable
+          path: v2/app/dist/portable
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-shots
+          path: v2/app/test/shots
+          retention-days: 7
+          if-no-files-found: ignore

@@ -16,13 +16,12 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
+import { chromium } from "playwright";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(HERE, "../dist");
 const SHOTS = path.join(HERE, "shots");
 fs.mkdirSync(SHOTS, { recursive: true });
-const { chromium } = createRequire(path.resolve(HERE, "../../../test/x.js"))("playwright");
 const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".bin": "application/octet-stream" };
@@ -70,7 +69,14 @@ for (const mode of modes) {
     // how much of the view is ground (unlike the corner, which is beyond the survey), and how varied it is
     const lit = () => S(() => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let n = 0; const seen = new Set(); for (let i = 0; i < d.length; i += 4) { if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 24) n++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); } return { ground: +(n / (d.length / 4)).toFixed(3), colours: seen.size }; });
     const open = await lit();
-    check(mode, "the survey is on screen, in plan, with its photograph", open.ground > 0.25 && open.colours > 100, JSON.stringify(open));
+    check(mode, "the survey is on screen, in plan, with its photograph", open.colours > 100, JSON.stringify(open));
+    // beyond the survey: the lake to the west is water, the hills to the east are ground, both from public data
+    const px = (x, y) => page.evaluate(([x, y]) => { const c = document.createElement("canvas"); c.width = c.height = 1; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, x * SBV2.canvas.width / SBV2.canvas.clientWidth, y * SBV2.canvas.height / SBV2.canvas.clientHeight, 1, 1, 0, 0, 1, 1); return Array.from(g.getImageData(0, 0, 1, 1).data); }, [x, y]);
+    const lake = { at: await S(() => Array.from(SBV2.engine.pick(60, 450))), px: await px(60, 450) };
+    const hill = { at: await S(() => Array.from(SBV2.engine.pick(1380, 140))), px: await px(1380, 140) };
+    const src = await S(() => Array.from(SBV2.engine.sources()));
+    check(mode, "the lake beyond the survey is drawn as water, from public data", lake.at[3] === 0 && Math.abs(lake.at[2] - 1321.45) < 0.2 && lake.px[2] > lake.px[0] + 25, `${lake.at[2]?.toFixed(2)} ft, rgb ${lake.px.slice(0, 3)}`);
+    check(mode, "the hills beyond the survey are drawn with their photograph", hill.at[3] === 0 && hill.at[2] > 1340 && src[4] > 0 && hill.px[0] + hill.px[1] > 120, `${hill.at[2]?.toFixed(0)} ft, rgb ${hill.px.slice(0, 3)}, ${src[4]} patches`);
     const cam0 = await S(() => Array.from(SBV2.engine.camera()));
     check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
@@ -95,7 +101,7 @@ for (const mode of modes) {
     const g1 = await under(B);
     const ftPx = (await S(() => Array.from(SBV2.engine.camera())))[6];
     const slip = Math.hypot(g1[0] - g0[0], g1[1] - g0[1]);
-    check(mode, "a drag carries the grabbed ground to the cursor", g0.length === 3 && slip < ftPx * 1.5, `${slip.toFixed(2)} ft off at ${ftPx.toFixed(2)} ft/px`);
+    check(mode, "a drag carries the grabbed ground to the cursor", g0.length >= 3 && slip < ftPx * 1.5, `${slip.toFixed(2)} ft off at ${ftPx.toFixed(2)} ft/px`);
 
     // the wheel zooms about the cursor
     const C = [900, 380];
@@ -141,7 +147,7 @@ for (const mode of modes) {
     if (file) {
       const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
       check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
-    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 20e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
+    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 40e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
     const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };

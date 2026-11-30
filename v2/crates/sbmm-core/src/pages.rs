@@ -105,7 +105,12 @@ impl ImagePager {
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         out.dedup_by_key(|w| w.1);
         let mut seen = std::collections::HashSet::new();
-        out.into_iter().filter_map(|w| seen.insert(w.1).then_some(w.1)).collect()
+        let mut out: Vec<TileId> = out.into_iter().filter_map(|w| seen.insert(w.1).then_some(w.1)).collect();
+        // ask for no more than there is room for: a tile that cannot be kept would be
+        // fetched, dropped and asked for again, for ever. The nearest get the room.
+        let room = self.free.len() + self.slots.iter().filter(|(k, s)| k.z < self.pin_z && s.1 < frame).count();
+        out.truncate(room);
+        out
     }
 
     /// Side of the table at the finest level, in tiles: the top level is one
@@ -220,5 +225,19 @@ mod tests {
         p.want(&s, 800.0);
         assert!(p.insert(TileId { z: 1, x: 0, y: 1 }).is_some());
         assert!(p.is_resident(TileId { z: 2, x: 0, y: 0 }) && p.is_resident(TileId { z: 1, x: 0, y: 0 }) && !p.is_resident(TileId { z: 1, x: 1, y: 0 }));
+    }
+
+    #[test]
+    fn a_view_asks_for_no_more_than_there_is_room_for() {
+        // room for three; the top is pinned and resident, and the view could use sixteen level-0 tiles
+        let mut p = ImagePager::new(index(), 3, 2);
+        p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
+        let s = Selection { drawn: vec![([0.0, 0.0, 1024.0], (300.0f32).powi(2))], ..Default::default() };
+        let w = p.want(&s, 800.0);
+        assert!(!w.is_empty() && w.len() <= 2, "asked for {} with two layers free", w.len());
+        for id in &w {
+            assert!(p.insert(*id).is_some(), "and everything asked for fits");
+        }
+        assert_eq!(p.want(&s, 800.0), vec![], "full of tiles in use: nothing more is asked for");
     }
 }

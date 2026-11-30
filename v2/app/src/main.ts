@@ -53,11 +53,15 @@ function drew(canvas: HTMLCanvasElement): boolean {
 async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Uint8Array, forceGl: boolean, dpr: number, kick: () => void) {
   const engine = await Engine.create(canvas, canvas.clientWidth, canvas.clientHeight, dpr, forceGl);
   const entries = Engine.bundle_entries(boot) as (string | Uint8Array)[];
-  engine.set_manifest(new TextDecoder().decode(entries[1] as Uint8Array));
+  const manifest = new TextDecoder().decode(entries[1] as Uint8Array);
+  engine.set_manifest(manifest);
+  const layers = (JSON.parse(manifest) as { layers: Record<string, { kind: string }> }).layers;
+  const heights = new Set(Object.keys(layers).filter(k => layers[k]!.kind === "height"));
   const software = SOFTWARE.test(engine.backend()) || (/WebGpu/.test(engine.backend()) && (await softwareGpu()));
   engine.set_options(Number(q.get("px")) || (software ? 3 : 2), Number(q.get("z")) || 1, q.has("tint"), !q.has("noimg"));
+  engine.set_debug(Number(q.get("debug")) || 0);
   engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
-  const stream = new Stream(engine, transport, kick);
+  const stream = new Stream(engine, transport, heights, kick);
   const taking: Promise<void>[] = [];
   for (let i = 2; i < entries.length; i += 2) taking.push(stream.take(entries[i] as string, entries[i + 1] as Uint8Array));
   await Promise.all(taking);

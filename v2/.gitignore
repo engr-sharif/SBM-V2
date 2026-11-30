@@ -2,10 +2,6 @@ target/
 app/node_modules/
 app/dist/
 pkg/
-spike/data/
-spike/pkg/
-spike/*.png
-spike/run.log
 pack/
 app/src/pkg/
 app/test/shots/

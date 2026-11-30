@@ -23,6 +23,8 @@ export class Stream {
   constructor(
     private engine: Engine,
     private transport: Transport,
+    /** The pack's layers that are heights; every other layer is pictures. */
+    private heights: ReadonlySet<string>,
     /** Ask for a frame: something arrived. */
     private kick: () => void,
   ) {}
@@ -36,7 +38,7 @@ export class Stream {
 
   /** A chunk in hand (the boot bundle's): decode and queue it like any other. */
   async take(key: string, bytes: Uint8Array): Promise<void> {
-    if (key.startsWith("h/")) this.ready.push({ key, bytes });
+    if (this.heights.has(key.slice(0, key.indexOf("/")))) this.ready.push({ key, bytes });
     else this.ready.push({ key, bitmap: await decode(bytes) });
   }
 
@@ -73,11 +75,9 @@ export class Stream {
     let fed = false;
     while (this.ready.length) {
       const a = this.ready.shift()!;
-      if ("bytes" in a) this.engine.put_height(a.bytes);
-      else {
-        const [, z, x, y] = a.key.split("/");
-        this.engine.put_image(Number(z), Number(x), Number(y), a.bitmap);
-      }
+      const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
+      if ("bytes" in a) this.engine.put_height(layer, a.bytes);
+      else this.engine.put_image(layer, Number(z), Number(x), Number(y), a.bitmap);
       fed = true;
       if (performance.now() - t0 > budgetMs) break;
     }

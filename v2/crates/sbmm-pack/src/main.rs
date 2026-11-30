@@ -1,12 +1,16 @@
 //! sbmm-pack — builds the data pack the engine streams from the repo's rasters.
 //!
-//! `sbmm-pack <repo> [out-dir] [built-date] [--verify]`
+//! `sbmm-pack <repo> [out-dir] [built-date] [--verify] [--grade-check=<prefix>]`
 //!
 //! Height tiles (layer `h`) are evaluated node by node from the three terrain
 //! grids by THE HEIGHT RULE of `sbmm_core::pack`: the stack is
 //! `[dem_abp, dem_res, dem_site]` and a node takes the value of the first grid
 //! that has a lattice node exactly there with data. Image tiles (layer
-//! `ortho`) are the existing JPEG pyramid passed through byte for byte.
+//! `ortho`) are the existing JPEG pyramid passed through byte for byte. The
+//! world layers `w` and `world` (public elevation and imagery around the
+//! survey, on their own lattice origin) are built in `world.rs`.
+
+mod world;
 
 use base64::Engine;
 use rayon::prelude::*;
@@ -363,6 +367,7 @@ fn run() -> R<()> {
     let repo = PathBuf::from(pos.first().ok_or("usage: sbmm-pack <repo> [out-dir] [built-date] [--verify]")?);
     let out = pos.get(1).map(PathBuf::from).unwrap_or_else(|| repo.join("v2/pack"));
     let built = pos.get(2).map(|s| s.to_string()).unwrap_or_else(|| "unknown".into());
+    let grade_check = args.iter().find_map(|a| a.strip_prefix("--grade-check="));
 
     let (stack, origin) = load_grids(&repo)?;
     for g in &stack {
@@ -387,6 +392,24 @@ fn run() -> R<()> {
         );
     }
 
+    // ---- the world layers
+    let world = world::load(&repo, origin, grade_check)?;
+    let (wchunks, ichunks, ilevels) = match &world {
+        None => {
+            println!("no data/world/: the world layers w and world are not built");
+            (Vec::new(), Vec::new(), Vec::new())
+        }
+        Some(w) => {
+            println!("world: {}", w.water_note);
+            println!("world: {}", w.grade.describe());
+            let wc = w.build_heights();
+            println!("world height tiles built in {:.1} s", t0.elapsed().as_secs_f64());
+            let (ic, il) = w.build_images()?;
+            println!("world image tiles built in {:.1} s", t0.elapsed().as_secs_f64());
+            (wc, ic, il)
+        }
+    };
+
     // ---- manifest
     let mut layers = BTreeMap::new();
     let mut hl = BTreeMap::new();
@@ -397,16 +420,33 @@ fn run() -> R<()> {
     for (&z, &(cell, partial)) in &ortho.levels {
         ol.insert(z, Level { cell, partial, tiles: Vec::new() });
     }
-    let all: Vec<&Chunk> = hchunks.iter().chain(ortho.chunks.iter()).collect();
+    let mut wl = BTreeMap::new();
+    for (z, partial) in world::H_LEVELS {
+        wl.insert(z, Level { cell: (1u64 << z) as f64, partial, tiles: Vec::new() });
+    }
+    let mut il = BTreeMap::new();
+    for &(z, partial) in &ilevels {
+        il.insert(z, Level { cell: (1u64 << z) as f64, partial, tiles: Vec::new() });
+    }
+    let all: Vec<&Chunk> = hchunks.iter().chain(ortho.chunks.iter()).chain(wchunks.iter()).chain(ichunks.iter()).collect();
     for c in &all {
-        let lv = if c.layer == "h" { &mut hl } else { &mut ol };
+        let lv = match c.layer {
+            "h" => &mut hl,
+            "ortho" => &mut ol,
+            "w" => &mut wl,
+            _ => &mut il,
+        };
         lv.get_mut(&c.z).unwrap().tiles.push(TileRef(c.x, c.y, c.bytes.len() as u32, c.name.clone()));
     }
-    for l in hl.values_mut().chain(ol.values_mut()) {
+    for l in hl.values_mut().chain(ol.values_mut()).chain(wl.values_mut()).chain(il.values_mut()) {
         l.tiles.sort_by_key(|t| (t.1, t.0));
     }
-    layers.insert("h".to_string(), Layer { kind: "height".into(), mime: None, zmin: stack[0].zmin as f32, step: stack[0].step as f32, levels: hl });
-    layers.insert("ortho".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: ol });
+    layers.insert("h".to_string(), Layer { kind: "height".into(), mime: None, zmin: stack[0].zmin as f32, step: stack[0].step as f32, levels: hl, origin: None, water: None });
+    layers.insert("ortho".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: ol, origin: None, water: None });
+    if let Some(w) = &world {
+        layers.insert("w".to_string(), Layer { kind: "height".into(), mime: None, zmin: world::WZMIN as f32, step: world::WSTEP as f32, levels: wl, origin: Some(w.wo), water: Some(w.water) });
+        layers.insert("world".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: il, origin: Some(w.wo), water: None });
+    }
     // the box of every surveyed node, over all three grids
     let mut ext = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     for g in &stack {
@@ -420,6 +460,14 @@ fn run() -> R<()> {
             }
         }
     }
+    let mut source = String::from("Heights from data/dem_abp, dem_res and dem_site (terrain-RGB PNG, stacked in that order by the height rule); imagery passed through from the datajs/tiles ortho pyramid.");
+    if let Some(w) = &world {
+        source.push_str(&format!(
+            " Layers w and world are NOT survey data: USGS 3DEP elevation and NAIP 2022 imagery via the USGS National Map services, fetched by tools/world/fetch_world.py into data/world/ (near box 8-ft nodes and 4-ft pixels, far box 64-ft nodes and 32-ft pixels), on their own lattice origin; w stacks near over far by the height rule, {}; world imagery {}.",
+            w.water_note,
+            w.grade.describe()
+        ));
+    }
     let mut man = Manifest {
         extent: ext[0].is_finite().then_some(ext),
         version: 1,
@@ -428,7 +476,7 @@ fn run() -> R<()> {
         tile: TILE,
         layers,
         boot: Vec::new(),
-        source: "Heights from data/dem_abp, dem_res and dem_site (terrain-RGB PNG, stacked in that order by the height rule); imagery passed through from the datajs/tiles ortho pyramid.".into(),
+        source,
     };
 
     // ---- output tree
@@ -450,7 +498,8 @@ fn run() -> R<()> {
     // ---- boot bundle
     let mut boot_z = BOOT_Z;
     let bundle = loop {
-        let mut sel: Vec<&&Chunk> = all.iter().filter(|c| c.z >= boot_z).collect();
+        // the world layers travel only at their two coarsest levels
+        let mut sel: Vec<&&Chunk> = all.iter().filter(|c| c.z >= if matches!(c.layer, "w" | "world") { world::BOOT_WORLD_Z } else { boot_z }).collect();
         sel.sort_by(|a, b| (a.layer, -a.z, a.y, a.x).cmp(&(b.layer, -b.z, b.y, b.x)));
         man.boot = sel.iter().map(|c| tile_key(c.layer, c.z, c.x, c.y)).collect();
         let mut entries = vec![("manifest".to_string(), man.to_json().into_bytes())];
@@ -484,7 +533,10 @@ fn run() -> R<()> {
     println!("built in {:.1} s", t0.elapsed().as_secs_f64());
 
     if verify {
-        let ok = run_verify(&repo, &out, &stack, origin, &hchunks, &index)?;
+        let mut ok = run_verify(&repo, &out, &stack, origin, &hchunks, &index)?;
+        if let Some(w) = &world {
+            ok &= world::verify(w, &out, &wchunks, &ichunks);
+        }
         println!("verified in {:.1} s total", t0.elapsed().as_secs_f64());
         if !ok {
             return Err("verification failed".into());

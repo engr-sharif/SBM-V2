@@ -49,7 +49,8 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     asked = false;
     if (!at) { coords.textContent = "—"; return; }
     const p = engine.pick(at[0], at[1]);
-    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft` : "—";
+    // beyond the survey the ground is public data: the reading says so
+    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${p[3] ? "" : "  · USGS 3DEP"}` : "—";
   };
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(read); } };
   canvas.addEventListener("pointermove", e => { const r = canvas.getBoundingClientRect(); at = [e.clientX - r.left, e.clientY - r.top]; ask(); });
