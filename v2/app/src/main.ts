@@ -12,6 +12,7 @@ import { nameLayers } from "./labels.ts";
 import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
+import { attachKeys } from "./keys.ts";
 import { attachSection, type Section } from "./section.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
@@ -141,6 +142,7 @@ async function start(): Promise<void> {
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); });
   section = attachSection(engine, stream, tools, kick);
   const locate = attachLocate(engine, kick, tools.say);
+  attachKeys();
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);

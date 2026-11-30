@@ -324,6 +324,17 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 body.sectioned #layers { max-height: calc(54% - 114px); }
 body.sectioned #card { max-height: calc(54% - 28px); }
 
+/* the keys and the gestures: a reference under the brand */
+#keysBtn { margin-left: 4px; align-self: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--dim); font: 600 11px/1 var(--sans); cursor: pointer; padding: 0; }
+#keysBtn:hover, #keysBtn[aria-expanded="true"] { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+#keys { position: absolute; left: 14px; top: 58px; width: 372px; max-height: calc(100% - 120px); overflow-y: auto; padding: 6px 14px 12px; z-index: 5; scrollbar-width: thin; }
+#keys[hidden] { display: none; }
+#keys h3 { margin: 10px 0 5px; font: 600 10.5px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+#keys dl { margin: 0; display: grid; grid-template-columns: 158px 1fr; gap: 5px 12px; font-size: 12px; align-items: baseline; }
+#keys dt { white-space: nowrap; color: var(--dim); }
+#keys dd { margin: 0; color: var(--text); }
+#keys kbd { font: 500 11px/1 var(--mono); color: var(--text); background: rgba(255, 255, 255, 0.07); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 5px; }
+
 /* ---- a phone. Last in the file: these win over the rules above ---- */
 @media (max-width: 600px) {
   /* a phone: the panel takes the width and the height down to the tools, over the brand and the view's own buttons (its own cross closes it); the card is a sheet above the tools */
@@ -331,6 +342,7 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #card, #card.haslog { left: 14px; right: 14px; top: auto; bottom: 108px; width: auto; max-width: none; max-height: 48%; z-index: 2; }
   #brand span { display: none; }
   #coords { display: none; }
+  #keys { right: 14px; width: auto; }
   #section { bottom: 108px; max-height: 50%; }
   #table { bottom: 108px; height: 46%; max-height: 50%; }
   #table > header { flex-wrap: wrap; row-gap: 5px; }

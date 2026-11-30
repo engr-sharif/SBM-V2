@@ -207,6 +207,15 @@ for (const mode of modes) {
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
+    // ---- the keys and the gestures are looked up under the brand, and put away by a press elsewhere
+    await page.keyboard.press("?");
+    const keysUp = await S(() => { const k = document.getElementById("keys"), r = k.getBoundingClientRect(); return { shown: !k.hidden, rows: k.querySelectorAll("dt").length, fence: /fence/i.test(k.textContent), inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, said: document.getElementById("keysBtn").getAttribute("aria-expanded") }; });
+    await page.mouse.click(900, 500);
+    await page.waitForTimeout(300);
+    // (the press was on the view: whatever card it opened is put away again)
+    const keysDown = await S(() => { document.getElementById("card").hidden = true; return document.getElementById("keys").hidden; });
+    check(mode, "the keys and gestures are a panel under the brand, opened by ? and put away by a press elsewhere", keysUp.shown && keysUp.rows >= 18 && keysUp.fence && keysUp.inside && keysUp.said === "true" && keysDown, `${keysUp.rows} rows`);
+
     // ---- a fence: a line drawn through three borings (each click snaps to its hole) is kept as a section through them
     const span = await S(async () => {
       const E = SBV2.engine, id = JSON.parse(E.layers()).layers.find(l => l.logs).id;
