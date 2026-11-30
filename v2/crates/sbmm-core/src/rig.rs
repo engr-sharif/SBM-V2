@@ -24,6 +24,12 @@ pub trait Surface {
     /// Ground elevation at a point, or `None` where there is no ground.
     fn height(&self, x: f64, y: f64) -> Option<f64>;
 
+    /// The lowest and highest ground in a box, if the surface can say without
+    /// being sampled point by point (`None`: sample it).
+    fn range(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64) -> Option<(f64, f64)> {
+        None
+    }
+
     /// Where a ray first meets the ground FROM ABOVE. A ray that comes in over
     /// ground that is not there and passes under the edge of ground that is has
     /// met a wall the survey does not have: that is no hit.

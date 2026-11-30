@@ -5,8 +5,10 @@
 // hand, and draws a frame only when something changed.
 
 import init, { Engine } from "./pkg/sbmm_web.js";
+import { gate } from "./gate.ts";
 import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
+import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
 
@@ -62,8 +64,10 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   engine.set_debug(Number(q.get("debug")) || 0);
   engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
   const stream = new Stream(engine, transport, heights, kick);
+  // the catalog first: a layer's geometry means nothing until the layer is declared
   const taking: Promise<void>[] = [];
-  for (let i = 2; i < entries.length; i += 2) taking.push(stream.take(entries[i] as string, entries[i + 1] as Uint8Array));
+  for (let i = 2; i < entries.length; i += 2) if (entries[i] === "catalog") taking.push(stream.take("catalog", entries[i + 1] as Uint8Array));
+  for (let i = 2; i < entries.length; i += 2) if (entries[i] !== "catalog") taking.push(stream.take(entries[i] as string, entries[i + 1] as Uint8Array));
   await Promise.all(taking);
   stream.feed(Infinity);
   engine.frame(performance.now());
@@ -71,6 +75,8 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
 }
 
 async function start(): Promise<void> {
+  // the gate goes up first; the app starts underneath it while the password is typed
+  const g = gate();
   let canvas = document.getElementById("view") as HTMLCanvasElement;
   const dpr = Math.min(Number(q.get("dpr")) || devicePixelRatio || 1, 2);
   const size = () => { canvas.width = Math.round(canvas.clientWidth * dpr); canvas.height = Math.round(canvas.clientHeight * dpr); };
@@ -83,6 +89,7 @@ async function start(): Promise<void> {
   const transport = __PORTABLE__ ? scriptTransport("./pack/") : httpTransport(q.get("pack") ?? "./pack/");
   const boot = await transport.boot();
   mark("boot");
+  g.status(`Loading the site · ${(boot.length / 1e6).toFixed(1)} MB`);
 
   // a frame is drawn when something asks for one, and never otherwise
   let scheduled = false;
@@ -107,6 +114,7 @@ async function start(): Promise<void> {
   const backend = engine.backend();
   attachInput(canvas, engine, kick);
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
+  attachLayers(canvas, engine, stream, kick);
 
   let frames = 0;
   let lastDrawn = 0;
@@ -135,8 +143,11 @@ async function start(): Promise<void> {
   stream.request();
   kick();
 
+  g.status("Ready");
+
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
+    gate: g,
     engine, stream, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
@@ -156,4 +167,7 @@ async function start(): Promise<void> {
   };
 }
 
-start().catch(e => { console.error(e); fatal("The view could not start", e); });
+// an engine fault is a trap inside WebAssembly: it reaches the page as an error event, not as a rejected promise
+let started = false;
+addEventListener("error", e => { if (!started) fatal("The view could not start", e.error ?? e.message); });
+start().then(() => { started = true; }, e => { console.error(e); fatal("The view could not start", e); });

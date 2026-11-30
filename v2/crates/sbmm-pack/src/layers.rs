@@ -1,0 +1,1720 @@
+//! The read-only map layers: decision units, piles, EA's native design GIS,
+//! the storm network, the August-2026 survey linework, the named site areas,
+//! the sample results, the baked point datasets and the survey contours.
+//!
+//! Each layer becomes three things in the pack: its geometry (`v/<name>`, an
+//! `SBV1` vector chunk), its attributes (`p/<name>`, a JSON array with one
+//! object per feature in the chunk's feature order) and its declaration in the
+//! catalog (`catalog`). The declaration restates how the current app draws the
+//! layer — its label, group, sub-heading, default, colours, widths, dashes,
+//! symbol — read off the module that builds it (named on each builder below),
+//! so a style that lives in the JS is written here once and nowhere else.
+//!
+//! The cultural-resources layers are NOT here and must never be: they are
+//! protected (NHPA s.304 / ARPA s.9) and the pack has no gate in front of it.
+//! `guard_cultural` fails the build if anything from data/cultural.json, or the
+//! word itself, turns up in any chunk this module wrote.
+
+use crate::{Grid, R};
+use sbmm_core::catalog::{Catalog, Class, Group, LayerDecl, Stroke, Symbol};
+use sbmm_core::vector::{Kind, VectorLayer, UNITS_PER_FT};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+// ------------------------------------------------------------ ordered JSON
+
+/// JSON that keeps an object's keys in the order the file wrote them.
+/// `serde_json::Value` sorts them, and the order is part of what a popup shows
+/// (a dataset's lead attributes, say); switching on serde_json's
+/// `preserve_order` would change the type for every crate in the workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub enum J {
+    Null,
+    Bool(bool),
+    Num(serde_json::Number),
+    Str(String),
+    Arr(Vec<J>),
+    Obj(Vec<(String, J)>),
+}
+
+static NULL: J = J::Null;
+
+impl J {
+    pub fn get(&self, k: &str) -> &J {
+        match self {
+            J::Obj(v) => v.iter().find(|e| e.0 == k).map(|e| &e.1).unwrap_or(&NULL),
+            _ => &NULL,
+        }
+    }
+    pub fn at(&self, i: usize) -> &J {
+        match self {
+            J::Arr(v) => v.get(i).unwrap_or(&NULL),
+            _ => &NULL,
+        }
+    }
+    pub fn arr(&self) -> &[J] {
+        match self {
+            J::Arr(v) => v,
+            _ => &[],
+        }
+    }
+    pub fn f(&self) -> Option<f64> {
+        match self {
+            J::Num(n) => n.as_f64(),
+            _ => None,
+        }
+    }
+    pub fn s(&self) -> Option<&str> {
+        match self {
+            J::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// JavaScript's truthiness, which is what the app's `p.x || y` tests mean.
+    pub fn truthy(&self) -> bool {
+        match self {
+            J::Null => false,
+            J::Bool(b) => *b,
+            J::Num(n) => n.as_f64().is_some_and(|v| v != 0.0),
+            J::Str(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+    /// The object without the given keys (geometry, mostly).
+    pub fn without(&self, drop: &[&str]) -> J {
+        match self {
+            J::Obj(v) => J::Obj(v.iter().filter(|e| !drop.contains(&e.0.as_str())).cloned().collect()),
+            o => o.clone(),
+        }
+    }
+    fn entries(&self) -> &[(String, J)] {
+        match self {
+            J::Obj(v) => v,
+            _ => &[],
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for J {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<J, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = J;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<J, E> {
+                Ok(J::Null)
+            }
+            fn visit_bool<E: serde::de::Error>(self, b: bool) -> Result<J, E> {
+                Ok(J::Bool(b))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<J, E> {
+                Ok(J::Num(v.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<J, E> {
+                Ok(J::Num(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<J, E> {
+                serde_json::Number::from_f64(v).map(J::Num).ok_or_else(|| E::custom("a number that is not finite"))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<J, E> {
+                Ok(J::Str(v.to_string()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<J, E> {
+                Ok(J::Str(v))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+                let mut v = Vec::new();
+                while let Some(x) = a.next_element()? {
+                    v.push(x);
+                }
+                Ok(J::Arr(v))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+                let mut v = Vec::new();
+                while let Some((k, x)) = a.next_entry::<String, J>()? {
+                    v.push((k, x));
+                }
+                Ok(J::Obj(v))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl Serialize for J {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            J::Null => s.serialize_unit(),
+            J::Bool(b) => s.serialize_bool(*b),
+            J::Num(n) => n.serialize(s),
+            J::Str(v) => s.serialize_str(v),
+            J::Arr(v) => s.collect_seq(v),
+            J::Obj(v) => {
+                let mut m = s.serialize_map(Some(v.len()))?;
+                for (k, x) in v {
+                    m.serialize_entry(k, x)?;
+                }
+                m.end()
+            }
+        }
+    }
+}
+
+fn obj(entries: Vec<(&str, J)>) -> J {
+    J::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+/// A number as the app would hold it: a whole number is written without ".0".
+fn num(v: f64) -> J {
+    if v.fract() == 0.0 && v.abs() < 9e15 {
+        return J::Num((v as i64).into());
+    }
+    serde_json::Number::from_f64(v).map(J::Num).unwrap_or(J::Null)
+}
+fn st(s: &str) -> J {
+    J::Str(s.to_string())
+}
+
+fn read(repo: &Path, rel: &str) -> R<Option<J>> {
+    let p = repo.join(rel);
+    if !p.exists() {
+        return Ok(None);
+    }
+    let s = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    serde_json::from_str(&s).map(Some).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn xy(j: &J) -> Option<[f64; 2]> {
+    Some([j.at(0).f()?, j.at(1).f()?])
+}
+fn path(j: &J) -> Vec<[f64; 2]> {
+    j.arr().iter().filter_map(xy).collect()
+}
+
+/// A number as JavaScript's `String(n)` writes it, for the labels the app
+/// builds by template (`${lv} ft`, the depth key `name|area`).
+pub fn js_num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// `esc()` of js/util.js.
+pub fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// The row id `SBMM.addLayerRow` (js/map.js) makes from a label when the module
+/// passes none: tags stripped, trimmed, lower case, every run of anything but
+/// a-z and 0-9 one underscore, no underscore at either end, 48 characters.
+pub fn slug(label: &str) -> String {
+    let mut s = String::new();
+    let mut tag = false;
+    for c in label.chars() {
+        match (tag, c) {
+            (false, '<') => tag = true,
+            (true, '>') => tag = false,
+            (false, c) => s.push(c),
+            _ => {}
+        }
+    }
+    let mut o = String::new();
+    let mut gap = false;
+    for c in s.trim().to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            o.push(c);
+            gap = false;
+        } else if !gap {
+            o.push('_');
+            gap = true;
+        }
+    }
+    let o: String = o.trim_matches('_').chars().take(48).collect();
+    if o.is_empty() {
+        "layer".into()
+    } else {
+        o
+    }
+}
+
+/// `addLayerRow`'s second rule: a slug a group already has gets `_2`, `_3`, ...
+fn unique_id(taken: &mut HashSet<String>, id: String) -> String {
+    let mut out = id.clone();
+    let mut n = 2;
+    while taken.contains(&out) {
+        out = format!("{id}_{n}");
+        n += 1;
+    }
+    taken.insert(out.clone());
+    out
+}
+
+// ------------------------------------------------------------ style helpers
+
+/// `#RRGGBB`, or `#RRGGBBAA` when the app draws it with an opacity under 1.
+pub fn col(hex: &str, alpha: f64) -> String {
+    let h = hex.trim_start_matches('#').to_uppercase();
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if a == 255 {
+        format!("#{h}")
+    } else {
+        format!("#{h}{a:02X}")
+    }
+}
+fn stroke(color: &str, opacity: f64, width: f32, casing: f32, dash: Option<[f32; 2]>) -> Option<Stroke> {
+    Some(Stroke { color: col(color, opacity), width, casing, dash })
+}
+fn sym(shape: &str, size: f32, color: String, outline: Option<String>) -> Option<Symbol> {
+    Some(Symbol { shape: shape.into(), size, color, outline })
+}
+fn class(name: &str, stroke: Option<Stroke>, fill: Option<String>, point: Option<Symbol>) -> Class {
+    Class { name: name.into(), stroke, fill, point, labelled: false }
+}
+
+/// One layer as it goes into the pack.
+pub struct Layer {
+    pub decl: LayerDecl,
+    pub geom: VectorLayer,
+    pub props: Vec<J>,
+}
+
+impl Layer {
+    fn new(id: &str, sub: Option<&str>, label: &str, on: bool, classes: Vec<Class>, provenance: Option<String>) -> Layer {
+        let (group, name) = id.split_once('/').expect("a layer id is group/name");
+        Layer {
+            decl: LayerDecl {
+                id: id.into(),
+                group: group.into(),
+                sub: sub.map(|s| s.to_string()),
+                label: label.into(),
+                on,
+                chunk: format!("v/{name}"),
+                props: Some(format!("p/{name}")),
+                classes,
+                max_ft_per_px: None,
+                provenance,
+            },
+            geom: VectorLayer::default(),
+            props: Vec::new(),
+        }
+    }
+    /// Add a feature and its attributes together, so the two arrays cannot fall
+    /// out of step: a feature the vector layer refuses (too few vertices) takes
+    /// no attribute row with it.
+    fn point(&mut self, class: u16, label: &str, at: [f64; 2], p: J) {
+        let n = self.geom.features.len();
+        self.geom.push_point(class, label, at);
+        if self.geom.features.len() > n {
+            self.props.push(p);
+        }
+    }
+    fn line(&mut self, class: u16, label: &str, runs: &[Vec<[f64; 2]>], p: J) {
+        let n = self.geom.features.len();
+        let r: Vec<&[[f64; 2]]> = runs.iter().map(|r| &r[..]).collect();
+        self.geom.push_line(class, label, &r);
+        if self.geom.features.len() > n {
+            self.props.push(p);
+        }
+    }
+    fn polygon(&mut self, class: u16, label: &str, rings: &[(Vec<[f64; 2]>, bool)], p: J) {
+        let n = self.geom.features.len();
+        let r: Vec<(&[[f64; 2]], bool)> = rings.iter().map(|(r, h)| (&r[..], *h)).collect();
+        self.geom.push_polygon(class, label, &r);
+        if self.geom.features.len() > n {
+            self.props.push(p);
+        }
+    }
+}
+
+pub struct Built {
+    pub layers: Vec<Layer>,
+    pub catalog: Catalog,
+}
+
+/// The current app's groups, in its order and with the labels its layer tree
+/// shows (index.html `.lsectitle`). The cultural group is deliberately absent.
+pub fn groups() -> Vec<Group> {
+    [("base", "Base"), ("framework", "Site framework"), ("design", "Residential design (EA 2025)"), ("invest", "Investigations"), ("mywork", "My work")]
+        .iter()
+        .map(|(id, label)| Group { id: id.to_string(), label: label.to_string() })
+        .collect()
+}
+
+/// The layers that are on the first time the app is opened (see `build`).
+const FIRST_VISIT_ON: [&str; 2] = ["framework/dus", "framework/piles"];
+
+pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
+    let skip = |what: &str, rel: &str| println!("layers: no {rel}: {what} not built");
+    let mut base = Vec::new();
+    let mut framework = Vec::new();
+    let mut design = Vec::new();
+    let mut invest = Vec::new();
+
+    // contours (js/layers.js): Base, "Contours — lidar survey" sub-group
+    for (key, label, color, on, major) in CONTOURS {
+        match read(repo, &format!("data/{key}.json"))? {
+            Some(d) => base.push(contours(&d, stack, origin, key, label, color, on, major)),
+            None => skip(label, &format!("data/{key}.json")),
+        }
+    }
+    // Site framework: decision units, piles, then the storm network
+    match read(repo, "data/dus.json")? {
+        Some(d) => framework.push(dus(&d)),
+        None => skip("decision units", "data/dus.json"),
+    }
+    match read(repo, "data/piles.json")? {
+        Some(d) => framework.push(piles(&d)),
+        None => skip("waste piles", "data/piles.json"),
+    }
+    match read(repo, "data/storm_network.json")? {
+        Some(d) => framework.extend(storm(&d)),
+        None => skip("storm drainage", "data/storm_network.json"),
+    }
+    // Residential design: EA's geodatabase and CAD
+    match read(repo, "data/design_gis.json")? {
+        Some(d) => design.extend(design_gis(&d, read(repo, "data/design/surfaces.json")?.as_ref())),
+        None => skip("EA design GIS", "data/design_gis.json"),
+    }
+    // Investigations, in the tree's order: the samples, the survey sub-group,
+    // the site areas, then the static Datasets sub-group at the bottom.
+    // Row ids are made in REGISTRATION order (samples, datasets, survey, site
+    // areas), which is the order addLayerRow de-duplicates slugs in.
+    let mut taken: HashSet<String> = HashSet::new();
+    let samples = match read(repo, "data/points.json")? {
+        Some(d) => {
+            taken.insert("samples".into());
+            Some(samples_layer(&d))
+        }
+        None => {
+            skip("sample results", "data/points.json");
+            None
+        }
+    };
+    let datasets = datasets(repo, &mut taken)?;
+    if datasets.is_empty() {
+        skip("point datasets", "data/datasets/ds_*.json");
+    }
+    let survey = match read(repo, "data/survey_2026.json")? {
+        Some(d) => survey(&d),
+        None => {
+            skip("survey linework", "data/survey_2026.json");
+            Vec::new()
+        }
+    };
+    let areas = match read(repo, "data/site_areas.json")? {
+        Some(d) => Some(site_areas(&d)),
+        None => {
+            skip("site areas", "data/site_areas.json");
+            None
+        }
+    };
+    invest.extend(samples);
+    invest.extend(survey);
+    invest.extend(areas);
+    invest.extend(datasets);
+
+    let mut layers: Vec<Layer> = base.into_iter().chain(framework).chain(design).chain(invest).collect();
+    // WHAT IS ON WHEN THE APP IS FIRST OPENED is a decision, made here and nowhere
+    // else: the two layers that say what the site is. Each module's own default in
+    // the current app is not it — there, a first visit switches every vector layer
+    // off — and a map that opens with forty layers on is not a map anyone reads.
+    for l in &mut layers {
+        l.decl.on = FIRST_VISIT_ON.contains(&l.decl.id.as_str());
+    }
+    let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
+    catalog.check()?;
+    let mut names = HashSet::new();
+    for l in &layers {
+        if !names.insert(l.decl.chunk.clone()) {
+            return Err(format!("two layers share the chunk key {}", l.decl.chunk));
+        }
+    }
+    Ok(Built { layers, catalog })
+}
+
+impl Built {
+    /// Every chunk: `(key, bytes)` — the catalog, then per layer its geometry
+    /// and its attributes.
+    pub fn chunks(&self, origin: [f64; 2]) -> Vec<(String, Vec<u8>)> {
+        let mut out = vec![("catalog".to_string(), self.catalog.to_json().into_bytes())];
+        for l in &self.layers {
+            out.push((l.decl.chunk.clone(), l.geom.to_bytes(origin)));
+            out.push((l.decl.props.clone().unwrap(), serde_json::to_string(&l.props).expect("attributes serialise").into_bytes()));
+        }
+        out
+    }
+    /// What travels in the boot bundle: the catalog and the geometry of every
+    /// layer that is on when the app first opens. Attributes never do.
+    pub fn boot_keys(&self) -> Vec<String> {
+        let mut k = vec!["catalog".to_string()];
+        k.extend(self.layers.iter().filter(|l| l.decl.on).map(|l| l.decl.chunk.clone()));
+        k
+    }
+}
+
+// ------------------------------------------------------------ the layers
+
+/// `(key, label, colour, on, index interval)` of js/layers.js: the 10-ft site
+/// set is on and draws every 50 ft heavier; the 2-ft ABP set is off, gated to
+/// zoom -1 and draws every 10 ft heavier.
+pub const CONTOURS: [(&str, &str, &str, bool, f64); 2] = [
+    ("contours_site", "Contours — 10 ft (site)", "#6E8593", true, 50.0),
+    ("contours_abp", "Contours — 2 ft (ABP)", "#87A9B8", false, 10.0),
+];
+/// Leaflet zoom z is 2^z screen pixels per foot, and js/layers.js draws the
+/// 2-ft set only at zoom -1 and closer: two feet to the pixel.
+pub const MINOR_CONTOUR_FT_PER_PX: f64 = 2.0;
+/// js/layers.js `CHORD_MIN_FT`.
+pub const CHORD_MIN_FT: f64 = 60.0;
+
+/// Does the analysis have ground at a point: `SBMM.elev(x, y)` is not NaN.
+/// The stack is walked finest first; a grid answers when the point is inside
+/// it and any of the four nodes round the point has data (Dem.at in js/dem.js:
+/// bilinear, or the first corner with data when some are NoData; NaN only when
+/// all four are, or at the grid's last row or column).
+pub fn has_ground(stack: &[Grid], origin: [f64; 2], x: f64, y: f64) -> bool {
+    for g in stack {
+        let (x0, y0, c) = (origin[0] + g.ox as f64, origin[1] + g.oy as f64, g.cell as f64);
+        if x < x0 || y < y0 || x > x0 + (g.w - 1) as f64 * c || y > y0 + (g.h - 1) as f64 * c {
+            continue;
+        }
+        let (fx, fy) = ((x - x0) / c, (y - y0) / c);
+        let (i, j) = (fx.floor() as i64, fy.floor() as i64);
+        if i < 0 || j < 0 || i >= g.w - 1 || j >= g.h - 1 {
+            continue;
+        }
+        let v = |i: i64, j: i64| g.v[((g.h - 1 - j) * g.w + i) as usize];
+        if v(i, j) != 0 || v(i + 1, j) != 0 || v(i, j + 1) != 0 || v(i + 1, j + 1) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// js/layers.js `splitOverNodata`: a vertex with no ground under it is not a
+/// contour vertex (dropped, the run breaks there), and within a run a segment
+/// over 60 ft whose midpoint has no ground is the chord a contour closes with
+/// round the survey's edge (the run breaks there too).
+pub fn split_over_nodata(pts: &[[f64; 2]], ground: impl Fn(f64, f64) -> bool) -> Vec<Vec<[f64; 2]>> {
+    let mut runs = Vec::new();
+    let mut cur: Option<Vec<[f64; 2]>> = None;
+    for &p in pts {
+        if !ground(p[0], p[1]) {
+            if let Some(c) = cur.take() {
+                runs.push(c);
+            }
+            continue;
+        }
+        match cur.as_mut() {
+            Some(c) => {
+                let a = *c.last().unwrap();
+                let d = ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+                if d > CHORD_MIN_FT && !ground((a[0] + p[0]) / 2.0, (a[1] + p[1]) / 2.0) {
+                    runs.push(std::mem::replace(c, vec![p]));
+                    continue;
+                }
+                c.push(p);
+            }
+            None => cur = Some(vec![p]),
+        }
+    }
+    if let Some(c) = cur {
+        runs.push(c);
+    }
+    runs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn contours(d: &J, stack: &[Grid], origin: [f64; 2], key: &str, label: &str, color: &str, on: bool, major: f64) -> Layer {
+    let classes = vec![
+        class("intermediate", stroke(color, 0.5, 0.7, 0.0, None), None, None),
+        class("index", stroke(color, 0.85, 1.5, 0.0, None), None, None),
+    ];
+    let mut l = Layer::new(&format!("base/{key}"), Some("Contours — lidar survey"), label, on, classes, Some(format!("The surveyor's contours (data/{key}.json), display only: vertices with no lidar ground under them and the chords over NoData are dropped, as the current app draws them")));
+    if key == "contours_abp" {
+        l.decl.max_ft_per_px = Some(MINOR_CONTOUR_FT_PER_PX);
+    }
+    for c in d.arr() {
+        let Some(lv) = c.at(0).f() else { continue };
+        // one feature per source polyline; its runs are its parts
+        let runs: Vec<Vec<[f64; 2]>> = split_over_nodata(&path(c.at(1)), |x, y| has_ground(stack, origin, x, y)).into_iter().filter(|r| r.len() >= 2).collect();
+        let heavy = lv % major == 0.0;
+        l.line(heavy as u16, &format!("{} ft", js_num(lv)), &runs, obj(vec![("elevation_ft", num(lv))]));
+    }
+    l
+}
+
+/// js/layers.js `DU_COLOR`; a DU not in it is drawn #ccc.
+const DU_CLASSES: [(&str, &[&str], &str); 3] = [("DU-1N / DU-1S", &["DU-1N", "DU-1S"], "#E4796A"), ("DU-2", &["DU-2"], "#5B8FF9"), ("DU-3", &["DU-3"], "#4FCE9B")];
+
+pub fn du_class(name: &str) -> u16 {
+    DU_CLASSES.iter().position(|c| c.1.contains(&name)).unwrap_or(DU_CLASSES.len()) as u16
+}
+
+fn dus(d: &J) -> Layer {
+    let du = |name: &str, c: &str| class(name, stroke(c, 1.0, 2.0, 1.0, None), Some(col(c, 0.10)), None);
+    let mut classes: Vec<Class> = DU_CLASSES.iter().map(|c| du(c.0, c.2)).collect();
+    if d.arr().iter().any(|x| du_class(x.get("name").s().unwrap_or("")) as usize == DU_CLASSES.len()) {
+        classes.push(du("other", "#CCCCCC"));
+    }
+    let mut l = Layer::new("framework/dus", None, "Decision units (rev7)", true, classes, Some("ABP decision units, rev 7 (data/dus.json)".into()));
+    for x in d.arr() {
+        let name = x.get("name").s().unwrap_or("");
+        let mut rings = vec![(path(x.get("ring")), false)];
+        rings.extend(x.get("holes").arr().iter().map(|h| (path(h), true)));
+        l.polygon(du_class(name), name, &rings, x.without(&["ring", "holes"]));
+    }
+    l
+}
+
+fn piles(d: &J) -> Layer {
+    let classes = vec![
+        class("topo", stroke("#8BE04B", 1.0, 2.0, 0.9, None), Some(col("#8BE04B", 0.001)), None),
+        class("traced (Fig 2)", stroke("#E8B34B", 1.0, 1.5, 0.9, Some([5.0, 4.0])), Some(col("#E8B34B", 0.001)), None),
+    ];
+    let mut l = Layer::new("framework/piles", None, "Waste piles (topo / Fig-2)", true, classes, Some("ABP waste piles: top-hat delineation of the 1-ft topo, and the four piles traced from the memo's Fig 2 (data/piles.json)".into()));
+    for p in d.arr() {
+        let name = p.get("name").s().unwrap_or("");
+        let traced = name.contains("Fig 2");
+        let pr = p.get("props");
+        let label = if p.get("name").truthy() {
+            name.to_string()
+        } else if pr.truthy() {
+            format!("{} — part {} (topo)", jstr(pr.get("pile")), jstr(pr.get("part")))
+        } else {
+            "pile".into()
+        };
+        // the popup reads the pile's own fields: keep the name, lift `props` up a level
+        let mut a = vec![("name".to_string(), p.get("name").clone())];
+        a.extend(pr.entries().iter().cloned());
+        l.polygon(traced as u16, &label, &[(path(p.get("ring")), false)], J::Obj(a));
+    }
+    l
+}
+
+/// A value as a JS template string writes it.
+fn jstr(j: &J) -> String {
+    match j {
+        J::Null => "null".into(),
+        J::Bool(b) => b.to_string(),
+        J::Num(n) => js_num(n.as_f64().unwrap_or(f64::NAN)),
+        J::Str(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+// ---- EA's native design GIS (js/designgis.js)
+
+/// js/designgis.js `GROUPS`: the payload's group key -> the sub-heading.
+const GIS_SUBS: [(&str, &str); 3] = [("design", "Design areas"), ("bound", "Boundaries"), ("exist", "Existing conditions")];
+/// js/designgis.js `ON`.
+const GIS_ON: [&str; 4] = ["exc", "repo", "staging", "haul"];
+const EXC_1FT: &str = "#FF4A2E";
+const EXC_HALF: &str = "#FFA23E";
+
+/// The depth a limit of excavation is dug to: js/designgis.js `depthOf`, read
+/// from the design-surface manifest's `depth_polygons` by name and printed
+/// area; the sheet-note default 1.0 ft otherwise.
+fn depth_map(surfaces: Option<&J>) -> HashMap<String, f64> {
+    let mut m = HashMap::new();
+    if let Some(s) = surfaces {
+        for x in s.get("surfaces").arr().iter().filter(|x| x.get("id").s() == Some("res_excbottom")) {
+            for d in x.get("depth_polygons").arr() {
+                if d.get("area_sf_printed").truthy() {
+                    if let Some(v) = d.get("depth_ft").f() {
+                        m.insert(format!("{}|{}", jstr(d.get("name")), jstr(d.get("area_sf_printed"))), v);
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+pub fn exc_depth(m: &HashMap<String, f64>, p: &J) -> f64 {
+    let area = if p.get("area_sf").truthy() { jstr(p.get("area_sf")) } else { "0".into() };
+    let name = if p.get("name").truthy() { jstr(p.get("name")) } else { String::new() };
+    *m.get(&format!("{name}|{area}")).unwrap_or(&1.0)
+}
+/// 1.0 ft solid red, 0.5 ft dashed orange (js/designgis.js `excStyle`).
+pub fn exc_class(depth: f64) -> u16 {
+    if depth <= 0.75 {
+        1
+    } else {
+        0
+    }
+}
+
+/// js/designgis.js `ringCentroid`, closing vertex and all.
+fn ring_centroid(r: &[[f64; 2]]) -> Option<[f64; 2]> {
+    if r.is_empty() {
+        return None;
+    }
+    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for i in 0..r.len() {
+        let (p, q) = (r[i], r[(i + 1) % r.len()]);
+        let f = p[0] * q[1] - q[0] * p[1];
+        a += f;
+        cx += (p[0] + q[0]) * f;
+        cy += (p[1] + q[1]) * f;
+    }
+    if a.abs() < 1e-9 {
+        return Some(r[0]);
+    }
+    Some([cx / (3.0 * a), cy / (3.0 * a)])
+}
+
+/// The four 6-inch call-outs (js/designgis.js `addHalfFootCallouts`): leader
+/// notes that survive only as paper-space text, placed where the app places
+/// them — off the centroid of that sheet's limit of excavation, stepped per
+/// sheet so two on one sheet do not stack.
+fn callouts(d: &J, surfaces: Option<&J>) -> Vec<([f64; 2], J)> {
+    let mut out = Vec::new();
+    let Some(s) = surfaces else { return out };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for x in s.get("surfaces").arr().iter().filter(|x| x.get("id").s() == Some("res_excbottom")) {
+        for o in x.get("depth_overrides_unapplied").arr() {
+            let sheet = jstr(o.get("sheet"));
+            let host = d.get("features").arr().iter().find(|f| f.get("properties").get("layer").s() == Some("exc") && jstr(f.get("properties").get("sheet")) == sheet && f.get("geometry").get("type").s() == Some("Polygon"));
+            let Some(host) = host else { continue };
+            let Some(c) = ring_centroid(&path(host.get("geometry").get("coordinates").at(0))) else { continue };
+            let n = seen.entry(sheet.clone()).or_insert(0);
+            let i = *n as f64;
+            *n += 1;
+            let at = [c[0] + 34.0 + i * 30.0, c[1] - 34.0 - i * 30.0];
+            out.push((
+                at,
+                obj(vec![
+                    ("name", st(&format!("6 in call-out — sheet {sheet}"))),
+                    ("sheet", st(&sheet)),
+                    ("depth_ft", o.get("depth_ft").clone()),
+                    ("text", o.get("text").clone()),
+                    ("layer", st("exc")),
+                    ("note", st("Region not delineated by EA — verify. A leader call-out points at a spot, not an area, so this depth is not applied to the excavation-bottom surface; the marker sits at the centroid of this sheet's limit of excavation because the leader survives only as paper-space text.")),
+                ]),
+            ));
+        }
+    }
+    out
+}
+
+/// The classes of one GIS layer, and which class a feature of it is drawn in.
+type ClassOf = Box<dyn Fn(&J, &str) -> u16>;
+fn cf(f: impl Fn(&J, &str) -> u16 + 'static) -> ClassOf {
+    Box::new(f)
+}
+
+pub fn gis_classes(key: &str, group: &str, color: &str, d: &J) -> (Vec<Class>, ClassOf) {
+    let design = group == "design";
+    let poly = || {
+        if design {
+            class("", stroke(color, 1.0, 2.2, 1.0, None), Some(col(color, 0.09)), None)
+        } else {
+            class("", stroke(color, 0.8, 1.0, 0.0, None), Some(col(color, 0.03)), None)
+        }
+    };
+    let line = |w: f32, dash: Option<[f32; 2]>| class("", stroke(color, 1.0, w, if design { 0.9 } else { 0.0 }, dash), None, None);
+    match key {
+        "exc" => (
+            vec![
+                class("1.0 ft", stroke(EXC_1FT, 1.0, 2.6, 1.1, None), Some(col(EXC_1FT, 0.11)), None),
+                class("0.5 ft", stroke(EXC_HALF, 1.0, 2.4, 1.1, Some([7.0, 4.0])), Some(col(EXC_HALF, 0.09)), None),
+                class("6 in call-out", None, None, sym("circle", 10.0, col(EXC_HALF, 1.0), Some("#12181C".into()))),
+            ],
+            cf(|p, ty| if ty == "Point" { 2 } else { exc_class(p.get("depth_ft").f().unwrap_or(1.0)) }),
+        ),
+        // v45 "drawn as what they are": the under-layer the app strokes beneath
+        // a road, a fence, a building outline or a shoreline is the casing here
+        "road" => (vec![class("", stroke("#D9DEE2", 0.95, 1.7, 1.35, None), None, None)], cf(|_, _| 0)),
+        "fence" => (vec![class("", stroke(color, 0.95, 1.15, 0.825, Some([7.0, 4.0])), None, None)], cf(|_, _| 0)),
+        "water" => (vec![class("", stroke("#9AD6FF", 0.95, 1.3, 1.45, None), Some(col("#3F96D8", 0.2)), None)], cf(|_, _| 0)),
+        "bldg" => (
+            vec![
+                class("footprint", stroke("#F4EFE6", 0.95, 1.5, 0.0, None), Some(col("#EFE9DD", 0.26)), None),
+                class("outline (open)", stroke("#F4EFE6", 0.95, 1.3, 0.95, None), None, None),
+            ],
+            cf(|_, ty| (ty != "Polygon") as u16),
+        ),
+        // every utility point is drawn alike; one class per kind so the legend
+        // and the pick can name it
+        "util" => {
+            let mut kinds: Vec<String> = Vec::new();
+            for f in d.get("features").arr() {
+                let p = f.get("properties");
+                if p.get("layer").s() == Some("util") {
+                    let k = jstr(p.get("name"));
+                    if !kinds.contains(&k) {
+                        kinds.push(k);
+                    }
+                }
+            }
+            let classes = kinds.iter().map(|k| class(k, None, None, sym("circle", 5.6, col(color, 0.95), Some("#0D1215".into())))).collect();
+            (classes, cf(move |p, _| kinds.iter().position(|k| *k == jstr(p.get("name"))).unwrap_or(0) as u16))
+        }
+        "haul" => (vec![line(2.6, None)], cf(|_, _| 0)),
+        "daylight" => (vec![line(1.8, Some([5.0, 3.0]))], cf(|_, _| 0)),
+        _ => match d.get("layers").arr().iter().find(|l| l.get("key").s() == Some(key)).and_then(|l| l.get("kind").s()) {
+            Some("polygon") => (vec![poly()], cf(|_, _| 0)),
+            Some("point") => (vec![class("", None, None, sym("circle", 5.6, col(color, 0.95), Some("#0D1215".into())))], cf(|_, _| 0)),
+            _ => (vec![line(1.8, None)], cf(|_, _| 0)),
+        },
+    }
+}
+
+fn design_gis(d: &J, surfaces: Option<&J>) -> Vec<Layer> {
+    let depths = depth_map(surfaces);
+    let mut out = Vec::new();
+    for (gkey, sub) in GIS_SUBS {
+        for spec in d.get("layers").arr().iter().filter(|l| l.get("group").s() == Some(gkey)) {
+            let key = spec.get("key").s().unwrap_or("");
+            let feats: Vec<&J> = d.get("features").arr().iter().filter(|f| f.get("properties").get("layer").s() == Some(key)).collect();
+            if feats.is_empty() {
+                continue;
+            }
+            let color = spec.get("color").s().unwrap_or("#cccccc");
+            let (classes, class_of) = gis_classes(key, gkey, color, d);
+            let label = format!("{} ({})", jstr(spec.get("name")), jstr(spec.get("count")));
+            let prov = spec.get("provenance").s().map(|s| s.to_string());
+            let mut l = Layer::new(&format!("design/gis_{key}"), Some(sub), &label, GIS_ON.contains(&key), classes, prov);
+            for f in feats {
+                let g = f.get("geometry");
+                let mut p = f.get("properties").clone();
+                if key == "exc" {
+                    // the app writes the depth onto the feature so its popup sees it
+                    if let J::Obj(v) = &mut p {
+                        v.push(("depth_ft".into(), num(exc_depth(&depths, f.get("properties")))));
+                    }
+                }
+                let name = if p.get("name").truthy() { jstr(p.get("name")) } else { "Design feature".into() };
+                let ty = g.get("type").s().unwrap_or("");
+                let c = class_of(&p, ty);
+                match ty {
+                    "Polygon" => {
+                        let rings: Vec<(Vec<[f64; 2]>, bool)> = g.get("coordinates").arr().iter().enumerate().map(|(i, r)| (path(r), i > 0)).collect();
+                        l.polygon(c, &name, &rings, p);
+                    }
+                    "LineString" => l.line(c, &name, &[path(g.get("coordinates"))], p),
+                    "Point" => {
+                        if let Some(at) = xy(g.get("coordinates")) {
+                            l.point(c, &name, at, p);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if key == "exc" {
+                for (at, p) in callouts(d, surfaces) {
+                    let name = jstr(p.get("name"));
+                    l.point(2, &name, at, p);
+                }
+            }
+            out.push(l);
+        }
+    }
+    out
+}
+
+// ---- storm drainage (js/storm.js)
+
+const STORM: &str = "#7FA7C9";
+const STORM_BROKEN: &str = "#E4796A";
+const STORM_SUB: &str = "Storm drainage — EA CAD + Jacobs survey";
+/// js/storm.js `GLYPH`, in its order, as the nearest catalog symbol. The app's
+/// glyphs are outlines on a 14-px icon; an outline is a transparent fill with
+/// the storm colour as the outline.
+const STORM_KINDS: [(&str, &str, f32, bool); 8] = [
+    ("grate", "square", 11.0, false),
+    ("round_inlet", "ring", 11.0, false),
+    ("fes", "triangle", 11.0, false),
+    ("pipe_end", "cross", 9.0, true),
+    ("bend", "circle", 5.2, true),
+    ("junction", "square", 11.0, false),
+    ("outfall", "triangle", 12.0, true),
+    ("inferred", "diamond", 11.0, false),
+];
+
+pub fn storm_inferred(c: &J) -> bool {
+    matches!(c.get("source").s(), Some("inferred") | Some("structures_chain"))
+}
+
+fn storm(d: &J) -> Vec<Layer> {
+    let nodes = d.get("nodes").arr();
+    let byid: HashMap<&str, &J> = nodes.iter().filter_map(|n| Some((n.get("id").s()?, n))).collect();
+    let kind_of = |n: &J| {
+        let k = n.get("kind").s().unwrap_or("");
+        if STORM_KINDS.iter().any(|s| s.0 == k) {
+            k.to_string()
+        } else {
+            "inferred".into()
+        }
+    };
+    let kinds: Vec<&(&str, &str, f32, bool)> = STORM_KINDS.iter().filter(|s| nodes.iter().any(|n| kind_of(n) == s.0)).collect();
+    let mut out = Vec::new();
+    for spec in d.get("layers").arr() {
+        let key = spec.get("key").s().unwrap_or("");
+        let label = format!("{} ({})", jstr(spec.get("name")), jstr(spec.get("count")));
+        let prov = spec.get("provenance").s().map(|s| s.to_string());
+        let id = format!("framework/{key}");
+        match key {
+            "storm_nodes" => {
+                let classes = kinds
+                    .iter()
+                    .map(|(k, shape, size, filled)| {
+                        let fill = if *filled || *shape == "ring" { col(STORM, 1.0) } else { col(STORM, 0.0) };
+                        class(&k.replace('_', " "), None, None, sym(shape, *size, fill, (!filled).then(|| col(STORM, 1.0))))
+                    })
+                    .collect();
+                let mut l = Layer::new(&id, Some(STORM_SUB), &label, true, classes, prov);
+                for n in nodes {
+                    let k = kind_of(n);
+                    let c = kinds.iter().position(|s| s.0 == k).unwrap_or(0) as u16;
+                    let name = if n.get("name").truthy() { jstr(n.get("name")) } else { jstr(n.get("id")) };
+                    if let (Some(x), Some(y)) = (n.get("x").f(), n.get("y").f()) {
+                        l.point(c, &name, [x, y], n.without(&["x", "y"]));
+                    }
+                }
+                out.push(l);
+            }
+            "storm_cad" | "storm_inferred" => {
+                let dash = (key == "storm_inferred").then_some([9.0, 6.0]);
+                let classes = vec![class("assumed working", stroke(STORM, 0.92, 2.5, 1.1, dash), None, None), class("broken", stroke(STORM_BROKEN, 1.0, 3.0, 1.1, Some([2.0, 5.0])), None, None)];
+                let mut l = Layer::new(&id, Some(STORM_SUB), &label, true, classes, prov);
+                for c in d.get("conduits").arr().iter().filter(|c| storm_inferred(c) == (key == "storm_inferred")) {
+                    let pts = path(c.get("pts"));
+                    if pts.len() < 2 {
+                        continue;
+                    }
+                    // js/storm.js `labelOf`: each end's structure name (its id when it has none)
+                    let nm = |id: &J| byid.get(jstr(id).as_str()).filter(|n| n.get("name").truthy()).map(|n| jstr(n.get("name"))).unwrap_or_else(|| jstr(id));
+                    let label = format!("{} → {}", nm(c.get("from")), nm(c.get("to")));
+                    let broken = c.get("status").s() == Some("broken");
+                    l.line(broken as u16, &label, &[pts], c.without(&["pts"]));
+                }
+                out.push(l);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---- the August-2026 survey (js/survey.js)
+
+pub fn survey_heavy(key: &str) -> bool {
+    matches!(key, "survey_pipe" | "survey_wall" | "survey_pit")
+}
+
+fn survey(d: &J) -> Vec<Layer> {
+    let mut out = Vec::new();
+    for spec in d.get("layers").arr() {
+        let key = spec.get("key").s().unwrap_or("");
+        let feats: Vec<&J> = d.get("features").arr().iter().filter(|f| f.get("properties").get("layer").s() == Some(key)).collect();
+        if feats.is_empty() {
+            continue;
+        }
+        let color = spec.get("color").s().unwrap_or("#FF9F1C");
+        let heavy = survey_heavy(key);
+        let dash = (key == "survey_pipe").then_some([8.0, 4.0]);
+        let classes = vec![if heavy { class("", stroke(color, 0.95, 2.4, 1.0, dash), None, None) } else { class("", stroke(color, 0.7, 1.2, 0.0, dash), None, None) }];
+        let label = format!("{} ({})", jstr(spec.get("name")), jstr(spec.get("count")));
+        let mut l = Layer::new(&format!("invest/survey_{key}"), Some("Survey — Aug 2026 (Jacobs)"), &label, true, classes, spec.get("provenance").s().map(|s| s.to_string()));
+        for f in feats {
+            let g = f.get("geometry");
+            if g.get("type").s() != Some("LineString") {
+                continue;
+            }
+            let p = f.get("properties").clone();
+            let name = if p.get("name").truthy() { jstr(p.get("name")) } else { "Survey linework".into() };
+            l.line(0, &name, &[path(g.get("coordinates"))], p);
+        }
+        out.push(l);
+    }
+    out
+}
+
+// ---- the named site areas (js/siteareas.js)
+
+fn site_areas(d: &J) -> Layer {
+    let c = "#C9B37E";
+    let classes = vec![class("", stroke(c, 0.85, 1.2, 0.0, Some([6.0, 4.0])), Some(col(c, 0.03)), None)];
+    let feats = d.get("features").arr();
+    let label = format!("Site areas — SBMM.kmz ({})", feats.len());
+    let mut l = Layer::new("invest/site_areas", None, &label, false, classes, d.get("source").s().map(|s| s.to_string()));
+    for f in feats {
+        let rings: Vec<(Vec<[f64; 2]>, bool)> = f.get("rings").arr().iter().enumerate().map(|(i, r)| (path(r), i > 0)).collect();
+        let Some(outer) = rings.first().filter(|r| r.0.len() >= 3) else { continue };
+        // the popup shows what js/siteareas.js `props()` computes from the outline
+        let r = &outer.0;
+        let mut a = 0.0;
+        let mut j = r.len() - 1;
+        for i in 0..r.len() {
+            a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]);
+            j = i;
+        }
+        let ac = (a / 2.0).abs() / 43560.0;
+        let name = jstr(f.get("name"));
+        let p = obj(vec![("name", f.get("name").clone()), ("acres", num((ac * 100.0).round() / 100.0)), ("area_sf", num((ac * 43560.0).round())), ("note", st("outline from SBMM.kmz · not surveyed"))]);
+        l.polygon(0, &name, &rings, p);
+    }
+    l
+}
+
+// ---- sample results (js/layers.js `symbolizePoints`, its default "exc" mode)
+
+fn samples_layer(d: &J) -> Layer {
+    let s = |c: &str| sym("circle", 9.0, col(c, 0.95), Some("#0D1215".into()));
+    let classes = vec![class("exceeds RG", None, None, s("#E4796A")), class("below", None, None, s("#5FBF8F"))];
+    let pts: Vec<&J> = d.arr().iter().filter(|p| p.get("sampled").truthy()).collect();
+    let mut l = Layer::new("invest/samples", None, &format!("Sample results ({})", pts.len()), false, classes, None);
+    for p in pts {
+        if let (Some(x), Some(y)) = (p.get("x").f(), p.get("y").f()) {
+            let c = if p.get("exc").truthy() { 0 } else { 1 };
+            l.point(c, &jstr(p.get("id")), [x, y], p.without(&["x", "y"]));
+        }
+    }
+    l
+}
+
+// ---- baked point datasets (js/datasets.js)
+
+/// `KIND_DEFAULT`: the colour and symbol a dataset's kind gives it.
+pub fn kind_default(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "wells" => ("#4FD2E8", "well"),
+        "borings" => ("#E8B34B", "boring"),
+        _ => ("#7CD0E6", "circle"),
+    }
+}
+
+/// The row id of a dataset: the slug of its row's label, which is the escaped
+/// name and the point count.
+pub fn dataset_slug(name: &str, n: usize) -> String {
+    slug(&format!("{} ({n})", esc(name)))
+}
+
+fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
+    let dir = repo.join("data/datasets");
+    let mut files: Vec<String> = match fs::read_dir(&dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect(),
+        Err(_) => return Ok(Vec::new()),
+    };
+    // tools/build_data.py bakes them in sorted file order, and that is the
+    // order js/datasets.js registers them in
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        let Some(d) = read(repo, &format!("data/datasets/{f}"))? else { continue };
+        let pts = d.get("points").arr();
+        if pts.is_empty() {
+            continue; // add() refuses a dataset with no points
+        }
+        let kind = match d.get("kind").s() {
+            Some(k @ ("generic" | "wells" | "borings")) => k,
+            _ => "generic",
+        };
+        let (kc, ks) = kind_default(kind);
+        let style = d.get("style");
+        let color = style.get("color").s().unwrap_or(kc).to_string();
+        let shape = style.get("shape").s().unwrap_or(ks).to_string();
+        let size = style.get("size").f().unwrap_or(6.0) as f32;
+        let name = jstr(d.get("name"));
+        let id = unique_id(taken, dataset_slug(&name, pts.len()));
+        // the filled symbols carry a thin dark edge; the well and the boring are
+        // drawn by their own convention (js/datasets.js `svgSymbol`)
+        let outline = (!matches!(shape.as_str(), "well" | "boring")).then(|| "#0D1215".to_string());
+        let mut c = class("", None, None, sym(&shape, size * 2.0, col(&color, 1.0), outline));
+        c.labelled = style.get("labels").truthy();
+        let on = d.get("defaultOn") != &J::Bool(false);
+        let mut l = Layer::new(&format!("invest/{id}"), Some("Datasets"), &format!("{name} ({})", pts.len()), on, vec![c], d.get("source").s().map(|s| s.to_string()));
+        for p in pts {
+            if let (Some(x), Some(y)) = (p.get("x").f(), p.get("y").f()) {
+                let label = jstr(p.get("id"));
+                let mut a = vec![("id".to_string(), J::Str(label.clone()))];
+                a.extend(p.get("a").entries().iter().cloned());
+                l.point(0, &label, [x, y], J::Obj(a));
+            }
+        }
+        out.push(l);
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------ the guard
+
+/// Fail if the word "cultural", or any name, attribute text or coordinate from
+/// data/cultural.json, is in any chunk this module wrote. The values found are
+/// never printed: naming the chunk is enough.
+pub fn guard_cultural(repo: &Path, chunks: &[(String, Vec<u8>)], origin: [f64; 2]) -> R<()> {
+    let mut needles: Vec<String> = Vec::new();
+    let mut points: HashSet<(i64, i64)> = HashSet::new();
+    let q = |v: f64, o: f64| ((v - o) * UNITS_PER_FT).round() as i64;
+    if let Some(c) = read(repo, "data/cultural.json")? {
+        let mut text = |s: &str, min: usize| {
+            let t = s.trim();
+            if t.chars().count() >= min && t.parse::<f64>().is_err() {
+                needles.push(t.to_lowercase());
+            }
+        };
+        for l in c.get("layers").arr() {
+            for (_, v) in l.entries() {
+                if let Some(s) = v.s() {
+                    text(s, 12);
+                }
+            }
+        }
+        for f in c.get("features").arr() {
+            if let Some(s) = f.get("name").s() {
+                text(s, 5);
+            }
+            for (_, v) in f.get("attrs").entries() {
+                if let Some(s) = v.s() {
+                    text(s, 10);
+                }
+            }
+            let mut walk = vec![f.get("coords")];
+            while let Some(j) = walk.pop() {
+                if let Some(p) = xy(j) {
+                    points.insert((q(p[0], origin[0]), q(p[1], origin[1])));
+                } else {
+                    walk.extend(j.arr());
+                }
+            }
+        }
+    }
+    let hit = |s: &str| {
+        let s = s.to_lowercase();
+        s.contains("cultural") || needles.iter().any(|n| s.contains(n.as_str()))
+    };
+    for (k, b) in chunks {
+        if k.to_lowercase().contains("cultural") {
+            return Err(format!("chunk key {k} names the cultural resources"));
+        }
+        if k.starts_with("v/") {
+            let v = VectorLayer::from_bytes(b, origin).map_err(|e| format!("{k}: {e}"))?;
+            if v.features.iter().any(|f| hit(&f.label)) {
+                return Err(format!("{k}: a label carries cultural-resources text"));
+            }
+            if v.coords.iter().any(|c| points.contains(&(q(c[0], origin[0]), q(c[1], origin[1])))) {
+                return Err(format!("{k}: a vertex sits on a cultural-resources location"));
+            }
+        } else if hit(&String::from_utf8_lossy(b)) {
+            return Err(format!("{k}: carries cultural-resources text"));
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ verify
+
+/// One feature as the verifier reads it straight from the source, by its own
+/// code: serde_json's `Value`, not the builder's ordered reader.
+struct RefF {
+    kind: Kind,
+    class: u16,
+    label: String,
+    parts: Vec<(Vec<[f64; 2]>, bool)>,
+}
+
+fn vpt(v: &serde_json::Value) -> Option<[f64; 2]> {
+    Some([v.get(0)?.as_f64()?, v.get(1)?.as_f64()?])
+}
+fn vpath(v: &serde_json::Value) -> Vec<[f64; 2]> {
+    v.as_array().map(|a| a.iter().filter_map(vpt).collect()).unwrap_or_default()
+}
+fn vread(repo: &Path, rel: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&fs::read_to_string(repo.join(rel)).ok()?).ok()
+}
+fn vs(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => js_num(n.as_f64().unwrap()),
+        serde_json::Value::Null => "null".into(),
+        o => o.to_string(),
+    }
+}
+fn vtruthy(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64() != Some(0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+impl RefF {
+    fn new(kind: Kind, class: u16, label: String, parts: Vec<(Vec<[f64; 2]>, bool)>) -> Option<RefF> {
+        let need = match kind {
+            Kind::Point => 1,
+            Kind::Line => 2,
+            Kind::Polygon => 3,
+        };
+        let parts: Vec<(Vec<[f64; 2]>, bool)> = parts
+            .into_iter()
+            .map(|(mut p, h)| {
+                if kind == Kind::Polygon && p.len() > 1 && p.first() == p.last() {
+                    p.pop();
+                }
+                (p, h)
+            })
+            .filter(|(p, _)| p.len() >= need)
+            .collect();
+        (!parts.is_empty()).then_some(RefF { kind, class, label, parts })
+    }
+}
+
+/// Ground under a point, said a second way: through the grids' own lattice
+/// lookup (`Grid::at`) at the four nodes round the point.
+fn ground_ref(stack: &[Grid], origin: [f64; 2], x: f64, y: f64) -> bool {
+    for g in stack {
+        let (dx, dy) = (x - origin[0], y - origin[1]);
+        let c = g.cell as f64;
+        let (i, j) = (((dx - g.ox as f64) / c).floor() as i64, ((dy - g.oy as f64) / c).floor() as i64);
+        let inside = dx >= g.ox as f64 && dy >= g.oy as f64 && dx <= (g.ox + (g.w - 1) * g.cell) as f64 && dy <= (g.oy + (g.h - 1) * g.cell) as f64;
+        if !inside || i >= g.w - 1 || j >= g.h - 1 {
+            continue;
+        }
+        let n = |a: i64, b: i64| g.at(g.ox + (i + a) * g.cell, g.oy + (j + b) * g.cell).is_some();
+        if n(0, 0) || n(1, 0) || n(0, 1) || n(1, 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog) -> HashMap<String, Vec<RefF>> {
+    use serde_json::Value as V;
+    let mut m: HashMap<String, Vec<RefF>> = HashMap::new();
+    let arr = |v: &V| v.as_array().cloned().unwrap_or_default();
+    for (key, _, _, _, major) in CONTOURS {
+        if let Some(d) = vread(repo, &format!("data/{key}.json")) {
+            let mut out = Vec::new();
+            for c in arr(&d) {
+                let lv = c[0].as_f64().unwrap();
+                // the split, again: walk the vertices, keep runs on ground, cut long chords over NoData
+                let (mut runs, mut run): (Vec<Vec<[f64; 2]>>, Vec<[f64; 2]>) = (Vec::new(), Vec::new());
+                for p in vpath(&c[1]) {
+                    if !ground_ref(stack, origin, p[0], p[1]) {
+                        runs.push(std::mem::take(&mut run));
+                        continue;
+                    }
+                    if let Some(a) = run.last().copied() {
+                        let mid = [(a[0] + p[0]) * 0.5, (a[1] + p[1]) * 0.5];
+                        if (p[0] - a[0]).hypot(p[1] - a[1]) > 60.0 && !ground_ref(stack, origin, mid[0], mid[1]) {
+                            runs.push(std::mem::take(&mut run));
+                        }
+                    }
+                    run.push(p);
+                }
+                runs.push(run);
+                let parts = runs.into_iter().filter(|r| r.len() >= 2).map(|r| (r, false)).collect();
+                out.extend(RefF::new(Kind::Line, ((lv / major).fract() == 0.0) as u16, format!("{} ft", js_num(lv)), parts));
+            }
+            m.insert(format!("base/{key}"), out);
+        }
+    }
+    if let Some(d) = vread(repo, "data/dus.json") {
+        let cls = |n: &str| match n {
+            "DU-1N" | "DU-1S" => 0,
+            "DU-2" => 1,
+            "DU-3" => 2,
+            _ => 3,
+        };
+        m.insert(
+            "framework/dus".into(),
+            arr(&d)
+                .iter()
+                .filter_map(|x| {
+                    let n = x["name"].as_str().unwrap_or("");
+                    let mut parts = vec![(vpath(&x["ring"]), false)];
+                    parts.extend(arr(&x["holes"]).iter().map(|h| (vpath(h), true)));
+                    RefF::new(Kind::Polygon, cls(n), n.into(), parts)
+                })
+                .collect(),
+        );
+    }
+    if let Some(d) = vread(repo, "data/piles.json") {
+        m.insert(
+            "framework/piles".into(),
+            arr(&d)
+                .iter()
+                .filter_map(|p| {
+                    let n = p["name"].as_str().unwrap_or("");
+                    let label = if !n.is_empty() { n.to_string() } else if p["props"].is_object() { format!("{} — part {} (topo)", vs(&p["props"]["pile"]), vs(&p["props"]["part"])) } else { "pile".into() };
+                    RefF::new(Kind::Polygon, n.contains("Fig 2") as u16, label, vec![(vpath(&p["ring"]), false)])
+                })
+                .collect(),
+        );
+    }
+    if let Some(d) = vread(repo, "data/design_gis.json") {
+        let depths: HashMap<String, f64> = vread(repo, "data/design/surfaces.json")
+            .map(|s| {
+                arr(&s["surfaces"])
+                    .iter()
+                    .filter(|x| x["id"] == "res_excbottom")
+                    .flat_map(|x| arr(&x["depth_polygons"]))
+                    .filter(|p| vtruthy(&p["area_sf_printed"]))
+                    .map(|p| (format!("{}|{}", vs(&p["name"]), vs(&p["area_sf_printed"])), p["depth_ft"].as_f64().unwrap_or(1.0)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for decl in cat.layers.iter().filter(|l| l.id.starts_with("design/gis_")) {
+            let key = &decl.id["design/gis_".len()..];
+            let mut out = Vec::new();
+            for f in arr(&d["features"]).iter().filter(|f| f["properties"]["layer"] == key) {
+                let p = &f["properties"];
+                let g = &f["geometry"];
+                let label = if vtruthy(&p["name"]) { vs(&p["name"]) } else { "Design feature".into() };
+                let ty = g["type"].as_str().unwrap_or("");
+                // the class, restated from the class names the catalog gave this layer
+                let cname = match key {
+                    "exc" => {
+                        let k = format!("{}|{}", if vtruthy(&p["name"]) { vs(&p["name"]) } else { String::new() }, if vtruthy(&p["area_sf"]) { vs(&p["area_sf"]) } else { "0".into() });
+                        if *depths.get(&k).unwrap_or(&1.0) <= 0.75 { "0.5 ft" } else { "1.0 ft" }.to_string()
+                    }
+                    "bldg" => if ty == "Polygon" { "footprint" } else { "outline (open)" }.to_string(),
+                    "util" => vs(&p["name"]),
+                    _ => String::new(),
+                };
+                let class = decl.classes.iter().position(|c| c.name == cname).unwrap_or(usize::MAX) as u16;
+                let r = match ty {
+                    "Polygon" => RefF::new(Kind::Polygon, class, label, arr(&g["coordinates"]).iter().enumerate().map(|(i, r)| (vpath(r), i > 0)).collect()),
+                    "LineString" => RefF::new(Kind::Line, class, label, vec![(vpath(&g["coordinates"]), false)]),
+                    "Point" => vpt(&g["coordinates"]).and_then(|p| RefF::new(Kind::Point, class, label, vec![(vec![p], false)])),
+                    _ => None,
+                };
+                out.extend(r);
+            }
+            if key == "exc" {
+                // the call-outs: off the centroid of the first limit on that sheet, stepped per sheet
+                let mut per: HashMap<String, f64> = HashMap::new();
+                let ovr: Vec<V> = vread(repo, "data/design/surfaces.json").map(|s| arr(&s["surfaces"]).iter().filter(|x| x["id"] == "res_excbottom").flat_map(|x| arr(&x["depth_overrides_unapplied"])).collect()).unwrap_or_default();
+                for o in ovr {
+                    let sheet = vs(&o["sheet"]);
+                    let Some(h) = arr(&d["features"]).into_iter().find(|f| f["properties"]["layer"] == "exc" && vs(&f["properties"]["sheet"]) == sheet && f["geometry"]["type"] == "Polygon") else { continue };
+                    let r = vpath(&h["geometry"]["coordinates"][0]);
+                    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+                    for (i, p) in r.iter().enumerate() {
+                        let q = r[(i + 1) % r.len()];
+                        let k = p[0] * q[1] - q[0] * p[1];
+                        a += k;
+                        cx += (p[0] + q[0]) * k;
+                        cy += (p[1] + q[1]) * k;
+                    }
+                    let c = if a.abs() < 1e-9 { r[0] } else { [cx / (3.0 * a), cy / (3.0 * a)] };
+                    let i = per.entry(sheet.clone()).or_insert(0.0);
+                    let at = [c[0] + 34.0 + *i * 30.0, c[1] - 34.0 - *i * 30.0];
+                    *i += 1.0;
+                    out.extend(RefF::new(Kind::Point, 2, format!("6 in call-out — sheet {sheet}"), vec![(vec![at], false)]));
+                }
+            }
+            m.insert(decl.id.clone(), out);
+        }
+    }
+    if let Some(d) = vread(repo, "data/storm_network.json") {
+        let nodes = arr(&d["nodes"]);
+        let name_of = |id: &V| nodes.iter().find(|n| n["id"] == *id && vtruthy(&n["name"])).map(|n| vs(&n["name"])).unwrap_or_else(|| vs(id));
+        if let Some(decl) = cat.layers.iter().find(|l| l.id == "framework/storm_nodes") {
+            let known = ["grate", "round_inlet", "fes", "pipe_end", "bend", "junction", "outfall", "inferred"];
+            m.insert(
+                decl.id.clone(),
+                nodes
+                    .iter()
+                    .filter_map(|n| {
+                        let k = n["kind"].as_str().filter(|k| known.contains(k)).unwrap_or("inferred").replace('_', " ");
+                        let class = decl.classes.iter().position(|c| c.name == k).unwrap_or(usize::MAX) as u16;
+                        let label = if vtruthy(&n["name"]) { vs(&n["name"]) } else { vs(&n["id"]) };
+                        RefF::new(Kind::Point, class, label, vec![(vec![[n["x"].as_f64()?, n["y"].as_f64()?]], false)])
+                    })
+                    .collect(),
+            );
+        }
+        for key in ["storm_cad", "storm_inferred"] {
+            let inferred = key == "storm_inferred";
+            let v: Vec<RefF> = arr(&d["conduits"])
+                .iter()
+                .filter(|c| matches!(c["source"].as_str(), Some("inferred") | Some("structures_chain")) == inferred)
+                .filter_map(|c| RefF::new(Kind::Line, (c["status"] == "broken") as u16, format!("{} → {}", name_of(&c["from"]), name_of(&c["to"])), vec![(vpath(&c["pts"]), false)]))
+                .collect();
+            m.insert(format!("framework/{key}"), v);
+        }
+    }
+    if let Some(d) = vread(repo, "data/survey_2026.json") {
+        for f in arr(&d["features"]) {
+            let p = &f["properties"];
+            if f["geometry"]["type"] != "LineString" {
+                continue;
+            }
+            let label = if vtruthy(&p["name"]) { vs(&p["name"]) } else { "Survey linework".into() };
+            let id = format!("invest/survey_{}", vs(&p["layer"]));
+            m.entry(id).or_default().extend(RefF::new(Kind::Line, 0, label, vec![(vpath(&f["geometry"]["coordinates"]), false)]));
+        }
+    }
+    if let Some(d) = vread(repo, "data/site_areas.json") {
+        m.insert(
+            "invest/site_areas".into(),
+            arr(&d["features"]).iter().filter_map(|f| RefF::new(Kind::Polygon, 0, vs(&f["name"]), arr(&f["rings"]).iter().enumerate().map(|(i, r)| (vpath(r), i > 0)).collect())).collect(),
+        );
+    }
+    if let Some(d) = vread(repo, "data/points.json") {
+        m.insert(
+            "invest/samples".into(),
+            arr(&d).iter().filter(|p| vtruthy(&p["sampled"])).filter_map(|p| RefF::new(Kind::Point, if vtruthy(&p["exc"]) { 0 } else { 1 }, vs(&p["id"]), vec![(vec![[p["x"].as_f64()?, p["y"].as_f64()?]], false)])).collect(),
+        );
+    }
+    // a dataset is found by its row label in the catalog, so the slug rule is
+    // not restated here: the row label is "<name> (<count>)"
+    if let Ok(rd) = fs::read_dir(repo.join("data/datasets")) {
+        for e in rd.flatten() {
+            let f = e.file_name().into_string().unwrap_or_default();
+            if !(f.starts_with("ds_") && f.ends_with(".json")) {
+                continue;
+            }
+            let Some(d) = vread(repo, &format!("data/datasets/{f}")) else { continue };
+            let pts = arr(&d["points"]);
+            let label = format!("{} ({})", vs(&d["name"]), pts.len());
+            let Some(decl) = cat.layers.iter().find(|l| l.group == "invest" && l.sub.as_deref() == Some("Datasets") && l.label == label) else { continue };
+            m.insert(decl.id.clone(), pts.iter().filter_map(|p| RefF::new(Kind::Point, 0, vs(&p["id"]), vec![(vec![[p["x"].as_f64()?, p["y"].as_f64()?]], false)])).collect());
+        }
+    }
+    m
+}
+
+/// The bytes of a `file/<name>.js` chunk: `__sbpk("<name>","<base64>");`.
+fn parse_file_chunk(js: &str) -> R<Vec<u8>> {
+    use base64::Engine;
+    let b = js.rsplit_once(",\"").and_then(|(_, b)| b.strip_suffix("\");")).ok_or("not a file chunk")?;
+    base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| format!("base64: {e}"))
+}
+
+fn shoelace(r: &[[f64; 2]]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..r.len() {
+        let (p, q) = (r[i], r[(i + 1) % r.len()]);
+        a += (p[0] - r[0][0]) * (q[1] - r[0][1]) - (q[0] - r[0][0]) * (p[1] - r[0][1]);
+    }
+    0.5 * a
+}
+
+/// Re-read every vector chunk and attribute chunk from disk and hold them up
+/// against the sources read again by separate code; print the table and the
+/// area check. Returns false on any disagreement.
+pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &sbmm_core::pack::Manifest) -> R<bool> {
+    let mut ok = true;
+    println!("\n== verify: vector layers");
+    let file = |key: &str| -> R<Vec<u8>> {
+        let (n, name) = man.chunks.get(key).ok_or_else(|| format!("manifest has no chunk {key}"))?;
+        let b = fs::read(out.join(format!("http/{name}.bin"))).map_err(|e| format!("{key}: {e}"))?;
+        if b.len() != *n as usize || crate::chunk_name(&b) != *name {
+            return Err(format!("{key}: http/{name}.bin does not match the manifest"));
+        }
+        let js = fs::read_to_string(out.join(format!("file/{name}.js"))).map_err(|e| format!("{key}: file/{name}.js: {e}"))?;
+        if parse_file_chunk(&js)? != b {
+            return Err(format!("{key}: file/{name}.js differs from http/{name}.bin"));
+        }
+        Ok(b)
+    };
+    let cat = Catalog::from_json(std::str::from_utf8(&file("catalog")?).map_err(|e| e.to_string())?)?;
+    let refs = reference(repo, stack, origin, &cat);
+    let tol = 1.0 / UNITS_PER_FT;
+    println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
+    let (mut tot_b, mut tot_f) = (0u64, 0usize);
+    let mut areas = Vec::new();
+    for d in &cat.layers {
+        let vb = file(&d.chunk)?;
+        let v = VectorLayer::from_bytes(&vb, origin).map_err(|e| format!("{}: {e}", d.chunk))?;
+        let pb = file(d.props.as_deref().unwrap_or(""))?;
+        let props: Vec<serde_json::Value> = serde_json::from_slice(&pb).map_err(|e| format!("{}: {e}", d.id))?;
+        let mut bad: Vec<String> = Vec::new();
+        if props.len() != v.features.len() {
+            bad.push(format!("{} attribute rows for {} features", props.len(), v.features.len()));
+        }
+        match refs.get(&d.id) {
+            None => bad.push("no reference read".into()),
+            Some(r) => {
+                if r.len() != v.features.len() {
+                    bad.push(format!("{} features, source has {}", v.features.len(), r.len()));
+                }
+                for (fi, (f, rf)) in v.features.iter().zip(r).enumerate() {
+                    if bad.len() > 4 {
+                        break;
+                    }
+                    if f.kind != rf.kind || f.class != rf.class || f.label != rf.label {
+                        bad.push(format!("feature {fi}: {:?}/{}/{:?} against {:?}/{}/{:?}", f.kind, f.class, f.label, rf.kind, rf.class, rf.label));
+                        continue;
+                    }
+                    if (f.class as usize) >= d.classes.len() {
+                        bad.push(format!("feature {fi}: class {} not declared", f.class));
+                    }
+                    let parts = v.parts_of(f);
+                    if parts.len() != rf.parts.len() {
+                        bad.push(format!("feature {fi}: {} parts, source {}", parts.len(), rf.parts.len()));
+                        continue;
+                    }
+                    for (p, (rp, hole)) in parts.iter().zip(&rf.parts) {
+                        let c = v.part(p);
+                        if p.hole != *hole || c.len() != rp.len() || c.iter().zip(rp).any(|(a, b)| (a[0] - b[0]).abs() > tol || (a[1] - b[1]).abs() > tol) {
+                            bad.push(format!("feature {fi}: a part's vertices differ"));
+                            break;
+                        }
+                    }
+                }
+                if d.classes.iter().any(|c| c.stroke.is_none() && c.fill.is_none() && c.point.is_none()) {
+                    bad.push("a class draws nothing".into());
+                }
+                // the area check: triangles from the chunk against the shoelace of the source rings
+                if v.features.iter().any(|f| f.kind == Kind::Polygon) {
+                    let tri: f64 = v.triangles().iter().map(|(_, t)| 0.5 * ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs()).sum();
+                    let (mut raw, mut lat) = (0.0, 0.0);
+                    let snap = |r: &[[f64; 2]]| -> Vec<[f64; 2]> { r.iter().map(|p| [((p[0] - origin[0]) * UNITS_PER_FT).round() / UNITS_PER_FT, ((p[1] - origin[1]) * UNITS_PER_FT).round() / UNITS_PER_FT]).collect() };
+                    for rf in r.iter().filter(|f| f.kind == Kind::Polygon) {
+                        for (ring, hole) in &rf.parts {
+                            let s = if *hole { -1.0 } else { 1.0 };
+                            raw += s * shoelace(ring).abs();
+                            lat += s * shoelace(&snap(ring)).abs();
+                        }
+                    }
+                    let rel = (tri - lat).abs() / lat.abs().max(1e-12);
+                    if rel > 1e-6 {
+                        bad.push(format!("area: triangles {:.6} ac, rings {:.6} ac ({rel:.2e})", tri / 43560.0, lat / 43560.0));
+                    }
+                    areas.push((d.id.clone(), tri / 43560.0, lat / 43560.0, raw / 43560.0, rel));
+                }
+            }
+        }
+        let verts = v.coords.len();
+        tot_b += (vb.len() + pb.len()) as u64;
+        tot_f += v.features.len();
+        println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", d.id, v.features.len(), verts, vb.len(), if d.on { "on" } else { "off" }, if bad.is_empty() { "ok".into() } else { bad.join("; ") });
+        ok &= bad.is_empty();
+    }
+    println!("{} layers, {} features, {} bytes of geometry and attributes", cat.layers.len(), tot_f, tot_b);
+    println!("\npolygon areas (acres): triangles of the chunk against the source rings' shoelace, outer minus holes");
+    println!("{:<44} {:>14} {:>14} {:>14} {:>9}", "layer", "triangles", "rings (1/128)", "rings (raw)", "rel");
+    for (id, t, l, r, rel) in &areas {
+        println!("{id:<44} {t:>14.6} {l:>14.6} {r:>14.6} {rel:>9.1e}");
+    }
+    // the boot bundle carries the catalog and every on layer's geometry, and no attributes
+    let bb = fs::read(out.join("http/boot.bin")).map_err(|e| e.to_string())?;
+    let entries = sbmm_core::pack::read_bundle(&bb).map_err(|e| e.to_string())?;
+    let keys: HashMap<&str, &[u8]> = entries.iter().cloned().collect();
+    let mut want: Vec<String> = vec!["catalog".into()];
+    want.extend(cat.layers.iter().filter(|l| l.on).map(|l| l.chunk.clone()));
+    let mut bad = Vec::new();
+    for k in &want {
+        match (keys.get(k.as_str()), man.chunks.get(k)) {
+            (Some(b), Some((n, name))) if b.len() == *n as usize && crate::chunk_name(b) == *name => {}
+            _ => bad.push(format!("{k} missing or different in the boot bundle")),
+        }
+        if !man.boot.contains(k) {
+            bad.push(format!("{k} not in manifest.boot"));
+        }
+    }
+    if keys.keys().any(|k| k.starts_with("p/")) {
+        bad.push("attributes in the boot bundle".into());
+    }
+    if let Some(k) = keys.keys().find(|k| k.starts_with("v/") && !want.iter().any(|w| w == *k)) {
+        bad.push(format!("{k} is off by default but in the boot bundle"));
+    }
+    println!("boot bundle: catalog + {} on-by-default geometries: {} problems", want.len() - 1, bad.len());
+    for b in bad.iter().take(5) {
+        println!("   {b}");
+    }
+    ok &= bad.is_empty();
+    // and the guard once more, over what is on disk
+    let mut chunks = Vec::new();
+    for k in man.chunks.keys() {
+        chunks.push((k.clone(), file(k)?));
+    }
+    match guard_cultural(repo, &chunks, origin) {
+        Ok(()) => println!("cultural resources: none of data/cultural.json, nor the word, in {} chunks", chunks.len()),
+        Err(e) => {
+            println!("cultural resources: {e}");
+            ok = false;
+        }
+    }
+    Ok(ok)
+}
+
+// ------------------------------------------------------------ tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dataset_row_id_is_the_slug_of_its_label() {
+        assert_eq!(dataset_slug("Soil borings (2025 geotech)", 44), "soil_borings_2025_geotech_44");
+        assert_eq!(dataset_slug("Borings — historical (1988–2024)", 13), "borings_historical_1988_2024_13");
+        assert_eq!(dataset_slug("XRF — soil, native vs waste (2026)", 25), "xrf_soil_native_vs_waste_2026_25");
+        // escaped before the slug, as the row's HTML label is
+        assert_eq!(dataset_slug("Wells & piezometers", 3), "wells_amp_piezometers_3");
+        assert_eq!(slug("<b>  Élan  </b>"), "lan");
+        assert_eq!(slug("***"), "layer");
+        assert_eq!(slug(&"a".repeat(60)).len(), 48);
+        let mut taken: HashSet<String> = ["samples".to_string()].into();
+        assert_eq!(unique_id(&mut taken, "samples".into()), "samples_2");
+        assert_eq!(unique_id(&mut taken, "samples".into()), "samples_3");
+    }
+
+    #[test]
+    fn styled_layers_put_each_feature_in_its_class() {
+        // decision units by name; excavation limits by depth; utility points by kind
+        assert_eq!((du_class("DU-1N"), du_class("DU-1S"), du_class("DU-2"), du_class("DU-3"), du_class("DU-9")), (0, 0, 1, 2, 3));
+        assert_eq!((exc_class(1.0), exc_class(0.5), exc_class(0.75)), (0, 1, 1));
+        let m: HashMap<String, f64> = [("Limit — Lot 7|4706".to_string(), 0.5)].into();
+        let p = |n: &str, a: f64| obj(vec![("name", st(n)), ("area_sf", num(a))]);
+        assert_eq!(exc_depth(&m, &p("Limit — Lot 7", 4706.0)), 0.5, "an integral area keys as JS writes it");
+        assert_eq!(exc_depth(&m, &p("Limit — Lot 7", 4707.0)), 1.0, "the sheet-note default");
+        let d: J = serde_json::from_str(r#"{"layers":[{"key":"util","kind":"point"}],"features":[
+            {"properties":{"layer":"util","name":"Power pole"}},{"properties":{"layer":"util","name":"Sign"}},
+            {"properties":{"layer":"util","name":"Power pole"}}]}"#).unwrap();
+        let (classes, of) = gis_classes("util", "exist", "#D4B04A", &d);
+        assert_eq!(classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Power pole", "Sign"]);
+        assert_eq!(of(&d.get("features").arr()[1].get("properties").clone(), "Point"), 1);
+        let (classes, of) = gis_classes("bldg", "exist", "#C8A2C8", &d);
+        assert_eq!((classes.len(), of(&J::Null, "Polygon"), of(&J::Null, "LineString")), (2, 0, 1));
+        assert_eq!(classes[0].fill.as_deref(), Some("#EFE9DD42"), "fill opacity .26 folded into the alpha");
+        let st = storm(&serde_json::from_str(r#"{"nodes":[{"id":"a","kind":"grate","x":1,"y":2,"name":"A"},{"id":"b","kind":"weird","x":3,"y":4}],
+            "conduits":[{"id":"c","from":"a","to":"b","source":"inferred","status":"broken","pts":[[1,2],[3,4]]}],
+            "layers":[{"key":"storm_nodes","name":"S","count":2},{"key":"storm_inferred","name":"I","count":1}]}"#).unwrap());
+        assert_eq!(st[0].geom.features.iter().map(|f| f.class).collect::<Vec<_>>(), [0, 1], "an unknown kind is drawn as inferred");
+        assert_eq!((st[0].decl.classes[1].name.as_str(), st[0].geom.features[1].label.as_str()), ("inferred", "b"));
+        assert_eq!((st[1].geom.features[0].class, st[1].geom.features[0].label.as_str()), (1, "A → b"));
+        assert_eq!(st[1].decl.classes[0].stroke.as_ref().unwrap().dash, Some([9.0, 6.0]));
+    }
+
+    #[test]
+    fn a_closed_ring_with_a_hole_becomes_an_open_ring_and_a_hole_part() {
+        let d: J = serde_json::from_str(r#"[{"name":"DU-3","ring":[[0,0],[100,0],[100,60],[0,60],[0,0]],
+            "holes":[[[40,20],[60,20],[60,40],[40,40],[40,20]]]}]"#).unwrap();
+        let l = dus(&d);
+        assert_eq!(l.geom.features.len(), 1);
+        assert_eq!(l.geom.parts.len(), 2);
+        assert_eq!((l.geom.parts[0].len, l.geom.parts[0].hole), (4, false), "the closing vertex is dropped");
+        assert_eq!((l.geom.parts[1].len, l.geom.parts[1].hole), (4, true));
+        assert_eq!(l.props, vec![obj(vec![("name", st("DU-3"))])], "the geometry is not in the attributes");
+        let area: f64 = l.geom.triangles().iter().map(|(_, t)| 0.5 * ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs()).sum();
+        assert!((area - 5600.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn contours_drop_vertices_off_the_ground_and_break_at_chords_over_nodata() {
+        // a 2-ft grid of 20 x 20 nodes with a NoData block at columns 5..=8
+        let (w, h) = (20i64, 20i64);
+        let mut v = vec![0u16; (w * h) as usize];
+        for row in 0..h {
+            for i in 0..w {
+                v[(row * w + i) as usize] = if (5..=8).contains(&i) { 0 } else { 500 };
+            }
+        }
+        let g = Grid { name: "g".into(), ox: 0, oy: 0, cell: 2, w, h, zmin: 0.0, step: 1.0, v };
+        let o = [1000.0, 2000.0];
+        let s = [g];
+        // ground while any of the four nodes round the point has data
+        assert!(has_ground(&s, o, 1000.0 + 9.0, 2010.0)); // columns 4 and 5: node 4 has data
+        assert!(!has_ground(&s, o, 1000.0 + 13.0, 2010.0)); // columns 6 and 7: neither
+        assert!(!has_ground(&s, o, 1000.0 + 38.5, 2010.0), "the last column has no cell beyond it");
+        assert!(!has_ground(&s, o, 999.0, 2010.0));
+        let gr = |x: f64, y: f64| has_ground(&s, o, x, y);
+        let p = |x: f64| [1000.0 + x, 2010.0];
+        // a vertex in the hole: dropped, and the run breaks
+        let runs = split_over_nodata(&[p(1.0), p(3.0), p(13.0), p(20.0), p(24.0)], gr);
+        assert_eq!(runs, vec![vec![p(1.0), p(3.0)], vec![p(20.0), p(24.0)]]);
+        // a short step over the hole is kept; the midpoint test needs over 60 ft
+        assert_eq!(split_over_nodata(&[p(3.0), p(20.0)], gr), vec![vec![p(3.0), p(20.0)]]);
+        // a long chord whose midpoint is over NoData breaks the run
+        let wide: Vec<u16> = (0..200 * 4).map(|k| if (40..=80).contains(&(k % 200)) { 0 } else { 1 }).collect();
+        let g2 = Grid { name: "g2".into(), ox: 0, oy: 0, cell: 1, w: 200, h: 4, zmin: 0.0, step: 1.0, v: wide };
+        let s2 = [g2];
+        let gr2 = |x: f64, y: f64| has_ground(&s2, o, x, y);
+        let q = |x: f64| [1000.0 + x, 2001.5];
+        assert_eq!(split_over_nodata(&[q(10.0), q(100.0), q(110.0)], gr2), vec![vec![q(10.0)], vec![q(100.0), q(110.0)]]);
+        // the verifier's second statement agrees everywhere on both grids
+        for k in 0..400 {
+            let (x, y) = (995.0 + k as f64 * 0.11, 2000.0 + (k % 9) as f64 * 1.3);
+            assert_eq!(has_ground(&s, o, x, y), ground_ref(&s, o, x, y), "{x},{y}");
+            assert_eq!(has_ground(&s2, o, x, y), ground_ref(&s2, o, x, y), "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn ordered_json_keeps_key_order_and_round_trips() {
+        let s = r#"{"zeta":1,"alpha":[true,null,"x",2.5],"mid":{"b":1,"a":2}}"#;
+        let j: J = serde_json::from_str(s).unwrap();
+        assert_eq!(serde_json::to_string(&j).unwrap(), s);
+        assert_eq!(serde_json::to_string(&j.without(&["alpha"])).unwrap(), r#"{"zeta":1,"mid":{"b":1,"a":2}}"#);
+        assert_eq!((js_num(1330.0), js_num(1341.55), col("#ff4a2e", 0.11)), ("1330".to_string(), "1341.55".to_string(), "#FF4A2E1C".to_string()));
+    }
+
+    fn repo() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    #[test]
+    fn the_guard_refuses_cultural_text_anywhere() {
+        let o = [0.0, 0.0];
+        let ok = vec![("catalog".to_string(), b"{\"groups\":[]}".to_vec())];
+        assert!(guard_cultural(Path::new("/nonexistent"), &ok, o).is_ok());
+        for bad in [("catalog", &b"{\"id\":\"Cultural\"}"[..]), ("p/x", &b"[{\"note\":\"cultural site\"}]"[..])] {
+            assert!(guard_cultural(Path::new("/nonexistent"), &[(bad.0.to_string(), bad.1.to_vec())], o).is_err());
+        }
+        let mut v = VectorLayer::default();
+        v.push_point(0, "a CULTURAL point", [1.0, 2.0]);
+        assert!(guard_cultural(Path::new("/nonexistent"), &[("v/x".into(), v.to_bytes(o))], o).is_err());
+        assert!(guard_cultural(Path::new("/nonexistent"), &[("v/cultural".into(), VectorLayer::default().to_bytes(o))], o).is_err());
+    }
+
+    /// The real pack: no cultural group, layer or chunk, and nothing from
+    /// data/cultural.json in any chunk — a name, an attribute or a location.
+    #[test]
+    fn the_real_layers_carry_nothing_of_the_cultural_resources() {
+        let r = repo();
+        if !r.join("data/dus.json").exists() {
+            eprintln!("no repo data beside the crate: skipped");
+            return;
+        }
+        let (stack, origin) = crate::load_grids(&r).unwrap();
+        let b = build(&r, &stack, origin).unwrap();
+        assert!(!b.catalog.groups.iter().any(|g| g.id.contains("cultural")));
+        assert!(!b.catalog.to_json().to_lowercase().contains("cultural"));
+        let chunks = b.chunks(origin);
+        guard_cultural(&r, &chunks, origin).unwrap();
+        // and the guard does see the file: a chunk carrying one of its locations is refused
+        if let Some(c) = read(&r, "data/cultural.json").unwrap() {
+            let f = &c.get("features").arr()[0];
+            let mut walk = vec![f.get("coords")];
+            let mut at = None;
+            while let Some(j) = walk.pop() {
+                if let Some(p) = xy(j) {
+                    at = Some(p);
+                    break;
+                }
+                walk.extend(j.arr());
+            }
+            let mut v = VectorLayer::default();
+            v.push_point(0, "x", at.unwrap());
+            assert!(guard_cultural(&r, &[("v/x".into(), v.to_bytes(origin))], origin).is_err());
+        }
+    }
+}

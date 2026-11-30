@@ -14,8 +14,18 @@ fn vs(@builtin(vertex_index) i: u32) -> SkyOut {
     return o;
 }
 
+struct SkyFrag {
+    @location(0) color: vec4<f32>,
+    // the second target is the ground's depth: over the sky there is none (WebGL2
+    // cannot mask one target of a pass, so the sky writes the zero itself)
+    @location(1) depth: vec4<f32>,
+}
+
 @fragment
-fn fs(i: SkyOut) -> @location(0) vec4<f32> {
+fn fs(i: SkyOut) -> SkyFrag {
     let d = normalize(G.cam_f.xyz + G.cam_r.xyz * i.ndc.x + G.cam_u.xyz * i.ndc.y);
-    return vec4<f32>(encode(sky(d)), 1.0);
+    var o: SkyFrag;
+    o.color = vec4<f32>(encode(sky(d)), 1.0);
+    o.depth = vec4<f32>(0.0);
+    return o;
 }

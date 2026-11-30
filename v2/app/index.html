@@ -12,6 +12,16 @@
 <canvas id="view" tabindex="0" aria-label="The site"></canvas>
 <div id="progress" aria-hidden="true"></div>
 <header id="brand"><b>SBMM</b><span>Site Explorer</span><em>V2 preview</em></header>
+<button id="layersBtn" class="glass" title="Layers (L)" aria-pressed="true" hidden>
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4 3 9l9 5 9-5-9-5ZM3 14l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
+  Layers <b>0</b>
+</button>
+<aside id="layers" class="glass" aria-label="Layers">
+  <header><span>Layers</span><button class="close" aria-label="Close">×</button></header>
+  <div class="body"></div>
+</aside>
+<div id="tip" hidden></div>
+<aside id="card" class="glass" hidden></aside>
 <nav id="nav" aria-label="View">
   <button id="compass" title="North up (N)" aria-label="North up">
     <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><g id="needle"><path d="M16 4 L20.5 16 L16 14.2 L11.5 16 Z" fill="#ff6b5c"/><path d="M16 28 L20.5 16 L16 17.8 L11.5 16 Z" fill="#c9d6da" opacity=".55"/></g></svg>
@@ -30,6 +40,16 @@
 </footer>
 <aside id="perf" hidden></aside>
 <div id="fatal" hidden></div>
+<div id="gate" hidden>
+  <form class="glass" autocomplete="off">
+    <header><b>SBMM</b><span>Site Explorer</span></header>
+    <p>Sulphur Bank Mercury Mine · OU1</p>
+    <label for="gatePw">Password</label>
+    <div class="field"><input id="gatePw" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="gateNote"><button type="submit" aria-label="Unlock">→</button></div>
+    <div id="gateNote" class="note" role="alert"></div>
+    <div class="state">Loading the site…</div>
+  </form>
+</div>
 <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

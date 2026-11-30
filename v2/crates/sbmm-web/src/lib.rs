@@ -4,8 +4,11 @@
 //! so it can live in a worker) and draws the scene with wgpu: WebGPU where the
 //! browser has it, WebGL2 where it does not. The same shaders run on both.
 
+mod layers;
+
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::camera::Camera;
+use sbmm_core::catalog::Catalog;
 use sbmm_core::glam::{DVec2, DVec3, Vec3};
 use sbmm_core::rig::{Pose, Rig, Surface};
 use sbmm_core::terrain::Scaled;
@@ -16,6 +19,7 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const GROUND_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// Layers of the two array textures: how many tiles are resident at once.
 const HEIGHT_LAYERS: u32 = 224;
 const IMAGE_LAYERS: u32 = 256;
@@ -116,6 +120,11 @@ pub struct Engine {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
+    /// Feet along the view to the ground at each pixel (`GROUND_DEPTH`), for the layers to read.
+    reach: wgpu::TextureView,
+    layers: layers::Layers,
+    /// Counts every change to the resident heights: what a draped layer was draped on.
+    ground_version: u64,
     backend: String,
     adapter_name: String,
     srgb_target: bool,
@@ -214,6 +223,7 @@ impl Engine {
         };
         surface.configure(&device, &config);
         let depth = make_depth(&device, config.width, config.height);
+        let reach = make_reach(&device, config.width, config.height);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
@@ -274,7 +284,7 @@ impl Engine {
                 module: &shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: GROUND_DEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -315,7 +325,7 @@ impl Engine {
                 module: &sky_shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: GROUND_DEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -335,7 +345,11 @@ impl Engine {
             ..Default::default()
         });
 
+        let layers = layers::Layers::new(&device, &queue, format);
         Ok(Engine {
+            reach,
+            layers,
+            ground_version: 1,
             surface,
             device,
             queue,
@@ -399,6 +413,9 @@ impl Engine {
                     names.insert(pack::tile_key(name, z, t.0, t.1), t.3.clone());
                 }
             }
+        }
+        for (key, (_, name)) in &m.chunks {
+            names.insert(key.clone(), name.clone());
         }
         let origin = DVec3::new(m.origin[0], m.origin[1], 0.0);
 
@@ -537,6 +554,7 @@ impl Engine {
         let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
         let Some(layer) = s.ground.insert(&t) else { return Ok(false) };
         self.dirty = true;
+        self.ground_version += 1;
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &s.heights, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&t.data),
@@ -564,6 +582,75 @@ impl Engine {
             wgpu::Extent3d { width: pack::TILE, height: pack::TILE, depth_or_array_layers: 1 },
         );
         true
+    }
+
+    /// A chunk that is not a tile has arrived: the catalog, or a layer's geometry.
+    pub fn put_chunk(&mut self, key: &str, bytes: &[u8]) -> Result<bool, JsValue> {
+        let Some(w) = self.world.as_ref() else { return Ok(false) };
+        self.dirty = true;
+        if key == "catalog" {
+            let c = Catalog::from_json(std::str::from_utf8(bytes).map_err(js_err)?).map_err(js_err)?;
+            self.layers.set_catalog(&self.device, &self.queue, &self.globals, &self.reach, c, [w.origin.x, w.origin.y]);
+            return Ok(true);
+        }
+        self.layers.put(&self.device, &self.queue, key, bytes, &Lands(&w.sources, 1.0), self.ground_version).map_err(js_err)
+    }
+
+    /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
+    /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}]}]}`.
+    pub fn layers(&self) -> String {
+        let layers: Vec<serde_json::Value> = self
+            .layers
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                serde_json::json!({
+                    "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
+                    "on": l.on, "opacity": l.opacity, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
+                    "provenance": l.decl.provenance, "props": l.decl.props,
+                    "classes": l.decl.classes,
+                })
+            })
+            .collect();
+        serde_json::json!({ "groups": self.layers.groups, "layers": layers }).to_string()
+    }
+
+    /// Switch a layer on or off and set its opacity (0..1). False if there is no such layer.
+    pub fn set_layer(&mut self, id: &str, on: bool, opacity: f32) -> bool {
+        let Some(i) = self.layers.find(id) else { return false };
+        self.layers.set(&self.queue, i, on, opacity.clamp(0.0, 1.0));
+        self.dirty = true;
+        true
+    }
+
+    /// What is under a pixel, in the layers that are on: JSON `[{layer, label,
+    /// feature, name, px, inside, props}]`, nearest linework first, then what the
+    /// point is only inside. Empty over the sky.
+    pub fn pick_features(&self, x: f64, y: f64) -> String {
+        let Some(w) = self.world.as_ref() else { return "[]".into() };
+        let cam = &self.rig.cam;
+        let (o, d) = cam.ray(DVec2::new(x, y), self.rig.size());
+        let Some(p) = Lands(&w.sources, self.cfg.z_scale).raycast(o, d) else { return "[]".into() };
+        // feet across one pointer pixel where the ray lands
+        let depth = (p - o).dot(cam.basis()[2]);
+        let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+        let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale);
+        let out: Vec<serde_json::Value> = found
+            .iter()
+            .map(|f| {
+                let l = &self.layers.list[f.layer].decl;
+                // `px` is how far the pointer is from the feature's linework, or null when it is only inside it
+                let px = f.distance.is_finite().then(|| f.distance / ft_px);
+                serde_json::json!({ "layer": l.id, "label": l.label, "feature": f.feature, "name": f.label, "px": px, "inside": f.inside, "props": l.props })
+            })
+            .collect();
+        serde_json::Value::Array(out).to_string()
+    }
+
+    /// The file a chunk is kept under, for the page to fetch one the engine does not ask for (attributes).
+    pub fn chunk_name(&self, key: &str) -> Option<String> {
+        self.world.as_ref().and_then(|w| w.names.get(key).cloned())
     }
 
     /// For each ground: `[patches, height tiles, image tiles, levels drawn as a bit mask]`.
@@ -686,6 +773,8 @@ impl Engine {
         self.config.height = ((css_h * scale).round() as u32).max(1);
         self.surface.configure(&self.device, &self.config);
         self.depth = make_depth(&self.device, self.config.width, self.config.height);
+        self.reach = make_reach(&self.device, self.config.width, self.config.height);
+        self.layers.rebind(&self.device, &self.globals, &self.reach);
         self.rig.resize(DVec2::new(css_w, css_h), scale);
         self.dirty = true;
     }
@@ -719,12 +808,12 @@ impl Engine {
             hq: [0.0, 0.02, self.cfg.morph_start, self.cfg.z_scale],
             sun: [self.sun.x, self.sun.y, self.sun.z, 0.38],
             sun0: [self.sun0.x, self.sun0.y, self.sun0.z, 1.0],
-            misc: [0.0, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
+            misc: [self.scale as f32, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
             img: [0.0, 1.0, 1.0, self.aniso],
             cam_r: (view.basis[0] * (view.tan_half * self.rig.cam.aspect)).as_vec3().extend(0.0).to_array(),
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
-            fog: [1.0 / 70_000.0, 0.0, 0.0, 0.0],
+            fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;
@@ -809,6 +898,11 @@ impl Engine {
             }
             // heights before pictures, the survey before the country
             w.wanted.clear();
+            for key in self.layers.wanted() {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
             for (name, list) in wanted_h.iter().chain(wanted_i.iter()) {
                 for id in list {
                     let key = pack::tile_key(name, id.z, id.x, id.y);
@@ -819,6 +913,12 @@ impl Engine {
             }
             self.stats[8] = w.wanted.len() as f64;
             t1 = now();
+        }
+        // layers draped on ground that has since sharpened are draped again, one a frame, once the view rests
+        if let (Some(w), false, true) = (self.world.as_ref(), moving, self.stats[8] == 0.0) {
+            if self.layers.refresh(&self.device, &self.queue, &Lands(&w.sources, 1.0), self.ground_version) {
+                self.dirty = true;
+            }
         }
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -840,6 +940,11 @@ impl Engine {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                }), Some(wgpu::RenderPassColorAttachment {
+                    view: &self.reach,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth,
@@ -865,6 +970,18 @@ impl Engine {
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        {
+            // the layers, over the picture and reading the depth the ground left
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("layers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.layers.draw(&mut pass, self.rig.cam.ft_per_px() * self.scale);
+        }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);
 
@@ -885,6 +1002,21 @@ impl Engine {
             });
         })
     }
+}
+
+fn make_reach(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("ground depth"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: GROUND_DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 
 /// How many layers to give a square array texture. NEVER a multiple of six:

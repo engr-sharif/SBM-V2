@@ -144,6 +144,36 @@ struct Slot {
     /// The tile's own integers, kept so the ground can be asked a question
     /// (what is under the pointer) without reading anything back from the GPU.
     data: Vec<u16>,
+    /// Lowest and highest value in each block of 8 x 8 cells (32 x 32 blocks,
+    /// shared edge nodes counted in both), and whether the block has a node
+    /// with no ground: `(0, 0, _)` is a block with no ground at all.
+    blocks: Vec<(u16, u16, bool)>,
+}
+
+/// Cells along the side of a `Slot::blocks` block.
+const BLOCK: usize = 8;
+
+fn blocks_of(data: &[u16]) -> Vec<(u16, u16, bool)> {
+    let n = crate::pack::NODES as usize;
+    let side = TILE as usize / BLOCK;
+    let mut out = Vec::with_capacity(side * side);
+    for bj in 0..side {
+        for bi in 0..side {
+            let (mut lo, mut hi, mut hole) = (u16::MAX, 0u16, false);
+            for j in bj * BLOCK..=(bj + 1) * BLOCK {
+                for &v in &data[j * n + bi * BLOCK..=j * n + (bi + 1) * BLOCK] {
+                    if v == 0 {
+                        hole = true;
+                    } else {
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+            }
+            out.push(if hi == 0 { (0, 0, true) } else { (lo, hi, hole) });
+        }
+    }
+    out
 }
 
 /// The resident set: which tiles are on the GPU, and in which texture layer.
@@ -184,7 +214,7 @@ impl Ground {
                 self.slots.remove(&victim).unwrap().layer
             }
         };
-        self.slots.insert(id, Slot { layer, sub: t.sub, used: self.frame, data: t.data.clone() });
+        self.slots.insert(id, Slot { layer, sub: t.sub, used: self.frame, blocks: blocks_of(&t.data), data: t.data.clone() });
         Some(layer)
     }
 
@@ -213,6 +243,48 @@ impl Ground {
             let top = q(a) + (q(b) - q(a)) * u;
             let bot = q(c) + (q(e) - q(c)) * u;
             return Some(self.index.zmin + (top + (bot - top) * v) * self.index.step);
+        }
+        None
+    }
+
+    /// The lowest and highest ground in a box, feet, from the finest level
+    /// that is resident over all of it. Exact for that level's nodes; `None`
+    /// where there is no ground in the box at all.
+    pub fn range_in(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f32, f32)> {
+        let (dx0, dy0) = ((x0 - self.index.origin[0]).max(0.0), (y0 - self.index.origin[1]).max(0.0));
+        let (dx1, dy1) = (x1 - self.index.origin[0], y1 - self.index.origin[1]);
+        if dx1 < 0.0 || dy1 < 0.0 {
+            return None;
+        }
+        let side = TILE as usize / BLOCK;
+        'level: for z in self.index.z_lo..=self.index.z_hi {
+            let block = BLOCK as f64 * (2.0f64).powi(z);
+            let (i0, j0, i1, j1) = ((dx0 / block) as u64, (dy0 / block) as u64, (dx1 / block) as u64, (dy1 / block) as u64);
+            if (i1 - i0 + 1) * (j1 - j0 + 1) > 4096 {
+                continue; // a box this big is asked of a coarser level
+            }
+            let partial = self.index.is_partial(z);
+            let (mut lo, mut hi) = (u16::MAX, 0u16);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let id = TileId { z, x: (i as usize / side) as u32, y: (j as usize / side) as u32 };
+                    match self.slots.get(&id) {
+                        Some(s) => {
+                            let b = s.blocks[(j as usize % side) * side + i as usize % side];
+                            if b.2 && partial {
+                                continue 'level; // the coarser level may have ground where this one stops
+                            }
+                            if b.1 != 0 {
+                                lo = lo.min(b.0);
+                                hi = hi.max(b.1);
+                            }
+                        }
+                        None if partial || self.index.has(id) => continue 'level,
+                        None => {} // a whole level has no tile here: no ground
+                    }
+                }
+            }
+            return (hi != 0).then(|| (self.index.decode(lo), self.index.decode(hi)));
         }
         None
     }
@@ -442,6 +514,9 @@ pub struct Scaled<'a>(pub &'a Ground, pub f32);
 impl crate::rig::Surface for Scaled<'_> {
     fn height(&self, x: f64, y: f64) -> Option<f64> {
         self.0.height_at(x, y).map(|h| (h * self.1) as f64)
+    }
+    fn range(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64)> {
+        self.0.range_in(x0, y0, x1, y1).map(|(lo, hi)| ((lo * self.1) as f64, (hi * self.1) as f64))
     }
 }
 
@@ -690,6 +765,50 @@ mod tests {
         let (all, some) = (below.select(&v, &LodConfig::default()), below.select_under(&v, &LodConfig::default(), Some(&c)));
         assert!(some.patches.len() < all.patches.len() / 2, "{} of {} patches left", some.patches.len(), all.patches.len());
         assert!(!some.patches.is_empty(), "the edge is still drawn");
+    }
+
+    #[test]
+    fn the_range_of_a_box_is_exact_for_the_finest_resident_level() {
+        let tiles = all_tiles();
+        let mut g = ground(&tiles, 64);
+        g.insert(&make_tile(Z_HI, 0, 0));
+        // brute force over the nodes of a level inside a box
+        let dec = |v: u16| 0.0 + (v as f32 - 1.0) * 0.02;
+        let brute = |z: i32, x0: f64, y0: f64, x1: f64, y1: f64| {
+            let c = (2.0f64).powi(z);
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            let (mut y, y_end) = ((y0 / c).floor() * c, (y1 / c).ceil() * c);
+            while y <= y_end {
+                let (mut x, x_end) = ((x0 / c).floor() * c, (x1 / c).ceil() * c);
+                while x <= x_end {
+                    let v = rule(ORIGIN[0] + x, ORIGIN[1] + y, z);
+                    if v != 0 {
+                        lo = lo.min(dec(v));
+                        hi = hi.max(dec(v));
+                    }
+                    x += c;
+                }
+                y += c;
+            }
+            (lo, hi)
+        };
+        let ask = |g: &Ground, x0: f64, y0: f64, x1: f64, y1: f64| g.range_in(ORIGIN[0] + x0, ORIGIN[1] + y0, ORIGIN[0] + x1, ORIGIN[1] + y1);
+        // only the coarse level resident: its range holds every coarse node in the box
+        let (lo, hi) = ask(&g, 300.0, 300.0, 700.0, 500.0).unwrap();
+        let (blo, bhi) = brute(Z_HI, 300.0, 300.0, 700.0, 500.0);
+        assert!(lo <= blo && hi >= bhi && hi - lo < (bhi - blo) + 40.0, "{lo}..{hi} against {blo}..{bhi}");
+        assert_eq!(ask(&g, 3000.0, 0.0, 3100.0, 100.0), None, "no ground out there");
+        // with the fine tiles in, a small box inside the 1-ft window is answered from them, tightly
+        for t in tiles.iter().filter(|t| t.z == 0) {
+            g.insert(t);
+        }
+        let (lo, hi) = ask(&g, 700.0, 400.0, 720.0, 420.0).unwrap();
+        let (blo, bhi) = brute(0, 700.0, 400.0, 720.0, 420.0);
+        assert!(lo <= blo && hi >= bhi && hi - lo < (bhi - blo) + 12.0, "to the 8-ft block: {lo}..{hi} against {blo}..{bhi}");
+        // a box that leaves the 1-ft window falls back to a level that covers it all
+        let (lo, hi) = ask(&g, 400.0, 400.0, 600.0, 500.0).unwrap();
+        let (blo, bhi) = brute(Z_HI, 400.0, 400.0, 600.0, 500.0);
+        assert!(lo <= blo && hi >= bhi);
     }
 
     #[test]

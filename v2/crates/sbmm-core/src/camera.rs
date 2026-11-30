@@ -61,6 +61,8 @@ pub struct View {
     pub tan_half: f64,
     /// Eye to target.
     pub distance: f64,
+    /// The near plane's distance.
+    pub near: f64,
 }
 
 impl Camera {
@@ -120,6 +122,7 @@ impl Camera {
             basis: [r, u, f],
             tan_half: (fov * 0.5).tan(),
             distance,
+            near,
         }
     }
 

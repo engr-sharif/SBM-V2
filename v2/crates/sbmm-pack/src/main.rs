@@ -8,8 +8,11 @@
 //! that has a lattice node exactly there with data. Image tiles (layer
 //! `ortho`) are the existing JPEG pyramid passed through byte for byte. The
 //! world layers `w` and `world` (public elevation and imagery around the
-//! survey, on their own lattice origin) are built in `world.rs`.
+//! survey, on their own lattice origin) are built in `world.rs`. The read-only
+//! map layers — vector chunks `v/…`, their attributes `p/…` and the `catalog`
+//! that declares them — are built in `layers.rs`.
 
+mod layers;
 mod world;
 
 use base64::Engine;
@@ -470,6 +473,7 @@ fn run() -> R<()> {
     }
     let mut man = Manifest {
         extent: ext[0].is_finite().then_some(ext),
+        chunks: BTreeMap::new(),
         version: 1,
         built,
         origin,
@@ -479,6 +483,18 @@ fn run() -> R<()> {
         source,
     };
 
+    // ---- the read-only map layers and the catalog (not tiles: keyed chunks)
+    let lay = layers::build(&repo, &stack, origin)?;
+    let vchunks: Vec<(String, String, Vec<u8>)> = lay.chunks(origin).into_iter().map(|(k, b)| (k, chunk_name(&b), b)).collect();
+    {
+        let kb: Vec<(String, Vec<u8>)> = vchunks.iter().map(|c| (c.0.clone(), c.2.clone())).collect();
+        layers::guard_cultural(&repo, &kb, origin)?;
+    }
+    for (k, n, b) in &vchunks {
+        man.chunks.insert(k.clone(), (b.len() as u32, n.clone()));
+    }
+    let vboot = lay.boot_keys();
+
     // ---- output tree
     if out.exists() {
         fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -486,10 +502,10 @@ fn run() -> R<()> {
     fs::create_dir_all(out.join("http")).map_err(|e| e.to_string())?;
     fs::create_dir_all(out.join("file")).map_err(|e| e.to_string())?;
     let mut uniq: HashMap<&str, &[u8]> = HashMap::new();
-    for c in &all {
-        if let Some(prev) = uniq.insert(&c.name, &c.bytes) {
-            if prev != &c.bytes[..] {
-                return Err(format!("hash prefix collision on {}", c.name));
+    for (name, bytes) in all.iter().map(|c| (&c.name, &c.bytes)).chain(vchunks.iter().map(|c| (&c.1, &c.2))) {
+        if let Some(prev) = uniq.insert(name, bytes) {
+            if prev != &bytes[..] {
+                return Err(format!("hash prefix collision on {name}"));
             }
         }
     }
@@ -502,8 +518,11 @@ fn run() -> R<()> {
         let mut sel: Vec<&&Chunk> = all.iter().filter(|c| c.z >= if matches!(c.layer, "w" | "world") { world::BOOT_WORLD_Z } else { boot_z }).collect();
         sel.sort_by(|a, b| (a.layer, -a.z, a.y, a.x).cmp(&(b.layer, -b.z, b.y, b.x)));
         man.boot = sel.iter().map(|c| tile_key(c.layer, c.z, c.x, c.y)).collect();
+        man.boot.extend(vboot.iter().cloned());
         let mut entries = vec![("manifest".to_string(), man.to_json().into_bytes())];
         entries.extend(sel.iter().map(|c| (tile_key(c.layer, c.z, c.x, c.y), c.bytes.clone())));
+        // the catalog and the geometry of every layer on at first open
+        entries.extend(vboot.iter().map(|k| (k.clone(), vchunks.iter().find(|c| &c.0 == k).unwrap().2.clone())));
         let b = write_bundle(&entries);
         if b.len() > BOOT_MAX && boot_z < HMAX_Z {
             println!("boot bundle at BOOT_Z {boot_z} is {} — over {}, raising BOOT_Z to {}", mb(b.len() as u64), mb(BOOT_MAX as u64), boot_z + 1);
@@ -527,7 +546,10 @@ fn run() -> R<()> {
         }
         println!("{:<6} {:>5} {:>7} {:>12}  ({})", ln, "all", n, b, mb(b));
     }
-    println!("unique chunks {} (of {} tiles)", uniq.len(), all.len());
+    let (vn, vb) = (vchunks.len(), vchunks.iter().map(|c| c.2.len() as u64).sum::<u64>());
+    let vboot_b: usize = vboot.iter().map(|k| vchunks.iter().find(|c| &c.0 == k).unwrap().2.len()).sum();
+    println!("vector layers {}: {} keyed chunks, {} ({} of them in the boot bundle: catalog + {} geometries)", lay.layers.len(), vn, mb(vb), mb(vboot_b as u64), vboot.len() - 1);
+    println!("unique chunks {} (of {} tiles and {} keyed chunks)", uniq.len(), all.len(), vn);
     println!("http/ {}   file/ {}", mb(dir_size(&out.join("http"))), mb(dir_size(&out.join("file"))));
     println!("boot bundle {} ({} bytes), BOOT_Z {}, {} chunks", mb(bundle.len() as u64), bundle.len(), boot_z, man.boot.len());
     println!("built in {:.1} s", t0.elapsed().as_secs_f64());
@@ -537,6 +559,7 @@ fn run() -> R<()> {
         if let Some(w) = &world {
             ok &= world::verify(w, &out, &wchunks, &ichunks);
         }
+        ok &= layers::verify(&repo, &out, &stack, origin, &man)?;
         println!("verified in {:.1} s total", t0.elapsed().as_secs_f64());
         if !ok {
             return Err("verification failed".into());

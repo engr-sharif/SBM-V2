@@ -24,6 +24,8 @@ const SHOTS = path.join(HERE, "shots");
 fs.mkdirSync(SHOTS, { recursive: true });
 const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);
 
+// the gate's hash, from the one place it lives
+const GATE_HASH = /var\s+HASH\s*=\s*"([0-9a-f]{64})"/.exec(fs.readFileSync(path.resolve(HERE, "../../../js/gate.js"), "utf8"))[1];
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".bin": "application/octet-stream" };
 const srv = http.createServer((q, s) => {
   const f = path.join(DIST, "hosted", decodeURIComponent(q.url.split("?")[0]).replace(/\/$/, "/index.html"));
@@ -50,7 +52,25 @@ const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
 for (const mode of modes) {
   const file = mode === "file";
   const browser = await chromium.launch({ args: ARGS[file ? "gl" : mode], headless: false, executablePath: CHROME });
+  // the gate first, on a page with no remembered unlock (the hosted app is enough: one implementation)
+  if (!file) {
+    const cold = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await cold.goto(HOSTED + (mode === "gl" ? "?gl" : ""));
+    await cold.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
+    const before = await cold.evaluate(() => Array.from(SBV2.engine.camera()));
+    await cold.mouse.move(700, 450); await cold.mouse.down(); await cold.mouse.move(900, 520, { steps: 4 }); await cold.mouse.up();
+    await cold.mouse.wheel(0, -400);
+    await cold.keyboard.type("not the password");
+    await cold.keyboard.press("Enter");
+    await cold.waitForTimeout(600);
+    const g = await cold.evaluate(() => ({ up: !document.getElementById("gate").hidden, locked: SBV2.gate.locked, note: document.querySelector("#gate .note").textContent, typed: document.querySelector("#gate input").value.length, cam: Array.from(SBV2.engine.camera()), saved: localStorage.getItem("sbmm.gate.v1") }));
+    check(mode, "the gate is up on a browser that has not been unlocked, and a wrong password is refused", g.up && g.locked && /not the password/i.test(g.note) && g.saved === null, g.note);
+    check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
+    await cold.close();
+  }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // every other check runs on a browser that HAS been unlocked: exactly the record a real unlock writes
+  await page.addInitScript(h => { try { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, GATE_HASH);
   const logs = [];
   const requests = [];
   page.on("console", m => { if (m.type() === "error" || m.type() === "warning") logs.push(m.text()); });
@@ -80,6 +100,39 @@ for (const mode of modes) {
     const cam0 = await S(() => Array.from(SBV2.engine.camera()));
     check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
+
+    // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
+    const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
+    const t0 = await tree();
+    const dus = t0.layers.find(l => l.id === "framework/dus");
+    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on).length === 2, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on).length} on`);
+    check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
+    // a coarse picture of the view, to see what a layer changes
+    const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
+    const changed = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 18) n++; return n / (a.length / 4); };
+    const withDus = await grid();
+    await S(() => { SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); });
+    const bare = await grid();
+    await S(() => { SBV2.engine.set_layer("framework/dus", true, 1); SBV2.engine.set_layer("framework/piles", true, 1); });
+    const again = await grid();
+    const diff = changed(withDus, bare);
+    check(mode, "switching a layer off and on changes its own pixels and nothing else", diff > 0.002 && diff < 0.2 && changed(withDus, again) === 0, `${(diff * 100).toFixed(2)} % of the view`);
+    // find a decision unit under the pointer, hover its edge, click its inside
+    const hit = await S(() => { for (let y = 120; y < 800; y += 8) for (let x = 320; x < 1300; x += 8) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); if (d && d.inside) return { x, y, name: d.name, n: f.length }; } return null; });
+    check(mode, "the pick finds a decision unit under the pointer", !!hit && /^DU/.test(hit.name), JSON.stringify(hit));
+    if (hit) {
+      await page.mouse.click(hit.x, hit.y);
+      await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
+      const card = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", rows: document.querySelectorAll("#card dd").length }));
+      check(mode, "a click opens its card, with its attributes fetched on demand", card.shown && card.head.includes(hit.name) && card.rows > 0, `${card.head} · ${card.rows} rows`);
+      await page.keyboard.press("Escape");
+    }
+    // a layer that is not in the boot bundle streams when it is switched on
+    await S(() => { SBV2.engine.set_layer("framework/storm_nodes", true, 1); SBV2.kick(); });
+    await page.waitForFunction(() => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "framework/storm_nodes").loaded, null, { timeout: 60000 }).catch(() => {});
+    const storm = (await tree()).layers.find(l => l.id === "framework/storm_nodes");
+    check(mode, "a layer switched on streams its geometry and is drawn", storm.loaded && storm.features === 44 && changed(again, await grid()) > 0.0002, `${storm.features} structures`);
+    await S(() => SBV2.settled());
 
     // an idle view draws nothing
     const f0 = await S(() => SBV2.frames);

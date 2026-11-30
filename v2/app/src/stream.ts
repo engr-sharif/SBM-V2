@@ -12,13 +12,18 @@ import type { Transport } from "./pack.ts";
 const MAX_IN_FLIGHT = 8;
 const RETRY_AFTER_MS = 8000;
 
-type Arrived = { key: string; bytes: Uint8Array } | { key: string; bitmap: ImageBitmap };
+type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap };
+
+/** A chunk that is not a tile of a pyramid: the catalog, a layer's geometry. */
+const isChunk = (key: string) => key === "catalog" || key.startsWith("v/");
 
 export class Stream {
   readonly net = { files: 0, bytes: 0 };
   private flying = new Set<string>();
   private failed = new Map<string, number>();
   private ready: Arrived[] = [];
+  /** Called when a layer's geometry (or the catalog) has gone in. */
+  onLayers: () => void = () => {};
 
   constructor(
     private engine: Engine,
@@ -36,9 +41,20 @@ export class Stream {
     return this.ready.length;
   }
 
+  /** Fetch a chunk the engine does not ask for itself (a layer's attributes), by its pack key. */
+  async fetchChunk(key: string): Promise<Uint8Array | null> {
+    const name = this.engine.chunk_name(key);
+    if (!name) return null;
+    const bytes = await this.transport.get(name);
+    this.net.files++;
+    this.net.bytes += bytes.length;
+    return bytes;
+  }
+
   /** A chunk in hand (the boot bundle's): decode and queue it like any other. */
   async take(key: string, bytes: Uint8Array): Promise<void> {
-    if (this.heights.has(key.slice(0, key.indexOf("/")))) this.ready.push({ key, bytes });
+    if (isChunk(key)) this.ready.push({ key, bytes, chunk: true });
+    else if (this.heights.has(key.slice(0, key.indexOf("/")))) this.ready.push({ key, bytes });
     else this.ready.push({ key, bitmap: await decode(bytes) });
   }
 
@@ -76,7 +92,10 @@ export class Stream {
     while (this.ready.length) {
       const a = this.ready.shift()!;
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
-      if ("bytes" in a) this.engine.put_height(layer, a.bytes);
+      if ("chunk" in a) {
+        this.engine.put_chunk(a.key, a.bytes);
+        this.onLayers();
+      } else if ("bytes" in a) this.engine.put_height(layer, a.bytes);
       else this.engine.put_image(layer, Number(z), Number(x), Number(y), a.bitmap);
       fed = true;
       if (performance.now() - t0 > budgetMs) break;

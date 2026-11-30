@@ -1,0 +1,204 @@
+//! The catalog: every layer the app can draw, declared once.
+//!
+//! A layer is DECLARED here and nowhere else: what it is called, which group
+//! of the layer tree it sits in, whether it starts on, where its geometry is
+//! in the pack, and how each of its classes is drawn. The map view, the 3D
+//! view, the legend, the pick and the layer tree all read this one
+//! declaration; there is no second place to keep in step.
+//!
+//! It travels in the pack as JSON under the key `catalog`. Colours are written
+//! `#RRGGBB` or `#RRGGBBAA`; sizes and widths are screen pixels.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Catalog {
+    /// The layer tree's groups, in order.
+    pub groups: Vec<Group>,
+    /// Layers, in the order they are listed within their group. Later layers
+    /// draw over earlier ones.
+    pub layers: Vec<LayerDecl>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Group {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LayerDecl {
+    /// `"<group>/<name>"`, e.g. `"framework/dus"`. Stable: sessions name layers by it.
+    pub id: String,
+    pub group: String,
+    /// A sub-heading within the group (`"Storm drainage"`), if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<String>,
+    pub label: String,
+    /// On when the app is first opened.
+    #[serde(default)]
+    pub on: bool,
+    /// Pack key of the geometry (an `SBV1` vector chunk), e.g. `"v/dus"`.
+    pub chunk: String,
+    /// Pack key of the attributes: a JSON array with one object per feature, in
+    /// the chunk's feature order. Read only when a feature is asked about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<String>,
+    /// How each class of feature is drawn; a feature's `class` indexes this.
+    pub classes: Vec<Class>,
+    /// Drawn only while a screen pixel at the target is at most this many feet
+    /// (a dense layer that is noise from far away).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ft_per_px: Option<f64>,
+    /// Where the data came from, for the layer's information card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Class {
+    /// What the legend calls it (`"1.0 ft"`); empty when the layer has one class.
+    #[serde(default)]
+    pub name: String,
+    /// Lines and polygon outlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<Stroke>,
+    /// Polygon fill colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Point symbol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<Symbol>,
+    /// Whether the feature's label is drawn on the view.
+    #[serde(default)]
+    pub labelled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Stroke {
+    pub color: String,
+    pub width: f32,
+    /// Width of the dark edge on each side that keeps a line readable over a
+    /// bright photograph; 0 for none.
+    #[serde(default)]
+    pub casing: f32,
+    /// Dash and gap, pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Symbol {
+    /// `circle`, `square`, `triangle`, `diamond`, `cross`, `ring`, `well`
+    /// (a circle with two opposite quarters filled) or `boring` (a crossed square).
+    pub shape: String,
+    /// Across, pixels.
+    pub size: f32,
+    pub color: String,
+    /// Outline colour; a dark halo is always drawn under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+}
+
+/// `#RRGGBB` or `#RRGGBBAA` as straight (not premultiplied) sRGB bytes.
+pub fn colour(s: &str) -> Option<[u8; 4]> {
+    let h = s.strip_prefix('#')?;
+    let b = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    match h.len() {
+        6 => Some([b(0)?, b(2)?, b(4)?, 255]),
+        8 => Some([b(0)?, b(2)?, b(4)?, b(6)?]),
+        _ => None,
+    }
+}
+
+impl Catalog {
+    pub fn from_json(s: &str) -> Result<Catalog, String> {
+        let c: Catalog = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        c.check()?;
+        Ok(c)
+    }
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a catalog serialises")
+    }
+
+    /// What a builder must get right: ids unique and in a known group, every
+    /// colour a colour, every layer with at least one class that draws something.
+    pub fn check(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for l in &self.layers {
+            if !seen.insert(&l.id) {
+                return Err(format!("layer {} is declared twice", l.id));
+            }
+            if !self.groups.iter().any(|g| g.id == l.group) || !l.id.starts_with(&format!("{}/", l.group)) {
+                return Err(format!("layer {} is not in a declared group", l.id));
+            }
+            if l.classes.is_empty() {
+                return Err(format!("layer {} has no class", l.id));
+            }
+            for c in &l.classes {
+                let cols = c.stroke.iter().map(|s| &s.color).chain(c.fill.iter()).chain(c.point.iter().flat_map(|p| std::iter::once(&p.color).chain(p.outline.iter())));
+                let mut any = false;
+                for col in cols {
+                    any = true;
+                    if colour(col).is_none() {
+                        return Err(format!("layer {}: {col:?} is not a colour", l.id));
+                    }
+                }
+                if !any {
+                    return Err(format!("layer {}: class {:?} draws nothing", l.id, c.name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Catalog {
+        Catalog {
+            groups: vec![Group { id: "framework".into(), label: "Site framework".into() }],
+            layers: vec![LayerDecl {
+                id: "framework/dus".into(),
+                group: "framework".into(),
+                sub: None,
+                label: "Decision units".into(),
+                on: true,
+                chunk: "v/dus".into(),
+                props: Some("p/dus".into()),
+                classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true }],
+                max_ft_per_px: None,
+                provenance: Some("ABP memo".into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_catalog_round_trips_and_absent_options_stay_out_of_the_json() {
+        let c = sample();
+        let j = c.to_json();
+        assert_eq!(Catalog::from_json(&j).unwrap(), c);
+        assert!(!j.contains("dash") && !j.contains("max_ft_per_px") && !j.contains("\"sub\""));
+    }
+
+    #[test]
+    fn colours_parse_and_bad_declarations_are_named() {
+        assert_eq!(colour("#FFD23F"), Some([255, 210, 63, 255]));
+        assert_eq!(colour("#00000080"), Some([0, 0, 0, 128]));
+        assert_eq!(colour("red"), None);
+        let mut c = sample();
+        c.layers[0].classes[0].fill = Some("yellow".into());
+        assert!(c.check().unwrap_err().contains("not a colour"));
+        let mut c = sample();
+        c.layers.push(c.layers[0].clone());
+        assert!(c.check().unwrap_err().contains("twice"));
+        let mut c = sample();
+        c.layers[0].group = "nowhere".into();
+        assert!(c.check().unwrap_err().contains("group"));
+        let mut c = sample();
+        c.layers[0].classes[0] = Class::default();
+        assert!(c.check().unwrap_err().contains("draws nothing"));
+    }
+}

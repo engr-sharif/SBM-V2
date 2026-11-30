@@ -450,13 +450,15 @@ enum Item {
     Polygon(u32),
 }
 
-/// One answer of the pick.
+/// One answer of the pick: a feature, and the two things that can be true of
+/// the point and it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub feature: u32,
-    /// Feet from the point to the feature's linework or point; 0 inside a polygon.
+    /// Feet from the point to the feature's linework or point symbol, when
+    /// that is within reach; infinite when it is not.
     pub distance: f64,
-    /// True when the point is inside a polygon rather than near something drawn.
+    /// The point is inside the polygon (a hole is outside).
     pub inside: bool,
 }
 
@@ -508,16 +510,15 @@ impl Index {
         }
     }
 
-    /// Every feature within `reach` feet of the point, and every polygon it is
-    /// inside: nearest linework first, then the polygons that only contain it.
+    /// Every feature whose linework or symbol is within `reach` feet of the
+    /// point, and every polygon the point is inside: nearest first, then the
+    /// polygons it is only inside.
     pub fn near(&self, layer: &VectorLayer, x: f64, y: f64, reach: f64) -> Vec<Hit> {
         let mut best: std::collections::HashMap<u32, Hit> = std::collections::HashMap::new();
         let mut put = |feature: u32, distance: f64, inside: bool| {
-            let e = best.entry(feature).or_insert(Hit { feature, distance, inside });
-            // being near a feature's linework says more than being inside it
-            if (e.inside && !inside) || (e.inside == inside && distance < e.distance) {
-                *e = Hit { feature, distance, inside };
-            }
+            let e = best.entry(feature).or_insert(Hit { feature, distance: f64::INFINITY, inside: false });
+            e.distance = e.distance.min(distance);
+            e.inside |= inside;
         };
         if x < self.origin[0] - reach || y < self.origin[1] - reach || x > self.origin[0] + self.w as f64 * self.cell + reach || y > self.origin[1] + self.h as f64 * self.cell + reach {
             return Vec::new();
@@ -545,7 +546,7 @@ impl Index {
                         }
                         Item::Polygon(fi) => {
                             if layer.contains(&layer.features[fi as usize], x, y) {
-                                put(fi, 0.0, true);
+                                put(fi, f64::INFINITY, true);
                             }
                         }
                     }
@@ -553,7 +554,8 @@ impl Index {
             }
         }
         let mut out: Vec<Hit> = best.into_values().collect();
-        out.sort_by(|a, b| a.inside.cmp(&b.inside).then(a.distance.total_cmp(&b.distance)).then(a.feature.cmp(&b.feature)));
+        // what the point is nearest first; what it is only inside, after
+        out.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.feature.cmp(&b.feature)));
         out
     }
 }
@@ -654,11 +656,13 @@ mod tests {
     fn the_pick_finds_what_is_near_and_what_the_point_is_inside() {
         let l = sample();
         let ix = Index::new(&l);
-        // two feet from the lot's west edge, inside it
+        // two feet from the lot's west edge, inside it: both are true, and said
         let h = ix.near(&l, O[0] + 2.0, O[1] + 30.0, 5.0);
-        assert_eq!(h, vec![Hit { feature: 0, distance: 2.0, inside: false }], "near the outline beats being inside");
+        assert_eq!(h, vec![Hit { feature: 0, distance: 2.0, inside: true }]);
+        // two feet OUTSIDE it: near, not inside
+        assert_eq!(ix.near(&l, O[0] - 2.0, O[1] + 30.0, 5.0), vec![Hit { feature: 0, distance: 2.0, inside: false }]);
         // in the middle of the solid part: inside, nothing near
-        assert_eq!(ix.near(&l, O[0] + 20.0, O[1] + 30.0, 5.0), vec![Hit { feature: 0, distance: 0.0, inside: true }]);
+        assert_eq!(ix.near(&l, O[0] + 20.0, O[1] + 30.0, 5.0), vec![Hit { feature: 0, distance: f64::INFINITY, inside: true }]);
         // in the hole: not inside
         assert_eq!(ix.near(&l, O[0] + 50.0, O[1] + 30.0, 5.0), vec![]);
         // the well, from three feet

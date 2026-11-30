@@ -731,6 +731,7 @@ dependencies = [
  "png",
  "rayon",
  "sbmm-core",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -744,6 +745,7 @@ dependencies = [
  "glam",
  "js-sys",
  "sbmm-core",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

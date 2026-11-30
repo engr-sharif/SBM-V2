@@ -124,8 +124,14 @@ fn water(world: vec3<f32>) -> vec3<f32> {
     return mix(deep, sky(normalize(r)), fresnel) + vec3<f32>(1.0, 0.92, 0.78) * glint;
 }
 
+struct FOut {
+    @location(0) color: vec4<f32>,
+    // feet along the view to this point of ground: what the layers drawn afterwards find the ground by
+    @location(1) depth: vec4<f32>,
+}
+
 @fragment
-fn fs(i: VOut) -> @location(0) vec4<f32> {
+fn fs(i: VOut) -> FOut {
     // screen-space derivatives first: nothing below may sit between them and a discard
     let wdx = dpdx(i.world.xy);
     let wdy = dpdy(i.world.xy);
@@ -194,5 +200,8 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
     // haze builds with distance BEYOND the target, so a plan view has none
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
     col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
-    return vec4<f32>(encode(col), 1.0);
+    var o: FOut;
+    o.color = vec4<f32>(encode(col), 1.0);
+    o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
+    return o;
 }
