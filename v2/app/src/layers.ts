@@ -16,7 +16,7 @@ import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
 import { STORM } from "./storm.ts";
 import type { Compute } from "./compute.ts";
-import { attachTem, MAP, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
+import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
@@ -435,8 +435,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const [x, y] = local(e);
     // a click, by the events' own clock: not a drag, not a hold
     if (Math.hypot(x - d.x, y - d.y) > 4 || e.timeStamp - d.t > 350) return;
-    if (tools.active()) tools.click(x, y);
-    else void show(under(x, y));
+    if (tools.active()) { tools.click(x, y); return; }
+    const found = under(x, y);
+    // a click on a TEM map where nothing else is: what the model says down that point
+    const p = found.length ? [] : Array.from(engine.pick(x, y));
+    if (p.length && tem.reads(p[0]!, p[1]!)) void probeAt(p[0]!, p[1]!);
+    else void show(found);
   });
 
   const cache = new Map<string, Record<string, unknown>[]>();
@@ -612,6 +616,40 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.classList.add("haslog");
   };
 
+  /** What the TEM model says down a point: its card. */
+  async function probeAt(x: number, y: number): Promise<void> {
+    const turn = ++showing;
+    stageOn(null);
+    card.classList.remove("haslog");
+    card.hidden = false;
+    card.replaceChildren();
+    const head = el("header");
+    head.append(el("b", "", "TEM at this point"), el("span", "", `E ${Math.round(x).toLocaleString("en-US")}  N ${Math.round(y).toLocaleString("en-US")}`));
+    const close = el("button", "close", "×");
+    close.onclick = () => { card.hidden = true; };
+    head.append(close);
+    const table = el("dl");
+    table.append(el("dt", "", "Reading"), el("dd", "", "…"));
+    card.append(head, table);
+    const p = await tem.probe(x, y);
+    if (turn !== showing) return;
+    table.replaceChildren();
+    if (typeof p === "string") { table.append(el("dt", "", "No reading"), el("dd", "", p)); return; }
+    const fig = el("figure", "sounding");
+    fig.innerHTML = probeChart(p, 300, 190);
+    card.insertBefore(fig, table);
+    for (const [k, v] of p.rows) table.append(el("dt", "", k), el("dd", "", v));
+    const note = el("p", "note", p.note);
+    table.after(note);
+    // the sounding it is read beside is a click away
+    const acts = el("div", "acts");
+    const go = el("button", "", p.near.id);
+    go.title = "The nearest sounding's own card";
+    go.onclick = () => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(q => q.model); if (l) goTo({ layer: l.id, i: p.near.feature, name: p.near.id }, l); };
+    acts.append(go);
+    card.insertBefore(acts, table.nextSibling);
+  }
+
   let showing = 0;
   async function show(found: Found[], which = 0): Promise<void> {
     const f = found[which];
@@ -693,7 +731,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const fig = el("figure", "sounding");
       fig.innerHTML = soundingChart(model, f.feature, 300, 190, mark);
       card.insertBefore(fig, table);
-      const here = mark === null ? null : soundingAt(model, f.feature, mark);
+      const here = mark === null ? null : soundingAt(model, f.feature, mark, tem.setting().blend);
       if (mark !== null && here !== null) table.append(el("dt", "", "At the slice"), el("dd", "", `${here >= 100 ? here.toFixed(0) : here >= 10 ? here.toFixed(1) : here.toFixed(2)} Ω·m measured here, ${mark.toFixed(0)} ft down`));
     }
     // the log is the record; the dataset's row, which was made from it, folds away under it

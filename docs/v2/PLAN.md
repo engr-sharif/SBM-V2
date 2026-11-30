@@ -632,8 +632,15 @@ under its own name, which stand beside another's and go with their layer.
 
 ![the conductive zones and the least-resistive way from the impoundment to the lake](img/tem_zones_webgl2.png)
 
+**Down one point.** A click on any of the TEM's maps, where nothing else is
+under the pointer, opens what the model says down that point: its value at
+the slice, the model layer by layer as a chart over what the NEAREST SOUNDING
+measured (interpolated, over measured), the slice's depth ruled across both,
+the model's own ground, and the nearest boring's logged contact where one is
+within 150 ft. The sounding it is read beside is a click away.
+
 Not yet: the cut's rectangle dragged on the view, sections standing alone,
-the probe's card, the exports.
+the exports.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something

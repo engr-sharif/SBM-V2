@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BANDS, cutAt, notesOf, jobOf, mapJobOf, mapSettingFrom, seepJobOf, seepSettingFrom, settingFrom, soundingAt, soundingChart, wasteJobOf, wasteSettingFrom } from "../src/tem.ts";
+import { BANDS, cutAt, notesOf, probeChart, jobOf, mapJobOf, mapSettingFrom, seepJobOf, seepSettingFrom, settingFrom, soundingAt, soundingChart, wasteJobOf, wasteSettingFrom } from "../src/tem.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 let bad = 0;
@@ -58,6 +58,7 @@ check("and an answer with neither has nothing to show", notesOf(blank).lines.len
 // ---- a sounding made by hand: three layers, 20 / 5 / 200 ohm-m
 const m = { n: 2, nl: 3, id: ["A", "B<1>"], x: [0, 10], y: [0, 0], z: [1300, 1310], top_ft: [0, 10, 30], bot_ft: [10, 30, 90], r: [20, 5, 200, 7, 7, 7], unit: "ohm-m" };
 check("a sounding's model at a depth is its layer's: the layer whose bottom is below it", [0, 9.9, 10, 29, 30, 90].map(d => soundingAt(m, 0, d)).join() === "20,20,5,5,200,200" && soundingAt(m, 0, -1) === null && soundingAt(m, 0, 90.1) === null);
+check("blended, as a slice is, it is part of each of the two layers whose middles the depth lies between, in the logarithm", soundingAt(m, 0, 3, true) === 20 && Math.abs(soundingAt(m, 0, 12.5, true) - 10) < 1e-9 && Math.abs(soundingAt(m, 0, 40, true) - 10 ** ((Math.log10(5) + Math.log10(200)) / 2)) < 1e-9 && soundingAt(m, 0, 80, true) === 200 && soundingAt(m, 0, 91, true) === null);
 const svg = soundingChart(m, 0, 300, 190, 20);
 const d = /<path d="([^"]+)"/.exec(svg)?.[1] ?? "";
 const pts = [...d.matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map(p => [Number(p[1]), Number(p[2])]);
@@ -66,6 +67,12 @@ check("on a logarithm of whole powers of ten round what it reads (1 to 1,000 her
 check("a mark outside the model is not drawn, nor is none", !/class="at"/.test(soundingChart(m, 0, 300, 190, 120)) && !/class="at"/.test(soundingChart(m, 0, 300, 190, null)) && !/class="at"/.test(soundingChart(m, 0, 300, 190, -2)));
 check("a sounding of one resistivity still has an axis, and its name is escaped", soundingChart(m, 1, 300, 190, null).includes("B&lt;1&gt;") && />1<\/text>/.test(soundingChart(m, 1, 300, 190, null)) && />10<\/text>/.test(soundingChart(m, 1, 300, 190, null)));
 check("and a sounding that is not there is nothing", soundingChart(m, 5, 300, 190, null) === "");
+
+// ---- a probe's chart: the model down a point over what the nearest sounding measured
+const probe = { x: 0, y: 0, ground_ft: 1300, depth_ft: 20, value: 6, layer: 1, profile: { top_ft: m.top_ft, bot_ft: m.bot_ft, model: [18, 6, 150], sounding: [20, 5, 200] }, near: { id: "A", feature: 0, dist_ft: 12.4, value: 5 }, boring: null, rows: [], note: "" };
+const pc = probeChart(probe, 300, 190);
+check("a probe's chart is two lines of steps, the measured one under the interpolated, with the slice ruled across", (pc.match(/<path /g) ?? []).length === 2 && pc.indexOf("what was measured") < pc.indexOf("interpolated") && /<line class="at"/.test(pc) && pc.includes("A, 12 ft away"));
+check("and with a line that is not a layer a value it is nothing", probeChart({ ...probe, profile: { ...probe.profile, model: [1, 2] } }, 300, 190) === "");
 
 // ---- the repository's own soundings
 const src = path.resolve(HERE, "../../../data/tem2026.json");

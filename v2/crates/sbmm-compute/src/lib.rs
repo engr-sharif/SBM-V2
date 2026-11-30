@@ -84,6 +84,8 @@ enum Job {
     /// The conductive zones of a band of elevations under the impoundment's
     /// water, and the least-resistive way from it to the lake.
     TemSeep { how: tem::How, top: f64, bot: f64, thr: f64 },
+    /// What the model says down one point of the ground, beside what was measured nearest it.
+    TemProbe { how: tem::How, x: f64, y: f64, at: tem::At, blend: bool },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -394,6 +396,14 @@ impl Host {
                 }
                 Job::TemVolume { how: tem::How::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true), layers }
             }
+            Some("temprobe") => {
+                let at = match (j["at"]["depth"].as_f64(), j["at"]["elev"].as_f64()) {
+                    (Some(d), None) if d.is_finite() && d >= 0.0 => tem::At::Depth(d),
+                    (None, Some(e)) if e.is_finite() => tem::At::Elev(e),
+                    _ => return Err("the job says no depth below ground, nor an elevation, to read at".into()),
+                };
+                Job::TemProbe { how: tem::How::from_json(&j)?, x: num("x")?, y: num("y")?, at, blend: j["blend"].as_bool().unwrap_or(true) }
+            }
             Some("temwaste") => {
                 use sbmm_kernels::temwaste::WasteMethod;
                 let method = match j["map"].as_str() {
@@ -644,6 +654,20 @@ impl Host {
                 }
                 let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
                 Step::Done(tem::volume_json(s, r, *blend, *layers))
+            }
+            Job::TemProbe { how, x, y, at, blend } => {
+                // the borings are read beside it where the pack has them; without them it is still a probe
+                if let Err(step) = self.reference() {
+                    return step;
+                }
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                match tem::probe_json(s, r, self.reference.as_ref().and_then(|f| f.as_ref()), *x, *y, *at, *blend) {
+                    Ok(v) => Step::Done(v),
+                    Err(why) => Step::Fail(why),
+                }
             }
             Job::TemWaste { how, .. } | Job::TemSeep { how, .. } => {
                 if let Err(step) = self.reference() {

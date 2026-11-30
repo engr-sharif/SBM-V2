@@ -43,6 +43,8 @@ const SLICE_ALPHA: &str = "D9";
 pub struct Soundings {
     pub n: usize,
     pub nl: usize,
+    /// What each is called (empty where the pack does not say).
+    pub id: Vec<String>,
     pub x: Vec<f64>,
     pub y: Vec<f64>,
     pub z: Vec<f64>,
@@ -56,7 +58,9 @@ impl Soundings {
     pub fn from_json(text: &str) -> Result<Soundings, String> {
         let d: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let nums = |k: &str| -> Vec<f64> { d[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default() };
-        let s = Soundings { n: d["n"].as_u64().unwrap_or(0) as usize, nl: d["nl"].as_u64().unwrap_or(0) as usize, x: nums("x"), y: nums("y"), z: nums("z"), top_ft: nums("top_ft"), bot_ft: nums("bot_ft"), r: nums("r") };
+        let n = d["n"].as_u64().unwrap_or(0) as usize;
+        let id = (0..n).map(|k| d["id"][k].as_str().unwrap_or("").to_string()).collect();
+        let s = Soundings { n, nl: d["nl"].as_u64().unwrap_or(0) as usize, id, x: nums("x"), y: nums("y"), z: nums("z"), top_ft: nums("top_ft"), bot_ft: nums("bot_ft"), r: nums("r") };
         let whole = s.n > 0 && s.nl > 0 && [s.x.len(), s.y.len(), s.z.len()].iter().all(|k| *k == s.n) && s.top_ft.len() == s.nl && s.bot_ft.len() == s.nl && s.r.len() == s.n * s.nl;
         if !whole || s.r.iter().chain(&s.x).chain(&s.y).chain(&s.z).any(|v| !v.is_finite()) {
             return Err("its soundings, layers and resistivities do not match".into());
@@ -618,6 +622,86 @@ pub fn map_json(s: &Soundings, how: &How, r: &TemResult, map: &Map, blend: bool)
     }))
 }
 
+// -------------------------------------------------------------------- probe --
+
+/// A value of a grid between its nodes (js/geophys.js `bilin`): none where
+/// the nearest node has none; the others weighted as they are near.
+pub fn bilin(f: &[f32], nx: usize, ny: usize, gx: f64, gy: f64) -> f64 {
+    if f[(js_round(gy) as usize).min(ny - 1) * nx + (js_round(gx) as usize).min(nx - 1)].is_nan() {
+        return f64::NAN;
+    }
+    let (ix, iy) = ((gx.floor() as isize).clamp(0, nx as isize - 2) as usize, (gy.floor() as isize).clamp(0, ny as isize - 2) as usize);
+    let (fx, fy) = (gx - ix as f64, gy - iy as f64);
+    let v = [f[iy * nx + ix], f[iy * nx + ix + 1], f[(iy + 1) * nx + ix], f[(iy + 1) * nx + ix + 1]];
+    let w = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+    let (mut sum, mut sw) = (0.0, 0.0);
+    for k in 0..4 {
+        if !v[k].is_nan() {
+            sum += v[k] as f64 * w[k];
+            sw += w[k];
+        }
+    }
+    if sw > 0.0 { sum / sw } else { f64::NAN }
+}
+
+/// How far a boring may be from a point and still be read beside it (js/geophys.js `probe`).
+const BORING_FT: f64 = 150.0;
+
+/// What the model says down one point of the ground (js/geophys.js `probe`):
+/// its value at the slice, the model layer by layer, the model's own ground,
+/// the nearest sounding and what IT measured at that depth (measured, against
+/// interpolated), and the nearest boring's logged contact where one is near.
+pub fn probe_json(s: &Soundings, r: &TemResult, refd: Option<&Reference>, x: f64, y: f64, at: At, blend: bool) -> Result<Value, String> {
+    let (gx, gy) = ((x - r.x0) / r.dx, (y - r.y0) / r.dx);
+    if !(gx >= 0.0 && gy >= 0.0 && gx <= (r.nx - 1) as f64 && gy <= (r.ny - 1) as f64) {
+        return Err("outside the survey".into());
+    }
+    let n = r.nx * r.ny;
+    let down: Vec<f64> = (0..r.nl).map(|l| bilin(&r.log[l * n..(l + 1) * n], r.nx, r.ny, gx, gy)).collect();
+    if down[0].is_nan() {
+        return Err("the model does not reach here: no sounding within its reach".into());
+    }
+    let ground = bilin(&r.surf, r.nx, r.ny, gx, gy);
+    let depth = match at {
+        At::Depth(d) => d,
+        At::Elev(e) => ground - e,
+    };
+    let inside = depth >= 0.0 && depth <= s.deepest();
+    let read = |of: &dyn Fn(usize) -> f64, d: f64| -> f64 {
+        let (l0, l1, f) = s.blend_of(d, blend);
+        if l0 == l1 { of(l0) } else { of(l0) * (1.0 - f) + of(l1) * f }
+    };
+    let value = inside.then(|| js_pow(10.0, read(&|l| down[l], depth)));
+    // the nearest sounding: where the model is measured, not interpolated
+    let k = (0..s.n).min_by(|a, b| ((s.x[*a] - x).hypot(s.y[*a] - y)).total_cmp(&(s.x[*b] - x).hypot(s.y[*b] - y))).expect("there are soundings");
+    let far = (s.x[k] - x).hypot(s.y[k] - y);
+    let own = |l: usize| sbmm_kernels::geom::js_log10(s.r[k * s.nl + l].max(1e-3));
+    let measured = inside.then(|| js_pow(10.0, read(&own, depth)));
+    let boring = refd.and_then(|f| f.holes.iter().map(|h| (h, (h.x - x).hypot(h.y - y))).filter(|(_, d)| *d <= BORING_FT).min_by(|a, b| a.1.total_cmp(&b.1)));
+    let layer = s.layer_at(depth.max(0.0));
+    let mut rows: Vec<[String; 2]> = Vec::new();
+    match value {
+        Some(v) => rows.push(["At the slice".into(), format!("{} Ω·m · {} ft down · layer {} of {}", ohm(v), thousands(depth, if (depth - depth.round()).abs() < 0.05 { 0 } else { 1 }), layer + 1, s.nl)]),
+        None => rows.push(["At the slice".into(), if depth < 0.0 { format!("the slice is {} ft above the ground here", thousands(-depth, 0)) } else { format!("the slice is below the record here ({} ft down)", thousands(depth, 0)) }]),
+    }
+    rows.push(["Ground".into(), format!("{} ft · the model's own", thousands(ground, 1))]);
+    rows.push(["Nearest sounding".into(), format!("{} · {} ft away{}", s.id[k], thousands(far, 0), measured.map_or(String::new(), |m| format!(" · measured {} Ω·m at that depth", ohm(m))))]);
+    if let Some((h, d)) = boring {
+        let class = if !inside { String::new() } else if depth < h.d { " · waste at this depth, by its log".into() } else { " · native at this depth, by its log".into() };
+        rows.push(["Nearest boring".into(), format!("{} · {} ft away · native contact logged at {} ft{class}", h.id, thousands(d, 0), thousands(h.d, 1))]);
+    }
+    let (lo, hi) = down.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    rows.push(["Down the point".into(), format!("{} to {} Ω·m over {} ft", ohm(js_pow(10.0, lo)), ohm(js_pow(10.0, hi)), thousands(s.deepest(), 0))]);
+    Ok(json!({
+        "x": x, "y": y, "ground_ft": ground, "depth_ft": depth, "value": value, "layer": layer,
+        "profile": { "top_ft": s.top_ft, "bot_ft": s.bot_ft, "model": down.iter().map(|b| js_pow(10.0, *b)).collect::<Vec<_>>(), "sounding": (0..s.nl).map(|l| s.r[k * s.nl + l]).collect::<Vec<_>>() },
+        "near": { "id": s.id[k], "feature": k, "dist_ft": far, "value": measured },
+        "boring": boring.map(|(h, d)| json!({ "id": h.id, "dist_ft": d, "contact_ft": h.d })),
+        "rows": rows,
+        "note": "the model is interpolated between soundings; the sounding's own line is what was measured · interpreted, planning-level",
+    }))
+}
+
 // ---------------------------------------------------------- interpretations --
 
 /// The pack's key for what the interpretations read beside the model.
@@ -825,7 +909,7 @@ mod tests {
     fn small() -> Soundings {
         let (x, y) = (vec![0.0, 100.0, 0.0, 100.0], vec![0.0, 0.0, 100.0, 100.0]);
         let r = (0..4).flat_map(|k| [10.0 + k as f64, 100.0, 1000.0]).collect();
-        Soundings { n: 4, nl: 3, x, y, z: vec![1300.0, 1310.0, 1320.0, 1330.0], top_ft: vec![0.0, 10.0, 30.0], bot_ft: vec![10.0, 30.0, 90.0], r }
+        Soundings { n: 4, nl: 3, id: vec!["A".into(), "B".into(), "C".into(), "D".into()], x, y, z: vec![1300.0, 1310.0, 1320.0, 1330.0], top_ft: vec![0.0, 10.0, 30.0], bot_ft: vec![10.0, 30.0, 90.0], r }
     }
 
     #[test]
@@ -918,6 +1002,42 @@ mod tests {
         }
         // down the block the resistivity rises, as the layers were made to: 10, 100, 1,000 ohm-m
         assert!(steps[..n].iter().all(|x| *x >= 1 && *x < 40) && steps[8 * n..].iter().all(|x| *x == 255), "{:?} .. {:?}", &steps[..3], &steps[8 * n..8 * n + 3]);
+    }
+
+    #[test]
+    fn a_probe_reads_the_model_down_a_point_beside_what_the_nearest_sounding_measured() {
+        let s = small();
+        let how = How { method: TemMethod::Nn, cell: 50.0, blank: 200.0, ..How::default() };
+        let r = sbmm_kernels::tem(&how.job(&s)).unwrap();
+        // on the second sounding (100, 0): its own model, layer by layer; 12.5 ft is half way from 11 to 100 ohm-m in the logarithm
+        let p = probe_json(&s, &r, None, 100.0, 0.0, At::Depth(12.5), true).unwrap();
+        let model: Vec<f64> = p["profile"]["model"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!((model[0] - 11.0).abs() < 1e-4 && (model[1] - 100.0).abs() < 1e-3 && (model[2] - 1000.0).abs() < 1e-2, "{model:?}");
+        assert_eq!(p["profile"]["sounding"], json!([11.0, 100.0, 1000.0]));
+        assert_eq!((p["near"]["id"].as_str(), p["near"]["dist_ft"].as_f64(), p["layer"].as_u64()), (Some("B"), Some(0.0), Some(1)));
+        let want = (11.0f64 * 100.0).sqrt();
+        assert!((p["value"].as_f64().unwrap() - want).abs() < 1e-3 && (p["near"]["value"].as_f64().unwrap() - want).abs() < 1e-9);
+        assert!((p["ground_ft"].as_f64().unwrap() - 1310.0).abs() < 0.01);
+        assert!(p["rows"][0][1].as_str().unwrap().starts_with("33.2 Ω·m · 12.5 ft down · layer 2 of 3"), "{}", p["rows"][0][1]);
+        // a level slice above the ground there holds nothing, and says so; a boring near by is read beside it
+        let refd = Reference { holes: vec![WasteHole { id: "SB-1".into(), x: 130.0, y: 40.0, d: 20.0 }, WasteHole { id: "SB-2".into(), x: 900.0, y: 0.0, d: 5.0 }], water: Vec::new(), level: None };
+        let up = probe_json(&s, &r, Some(&refd), 100.0, 0.0, At::Elev(1400.0), true).unwrap();
+        assert!(up["value"].is_null() && up["rows"][0][1].as_str().unwrap().contains("above the ground"));
+        assert_eq!((up["boring"]["id"].as_str(), up["boring"]["dist_ft"].as_f64()), (Some("SB-1"), Some(50.0)));
+        let at = probe_json(&s, &r, Some(&refd), 100.0, 0.0, At::Depth(12.5), true).unwrap();
+        assert!(at["rows"].as_array().unwrap().iter().any(|x| x[0] == "Nearest boring" && x[1].as_str().unwrap().contains("native contact logged at 20.0 ft · waste at this depth")));
+        // off the grid there is nothing to read
+        assert!(probe_json(&s, &r, None, -9999.0, 0.0, At::Depth(5.0), true).is_err());
+    }
+
+    #[test]
+    fn a_grid_is_read_between_its_nodes_and_not_where_the_nearest_has_nothing() {
+        let f = [1.0f32, 3.0, f32::NAN, 7.0];
+        assert_eq!(bilin(&f, 2, 2, 0.0, 0.0), 1.0);
+        assert_eq!(bilin(&f, 2, 2, 0.5, 0.0), 2.0);
+        // the fourth corner has nothing: the three others, weighted as they are near
+        assert!((bilin(&f, 2, 2, 0.4, 0.4) - (1.0 * 0.36 + 3.0 * 0.24 + 7.0 * 0.16) / 0.76).abs() < 1e-12);
+        assert!(bilin(&f, 2, 2, 0.1, 0.9).is_nan(), "nearest the corner that has nothing");
     }
 
     #[test]

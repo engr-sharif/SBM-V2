@@ -92,6 +92,10 @@ export function seepSettingFrom(text: string | null): SeepSetting {
 export type Tem = {
   /** A layer was switched on or off, or the panel was drawn again: which of the TEM's layers are on. */
   sync(on: boolean, mapOn: boolean, wasteOn?: boolean, seepOn?: boolean): void;
+  /** Does a TEM layer that is on say anything at this point of the ground? */
+  reads(x: number, y: number): boolean;
+  /** What the model says down a point, at the slice's setting: the answer, or in words why there is none. */
+  probe(x: number, y: number): Promise<Probe | string>;
   /** The two interpretations. */
   waste: Part<WasteSetting>;
   seep: Part<SeepSetting>;
@@ -195,13 +199,34 @@ const esc = (s: string): string => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<
 export function soundingChart(m: Models, k: number, w: number, h: number, mark: number | null): string {
   const r = m.r.slice(k * m.nl, (k + 1) * m.nl);
   if (r.length !== m.nl || !m.nl) return "";
+  return stepChart([{ r, ink: "#7FD8C9", wide: 1.6, title: `${m.id[k] ?? ""}: ${ohm(Math.min(...r))} to ${ohm(Math.max(...r))} Ω·m` }], m.top_ft, m.bot_ft, w, h, mark, `The model measured at ${m.id[k] ?? ""}: resistivity by depth`);
+}
+
+/** What the model says down one point, as the worker answers it. */
+export type Probe = { x: number; y: number; ground_ft: number; depth_ft: number; value: number | null; layer: number; profile: { top_ft: number[]; bot_ft: number[]; model: number[]; sounding: number[] }; near: { id: string; feature: number; dist_ft: number; value: number | null }; boring: { id: string; dist_ft: number; contact_ft: number } | null; rows: [string, string][]; note: string };
+
+/**
+ * The model down a point, as a chart: what was interpolated there (bright)
+ * over what the nearest sounding measured (dim), the slice's depth ruled
+ * across both.
+ */
+export function probeChart(p: Probe, w: number, h: number): string {
+  const f = p.profile;
+  return stepChart([{ r: f.sounding, ink: "#8FA1AD", wide: 1.1, title: `${p.near.id}, ${Math.round(p.near.dist_ft)} ft away: what was measured` }, { r: f.model, ink: "#7FD8C9", wide: 1.7, title: "the model here: interpolated" }], f.top_ft, f.bot_ft, w, h, p.depth_ft, "The model down this point, over what the nearest sounding measured");
+}
+
+/** Resistivity (along, on a logarithm) by depth (down), a step a layer, for one line or several. */
+function stepChart(lines: { r: number[]; ink: string; wide: number; title: string }[], top: number[], bot: number[], w: number, h: number, mark: number | null, label: string): string {
+  const nl = top.length;
+  const all = lines.flatMap(l => l.r).filter(v => v > 0 && Number.isFinite(v));
+  if (!nl || !all.length || lines.some(l => l.r.length !== nl)) return "";
   const [L, R, T, B] = [34, 10, 16, 8];
-  const deep = m.bot_ft[m.nl - 1]!;
-  // whole powers of ten round what this sounding reads
-  const lo = Math.floor(Math.log10(Math.min(...r)) - 1e-9), hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...r)) + 1e-9));
+  const deep = bot[nl - 1]!;
+  // whole powers of ten round what is read
+  const lo = Math.floor(Math.log10(Math.min(...all)) - 1e-9), hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...all)) + 1e-9));
   const x = (v: number) => L + ((w - L - R) * (Math.log10(v) - lo)) / (hi - lo);
   const y = (d: number) => T + ((h - T - B) * d) / deep;
-  let s = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="The model measured at ${esc(m.id[k] ?? "")}: resistivity by depth">`;
+  let s = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(label)}">`;
   for (let d = lo; d <= hi; d++) {
     const v = 10 ** d;
     s += `<line x1="${x(v).toFixed(1)}" x2="${x(v).toFixed(1)}" y1="${T}" y2="${h - B}" stroke="rgba(255,255,255,0.12)"/><text x="${x(v).toFixed(1)}" y="${T - 5}" text-anchor="middle">${v >= 1 ? v.toFixed(0) : v}</text>`;
@@ -209,20 +234,40 @@ export function soundingChart(m: Models, k: number, w: number, h: number, mark: 
   const every = deep > 250 ? 100 : deep > 100 ? 50 : 20;
   for (let d = 0; d <= deep + 1e-9; d += every) s += `<line x1="${L - 3}" x2="${L}" y1="${y(d).toFixed(1)}" y2="${y(d).toFixed(1)}" stroke="rgba(255,255,255,0.35)"/><text x="${L - 6}" y="${(y(d) + 3.5).toFixed(1)}" text-anchor="end">${d}</text>`;
   s += `<text x="${w - R}" y="${T - 5}" text-anchor="end" class="u">Ω·m</text><text x="${L - 6}" y="${h - 1}" text-anchor="end" class="u">ft</text>`;
-  // the model: down each layer at its resistivity, across at each boundary
-  let d = "";
-  for (let l = 0; l < m.nl; l++) d += `${l ? "L" : "M"}${x(r[l]!).toFixed(1)} ${y(m.top_ft[l]!).toFixed(1)}L${x(r[l]!).toFixed(1)} ${y(m.bot_ft[l]!).toFixed(1)}`;
-  s += `<path d="${d}" fill="none" stroke="#7FD8C9" stroke-width="1.6" stroke-linejoin="round"><title>${esc(m.id[k] ?? "")}: ${ohm(Math.min(...r))} to ${ohm(Math.max(...r))} Ω·m</title></path>`;
+  // each line: down each layer at its resistivity, across at each boundary
+  for (const l of lines) {
+    let d = "";
+    for (let k = 0; k < nl; k++) d += `${k ? "L" : "M"}${x(l.r[k]!).toFixed(1)} ${y(top[k]!).toFixed(1)}L${x(l.r[k]!).toFixed(1)} ${y(bot[k]!).toFixed(1)}`;
+    s += `<path d="${d}" fill="none" stroke="${l.ink}" stroke-width="${l.wide}" stroke-linejoin="round"><title>${esc(l.title)}</title></path>`;
+  }
   if (mark !== null && mark >= 0 && mark <= deep) s += `<line class="at" x1="${L}" x2="${w - R}" y1="${y(mark).toFixed(1)}" y2="${y(mark).toFixed(1)}" stroke="#F2F5F7" stroke-dasharray="4 3"/>`;
   return s + "</svg>";
 }
 
-/** A sounding's model at a depth: its layer's value (the layer whose bottom is below the depth). */
-export function soundingAt(m: Models, k: number, depth: number): number | null {
-  if (depth < 0 || depth > m.bot_ft[m.nl - 1]!) return null;
-  let l = 0;
-  while (l < m.nl - 1 && depth >= m.bot_ft[l]!) l++;
-  return m.r[k * m.nl + l] ?? null;
+/**
+ * A sounding's model at a depth: its layer's value (the layer whose bottom
+ * is below the depth), or — blended, as a slice is — part of each of the two
+ * layers whose middles the depth lies between, in the logarithm.
+ */
+export function soundingAt(m: Models, k: number, depth: number, blend = false): number | null {
+  const nl = m.nl;
+  if (depth < 0 || depth > m.bot_ft[nl - 1]!) return null;
+  const at = (l: number) => m.r[k * nl + l] ?? NaN;
+  const mid = (l: number) => (m.top_ft[l]! + m.bot_ft[l]!) / 2;
+  let v: number;
+  if (!blend) {
+    let l = 0;
+    while (l < nl - 1 && depth >= m.bot_ft[l]!) l++;
+    v = at(l);
+  } else if (depth <= mid(0)) v = at(0);
+  else if (depth >= mid(nl - 1)) v = at(nl - 1);
+  else {
+    let l = 0;
+    while (l < nl - 2 && depth >= mid(l + 1)) l++;
+    const f = (depth - mid(l)) / (mid(l + 1) - mid(l));
+    v = 10 ** (Math.log10(at(l)) * (1 - f) + Math.log10(at(l + 1)) * f);
+  }
+  return Number.isFinite(v) ? v : null;
 }
 
 /**
@@ -548,6 +593,15 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   paintMap();
 
   return {
+    reads(x, y) {
+      const said = engine.values_at(x, y);
+      return !!said && (JSON.parse(said) as { layer: string }[]).some(v => v.layer.startsWith("invest/tem_"));
+    },
+    async probe(x, y) {
+      const s = S.set;
+      try { return await compute.run<Probe>({ kind: "temprobe", x, y, method: s.method, blend: s.blend, at: s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth } }); }
+      catch (e) { return e instanceof Error ? e.message : String(e); }
+    },
     waste: part(W),
     seep: part(Z),
     sync(on, mapOn, wasteOn = false, seepOn = false) {

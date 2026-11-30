@@ -957,6 +957,26 @@ for (const mode of modes) {
     await page.waitForFunction(() => /Ω·m/.test(document.getElementById("coords").textContent), null, { timeout: 20000 }).catch(() => {});
     const hov = await S(() => ({ text: document.getElementById("coords").textContent, mark: document.querySelector('#layers .scale[data-layer="invest/tem_slice"] .mark')?.hidden === false }));
     check(mode, "under the pointer the slice says its resistivity, the number itself, and its scale carries a mark there", !!spot && /·\s+[\d.]+ Ω·m/.test(hov.text) && !/[≈≤≥] [\d.]+ Ω·m/.test(hov.text) && hov.mark, hov.text);
+    // a click there, where nothing else is: what the model says down that point, over what the nearest sounding measured
+    let probed = null;
+    if (spot) {
+      // (a place on the slice that no feature is under: the soundings' layer is put away for the click)
+      await S(() => { SBV2.engine.set_layer("invest/tem_soundings", false, 1); SBV2.kick(); return SBV2.settled(30000); });
+      const free = await S(([sx, sy]) => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); for (let d = 0; d < 400; d += 24) for (const [ox, oy] of [[d, 0], [0, d], [-d, 0], [0, -d]]) { const [x, y] = [sx - r.left + ox, sy - r.top + oy]; const p = E.pick(x, y); if (p.length && !JSON.parse(E.pick_features(x, y)).length && E.values_at(p[0], p[1]).includes("invest/tem_slice")) return [x + r.left, y + r.top]; } return null; }, spot);
+      if (free) {
+        await page.mouse.click(free[0], free[1]);
+        await page.waitForFunction(() => !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
+        probed = await S(() => {
+          const card = document.getElementById("card");
+          const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
+          const out = { head: card.querySelector("header")?.textContent ?? "", paths: card.querySelectorAll(".sounding svg path").length, mark: !!card.querySelector(".sounding svg line.at"), at: pairs["At the slice"] ?? "", near: pairs["Nearest sounding"] ?? "", ground: pairs["Ground"] ?? "", note: card.querySelector("p.note")?.textContent ?? "", go: card.querySelector(".acts button")?.textContent ?? "" };
+          card.hidden = true;
+          return out;
+        });
+      }
+      await S(() => { SBV2.engine.set_layer("invest/tem_soundings", true, 1); SBV2.kick(); return SBV2.settled(30000); });
+    }
+    check(mode, "a click on the slice where nothing else is opens what the model says down that point: the model layer by layer over what the nearest sounding measured, the slice ruled across, and the sounding a click away", !!probed && /^TEM at this point/.test(probed.head) && probed.paths === 2 && probed.mark && /^[\d.]+ Ω·m · 30 ft down · layer 7 of 20$/.test(probed.at) && /^ID\d+ · \d+ ft away · measured [\d.]+ Ω·m at that depth$/.test(probed.near) && /the model's own$/.test(probed.ground) && /interpolated/.test(probed.note) && /^ID\d+$/.test(probed.go), probed ? `${probed.head} · ${probed.at} · ${probed.near}` : "no place found to click");
     await page.mouse.move(700, 430);
     // a sounding's card leads with what was measured there: its own model, resistivity by depth, the slice ruled across it
     await page.keyboard.press("/");
@@ -970,9 +990,12 @@ for (const mode of modes) {
       const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
       const m = JSON.parse(new TextDecoder().decode(await SBV2.stream.fetchChunk("g/tem")));
       const k = m.id.indexOf("ID501");
-      let l = 0; while (l < m.nl - 1 && 30 >= m.bot_ft[l]) l++;
+      // (what it measured at the slice's depth is read as the slice is: blended between two layers' middles)
+      const mid = q => (m.top_ft[q] + m.bot_ft[q]) / 2;
+      let l = 0; while (l < m.nl - 2 && 30 >= mid(l + 1)) l++;
+      const share = (30 - mid(l)) / (mid(l + 1) - mid(l));
       const d = svg?.querySelector("path")?.getAttribute("d") ?? "";
-      const out = { head: card.querySelector("header")?.textContent ?? "", steps: (d.match(/[ML]/g) ?? []).length, layers: m.nl, mark: !!svg?.querySelector("line.at"), at: pairs["At the slice"] ?? "", own: m.r[k * m.nl + l], least: pairs["least ohm m"], wide: svg?.getBoundingClientRect().width ?? 0, room: card.clientWidth, on: JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === "invest/tem_soundings").on };
+      const out = { head: card.querySelector("header")?.textContent ?? "", steps: (d.match(/[ML]/g) ?? []).length, layers: m.nl, mark: !!svg?.querySelector("line.at"), at: pairs["At the slice"] ?? "", own: 10 ** (Math.log10(m.r[k * m.nl + l]) * (1 - share) + Math.log10(m.r[k * m.nl + l + 1]) * share), least: pairs["least ohm m"], wide: svg?.getBoundingClientRect().width ?? 0, room: card.clientWidth, on: JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === "invest/tem_soundings").on };
       // back as it was
       const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
       card.hidden = true;

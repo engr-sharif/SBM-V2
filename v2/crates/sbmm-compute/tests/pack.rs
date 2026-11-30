@@ -429,6 +429,16 @@ fn a_tem_slice_is_read_off_a_model_gridded_once() {
     assert!(v.log && v.unit == "Ω·m" && v.stops.len() == tem::HYDRO.len());
     println!("TEM slice at 30 ft: {} x {} nodes, {} hold a value, median {:.2} Ω·m, colours {} to {} Ω·m; median |slice − sounding| {:.4} log10; {}", v.size[0], v.size[1], r["have"], r["median"].as_f64().unwrap(), v.lo, v.hi, off[off.len() / 2], r["rows"][2][1].as_str().unwrap());
 
+    // down one point: the model there is what the slice says there, beside what the sounding it stands on measured
+    let (p, files) = run(&mut h, &pack, &serde_json::json!({ "kind": "temprobe", "x": s.x[500], "y": s.y[500], "at": { "depth": 30 } }).to_string());
+    assert_eq!((files, h.gridded()), (1, 1), "the reference beside the model; no gridding");
+    let (here, on_slice) = (p["value"].as_f64().unwrap(), v.read(&c, s.x[500], s.y[500]).unwrap());
+    assert!((here / on_slice - 1.0).abs() < 0.03, "the probe reads {here}, the slice {on_slice}");
+    assert_eq!((p["near"]["id"].as_str(), p["near"]["feature"].as_u64(), p["layer"].as_u64()), (Some("ID501"), Some(500), Some(6)));
+    assert!(p["near"]["dist_ft"].as_f64().unwrap() < 1e-6 && (p["near"]["value"].as_f64().unwrap() - 10f64.powf(s.r[500 * s.nl + l0].log10() * (1.0 - f) + s.r[500 * s.nl + l1].log10() * f)).abs() < 1e-9);
+    assert_eq!(p["profile"]["sounding"].as_array().unwrap().len(), s.nl);
+    println!("TEM probe on ID501: {} | {}", p["rows"][0][1].as_str().unwrap(), p["rows"][2][1].as_str().unwrap());
+
     // another depth, and a level slice: no file, no gridding
     let (deep, files) = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":200},"blend":false}"#);
     assert_eq!((files, h.gridded()), (0, 1));
