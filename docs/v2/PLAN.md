@@ -198,7 +198,7 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-97 native tests cover the rules. Known and not yet done: the engine still
+99 native tests cover the rules. Known and not yet done: the engine still
 runs on the page's thread (the first use of a level of a very large layer is
 one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
 angles only on a real GPU.

@@ -50,7 +50,7 @@ jobs:
           restore-keys: v2-cargo-${{ runner.os }}-
 
       - name: Rules (cargo test)
-        run: cargo test -p sbmm-core -p sbmm-pack
+        run: cargo test -p sbmm-core -p sbmm-pack -p sbmm-kernels
 
       - name: Data pack, verified
         run: cargo run --release -p sbmm-pack -- .. pack "$(git log -1 --format=%cs)" --verify
