@@ -150,6 +150,19 @@ for (const mode of modes) {
       await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
       const card = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", rows: document.querySelectorAll("#card dd").length }));
       check(mode, "a click opens its card, with its attributes fetched on demand", card.shown && card.head.includes(hit.name) && card.rows > 0, `${card.head} · ${card.rows} rows`);
+      // what the card is about is marked on the view — its own outline again, in white — and the mark goes when the card does
+      const marked = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const shot = () => { const c = document.createElement("canvas"); c.width = 720; c.height = 450; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 720, 450); return g.getImageData(0, 0, 720, 450).data; };
+        const white = px => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 235 && px[i + 1] > 235 && px[i + 2] > 235) n++; return n; };
+        await SBV2.settled(30000);
+        const on = Array.from(E.marked()), lit = white(shot());
+        document.querySelector("#card .close").click();
+        for (let k = 0; k < 40 && E.marked()[0] > 0; k++) await wait(25);
+        await SBV2.settled(30000);
+        return { on, off: Array.from(E.marked()), lit, dark: white(shot()) };
+      });
+      check(mode, "what a card is about is marked on the view, and the mark goes when the card does", marked.on[0] >= 1 && marked.on[1] === 0 && marked.off.join() === "0,0" && marked.lit > marked.dark + 25, JSON.stringify(marked));
       await page.keyboard.press("Escape");
     }
     // a layer that is not in the boot bundle streams when it is switched on
@@ -541,6 +554,8 @@ for (const mode of modes) {
       }
       const b = button();
       if (!b) return { title, button: false, also: [...card.querySelectorAll("footer button")].map(x => x.textContent) };
+      // (the view as it is without the analysis: the card's own mark on the impoundment aside, which goes with the card)
+      E.unmark();
       const before = shot();
       b.click();
       for (let k = 0; k < 1200 && !card.querySelector(".stage input"); k++) await new Promise(r => setTimeout(r, 50));

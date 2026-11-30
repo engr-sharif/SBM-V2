@@ -412,6 +412,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let down: { x: number; y: number; t: number } | null = null;
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
+  // the mark goes when the card does, however the card went
+  new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   const hover = () => {
     asked = false;
     const f = at && !down ? under(at[0], at[1])[0] : undefined;
@@ -626,6 +628,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     stageOn(null);
     card.classList.remove("haslog");
     card.hidden = false;
+    // the point that is read is marked on the view
+    engine.mark_place(x, y);
+    kick();
     card.replaceChildren();
     const head = el("header");
     head.append(el("b", "", "TEM at this point"), el("span", "", `E ${Math.round(x).toLocaleString("en-US")}  N ${Math.round(y).toLocaleString("en-US")}`));
@@ -662,6 +667,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     stageOn(null);
     if (!f) { card.hidden = true; return; }
     card.hidden = false;
+    // what the card is about is marked on the view: its own shape, or — for what stands — its place
+    const at = f.tree ?? f.building;
+    if (at) engine.mark_place(at.x, at.y); else engine.mark_feature(f.layer, f.feature);
+    kick();
     // what the card is about stays in sight: where the card is a sheet across the view, the view moves it clear
     if (engine.keep_in_sight(f.layer, f.feature)) kick();
     card.classList.remove("haslog");

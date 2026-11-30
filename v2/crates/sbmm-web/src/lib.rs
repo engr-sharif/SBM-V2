@@ -169,6 +169,8 @@ pub struct Engine {
     stage: Option<work::Stage>,
     /// What analyses found, shown where it is, by whose it is (`set_notes`).
     notes: std::collections::BTreeMap<String, work::Notes>,
+    /// What a card is about, marked on the view: its lines and its places.
+    subject: Option<(Vec<Vec<[f64; 2]>>, Vec<[f64; 2]>)>,
     /// Whether water moves on the view (`set_flow`).
     flow: bool,
     /// The place the view was last asked to frame (`fly_to_layer`), until the
@@ -465,6 +467,7 @@ impl Engine {
             editing: None,
             stage: None,
             notes: Default::default(),
+            subject: None,
             flow: false,
             framed: None,
             sighted: None,

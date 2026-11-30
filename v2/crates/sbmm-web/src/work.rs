@@ -271,6 +271,15 @@ impl Engine {
             }
             v.push_point(4, "", at);
         }
+        // what a card is about: its own shape again, in white over its own colour
+        if let Some((lines, marks)) = &self.subject {
+            for l in lines {
+                v.push_line(6, "", &[l]);
+            }
+            for m in marks {
+                v.push_point(7, "", *m);
+            }
+        }
         self.layers.install(&self.device, i, v);
         self.dirty = true;
     }
@@ -376,6 +385,33 @@ impl Engine {
             }
             None => false,
         }
+    }
+
+    /// Mark a feature on the view — the one a card is about: its own shape
+    /// again, in white. One thing is marked at a time. False (and nothing
+    /// marked) for a feature that is not there, or has no shape of its own.
+    pub fn mark_feature(&mut self, layer: &str, feature: u32) -> bool {
+        self.subject = self.layers.find(layer).and_then(|i| self.layers.shape(i, feature));
+        self.sync_sketch();
+        self.subject.is_some()
+    }
+
+    /// Mark a place on the view: something that stands there (a tree, a building).
+    pub fn mark_place(&mut self, x: f64, y: f64) {
+        self.subject = (x.is_finite() && y.is_finite()).then(|| (Vec::new(), vec![[x, y]]));
+        self.sync_sketch();
+    }
+
+    /// Take the mark away.
+    pub fn unmark(&mut self) {
+        if self.subject.take().is_some() {
+            self.sync_sketch();
+        }
+    }
+
+    /// What is marked: `[lines, places]`.
+    pub fn marked(&self) -> Vec<u32> {
+        self.subject.as_ref().map_or(vec![0, 0], |s| vec![s.0.len() as u32, s.1.len() as u32])
     }
 
     /// Whose notes are on the view, and how many ways and places each: `{"owner": [ways, places]}`.

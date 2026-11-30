@@ -311,7 +311,7 @@ fn own_layers() -> Vec<LayerDecl> {
     vec![
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0), class("fence swath", "#C9A7FF73", 1.0, Some("#C9A7FF0F"), None, Some([3.0, 4.0]), false), named(class("route", "#FFFFFF", 2.2, None, None, Some([10.0, 5.0]), true), "note", 0.0), named(class("proposed", "#FFD166", 2.0, None, Some(("ring", 12.0)), None, true), "note", 0.0)], 19.0),
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true)], 20.0),
-        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false)], 0.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false)], 0.0),
     ]
 }
 
@@ -1110,6 +1110,30 @@ impl Layers {
         let v = &self.list[i].loaded.as_ref()?.vector;
         let f = v.features.get(feature as usize).filter(|f| f.kind == sbmm_core::vector::Kind::Polygon)?;
         v.parts_of(f).iter().find(|p| !p.hole).map(|p| v.part(p).to_vec())
+    }
+
+    /// A feature's own shape, to mark it by: its lines (a polygon's rings,
+    /// closed) and, for a point, its place.
+    pub fn shape(&self, i: usize, feature: u32) -> Option<(Vec<Vec<[f64; 2]>>, Vec<[f64; 2]>)> {
+        use sbmm_core::vector::Kind;
+        let v = &self.list[i].loaded.as_ref()?.vector;
+        let f = v.features.get(feature as usize)?;
+        let (mut lines, mut marks) = (Vec::new(), Vec::new());
+        for p in v.parts_of(f) {
+            let mut c = v.part(p).to_vec();
+            match f.kind {
+                Kind::Point => marks.extend(c.first().copied()),
+                Kind::Line => lines.push(c),
+                Kind::Polygon => {
+                    if c.first() != c.last() {
+                        c.extend(c.first().copied());
+                    }
+                    lines.push(c);
+                }
+            }
+        }
+        lines.retain(|l| l.len() >= 2);
+        (!lines.is_empty() || !marks.is_empty()).then_some((lines, marks))
     }
 
     /// The box around a loaded layer, or around one of its features: `[x0, y0, x1, y1]`.

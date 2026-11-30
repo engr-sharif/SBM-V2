@@ -322,7 +322,7 @@ front of the ground (24,298 of them, a fraction of a millisecond), offered
 after whatever lies on the ground there and never named on a mere hover —
 where trees stand they are under every pointer. Its card says what the
 lidar's canopy says: height, crown, form (the crown's shape, not a species),
-the ground it stands on. Not yet: the tree marked on the view, shadows.
+the ground it stands on. Not yet: shadows.
 
 **Buildings.** The 73 footprints EA drew as a building's or a shed's outline
 stand as solids: each from 1.5 ft under its lowest ground to an eave at the
@@ -698,6 +698,14 @@ before, and the surface's heights are fetched only when an area first lies
 on it. Not yet: the other three recovered surfaces, a surface of one's own.
 
 ![The excavation against the lidar](img/isopach_webgpu.png)
+
+**What a card is about is marked.** With a card open, the view shows what it
+is about: the feature's own shape again in white over its own colour — a
+polygon's rings, a line, a ring round a point — or, for what stands (a tree,
+a building) and for a point the TEM is read at, a ring at its place. One
+thing is marked at a time, in the engine's own overlay (so no layer row
+switches it off), and the mark goes when the card does, however the card
+went.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something
