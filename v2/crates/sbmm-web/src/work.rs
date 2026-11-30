@@ -11,7 +11,7 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, elev_text, length_text, measure, Feature, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, elev_text, length_text, measure, profile, Feature, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -50,7 +50,7 @@ fn label(f: &Feature, m: &Measure) -> String {
 }
 
 fn signed(ft: f64) -> String {
-    format!("{}{}", if ft >= 0.0 { "+" } else { "−" }, length_text(ft.abs()))
+    format!("{}{}", if ft >= 0.0 { "+" } else { "-" }, length_text(ft.abs()))
 }
 
 /// A feature's card: what it measures, a row a fact.
@@ -76,7 +76,8 @@ fn rows(kind: Kind, pts: &[[f64; 2]], m: &Measure) -> Vec<[String; 2]> {
                 }
             }
             if let (Some(lo), Some(hi)) = (m.zmin, m.zmax) {
-                row("Lowest and highest", format!("{} – {}", elev_text(lo), elev_text(hi)));
+                row("Lowest ground", elev_text(lo));
+                row("Highest ground", elev_text(hi));
             }
         }
         Kind::Area => {
@@ -84,7 +85,8 @@ fn rows(kind: Kind, pts: &[[f64; 2]], m: &Measure) -> Vec<[String; 2]> {
             row("", format!("{} sq ft", coord_text(m.area)));
             row("Perimeter", length_text(m.length));
             if let (Some(lo), Some(hi)) = (m.zmin, m.zmax) {
-                row("Lowest and highest on it", format!("{} – {}", elev_text(lo), elev_text(hi)));
+                row("Lowest ground", elev_text(lo));
+                row("Highest ground", elev_text(hi));
             }
         }
     }
@@ -129,6 +131,10 @@ impl Engine {
             for p in &t.pts {
                 v.push_point(2, "", *p);
             }
+        }
+        // the place the page is pointing at (a profile's cursor)
+        if let Some(m) = self.marker {
+            v.push_point(3, "", m);
         }
         self.layers.install(&self.device, i, v);
         self.dirty = true;
@@ -267,6 +273,23 @@ impl Engine {
             self.sync_work();
         }
         done
+    }
+
+    /// The ground along a line the user has made: `[distance, elevation, x, y]`
+    /// a place, flat, about `most` places; an elevation is NaN where there is
+    /// no ground. Empty for a feature that is not a line.
+    pub fn work_profile(&self, id: f64, most: u32) -> Vec<f64> {
+        let (Some(f), Some(w)) = (self.work.get(id as u64).filter(|f| f.kind == Kind::Line), self.world.as_ref()) else { return Vec::new() };
+        profile(&f.pts, &Lands(&w.sources, 1.0), most.clamp(2, 4000) as usize).into_iter().flatten().collect()
+    }
+
+    /// Show a mark on the ground at a place (world feet), or take it away (NaN).
+    pub fn mark(&mut self, x: f64, y: f64) {
+        let m = (x.is_finite() && y.is_finite()).then_some([x, y]);
+        if m != self.marker {
+            self.marker = m;
+            self.sync_sketch();
+        }
     }
 
     /// Undo the last change to what the user has made; says what it was, or `""`.

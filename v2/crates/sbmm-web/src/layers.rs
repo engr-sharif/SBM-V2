@@ -233,7 +233,8 @@ impl<T: Laid> Batch<T> {
 pub const WORK: &str = "mywork/features";
 pub const SKETCH: &str = "mywork/sketch";
 
-/// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`).
+/// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`);
+/// the sketch has a fourth, the mark the page points with.
 fn own_layers() -> Vec<LayerDecl> {
     use sbmm_core::catalog::{Class, Stroke, Symbol};
     let class = |name: &str, color: &str, width: f32, fill: Option<&str>, point: Option<(&str, f32)>, dash: Option<[f32; 2]>, labelled: bool| Class {
@@ -259,7 +260,7 @@ fn own_layers() -> Vec<LayerDecl> {
     };
     vec![
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true)], 20.0),
-        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false)], 0.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false)], 0.0),
     ]
 }
 

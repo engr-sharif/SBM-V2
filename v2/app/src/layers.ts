@@ -6,6 +6,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import { profileChart } from "./profile.ts";
 import type { Tools } from "./tools.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
@@ -269,6 +270,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const m = tools.made()[f.feature];
       if (!m) { card.hidden = true; return; }
       for (const [k, v] of m.rows) table.append(el("dt", "", k), el("dd", "", v));
+      const chart = m.kind === "distance" ? profileChart(engine, m.id, kick) : null;
+      if (chart) card.insertBefore(chart, table);
       const acts = el("div", "acts");
       const ren = el("button", "", "Rename");
       ren.onclick = () => { const name = prompt("Name", m.name); if (name) { tools.rename(m.id, name); card.hidden = true; } };
@@ -286,5 +289,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
   }
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
+  // a card that goes away takes its mark on the ground with it
+  new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
   return { render };
 }

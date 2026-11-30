@@ -127,6 +127,7 @@ pub struct Engine {
     /// What the user has made, and the tool in hand.
     work: sbmm_core::work::Store,
     tool: Option<work::Tool>,
+    marker: Option<[f64; 2]>,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -354,6 +355,7 @@ impl Engine {
             layers,
             work: Default::default(),
             tool: None,
+            marker: None,
             surface,
             device,
             queue,

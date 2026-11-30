@@ -85,6 +85,15 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #layers .made li:hover button, #layers .made li button:focus-visible { opacity: 1; }
 #layers .made li button:hover { color: #ff8a7a; }
 #layers .hint { margin: 2px 12px 6px 46px; font-size: 11.5px; color: var(--dim); }
+#card .profile { padding: 8px 12px 0; }
+#card .profile svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+#card .profile .a { fill: color-mix(in srgb, #ffd166 22%, transparent); }
+#card .profile .l { fill: none; stroke: #ffd166; stroke-width: 1.6; stroke-linejoin: round; }
+#card .profile .x { stroke: var(--line); }
+#card .profile text { font: 10px var(--mono); fill: var(--dim); }
+#card .profile .c line { stroke: #fff; stroke-opacity: 0.6; stroke-width: 1; }
+#card .profile .c circle { fill: #fff; }
+#card .profile p { margin: 2px 0 0; font: 11.5px/1.4 var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
 #card .acts { display: flex; gap: 6px; padding: 0 12px 10px; }
 #card .acts button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #card .acts button:hover { background: rgba(255, 255, 255, 0.12); }

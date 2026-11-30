@@ -182,6 +182,14 @@ for (const mode of modes) {
     await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});
     const wcard = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", rows: [...document.querySelectorAll("#card dt")].map(e => e.textContent) }));
     check(mode, "a measurement's card says what it measures", /Distance 1/.test(wcard.head) && wcard.rows.includes("Length") && wcard.rows.includes("Over the ground"), `${wcard.head}: ${wcard.rows.join(", ")}`);
+    // the ground along it, as a chart; pointing at the chart marks the place on the view
+    const chart = await S(() => { const b = document.querySelector("#card .profile svg")?.getBoundingClientRect(); return b ? [b.left, b.top, b.width, b.height] : null; });
+    const before = chart ? await grid() : null;
+    if (chart) await page.mouse.move(chart[0] + chart[2] * 0.5, chart[1] + chart[3] * 0.5);
+    const along = await S(() => document.querySelector("#card .profile p")?.textContent ?? "");
+    const marked = chart ? changed(before, await grid()) : 0;
+    check(mode, "a distance's card draws the ground along it, and pointing at the chart marks the place on the view", !!chart && /ft along · ground [\d,.]+ ft/.test(along) && marked > 0 && marked < 0.01, `"${along}", ${(marked * 100).toFixed(3)} % of the view changed`);
+    await page.mouse.move(1200, 700);
     // put everything back as it was for the checks that follow
     await S(() => { for (const m of JSON.parse(SBV2.engine.work())) SBV2.engine.work_remove(m.id); SBV2.engine.tool(""); localStorage.removeItem("sbv2.work.v1"); document.getElementById("card").hidden = true; SBV2.kick(); return SBV2.settled(); });
 

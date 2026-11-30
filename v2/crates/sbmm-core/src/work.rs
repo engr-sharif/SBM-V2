@@ -305,6 +305,33 @@ pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
     m
 }
 
+/// The ground along a path: `[distance from the start, elevation, x, y]` for
+/// about `most` evenly spaced places and every corner of the path. Where there
+/// is no ground the elevation is NaN.
+pub fn profile(pts: &[[f64; 2]], ground: &dyn Surface, most: usize) -> Vec<[f64; 4]> {
+    let total: f64 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    let mut out = Vec::new();
+    if pts.len() < 2 || total <= 0.0 {
+        return out;
+    }
+    let step = (total / most.max(2) as f64).max(0.5);
+    let mut at = 0.0;
+    let z = |p: [f64; 2]| ground.height(p[0], p[1]).unwrap_or(f64::NAN);
+    out.push([0.0, z(pts[0]), pts[0][0], pts[0][1]]);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let k = (len / step).ceil().max(1.0) as usize;
+        for j in 1..=k {
+            let t = j as f64 / k as f64;
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            out.push([at + len * t, z(p), p[0], p[1]]);
+        }
+        at += len;
+    }
+    out
+}
+
 /// A length as it is written: feet, and miles past five of them (the whole
 /// site is under two miles across, and a site is measured in feet).
 pub fn length_text(ft: f64) -> String {
@@ -467,5 +494,24 @@ mod tests {
         let l = s.layer(|f| format!("{}!", f.name));
         assert_eq!(l.features.iter().map(|f| (f.class, f.label.as_str())).collect::<Vec<_>>(), [(2, "P!"), (0, "L!"), (1, "A!")]);
         assert_eq!(l.segments().len(), 1 + 3);
+    }
+
+    #[test]
+    fn a_profile_walks_the_path_and_keeps_its_corners() {
+        let path = [at(0.0, 0.0), at(300.0, 0.0), at(300.0, 400.0)];
+        let p = profile(&path, &Ramp, 70);
+        assert!(p.len() >= 70 && p.len() <= 75, "{}", p.len());
+        assert_eq!(p[0], [0.0, 1400.0, path[0][0], path[0][1]]);
+        let last = p.last().unwrap();
+        assert!((last[0] - 700.0).abs() < 1e-9 && (last[1] - 1430.0).abs() < 1e-9);
+        // the corner at 300 ft is one of the places, exactly
+        assert!(p.iter().any(|r| (r[0] - 300.0).abs() < 1e-9 && r[2] == path[1][0] && r[3] == path[1][1]));
+        // distances only ever grow, and the elevation is the ramp's
+        assert!(p.windows(2).all(|w| w[1][0] > w[0][0]));
+        assert!(p.iter().all(|r| (r[1] - (1400.0 + (r[2] - O[0]) * 0.1)).abs() < 1e-9));
+        // off the ground the elevation is not a number, and the place is still there
+        let off = profile(&[at(900.0, 0.0), at(1100.0, 0.0)], &Ramp, 10);
+        assert!(off[0][1].is_finite() && off.last().unwrap()[1].is_nan());
+        assert!(profile(&[at(0.0, 0.0)], &Ramp, 10).is_empty());
     }
 }
