@@ -721,6 +721,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbmm-kernels"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "sbmm-pack"
 version = "0.1.0"
 dependencies = [

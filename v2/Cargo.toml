@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sbmm-core", "crates/sbmm-web", "crates/sbmm-pack"]
+members = ["crates/sbmm-core", "crates/sbmm-web", "crates/sbmm-pack", "crates/sbmm-kernels"]
 
 [workspace.package]
 edition = "2021"
