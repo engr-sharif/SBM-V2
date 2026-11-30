@@ -199,7 +199,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #layers .worked .here { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 2px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #layers .worked .here[hidden] { display: none; }
 #layers .worked .ask { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-#layers .worked .rows { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 11px; }
+#layers .worked .rows { margin: 0; display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 2px 8px; font-size: 11px; line-height: 1.3; }
 #layers .worked .rows:empty { display: none; }
 #layers .worked .rows dt { color: var(--dim); }
 #layers .worked .rows dd { margin: 0; color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums; }

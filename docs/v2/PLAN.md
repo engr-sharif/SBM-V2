@@ -625,9 +625,15 @@ and the least-resistive way through it from the impoundment to the lake: 0 to
 100 ft under the water, conductive below 6.32 Ω·m, the way 951 ft long and
 10.0 Ω·m at its worst point, no zone joining the two waters; a threshold set
 by hand above that joins them. Both are the current app's kernels and its
-recorded numbers. Not yet: the route and the proposed borings drawn on the
-view, the cut's rectangle dragged, sections standing alone, the probe's card,
-the exports.
+recorded numbers. What each found is seen where it is: the way as a line with
+its worst point marked, the five borings the base-of-waste map proposes
+(where it is least sure) as places — notes an analysis hands the engine
+under its own name, which stand beside another's and go with their layer.
+
+![the conductive zones and the least-resistive way from the impoundment to the lake](img/tem_zones_webgl2.png)
+
+Not yet: the cut's rectangle dragged on the view, sections standing alone,
+the probe's card, the exports.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something

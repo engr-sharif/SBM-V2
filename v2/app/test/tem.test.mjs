@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BANDS, cutAt, jobOf, mapJobOf, mapSettingFrom, seepJobOf, seepSettingFrom, settingFrom, soundingAt, soundingChart, wasteJobOf, wasteSettingFrom } from "../src/tem.ts";
+import { BANDS, cutAt, notesOf, jobOf, mapJobOf, mapSettingFrom, seepJobOf, seepSettingFrom, settingFrom, soundingAt, soundingChart, wasteJobOf, wasteSettingFrom } from "../src/tem.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 let bad = 0;
@@ -46,6 +46,14 @@ check("a kept one is read back", JSON.stringify(mapSettingFrom(JSON.stringify({ 
 check("with nothing kept, the base of waste is mapped by whichever way holds better and shown as its thickness", JSON.stringify(wasteJobOf(wasteSettingFrom(null), def)) === JSON.stringify({ kind: "temwaste", method: "krig", map: "auto", show: "thick" }) && JSON.stringify(wasteSettingFrom(JSON.stringify({ map: "tem", show: "se" }))) === JSON.stringify({ map: "tem", show: "se" }) && JSON.stringify(wasteSettingFrom(JSON.stringify({ map: "guess", show: 3 }))) === JSON.stringify({ map: "auto", show: "thick" }) && JSON.stringify(wasteSettingFrom("{")) === JSON.stringify({ map: "auto", show: "thick" }));
 check("the conductive zones are looked for 0 to 100 ft under the impoundment's water, below the band's own most conductive tenth", JSON.stringify(seepJobOf(seepSettingFrom(null), def)) === JSON.stringify({ kind: "temseep", method: "krig", top: 0, bot: 100, thr: 0 }) && BANDS.length === 4);
 check("a band and a threshold set by hand are asked for; a band there is not, or a threshold not above zero, is the default", JSON.stringify(seepJobOf(seepSettingFrom(JSON.stringify({ band: "50-150", thr: 8 })), { ...def, method: "nn" })) === JSON.stringify({ kind: "temseep", method: "nn", top: 50, bot: 150, thr: 8 }) && JSON.stringify(seepSettingFrom(JSON.stringify({ band: "9-9", thr: -1 }))) === JSON.stringify({ band: "0-100", thr: 0 }));
+
+// ---- what an interpretation found, as notes on the view
+const blank = { values: null, cells: "", have: 0, rows: [], said: "", finding: "", note: "" };
+const way = notesOf({ ...blank, route: { pts: [[0, 0], [30, 40]], bottleneck: 10.04, at: [15, 20], length_ft: 951.2 } });
+check("the conductive zones' way is a line named with its length, and its worst point a place named with its resistivity", way.lines.length === 1 && way.lines[0].name === "least-resistive way · 951 ft" && way.marks.length === 1 && way.marks[0].name === "its worst point · 10.0 Ω·m" && way.marks[0].x === 15, JSON.stringify(way.marks));
+const prop = notesOf({ ...blank, targets: [{ x: 1, y: 2, depth_ft: 14, se_ft: 9.26 }, { x: 3, y: 4, depth_ft: 11, se_ft: 8.9 }] });
+check("the base of waste's proposed borings are places, numbered, each with how unsure the map is there", prop.lines.length === 0 && prop.marks.map(m => m.name).join(" | ") === "proposed 1 · ±9.3 ft | proposed 2 · ±8.9 ft");
+check("and an answer with neither has nothing to show", notesOf(blank).lines.length + notesOf(blank).marks.length === 0 && notesOf({ ...blank, route: null }).lines.length === 0);
 
 // ---- a sounding made by hand: three layers, 20 / 5 / 200 ohm-m
 const m = { n: 2, nl: 3, id: ["A", "B<1>"], x: [0, 10], y: [0, 0], z: [1300, 1310], top_ft: [0, 10, 30], bot_ft: [10, 30, 90], r: [20, 5, 200, 7, 7, 7], unit: "ohm-m" };

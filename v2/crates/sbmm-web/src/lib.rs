@@ -167,6 +167,8 @@ pub struct Engine {
     editing: Option<work::Editing>,
     /// The water of an analysis at the level being looked at (`set_stage`).
     stage: Option<work::Stage>,
+    /// What analyses found, shown where it is, by whose it is (`set_notes`).
+    notes: std::collections::BTreeMap<String, work::Notes>,
     /// Whether water moves on the view (`set_flow`).
     flow: bool,
     /// The place the view was last asked to frame (`fly_to_layer`), until the
@@ -462,6 +464,7 @@ impl Engine {
             here: None,
             editing: None,
             stage: None,
+            notes: Default::default(),
             flow: false,
             framed: None,
             sighted: None,

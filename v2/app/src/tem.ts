@@ -57,7 +57,14 @@ export type WasteSetting = { map: "auto" | "borings" | "tem"; show: "thick" | "s
 /** The conductive zones: the band (feet under the impoundment's water, top to bottom) and the resistivity under which ground is conductive (0: the band's most conductive tenth). */
 export type SeepSetting = { band: string; thr: number };
 /** What the worker answers for either. */
-export type Read = { values: unknown; cells: string; have: number; rows: [string, string][]; said: string; finding: string; note: string };
+export type Read = { values: unknown; cells: string; have: number; rows: [string, string][]; said: string; finding: string; note: string; /** The conductive zones' least-resistive way from the impoundment to the lake. */ route?: { pts: [number, number][]; bottleneck: number; at: [number, number]; length_ft: number } | null; /** The base of waste's proposed borings: where the map is least sure. */ targets?: { x: number; y: number; depth_ft: number; se_ft: number }[] };
+
+/** What an interpretation found, to be seen where it is: the way and its worst point; the borings proposed. */
+export function notesOf(r: Read): { lines: { pts: [number, number][]; name: string }[]; marks: { x: number; y: number; name: string }[] } {
+  const lines = r.route ? [{ pts: r.route.pts, name: `least-resistive way · ${Math.round(r.route.length_ft).toLocaleString("en-US")} ft` }] : [];
+  const marks = (r.route ? [{ x: r.route.at[0], y: r.route.at[1], name: `its worst point · ${ohm(r.route.bottleneck)} Ω·m` }] : []).concat((r.targets ?? []).map((t, i) => ({ x: t.x, y: t.y, name: `proposed ${i + 1} · ±${t.se_ft.toFixed(1)} ft` })));
+  return { lines, marks };
+}
 type Part<S> = { controls(): HTMLElement; setting(): S; set(change: Partial<S>): Promise<void>; shown(): Read | null; why(): string };
 /** js/teminterp.js `BANDS`. */
 export const BANDS: [string, number, number][] = [["0-50", 0, 50], ["0-100", 0, 100], ["50-150", 50, 150], ["100-200", 100, 200]];
@@ -223,7 +230,7 @@ export function soundingAt(m: Models, k: number, depth: number): number | null {
  * the view. One job at a time; a setting changed while one runs is asked
  * next, and only the latest. The answer's grid goes to the engine.
  */
-function worked<S extends object, A extends { values: unknown; cells: string }>(o: { engine: Engine; compute: Compute; kick: () => void; redraw: () => void; layer: string; store: string; first: S; key: (s: S) => string; job: (s: S) => Record<string, unknown>; paint: () => void }) {
+function worked<S extends object, A extends { values: unknown; cells: string }>(o: { engine: Engine; compute: Compute; kick: () => void; redraw: () => void; layer: string; store: string; first: S; key: (s: S) => string; job: (s: S) => Record<string, unknown>; paint: () => void; /** The answer on the view has changed: this one, or none (refused, or the layer off). */ shows?: (a: A | null) => void }) {
   const w = {
     set: o.first,
     shown: null as A | null,
@@ -257,6 +264,7 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
         if (first || JSON.stringify(r.values) !== w.scale) o.redraw();
         w.scale = JSON.stringify(r.values);
       }
+      o.shows?.(w.on ? r : null);
       o.paint();
       if (o.key(w.set) !== w.has) void w.work();
       else for (const f of w.waiting.splice(0)) f();
@@ -273,7 +281,9 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
       });
     },
     sync(on: boolean): void {
+      const was = w.on;
       w.on = on;
+      if (was !== on) o.shows?.(on ? w.current() : null);
       if (on) void w.work();
     },
   };
@@ -507,7 +517,13 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
       } else if (R.why && !R.busy) { out.textContent = `No map: ${R.why}.`; rows.replaceChildren(); foot.textContent = ""; }
       else if (!R.shown) { out.textContent = R.busy ? "Working it out…" : ""; }
     };
-    const R = worked<Z, Read>({ engine, compute, kick, redraw, layer, store, first, key: z => JSON.stringify(job(z)), job, paint: () => paintIt() });
+    // what it found is seen where it is: a way across the ground, places on it — and goes with the layer
+    const shows = (a: Read | null) => {
+      const n = a ? notesOf(a) : null;
+      engine.set_notes(layer, n && (n.lines.length || n.marks.length) ? JSON.stringify(n) : "");
+      kick();
+    };
+    const R = worked<Z, Read>({ engine, compute, kick, redraw, layer, store, first, key: z => JSON.stringify(job(z)), job, paint: () => paintIt(), shows });
     paintIt();
     return { R, box: b, paint: paintIt };
   };

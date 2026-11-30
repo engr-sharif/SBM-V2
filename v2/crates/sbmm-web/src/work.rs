@@ -224,6 +224,9 @@ impl Engine {
             if let Some(s) = &self.stage {
                 s.lay(&mut v);
             }
+            for n in self.notes.values() {
+                n.lay(&mut v);
+            }
             self.layers.install(&self.device, w, v);
         }
         self.dirty = true;
@@ -323,8 +326,63 @@ impl Stage {
     }
 }
 
+/// What an analysis found, to be seen where it is: ways across the ground and
+/// places on it, each named. Not features: nothing here is kept or picked.
+pub(crate) struct Notes {
+    lines: Vec<(Vec<[f64; 2]>, String)>,
+    marks: Vec<([f64; 2], String)>,
+}
+
+impl Notes {
+    fn from_json(json: &str) -> Option<Notes> {
+        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        let xy = |p: &serde_json::Value| Some([p[0].as_f64()?, p[1].as_f64()?]).filter(|q: &[f64; 2]| q.iter().all(|c| c.is_finite()));
+        let lines: Vec<(Vec<[f64; 2]>, String)> = v["lines"].as_array().into_iter().flatten().map(|l| (l["pts"].as_array().into_iter().flatten().filter_map(xy).collect::<Vec<_>>(), l["name"].as_str().unwrap_or("").to_string())).filter(|l| l.0.len() >= 2).collect();
+        let marks: Vec<([f64; 2], String)> = v["marks"].as_array().into_iter().flatten().filter_map(|m| Some((xy(&serde_json::json!([m["x"], m["y"]]))?, m["name"].as_str().unwrap_or("").to_string()))).collect();
+        (v.is_object() && (!lines.is_empty() || !marks.is_empty())).then_some(Notes { lines, marks })
+    }
+
+    /// Lay them into the water layer: a way as a route (class 5), a place as one proposed (class 6).
+    fn lay(&self, v: &mut VectorLayer) {
+        for (pts, name) in &self.lines {
+            v.push_line(5, name, &[pts]);
+        }
+        for (at, name) in &self.marks {
+            v.push_point(6, name, *at);
+        }
+    }
+}
+
 #[wasm_bindgen]
 impl Engine {
+    /// Show what an analysis found, where it is: `{"lines": [{"pts": [[x, y]…],
+    /// "name"}…], "marks": [{"x", "y", "name"}…]}` — ways across the ground and
+    /// places on it, each named. `owner` says whose they are, so that two
+    /// analyses' notes stand together and each takes away its own: an empty
+    /// string for the JSON takes that owner's away. False for anything that is
+    /// neither notes nor nothing.
+    pub fn set_notes(&mut self, owner: &str, json: &str) -> bool {
+        if json.trim().is_empty() {
+            if self.notes.remove(owner).is_some() {
+                self.sync_work();
+            }
+            return true;
+        }
+        match Notes::from_json(json) {
+            Some(n) => {
+                self.notes.insert(owner.to_string(), n);
+                self.sync_work();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whose notes are on the view, and how many ways and places each: `{"owner": [ways, places]}`.
+    pub fn notes(&self) -> String {
+        serde_json::Value::Object(self.notes.iter().map(|(k, n)| (k.clone(), serde_json::json!([n.lines.len(), n.marks.len()]))).collect()).to_string()
+    }
+
     /// Take up a tool — `"distance"`, `"area"`, `"point"` or `"fence"` (a line
     /// that is kept as a section through the borings along it) — or put it
     /// down (anything else). A sketch in hand is dropped. True if a tool is now in hand.
