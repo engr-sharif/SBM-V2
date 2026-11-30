@@ -474,3 +474,109 @@ pub fn dilate_mask(m: &[u8], w: usize, h: usize, r: i64) -> Vec<u8> {
     }
     b
 }
+
+// ------------------------------------------- V8's Math.atan2, to the bit ---
+//
+// `Math.atan2` in V8 is the classic fdlibm routine (`e_atan2.c` over
+// `s_atan.c`), which is not correctly rounded and so is not the platform's
+// `atan2` to the last bit. The D-infinity split feeds its angle straight into
+// a share of the flow, so the routine is written out here as V8 carries it:
+// the same constants, the same polynomial, the same branch on the high word.
+
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+const ATAN_HI: [f64; 4] = [
+    4.63647609000806093515e-01, 7.85398163397448278999e-01,
+    9.82793723247329054082e-01, 1.57079632679489655800e+00,
+];
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+const ATAN_LO: [f64; 4] = [
+    2.26987774529616870924e-17, 3.06161699786838301793e-17,
+    1.39033110312309984516e-17, 6.12323399573676603587e-17,
+];
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+const ATAN_T: [f64; 11] = [
+    3.33333333333329318027e-01, -1.99999999998764832476e-01,
+    1.42857142725034663711e-01, -1.11111104054623557880e-01,
+    9.09088713343650656196e-02, -7.69187620504482999495e-02,
+    6.66107313738753120669e-02, -5.83357013379057348645e-02,
+    4.97687799461593236017e-02, -3.65315727442169155270e-02,
+    1.62858201153657823623e-02,
+];
+
+#[inline]
+fn hi_word(x: f64) -> i32 { (x.to_bits() >> 32) as u32 as i32 }
+#[inline]
+fn lo_word(x: f64) -> u32 { x.to_bits() as u32 }
+
+/// fdlibm `atan` (V8 `base::ieee754::atan`).
+pub fn js_atan(x0: f64) -> f64 {
+    let mut x = x0;
+    let hx = hi_word(x);
+    let ix = hx & 0x7fff_ffff;
+    let id: i32;
+    if ix >= 0x4410_0000 {
+        if ix > 0x7ff0_0000 || (ix == 0x7ff0_0000 && lo_word(x) != 0) { return x + x; }
+        return if hx > 0 { ATAN_HI[3] + ATAN_LO[3] } else { -ATAN_HI[3] - ATAN_LO[3] };
+    }
+    if ix < 0x3fdc_0000 {
+        if ix < 0x3e40_0000 { return x; }
+        id = -1;
+    } else {
+        x = x.abs();
+        if ix < 0x3ff3_0000 {
+            if ix < 0x3fe6_0000 { id = 0; x = (2.0 * x - 1.0) / (2.0 + x); }
+            else { id = 1; x = (x - 1.0) / (x + 1.0); }
+        } else if ix < 0x4003_8000 { id = 2; x = (x - 1.5) / (1.0 + 1.5 * x); }
+        else { id = 3; x = -1.0 / x; }
+    }
+    let z = x * x;
+    let w = z * z;
+    let t = &ATAN_T;
+    let s1 = z * (t[0] + w * (t[2] + w * (t[4] + w * (t[6] + w * (t[8] + w * t[10])))));
+    let s2 = w * (t[1] + w * (t[3] + w * (t[5] + w * (t[7] + w * t[9]))));
+    if id < 0 { return x - x * (s1 + s2); }
+    let k = id as usize;
+    let zz = ATAN_HI[k] - ((x * (s1 + s2) - ATAN_LO[k]) - x);
+    if hx < 0 { -zz } else { zz }
+}
+
+/// V8's `Math.atan2(y, x)` (fdlibm `__ieee754_atan2`).
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+pub fn js_atan2(y: f64, x: f64) -> f64 {
+    const TINY: f64 = 1.0e-300;
+    const PI_O_4: f64 = 7.8539816339744827900E-01;
+    const PI_O_2: f64 = 1.5707963267948965580E+00;
+    const PI: f64 = 3.1415926535897931160E+00;
+    const PI_LO: f64 = 1.2246467991473531772E-16;
+    let (hx, lx) = (hi_word(x), lo_word(x));
+    let (hy, ly) = (hi_word(y), lo_word(y));
+    let ix = hx & 0x7fff_ffff;
+    let iy = hy & 0x7fff_ffff;
+    let lxn = (lx != 0) as i32;
+    let lyn = (ly != 0) as i32;
+    if (ix | lxn) > 0x7ff0_0000 || (iy | lyn) > 0x7ff0_0000 { return x + y; }
+    if (hx.wrapping_sub(0x3ff0_0000) as u32 | lx) == 0 { return js_atan(y); }
+    let mut m = ((hy >> 31) & 1) | ((hx >> 30) & 2);
+    if (iy as u32 | ly) == 0 {
+        return match m { 0 | 1 => y, 2 => PI + TINY, _ => -PI - TINY };
+    }
+    if (ix as u32 | lx) == 0 { return if hy < 0 { -PI_O_2 - TINY } else { PI_O_2 + TINY }; }
+    if ix == 0x7ff0_0000 {
+        if iy == 0x7ff0_0000 {
+            return match m { 0 => PI_O_4 + TINY, 1 => -PI_O_4 - TINY, 2 => 3.0 * PI_O_4 + TINY, _ => -3.0 * PI_O_4 - TINY };
+        }
+        return match m { 0 => 0.0, 1 => -0.0, 2 => PI + TINY, _ => -PI - TINY };
+    }
+    if iy == 0x7ff0_0000 { return if hy < 0 { -PI_O_2 - TINY } else { PI_O_2 + TINY }; }
+    let k = (iy - ix) >> 20;
+    let z;
+    if k > 60 { z = PI_O_2 + 0.5 * PI_LO; m &= 1; }
+    else if hx < 0 && k < -60 { z = 0.0; }
+    else { z = js_atan((y / x).abs()); }
+    match m {
+        0 => z,
+        1 => -z,
+        2 => PI - (z - PI_LO),
+        _ => (z - PI_LO) - PI,
+    }
+}

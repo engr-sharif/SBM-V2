@@ -42,6 +42,7 @@
 //! | [`fill`] | priority-flood filled DEM (+ conduit sinks, parent forest) | `fillDem` |
 //! | [`flowpath`] | the raindrop, with conduits and the blocked ring | `flowpath` |
 //! | [`drainage`] | the whole-grid drainage map | `drainage` |
+//! | [`accum`] | flow accumulation (D8 / D-infinity), streams and Strahler order | `accum` |
 //! | [`geom`] | ring-aware Douglas–Peucker, `marchOne`, `traceMask` | same names |
 //! | [`delaunay`] | Delaunator 5 + robust `orient2d`, as bundled in d3-delaunay 6.0.4 | `vendor/d3-delaunay.min.js` |
 //! | [`job`] | the host side: DEM stack, `gridSpec`, `gridsFor`, the volume job | `js/jobs.js`, `js/tools.js` |
@@ -59,6 +60,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accum;
 pub mod contours;
 pub mod delaunay;
 pub mod drainage;
@@ -72,6 +74,7 @@ pub mod overtop;
 pub mod trace;
 pub mod volume;
 
+pub use accum::{accum, AccumConduit, AccumError, AccumJob, AccumMethod, AccumResult, LabelRaster};
 pub use contours::{contours, Contours};
 pub use delaunay::triangulate;
 pub use drainage::{drainage, DrainageJob, DrainageResult};
