@@ -46,6 +46,7 @@
 //! | [`delaunay`] | Delaunator 5 + robust `orient2d`, as bundled in d3-delaunay 6.0.4 | `vendor/d3-delaunay.min.js` |
 //! | [`job`] | the host side: DEM stack, `gridSpec`, `gridsFor`, the volume job | `js/jobs.js`, `js/tools.js` |
 //! | [`network`] | the storm network and its host rules (rims, sunken mouths, `next`, `conduitsFor`) | `js/storm.js` |
+//! | [`overtop`] | the overtopping analysis (rim spill, stage table, conduit spill) and its host | `overtop`, `js/water.js` overtop |
 //! | [`trace`] | the raindrop chained across windows, resumable a window at a time | `js/water.js` `traceRun` |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
@@ -67,6 +68,7 @@ pub mod geom;
 mod heap;
 pub mod job;
 pub mod network;
+pub mod overtop;
 pub mod trace;
 pub mod volume;
 
@@ -77,6 +79,7 @@ pub use fill::fill;
 pub use flowpath::{flowpath, Conduit, FlowError, FlowJob, FlowResult};
 pub use geom::simplify_path;
 pub use network::{Link, Mouth, Network, Node};
+pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
 pub use trace::{trace, Leg, Trace, TraceOptions, Tracer};
 pub use volume::{volume, Base, DesignGrid, VolumeJob, VolumeResult};
 
