@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { jobOf, mapJobOf, mapSettingFrom, settingFrom, soundingAt, soundingChart } from "../src/tem.ts";
+import { cutAt, jobOf, mapJobOf, mapSettingFrom, settingFrom, soundingAt, soundingChart } from "../src/tem.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 let bad = 0;
@@ -17,8 +17,17 @@ const check = (what, ok, note = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${
 
 // ---- a setting, and the job it asks for
 const def = settingFrom(null);
-check("with nothing kept, the slice is the current app's own: 30 ft below ground, blended, kriged", JSON.stringify(def) === JSON.stringify({ datum: "depth", depth: 30, elev: null, blend: true, method: "krig" }), JSON.stringify(def));
-check("a kept setting is read back", JSON.stringify(settingFrom(JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw" }))) === JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw" }));
+check("with nothing kept, the slice is the current app's own: 30 ft below ground, blended, kriged", JSON.stringify(def) === JSON.stringify({ datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null }), JSON.stringify(def));
+check("a kept setting is read back", JSON.stringify(settingFrom(JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120] }))) === JSON.stringify({ datum: "elev", depth: 80, elev: 1250, blend: false, method: "idw", cut: true, rect: [10, 20, 110, 120] }));
+check("a cut kept with no rectangle, or one with no area, is no cut", settingFrom(JSON.stringify({ cut: true })).cut === false && settingFrom(JSON.stringify({ cut: true, rect: [5, 5, 5, 9] })).rect === null && settingFrom(JSON.stringify({ cut: true, rect: [0, 0, "a", 9] })).cut === false);
+check("the cut is not part of what is asked of the worker: moving it asks for nothing", JSON.stringify(jobOf({ ...def, cut: true, rect: [0, 0, 9, 9] })) === JSON.stringify(jobOf(def)));
+
+// ---- where the ground is first cut open
+const model = [1000, 2000, 2400, 3600];
+check("the cut is a square about the middle of the view", cutAt(model, 1500, 2500, 300).join() === "1350,2350,1650,2650");
+check("kept inside what the model covers, at an edge and at a corner", cutAt(model, 1010, 2500, 300).join() === "1000,2350,1300,2650" && cutAt(model, 2390, 3590, 300).join() === "2100,3300,2400,3600");
+check("no wider than the model", cutAt(model, 1700, 2800, 5000).join() === "1000,2000,2400,3600");
+check("and about the model's own middle when the view is somewhere else", cutAt(model, 99999, 5, 300).join() === "1550,2650,1850,2950");
 const spoiled = settingFrom(JSON.stringify({ datum: "elev", depth: -4, elev: "high", blend: "yes", method: "spline" }));
 check("a spoiled one falls back, value by value: a level slice with no elevation is a depth slice", JSON.stringify(spoiled) === JSON.stringify(def), JSON.stringify(spoiled));
 check("and what is not JSON at all is the default", JSON.stringify(settingFrom("{nonsense")) === JSON.stringify(def) && JSON.stringify(settingFrom("null")) === JSON.stringify(def));

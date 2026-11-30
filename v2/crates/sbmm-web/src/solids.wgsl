@@ -33,7 +33,7 @@ struct SFrag {
 @fragment
 fn fs(i: SOut) -> SFrag {
     let dots = fract(52.9829189 * fract(dot(floor(i.pos.xy), vec2<f32>(0.06711056, 0.00583715))));
-    if (dots >= G.solid.x) { discard; }
+    if (dots >= G.solid.x || in_cut(i.world.xy)) { discard; }   // (a roof over the cut goes with the ground)
     let n = normalize(i.n);
     let amb = G.sun.w;
     let lit = amb + (1.0 - amb) * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);

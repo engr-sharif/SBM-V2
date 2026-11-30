@@ -124,7 +124,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
 
   // a layer that is worked out when it is switched on: the TEM slice
-  const tem = attachTem(engine, compute, kick, () => render());
+  const tem = attachTem(canvas, engine, compute, kick, () => render());
 
   const find = el("div", "find");
   const q = el("input");

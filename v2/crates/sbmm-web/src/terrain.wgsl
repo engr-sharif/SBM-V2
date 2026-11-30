@@ -35,6 +35,14 @@ struct Source {
 @group(0) @binding(4) var T: texture_2d<u32>;
 @group(0) @binding(5) var<uniform> S: Source;
 @group(0) @binding(6) var C: texture_2d<f32>;
+// THE GROUND CUT OPEN. A model of what is under the ground (the TEM's resistivity, gridded) is
+// kept as a block of colour: across it the plan, down it the depth below ground. Inside the cut's
+// rectangle the survey's surface is lowered — by a depth, or to an elevation — and wears the
+// block where it now is: the floor of the cut is the slice at that depth, and its sides, which
+// are the cells that span the rectangle's edge, are the model down through the ground. Nothing
+// is fetched or worked out to move the cut or deepen it: both are numbers in the frame's globals.
+@group(1) @binding(0) var V: texture_3d<f32>;
+@group(1) @binding(1) var V_s: sampler;
 
 fn hq(n: vec2<i32>, layer: u32) -> u32 {
     return textureLoad(H, clamp(n, vec2<i32>(0), vec2<i32>(256)), i32(layer), 0).r;
@@ -54,6 +62,7 @@ struct VOut {
     @location(2) morph: f32,
     @location(3) @interpolate(flat) ids: vec2<u32>,
     @location(4) elev: f32,
+    @location(5) down: f32,   // feet this point of the ground was lowered by the cut
 }
 
 @vertex
@@ -88,9 +97,17 @@ fn vs(@location(0) uvs: vec3<f32>, @location(1) tile: vec2<f32>, @location(2) in
     // a coarse triangle can stand that much proud of the fine ground it shares nodes with
     p.z -= covered(p.xy) * (3.0 + 0.6 * cell) * G.hq.w;
 
+    // the cut: the survey's own ground, inside the rectangle, lowered by a depth or to an elevation
+    var down = 0.0;
+    if (S.hq.w < 0.5 && in_cut(p.xy)) {
+        if (G.cut2.y < 1.5) { down = G.cut2.x; } else { down = max(elev - G.cut2.x, 0.0); }
+        p.z -= down * G.hq.w;
+    }
+
     var o: VOut;
     o.pos = G.view_proj * vec4<f32>(p, 1.0);
     o.world = p;
+    o.down = down;
     o.node = nm;
     o.morph = k;
     o.ids = vec2<u32>(level, layer);
@@ -197,6 +214,7 @@ fn fs(i: VOut) -> FOut {
     // (`img.w` is that ratio; 1 on a software renderer, where the extra taps cost a frame)
     let ft_per_px = max(min(length(wdx), length(wdy)), max(length(wdx), length(wdy)) / G.img.w);
     let ew = fwidth(i.elev);   // feet of height across a pixel: what a contour's width is measured in
+    let dw = fwidth(i.down);   // and feet of a cut's depth across one: what a rule down its side is measured in
 
     let level = i.ids.x;
     let layer = i.ids.y;
@@ -294,6 +312,25 @@ fn fs(i: VOut) -> FOut {
         if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
         col = mix(col, ink, max(a1, a5) * real);
     }
+    var cut = false;
+    if (i.down > 0.02) {
+        // lowered ground wears what is there: the model at this depth, or soil where the model does not reach
+        cut = true;
+        let full = max(select(max(i.elev - G.cut2.x, 0.0), G.cut2.x, G.cut2.y < 1.5), 0.02);
+        let uvw = vec3<f32>((i.world.xy - G.vol.xy) / max(G.vol.zw - G.vol.xy, vec2<f32>(1.0)), i.down / max(G.cut2.z, 1.0));
+        var m = vec4<f32>(0.0);
+        if (uvw.x > 0.0 && uvw.y > 0.0 && uvw.x < 1.0 && uvw.y < 1.0 && uvw.z < 1.0) {
+            m = textureSampleLevel(V, V_s, vec3<f32>(uvw.x, 1.0 - uvw.y, uvw.z), 0.0);
+        }
+        let soil = mix(vec3<f32>(0.205, 0.160, 0.115), vec3<f32>(0.080, 0.064, 0.050), clamp(i.down / 240.0, 0.0, 1.0));
+        var body = soil;
+        if (m.a > 0.004) { body = mix(soil, pow(m.rgb / m.a, vec3<f32>(2.2)), m.a); }
+        // a side is a little darker than the floor, and ruled every 50 ft down, so the two read as two faces
+        let side = 1.0 - smoothstep(0.93, 0.99, i.down / full);
+        let per = max(dw, 1e-4);
+        let rule = (1.0 - smoothstep(0.6, 1.6, abs(fract(i.down / 50.0 + 0.5) - 0.5) * 50.0 / per)) * side * (1.0 - smoothstep(4.0, 12.0, per));
+        col = mix(body * mix(1.0, 0.80, side), vec3<f32>(0.0), rule * 0.45);
+    }
     if (G.misc.z > 0.5) {
         let t = fract((f32(level) + i.morph) * 0.5);
         col = mix(col, vec3<f32>(t * 2.0, 0.4, 1.0 - t), 0.35);
@@ -304,5 +341,7 @@ fn fs(i: VOut) -> FOut {
     var o: FOut;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
+    // what is laid on the ground is not laid in the cut: it says "no ground here"
+    if (cut) { o.depth = vec4<f32>(0.0); }
     return o;
 }

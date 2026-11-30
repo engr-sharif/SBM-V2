@@ -585,9 +585,32 @@ what it found, and the recorded numbers hold: the top 30 ft is 14.9 Ω·m at
 the median and 0.64 S, anisotropy 1.04; ground below 10 Ω·m lies under 3,186
 of the 3,305 nodes, its top 23.7 ft down and 26.8 ft thick at the median, 947
 of them at the surface. The map follows the slice's own way of gridding, and
-a map that cannot be made (nothing below 0.01 Ω·m) says so in words. Not yet:
-the ground cut open to the slice, sections, the base of waste and the
-conductive route as layers, the probe's card, the exports.
+a map that cannot be made (nothing below 0.01 Ω·m) says so in words.
+
+**The ground cut open.** A slice draped on the surface says what is under the
+ground; it does not show it there. So the ground can be cut open to the slice:
+a rectangle of the survey's surface is lowered — by the slice's depth, or to
+its elevation — and wears the model where it now is. Its floor is the slice at
+its own depth; its sides, which are the cells that span the rectangle's edge,
+are the model down through the ground, ruled every 50 ft; soil where the model
+does not reach. Trees and roofs that stood there go with the ground, and what
+is draped on the ground is not draped in the cut.
+
+![the ground cut open 150 ft to the TEM model, WebGPU](img/tem_cut_webgpu.png)
+
+It is done where a frame is made, not where a model is. The worker hands the
+engine the gridded model once, as a BLOCK — 128 slices by depth, each cell a
+step of the slice's own scale, 0.7 MB — and the engine keeps it as a block of
+colour on the GPU (a 3D texture). The cut itself is two numbers in the
+frame's globals: the ground's vertex shader lowers what is inside the
+rectangle, its fragment shader looks the block up at (east, north, feet
+lowered). So deepening the cut, or moving it, asks for nothing and works
+nothing out: the slider moves and the next frame is the cut at that depth.
+Straight down on a sounding the floor's pixel is the scale's own colour for
+the slice's value there (62, 192, 183 drawn for 58, 194, 187 at 30 ft), on
+both renderers. Not yet: the cut's rectangle dragged on the view, sections
+standing alone, the base of waste and the conductive route as layers, the
+probe's card, the exports.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something

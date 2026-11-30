@@ -832,6 +832,81 @@ for (const mode of modes) {
     check(mode, "maps derived from the same grid, with the current app's recorded numbers: the top 30 ft as one value a node (14.9 Ω·m, 0.64 S), and the top of the conductor (below 10 Ω·m at 3,186 of 3,305 nodes, 23.7 ft down, 26.8 ft thick, 947 at the surface)", dmap.declared === "temmap" && dmap.answered && dmap.interval.lead === "Geometric mean, median" && /^14\.9 Ω·m/.test(dmap.interval.g) && /^0\.64 S/.test(dmap.interval.cond) && /^0–30 ft below ground: 14\.9 Ω·m at the median/.test(dmap.interval.said) && dmap.interval.shown === dmap.interval.said && dmap.interval.from === "0" && dmap.interval.to === "30" && dmap.interval.files === 0 && dmap.interval.scale.lo === 4 && dmap.interval.scale.hi === 48 && dmap.interval.scale.unit === "Ω·m" && dmap.cond.lead === "Conductance, median" && dmap.cond.scale.unit === "S" && dmap.cond.scale.log && dmap.cond.scale.lo !== 4 && dmap.cond.ticks.length > 0 && /^3,186 of 3,305 nodes/.test(dmap.top.found) && /^23\.7 ft/.test(dmap.top.depth) && /^26\.8 ft/.test(dmap.top.thick) && /^947 nodes/.test(dmap.top.surface) && dmap.top.have === 3186 && dmap.top.scale.unit === "ft below ground" && dmap.top.scale.lo === 0 && !dmap.top.scale.log && dmap.top.thr === "10" && dmap.top.hiddenInterval && dmap.read.n > 100 && dmap.read.unit === "ft below ground" && dmap.read.least >= 0 && dmap.read.most < 394, `${dmap.interval.said} · conductance ${dmap.cond.scale.lo}–${dmap.cond.scale.hi} S (${dmap.cond.ticks}) · ${dmap.top.said} · read at ${dmap.read.n} soundings: ${dmap.read.least?.toFixed(1)} to ${dmap.read.most?.toFixed(1)} ft`);
     check(mode, "a map that cannot be made says why; the map follows the slice's own grid; off, its controls go", /nothing below 0\.01 Ω·m/.test(dmap.none.why) && /^No map: nothing below/.test(dmap.none.said) && dmap.none.shown === null && dmap.back.lead === "Geometric mean, median" && dmap.back.kept === "interval" && /inverse distance/.test(dmap.idw.note) && dmap.idw.differs && dmap.idw.slice === "idw" && dmap.krig && !dmap.off.on && !dmap.off.controls, `${dmap.none.said} · gridded by ${dmap.idw.slice}: ${dmap.idw.differs ? "another map" : "the same"} · back ${dmap.krig}`);
 
+    // the ground cut open to the slice: a rectangle of the survey's surface lowered, wearing the model that is under it.
+    // The model is a block of colour on the GPU, so moving the cut or deepening it is a number in the frame: nothing is asked for.
+    const cutc = await S(async () => {
+      const { engine: E, tem: T, compute: C, kick } = SBV2;
+      const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
+      const px = (x, y) => { const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const k = SBV2.canvas.width / SBV2.canvas.clientWidth; return Array.from(g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data.slice(0, 3)); };
+      const m = JSON.parse(new TextDecoder().decode(await SBV2.stream.fetchChunk("g/tem")));
+      const k = m.id.indexOf("ID501"), [cx, cy] = [m.x[k], m.y[k]];
+      const box = T.controls();
+      const tick = [...box.querySelectorAll("label.opt input")].find(i => /Cut the ground/.test(i.parentElement.textContent));
+      // straight down on a sounding, the slice on: the pixel there is the draped slice over the photograph
+      E.fly(cx, cy, 0, 90, 500, 0); kick();
+      await SBV2.settled(60000);
+      const r = SBV2.canvas.getBoundingClientRect(), mid = [r.width / 2, r.height / 2];
+      const out = { before: JSON.parse(E.cut()), draped: px(mid[0], mid[1]), here: box.querySelector(".here").hidden, files: C.net.files };
+      tick.click();
+      out.asked = await until(() => JSON.parse(E.cut()).volume);
+      // (ticking it tilts a view that is straight down; this check looks straight down)
+      E.fly(cx, cy, 0, 90, 500, 0); kick();
+      await SBV2.settled(60000);
+      const cut = JSON.parse(E.cut());
+      out.cut = cut.cut; out.volume = cut.volume; out.kept = T.setting().cut; out.hereShown = !box.querySelector(".here").hidden;
+      const inside = cut.cut && cx > cut.cut.rect[0] && cx < cut.cut.rect[2] && cy > cut.cut.rect[1] && cy < cut.cut.rect[3];
+      out.inside = inside;
+      // the floor of the cut is the slice at its own depth, in its scale's own colour, solid
+      const v = JSON.parse(E.layers()).layers.find(l => l.id === "invest/tem_slice").values;
+      const colourOf = val => { const t = Math.log(val / v.lo) / Math.log(v.hi / v.lo); const at = s => Math.log(s.at / v.lo) / Math.log(v.hi / v.lo); let i = 0; while (i < v.stops.length - 2 && t > at(v.stops[i + 1])) i++; const f = Math.min(1, Math.max(0, (t - at(v.stops[i])) / (at(v.stops[i + 1]) - at(v.stops[i])))); const h = s => [1, 3, 5].map(o => parseInt(s.color.slice(o, o + 2), 16)); const [a, b] = [h(v.stops[i]), h(v.stops[i + 1])]; return a.map((c, j) => Math.round(c + (b[j] - c) * f)); };
+      // (the pick still finds the ground that was there: the slice is read at the same place)
+      const read = () => { const p = E.pick(mid[0], mid[1]); const said = E.values_at(cx, cy); return { ground: p.length ? p[2] : null, slice: said ? JSON.parse(said).find(q => q.layer === "invest/tem_slice")?.value ?? null : null }; };
+      const far = (a, b) => Math.max(...a.map((c, j) => Math.abs(c - b[j])));
+      const at30 = read();
+      out.floor30 = { px: px(mid[0], mid[1]), want: colourOf(at30.slice), value: at30.slice };
+      out.floor30.off = far(out.floor30.px, out.floor30.want);
+      out.changed = far(out.floor30.px, out.draped);
+      // deeper: the slider is moved and the cut is deeper in the same instant — the engine was told a number
+      const range = box.querySelector("input[type=range]");
+      range.value = "150";
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+      out.atOnce = JSON.parse(E.cut()).cut?.value;
+      await until(() => /^150 ft below ground/.test(T.shown()?.said ?? ""));
+      const at150 = read();
+      out.floor150 = { px: px(mid[0], mid[1]), want: colourOf(at150.slice), value: at150.slice };
+      out.floor150.off = far(out.floor150.px, out.floor150.want);
+      out.blockFiles = C.net.files - out.files;
+      // outside the cut the ground is as it was: the draped slice over the photograph
+      const edge = [mid[0] + (cut.cut.rect[2] - cx + 40) / E.camera()[6], mid[1]];
+      out.outside = { px: px(edge[0], edge[1]), ground: E.pick(edge[0], edge[1])[2] };
+      // a level slice cuts to an elevation
+      await T.set({ datum: "elev", elev: 1250 });
+      out.level = JSON.parse(E.cut()).cut;
+      // moved to the middle of the view
+      E.fly(cx + 200, cy - 100, 0, 90, 500, 0); kick();
+      await SBV2.settled(60000);
+      box.querySelector(".here").click();
+      const moved = JSON.parse(E.cut()).cut.rect;
+      out.moved = [(moved[0] + moved[2]) / 2 - (cx + 200), (moved[1] + moved[3]) / 2 - (cy - 100)];
+      // closed again: the ground is the ground, and the layer off takes the cut with it
+      tick.click();
+      out.closed = JSON.parse(E.cut()).cut;
+      tick.click();
+      // (the panel is drawn again at every switch: the row is found anew)
+      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      row().querySelector("input").click();
+      out.offWithLayer = JSON.parse(E.cut()).cut;
+      row().querySelector("input").click();
+      await until(() => JSON.parse(E.cut()).cut);
+      out.backWithLayer = !!JSON.parse(E.cut()).cut;
+      await T.set({ cut: false, datum: "depth", depth: 30, rect: null });
+      out.end = JSON.parse(E.cut()).cut;
+      out.refused = [E.set_cut(0, 0, 0, 10, false, 5), E.set_cut(0, 0, 10, 10, false, 0), E.clear_cut()];
+      return out;
+    });
+    check(mode, "the ground is cut open to the slice: a rectangle of the survey's surface is lowered and wears the model under it, its floor the slice at its own depth in the scale's own colour", cutc.before.cut === null && cutc.here && cutc.asked && cutc.inside && cutc.kept && cutc.hereShown && cutc.cut.value === 30 && !cutc.cut.level && cutc.volume.size.join() === "69,79,128" && Math.abs(cutc.volume.deep_ft - 393.7) < 0.1 && cutc.floor30.off <= 22 && cutc.floor150.off <= 22 && Math.max(...cutc.floor30.px.map((c, j) => Math.abs(c - cutc.floor150.px[j]))) > 30, `cut ${JSON.stringify(cutc.cut?.rect)} · block ${cutc.volume?.size.join(" x ")} to ${cutc.volume?.deep_ft} ft · 30 ft: ${cutc.floor30.value?.toFixed(2)} Ω·m drawn ${cutc.floor30.px} for ${cutc.floor30.want} (draped it was ${cutc.draped}) · 150 ft: ${cutc.floor150.value?.toFixed(2)} Ω·m drawn ${cutc.floor150.px} for ${cutc.floor150.want}`);
+    check(mode, "deepening the cut asks for nothing: the engine is told a number as the slider moves; a level slice cuts to an elevation; the cut is moved to the middle of the view, closed, and goes with its layer", cutc.atOnce === 150 && cutc.blockFiles === 0 && cutc.level?.level === true && cutc.level.value === 1250 && Math.abs(cutc.moved[0]) <= 1 && Math.abs(cutc.moved[1]) <= 1 && cutc.closed === null && cutc.offWithLayer === null && cutc.backWithLayer && cutc.end === null && cutc.refused.join() === "false,false,false" && cutc.outside.ground > 1000, `closed ${JSON.stringify(cutc.closed)} · off with its layer ${JSON.stringify(cutc.offWithLayer)}, back ${cutc.backWithLayer} · ground beside it ${cutc.outside.ground?.toFixed(1)} ft · at once ${cutc.atOnce} ft · ${cutc.blockFiles} files · level ${JSON.stringify(cutc.level)} · moved off by ${cutc.moved.map(v => v.toFixed(1))} ft`);
+
     await S(async () => { SBV2.engine.set_layer("invest/tem_soundings", true, 1); SBV2.kick(); for (let k = 0; k < 200 && !SBV2.engine.fly_to_layer("invest/tem_soundings", -1); k++) await new Promise(r => setTimeout(r, 100)); SBV2.kick(); return SBV2.settled(60000); });
     await page.screenshot({ path: path.join(SHOTS, `${mode}_tem.png`) });
     // under the pointer the slice is read as the number it is, and marked on its scale

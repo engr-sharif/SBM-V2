@@ -34,6 +34,8 @@ fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) sp: vec
     let world = vec3<f32>(at.xy + (rot * p.xy) * wide, at.z * G.hq.w + p.z * tall);
     var o: TOut;
     o.pos = G.view_proj * vec4<f32>(world, 1.0);
+    // a tree that stood where the ground is cut open is taken away with it
+    if (in_cut(at.xy)) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     o.world = world;
     // a direction on a stretched shape: divided by the stretch, not multiplied
     o.n = normalize(vec3<f32>((rot * n.xy) / wide, n.z / tall));

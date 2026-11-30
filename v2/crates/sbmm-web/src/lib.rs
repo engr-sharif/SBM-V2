@@ -50,6 +50,26 @@ struct Globals {
     fog: [f32; 4],
     solid: [f32; 4],
     wear: [f32; 4],
+    cut: [f32; 4],
+    cut2: [f32; 4],
+    vol: [f32; 4],
+}
+
+/// The ground cut open: a rectangle of it lowered by a depth, or to an elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cut {
+    /// World feet: x0, y0, x1, y1.
+    rect: [f64; 4],
+    /// Lowered TO an elevation (`value`), not BY a depth.
+    level: bool,
+    value: f64,
+}
+
+/// The model under the ground, as a block of colour on the GPU: where it lies and how deep it reaches.
+struct Volume {
+    rect: [f64; 4],
+    deep: f64,
+    size: [u32; 3],
 }
 
 /// What the ground can wear: the photograph, or a reading of the lidar itself
@@ -167,6 +187,11 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     sky: wgpu::RenderPipeline,
     sky_bind: wgpu::BindGroup,
+    /// The model under the ground (a 1 x 1 x 1 block of nothing until one is handed over), and the cut that shows it.
+    volume_layout: wgpu::BindGroupLayout,
+    volume_bind: wgpu::BindGroup,
+    volume: Option<Volume>,
+    cut: Option<Cut>,
     globals: wgpu::Buffer,
     grid_vb: wgpu::Buffer,
     grid_ib: wgpu::Buffer,
@@ -323,7 +348,16 @@ impl Engine {
                 tex(6, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        // the model under the ground: a block of colour, in a group of its own so that one arriving re-binds nothing else
+        let volume_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("volume"),
+            entries: &[
+                tex(0, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D3, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let volume_bind = volume_group(&device, &queue, &volume_layout, [1, 1, 1], &[0, 0, 0, 0]);
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&volume_layout)], immediate_size: 0 });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("terrain"),
             layout: Some(&pl),
@@ -446,6 +480,10 @@ impl Engine {
             layout,
             sky,
             sky_bind,
+            volume_layout,
+            volume_bind,
+            volume: None,
+            cut: None,
             globals,
             grid_vb,
             grid_ib,
@@ -731,6 +769,68 @@ impl Engine {
         let steps = cells.iter().map(|c| v.step_of(*c as f64)).collect();
         self.dirty = true;
         self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, Some(cells.to_vec())).map_err(js_err)
+    }
+
+    /// Hand the engine a model of what is under the ground, to show where the
+    /// ground is cut open: a block of values on a scale. `values` declares it in
+    /// plan, as a layer's grid is declared (its rectangle, its size, its scale
+    /// and colours); `steps` is `layers` slices of that grid from the ground
+    /// down, evenly, to `deep_ft` below it — each a step of the scale a cell,
+    /// the north row first, 0 where the model does not reach.
+    pub fn put_volume(&mut self, values: &str, layers: u32, deep_ft: f64, steps: &[u8]) -> Result<(), JsValue> {
+        let mut v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        v.check().map_err(js_err)?;
+        let (w, h) = (v.size[0] as usize, v.size[1] as usize);
+        let max = self.device.limits().max_texture_dimension_3d as usize;
+        if layers == 0 || !(deep_ft > 0.0) || steps.len() != w * h * layers as usize || w.max(h).max(layers as usize) > max {
+            return Err(js_err(format!("a model of {w} x {h} x {layers} cells in {} values, to {deep_ft} ft", steps.len())));
+        }
+        // in the cut the model is the ground's own colour, not a wash over a photograph: it is painted solid
+        for s in &mut v.stops {
+            if s.color.len() == 9 {
+                s.color.replace_range(7.., "FF");
+            }
+        }
+        let mut rgba = Vec::with_capacity(steps.len() * 4);
+        for slice in steps.chunks_exact(w * h) {
+            rgba.extend_from_slice(&v.paint(slice));
+        }
+        self.volume_bind = volume_group(&self.device, &self.queue, &self.volume_layout, [v.size[0], v.size[1], layers], &rgba);
+        self.volume = Some(Volume { rect: v.rect, deep: deep_ft, size: [v.size[0], v.size[1], layers] });
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Cut the ground open over a rectangle (world feet): lowered BY `value`
+    /// feet, or — `level` — TO the elevation `value`. What is under it is the
+    /// model handed over by `put_volume`, and soil where there is none. A
+    /// rectangle with no area, or a depth that is not above zero, is refused.
+    pub fn set_cut(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, level: bool, value: f64) -> bool {
+        if !(x1 > x0 && y1 > y0) || !value.is_finite() || (!level && !(value > 0.0)) {
+            return false;
+        }
+        let cut = Cut { rect: [x0, y0, x1, y1], level, value };
+        if self.cut != Some(cut) {
+            self.cut = Some(cut);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Close the ground again. False if it was not cut.
+    pub fn clear_cut(&mut self) -> bool {
+        self.dirty |= self.cut.is_some();
+        self.cut.take().is_some()
+    }
+
+    /// The cut and the model under it: `{"cut": {"rect", "level", "value"} | null,
+    /// "volume": {"rect", "size", "deep_ft"} | null}`.
+    pub fn cut(&self) -> String {
+        serde_json::json!({
+            "cut": self.cut.map(|c| serde_json::json!({ "rect": c.rect, "level": c.level, "value": c.value })),
+            "volume": self.volume.as_ref().map(|v| serde_json::json!({ "rect": v.rect, "size": v.size, "deep_ft": v.deep })),
+        })
+        .to_string()
     }
 
     /// Take a layer's worked-out grid away. False if it had none.
@@ -1242,6 +1342,9 @@ impl Engine {
             fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
             solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
+            cut: self.cut.map_or([0.0; 4], |c| [(c.rect[0] - origin.x) as f32, (c.rect[1] - origin.y) as f32, (c.rect[2] - origin.x) as f32, (c.rect[3] - origin.y) as f32]),
+            cut2: self.cut.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
+            vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;
@@ -1423,6 +1526,7 @@ impl Engine {
             });
             if let Some(w) = self.world.as_ref() {
                 pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(1, &self.volume_bind, &[]);
                 pass.set_vertex_buffer(0, self.grid_vb.slice(..));
                 pass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint16);
                 let order: Vec<&Source> = if self.debug & 4 != 0 { w.sources.iter().rev().collect() } else { w.sources.iter().collect() };
@@ -1587,4 +1691,42 @@ fn now() -> f64 {
         .and_then(|p| p.dyn_into::<web_sys::Performance>().ok())
         .map(|p| p.now())
         .unwrap_or(0.0)
+}
+
+/// A block of colour as the ground's shader takes it: `size` cells across, up and down, premultiplied RGBA.
+fn volume_group(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, size: [u32; 3], rgba: &[u8]) -> wgpu::BindGroup {
+    let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("volume"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) },
+        extent,
+    );
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("volume"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("volume"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D3), ..Default::default() })) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ],
+    })
 }

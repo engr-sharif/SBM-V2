@@ -293,6 +293,25 @@ pub fn cells(r: &TemResult, log: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Slices a block of the model is made of when none is asked for: one every 3 ft of the record.
+pub const BLOCK_LAYERS: usize = 128;
+
+/// The model as a BLOCK, for the engine to show where the ground is cut open:
+/// `layers` slices by depth, evenly from the ground down to the deepest layer
+/// (each at the middle of its share of the record), every cell a step of the
+/// slice's own scale — so a cell of the block is the colour the slice has
+/// there — the north row first, 0 where the model does not reach.
+pub fn volume_json(s: &Soundings, r: &TemResult, blend: bool, layers: usize) -> Value {
+    let v = values(r, s.range());
+    let deep = s.deepest();
+    let mut steps: Vec<u8> = Vec::with_capacity(r.nx * r.ny * layers);
+    for k in 0..layers {
+        let log = slice(s, r, At::Depth((k as f64 + 0.5) / layers as f64 * deep), blend);
+        steps.extend(cells(r, &log).iter().map(|c| v.step_of(*c as f64)));
+    }
+    json!({ "values": v, "layers": layers, "deep_ft": deep, "steps": base64::engine::general_purpose::STANDARD.encode(steps) })
+}
+
 fn thousands(v: f64, places: usize) -> String {
     let s = format!("{:.*}", places, v.abs());
     let (whole, frac) = s.split_once('.').unwrap_or((&s, ""));
@@ -685,6 +704,26 @@ mod tests {
         assert!((nw - 12.0).abs() < 1e-5, "{nw}");
         let se = v.read(&c, r.x0 + (r.nx - 1) as f64 * r.dx, r.y0).unwrap();
         assert!((se - 11.0).abs() < 1e-5, "{se}");
+    }
+
+    #[test]
+    fn a_block_of_the_model_is_its_slices_by_depth_as_steps_of_the_slice_s_scale() {
+        let s = small();
+        let how = How { method: TemMethod::Idw, cell: 50.0, blank: 200.0, ..How::default() };
+        let r = sbmm_kernels::tem(&how.job(&s)).unwrap();
+        let b = volume_json(&s, &r, true, 9);
+        let steps = base64::engine::general_purpose::STANDARD.decode(b["steps"].as_str().unwrap()).unwrap();
+        let n = r.nx * r.ny;
+        assert_eq!((steps.len(), b["layers"].as_u64(), b["deep_ft"].as_f64()), (n * 9, Some(9), Some(90.0)));
+        let v: Values = serde_json::from_value(b["values"].clone()).unwrap();
+        assert_eq!(v, values(&r, s.range()));
+        // slice k is the model at the middle of its share of the record: 5, 15, ... 85 ft
+        for k in 0..9 {
+            let want: Vec<u8> = cells(&r, &slice(&s, &r, At::Depth(5.0 + 10.0 * k as f64), true)).iter().map(|c| v.step_of(*c as f64)).collect();
+            assert_eq!(steps[k * n..(k + 1) * n], want[..], "slice {k}");
+        }
+        // down the block the resistivity rises, as the layers were made to: 10, 100, 1,000 ohm-m
+        assert!(steps[..n].iter().all(|x| *x >= 1 && *x < 40) && steps[8 * n..].iter().all(|x| *x == 255), "{:?} .. {:?}", &steps[..3], &steps[8 * n..8 * n + 3]);
     }
 
     #[test]

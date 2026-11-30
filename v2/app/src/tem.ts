@@ -40,7 +40,9 @@ export type Slice = {
 /** The measured models as the pack has them (`g/tem`). */
 export type Models = { n: number; nl: number; id: string[]; x: number[]; y: number[]; z: number[]; top_ft: number[]; bot_ft: number[]; r: number[]; unit: string };
 /** Where the slice is cut and how the model is gridded: what the controls set. */
-export type Setting = { datum: "depth" | "elev"; depth: number; elev: number | null; blend: boolean; method: "krig" | "idw" | "nn" | "mc" };
+export type Setting = { datum: "depth" | "elev"; depth: number; elev: number | null; blend: boolean; method: "krig" | "idw" | "nn" | "mc"; /** The ground cut open to the slice, and the rectangle of it that is (world feet: x0, y0, x1, y1). */ cut: boolean; rect: [number, number, number, number] | null };
+/** The model as a block, as the worker answers it: slices by depth, a step of the slice's scale a cell. */
+export type Block = { values: { rect: [number, number, number, number] }; layers: number; deep_ft: number; steps: string };
 /** A map derived from the same grid: an interval of the model as one value a node, or the top of its conductor. */
 export type MapSetting = { what: "interval" | "top"; datum: "depth" | "elev"; top: number; bot: number; ztop: number; zbot: number; ishow: "rhoG" | "rhoL" | "rhoT" | "cond" | "aniso"; thr: number; dir: "below" | "above"; from: number; tshow: "depth" | "elev" | "thick" };
 /** What the worker answers for one. */
@@ -69,6 +71,23 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   return e;
 };
 
+const rectOk = (r: unknown): r is [number, number, number, number] => Array.isArray(r) && r.length === 4 && r.every(v => typeof v === "number" && Number.isFinite(v)) && r[2] > r[0] && r[3] > r[1];
+
+/**
+ * Where the ground is cut open when it is first asked for: a square about the
+ * middle of the view, as wide as `side` feet, kept inside the rectangle the
+ * model covers (and no wider than it); the model's own middle when the view
+ * is looking somewhere else.
+ */
+export function cutAt(model: [number, number, number, number], x: number, y: number, side: number): [number, number, number, number] {
+  const [x0, y0, x1, y1] = model;
+  const inside = x > x0 && x < x1 && y > y0 && y < y1;
+  const [cx, cy] = inside ? [x, y] : [(x0 + x1) / 2, (y0 + y1) / 2];
+  const [w, h] = [Math.min(side, x1 - x0), Math.min(side, y1 - y0)];
+  const [ax, ay] = [Math.min(Math.max(cx - w / 2, x0), x1 - w), Math.min(Math.max(cy - h / 2, y0), y1 - h)];
+  return [ax, ay, ax + w, ay + h].map(v => Math.round(v)) as [number, number, number, number];
+}
+
 /** The job a setting asks of the worker. */
 export function jobOf(s: Setting): Record<string, unknown> {
   return { kind: "tem", method: s.method, blend: s.blend, at: s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth } };
@@ -76,7 +95,7 @@ export function jobOf(s: Setting): Record<string, unknown> {
 
 /** A setting as it was kept, or the current app's own (`DEF`: 30 ft below ground, blended, kriged). */
 export function settingFrom(text: string | null): Setting {
-  const d: Setting = { datum: "depth", depth: 30, elev: null, blend: true, method: "krig" };
+  const d: Setting = { datum: "depth", depth: 30, elev: null, blend: true, method: "krig", cut: false, rect: null };
   let was: Partial<Setting> = {};
   try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<Setting>; } catch { return d; }
   return {
@@ -85,6 +104,8 @@ export function settingFrom(text: string | null): Setting {
     elev: typeof was.elev === "number" && Number.isFinite(was.elev) ? was.elev : null,
     blend: typeof was.blend === "boolean" ? was.blend : d.blend,
     method: METHODS.some(m => m[0] === was.method) ? was.method! : d.method,
+    cut: was.cut === true && rectOk(was.rect),
+    rect: rectOk(was.rect) ? [was.rect[0], was.rect[1], was.rect[2], was.rect[3]] : null,
   };
 }
 
@@ -223,7 +244,7 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
 
 const kept = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 
-export function attachTem(engine: Engine, compute: Compute, kick: () => void, redraw: () => void): Tem {
+export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Compute, kick: () => void, redraw: () => void): Tem {
   // ---- the slice
   const box = el("div", "worked");
   box.dataset.layer = SLICE;
@@ -248,7 +269,17 @@ export function attachTem(engine: Engine, compute: Compute, kick: () => void, re
   const opts = el("div", "opts");
   opts.append(blendRow, method);
   const note = el("p", "note");
-  box.append(seg, range, said, opts, note);
+  // the ground cut open to the slice: a rectangle of it lowered, wearing the model
+  const cut = el("input");
+  cut.type = "checkbox";
+  const cutRow = el("label", "opt");
+  cutRow.append(cut, "Cut the ground open");
+  cutRow.title = "Lower a rectangle of the ground to the slice: its floor is the slice at its own depth, its sides the model down through the ground. Seen once the view is tilted.";
+  const here = el("button", "here", "Here");
+  here.title = "Move the cut to the middle of the view";
+  const cuts = el("div", "opts");
+  cuts.append(cutRow, here);
+  box.append(seg, range, said, opts, cuts, note);
 
   /** The controls say what is set; the slider's ends come from the model once one has been answered. */
   const paint = () => {
@@ -267,6 +298,9 @@ export function attachTem(engine: Engine, compute: Compute, kick: () => void, re
     }
     blend.checked = set.blend;
     method.value = set.method;
+    cut.checked = set.cut;
+    cut.disabled = !shown;
+    here.hidden = !set.cut;
     box.classList.toggle("busy", busy);
     const now = S.current();
     if (now) {
@@ -278,13 +312,58 @@ export function attachTem(engine: Engine, compute: Compute, kick: () => void, re
       note.textContent = "";
     }
   };
-  const S = worked<Setting, Slice>({ engine, compute, kick, redraw, layer: SLICE, store: STORE, first: settingFrom(kept(STORE)), key: s => JSON.stringify(s), job: jobOf, paint: () => paint() });
+  const S = worked<Setting, Slice>({ engine, compute, kick, redraw, layer: SLICE, store: STORE, first: settingFrom(kept(STORE)), key: s => JSON.stringify(jobOf(s)), job: jobOf, paint: () => paint() });
+
+  /** The block of the model the engine holds, by how it was gridded; and the one on its way. */
+  let block = "";
+  let fetching = "";
+  const needBlock = async () => {
+    const key = `${S.set.method}|${S.set.blend}`;
+    if (block === key || fetching) return;
+    fetching = key;
+    try {
+      const b = await compute.run<Block>({ kind: "temvolume", method: S.set.method, blend: S.set.blend });
+      engine.put_volume(JSON.stringify(b.values), b.layers, b.deep_ft, Uint8Array.from(atob(b.steps), c => c.charCodeAt(0)));
+      block = key;
+      kick();
+    } catch { /* the cut still shows soil: the slice's own refusal says why there is no model */ }
+    fetching = "";
+    if (S.on && S.set.cut && `${S.set.method}|${S.set.blend}` !== block) void needBlock();
+  };
+  /** The cut as the setting has it: a number or two in the engine's frame, changed at once — nothing is worked out to move it or deepen it. */
+  const applyCut = () => {
+    const s = S.set;
+    const level = s.datum === "elev" && s.elev !== null;
+    if (S.on && s.cut && s.rect && (level || s.depth >= 0.5)) {
+      engine.set_cut(s.rect[0], s.rect[1], s.rect[2], s.rect[3], level, level ? s.elev! : s.depth);
+      void needBlock();
+    } else engine.clear_cut();
+    kick();
+  };
+  /** Put the cut about the middle of the view: a square two fifths of the view high, 120 to 900 ft. */
+  const place = (): [number, number, number, number] | null => {
+    const model = S.shown?.values as { rect?: [number, number, number, number] } | undefined;
+    if (!model?.rect) return null;
+    const [x = 0, y = 0, , , , , ftPx = 1] = engine.camera();
+    return cutAt(model.rect, x, y, Math.min(900, Math.max(120, ftPx * canvas.clientHeight * 0.4)));
+  };
   /** The grid a derived map reads is the slice's: a change of it is a change of the map. */
   const change = (c: Partial<Setting>): Promise<void> => {
     const done = S.change(c);
+    applyCut();
     if ("method" in c || "blend" in c) { paintMap(); void M.work(); }
     return done;
   };
+  cut.onchange = () => {
+    if (!cut.checked) { void change({ cut: false }); return; }
+    const rect = S.set.rect ?? place();
+    if (!rect) { cut.checked = false; return; }
+    void change({ cut: true, rect });
+    // a cut is seen from the side: a view straight down is tilted
+    const [, , , , tilt = 90] = engine.camera();
+    if (tilt > 80) { engine.fly(NaN, NaN, NaN, 48, NaN, 0.8); kick(); }
+  };
+  here.onclick = () => { const rect = place(); if (rect) void change({ rect }); };
   byDepth.onclick = () => void change({ datum: "depth" });
   byElev.onclick = () => {
     const shown = S.shown;
@@ -372,8 +451,10 @@ export function attachTem(engine: Engine, compute: Compute, kick: () => void, re
 
   return {
     sync(on, mapOn) {
+      const was = S.on;
       S.sync(on);
       M.sync(mapOn);
+      if (was !== on || (on && S.set.cut)) applyCut();
     },
     controls: () => box,
     setting: () => ({ ...S.set }),

@@ -196,6 +196,8 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #layers .worked select { background: rgba(255, 255, 255, 0.05); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; font: 400 11.5px/1.2 var(--sans); max-width: 55%; }
 #layers .worked select option { background: #161d22; color: var(--text); }
 #layers .worked .note { margin: 0; font-size: 10.5px; line-height: 1.35; }
+#layers .worked .here { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 2px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#layers .worked .here[hidden] { display: none; }
 #layers .worked .ask { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 #layers .worked .ask[hidden], #layers .worked select[hidden] { display: none; }
 #layers .worked .ask select { max-width: none; }

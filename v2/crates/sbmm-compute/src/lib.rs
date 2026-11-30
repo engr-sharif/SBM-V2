@@ -75,6 +75,9 @@ enum Job {
     /// A map derived from the same gridded model: an interval of it reduced to
     /// one value a node, or the top of its conductor.
     TemMap { how: tem::How, map: tem::Map, blend: bool },
+    /// The same gridded model as a block, slice under slice, for the engine to
+    /// show where the ground is cut open.
+    TemVolume { how: tem::How, blend: bool, layers: usize },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -376,6 +379,13 @@ impl Host {
                 Job::Tem { how: tem::How::from_json(&j)?, at, blend: j["blend"].as_bool().unwrap_or(true) }
             }
             Some("temmap") => Job::TemMap { how: tem::How::from_json(&j)?, map: tem::Map::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true) },
+            Some("temvolume") => {
+                let layers = j["layers"].as_u64().unwrap_or(tem::BLOCK_LAYERS as u64) as usize;
+                if !(2..=256).contains(&layers) {
+                    return Err("a block of the model is 2 to 256 slices deep".into());
+                }
+                Job::TemVolume { how: tem::How::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true), layers }
+            }
             other => return Err(format!("no such job: {other:?}")),
         };
         let h = self.next;
@@ -578,6 +588,13 @@ impl Host {
                 }
                 let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
                 Step::Done(tem::slice_json(s, how, r, *at, *blend))
+            }
+            Job::TemVolume { how, blend, layers } => {
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                Step::Done(tem::volume_json(s, r, *blend, *layers))
             }
             Job::TemMap { how, map, blend } => {
                 if let Err(step) = self.gridded_as(how) {
