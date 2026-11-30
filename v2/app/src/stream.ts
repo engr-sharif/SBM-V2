@@ -19,7 +19,9 @@ const isChunk = (key: string) => key === "catalog" || key.startsWith("v/");
 
 export class Stream {
   readonly net = { files: 0, bytes: 0 };
+  /** Keys fetched or being fetched and not yet given to the engine; and how many are still on the wire. */
   private flying = new Set<string>();
+  private fetching = 0;
   private failed = new Map<string, number>();
   private ready: Arrived[] = [];
   /** Called when a layer's geometry (or the catalog) has gone in. */
@@ -35,7 +37,7 @@ export class Stream {
   ) {}
 
   get inFlight(): number {
-    return this.flying.size;
+    return this.fetching;
   }
   get waiting(): number {
     return this.ready.length;
@@ -60,14 +62,15 @@ export class Stream {
 
   /** After a drawn frame: start fetching what it asked for. */
   request(): void {
-    if (this.flying.size >= MAX_IN_FLIGHT) return;
+    if (this.fetching >= MAX_IN_FLIGHT) return;
     const now = performance.now();
     for (const w of this.engine.wanted()) {
-      if (this.flying.size >= MAX_IN_FLIGHT) break;
+      if (this.fetching >= MAX_IN_FLIGHT) break;
       const cut = w.indexOf(" ");
       const key = w.slice(0, cut);
       if (this.flying.has(key) || (this.failed.get(key) ?? 0) > now) continue;
       this.flying.add(key);
+      this.fetching++;
       void this.fetch(key, w.slice(cut + 1));
     }
   }
@@ -80,8 +83,11 @@ export class Stream {
       await this.take(key, bytes);
     } catch {
       this.failed.set(key, performance.now() + RETRY_AFTER_MS);
+      this.flying.delete(key);
     }
-    this.flying.delete(key);
+    this.fetching--;
+    // what has arrived stays "in flight" until the engine has it (`feed`): the
+    // engine goes on asking for it until then, and it must not be fetched twice
     this.kick();
   }
 
@@ -91,6 +97,7 @@ export class Stream {
     let fed = false;
     while (this.ready.length) {
       const a = this.ready.shift()!;
+      this.flying.delete(a.key);
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
       if ("chunk" in a) {
         this.engine.put_chunk(a.key, a.bytes);

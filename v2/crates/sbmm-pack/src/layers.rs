@@ -313,6 +313,8 @@ impl Layer {
                 props: Some(format!("p/{name}")),
                 classes,
                 max_ft_per_px: None,
+                label_max_ft_per_px: None,
+                label_priority: 0.0,
                 provenance,
             },
             geom: VectorLayer::default(),
@@ -360,6 +362,20 @@ pub fn groups() -> Vec<Group> {
         .map(|(id, label)| Group { id: id.to_string(), label: label.to_string() })
         .collect()
 }
+
+/// Layers whose features are named on the view: `(id, or a prefix ending in *;
+/// the coarsest scale at which the names show, feet per pixel; priority)`.
+const NAMED: [(&str, Option<f64>, f32); 9] = [
+    ("framework/dus", None, 9.0),
+    ("invest/site_areas", None, 8.0),
+    ("framework/piles", Some(6.0), 7.0),
+    ("design/gis_lots", Some(4.0), 5.0),
+    ("invest/monitoring_wells*", Some(3.0), 4.0),
+    ("invest/soil_borings*", Some(3.0), 4.0),
+    ("invest/test_pits*", Some(3.0), 3.0),
+    ("invest/samples", Some(1.6), 2.0),
+    ("framework/storm_nodes", Some(1.6), 1.0),
+];
 
 /// The layers that are on the first time the app is opened (see `build`).
 const FIRST_VISIT_ON: [&str; 2] = ["framework/dus", "framework/piles"];
@@ -441,6 +457,15 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     // off — and a map that opens with forty layers on is not a map anyone reads.
     for l in &mut layers {
         l.decl.on = FIRST_VISIT_ON.contains(&l.decl.id.as_str());
+        // WHICH LAYERS SHOW THEIR NAMES, from how close, and which names win: also a
+        // decision made here. The current app prints none of these on the map.
+        if let Some(&(_, max, priority)) = NAMED.iter().find(|n| l.decl.id == n.0 || (n.0.ends_with('*') && l.decl.id.starts_with(n.0.trim_end_matches('*')))) {
+            l.decl.label_max_ft_per_px = max;
+            l.decl.label_priority = priority;
+            for c in &mut l.decl.classes {
+                c.labelled = true;
+            }
+        }
     }
     let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
     catalog.check()?;

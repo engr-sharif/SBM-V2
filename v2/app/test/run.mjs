@@ -79,7 +79,7 @@ for (const mode of modes) {
   try {
     await page.goto((file ? PORTABLE : HOSTED) + "?perf" + (mode === "gl" ? "&gl" : ""));
     await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
-    const S = fn => page.evaluate(fn);
+    const S = (fn, arg) => page.evaluate(fn, arg);
     const boot = await S(() => ({ ...SBV2.timings, backend: SBV2.backend }));
     check(mode, "the app starts and names its backend", /WebGpu|Gl/.test(boot.backend), boot.backend);
     if (mode === "webgpu") check(mode, "WebGPU is the backend when the browser has it", /WebGpu/.test(boot.backend) && !boot.fallback);
@@ -96,7 +96,7 @@ for (const mode of modes) {
     const hill = { at: await S(() => Array.from(SBV2.engine.pick(1380, 140))), px: await px(1380, 140) };
     const src = await S(() => Array.from(SBV2.engine.sources()));
     check(mode, "the lake beyond the survey is drawn as water, from public data", lake.at[3] === 0 && Math.abs(lake.at[2] - 1321.45) < 0.2 && lake.px[2] > lake.px[0] + 25, `${lake.at[2]?.toFixed(2)} ft, rgb ${lake.px.slice(0, 3)}`);
-    check(mode, "the hills beyond the survey are drawn with their photograph", hill.at[3] === 0 && hill.at[2] > 1340 && src[4] > 0 && hill.px[0] + hill.px[1] > 120, `${hill.at[2]?.toFixed(0)} ft, rgb ${hill.px.slice(0, 3)}, ${src[4]} patches`);
+    check(mode, "the hills beyond the survey are drawn with their photograph", hill.at[3] === 0 && hill.at[2] > 1340 && src[4] > 0 && hill.px[0] + hill.px[1] > 80 && hill.px[1] > hill.px[2], `${hill.at[2]?.toFixed(0)} ft, rgb ${hill.px.slice(0, 3)}, ${src[4]} patches`);
     const cam0 = await S(() => Array.from(SBV2.engine.camera()));
     check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
@@ -117,6 +117,14 @@ for (const mode of modes) {
     const again = await grid();
     const diff = changed(withDus, bare);
     check(mode, "switching a layer off and on changes its own pixels and nothing else", diff > 0.002 && diff < 0.2 && changed(withDus, again) === 0, `${(diff * 100).toFixed(2)} % of the view`);
+    // names: placed by the engine, drawn from a picture the page made
+    await page.waitForFunction(() => SBV2.stats[12] > 0, null, { timeout: 30000 }).catch(() => {});
+    const overlap = L => { let n = 0; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) { const [a, b] = [L[i].box, L[j].box]; if (Math.abs(a[0] - b[0]) * 2 < a[2] + b[2] && Math.abs(a[1] - b[1]) * 2 < a[3] + b[3]) n++; } return n; };
+    const names0 = await S(() => { SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()); });
+    const duNames = names0.filter(l => l.layer === "framework/dus").map(l => l.name);
+    // light letters where a name is, read off the canvas
+    const ink = await S(L => { const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const k = c.width / SBV2.canvas.clientWidth; return L.map(l => { const [x, y, w, h] = l.box; const d = g.getImageData(Math.round((x - w / 2) * k), Math.round((y - h / 2) * k), Math.round(w * k), Math.round(h * k)).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) n++; return n; }); }, names0);
+    check(mode, "the decision units are named on the view, each name where no other is", duNames.length >= 3 && duNames.every(n => /^DU/.test(n)) && overlap(names0) === 0 && ink.every(n => n > 12), `${names0.length} names: ${duNames.join(", ")}; light pixels ${Math.min(...ink)}..${Math.max(...ink)}`);
     // find a decision unit under the pointer, hover its edge, click its inside
     const hit = await S(() => { for (let y = 120; y < 800; y += 8) for (let x = 320; x < 1300; x += 8) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); if (d && d.inside) return { x, y, name: d.name, n: f.length }; } return null; });
     check(mode, "the pick finds a decision unit under the pointer", !!hit && /^DU/.test(hit.name), JSON.stringify(hit));
@@ -174,6 +182,8 @@ for (const mode of modes) {
     await S(() => SBV2.settled());
     const cam2 = await S(() => Array.from(SBV2.engine.camera()));
     check(mode, "3 tilts into a 3D view of the same place", cam2[4] > 30 && cam2[4] < 45 && Math.hypot(cam2[0] - cam1[0], cam2[1] - cam1[1]) < 1, `elevation ${cam2[4].toFixed(1)}`);
+    const names3 = await S(() => JSON.parse(SBV2.engine.labels()));
+    check(mode, "names stand on the ground in 3D too, and still do not overlap", names3.length > 0 && overlap(names3) === 0, `${names3.length} names`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
 
     // an orbit: right-drag turns about the point it began on

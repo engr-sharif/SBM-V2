@@ -160,7 +160,7 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
-    stats: [f64; 12],
+    stats: [f64; 13],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
@@ -385,7 +385,7 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
-            stats: [0.0; 12],
+            stats: [0.0; 13],
         })
     }
 
@@ -596,6 +596,37 @@ impl Engine {
         self.layers.put(&self.device, &self.queue, key, bytes, &Lands(&w.sources, 1.0), self.ground_version).map_err(js_err)
     }
 
+    /// The names a layer wants drawn and has no picture of yet, as a JSON array
+    /// (empty when there is nothing to do). The page draws them and answers with
+    /// `put_label_atlas`.
+    pub fn label_texts(&self, id: &str) -> String {
+        let texts = self.layers.find(id).and_then(|i| self.layers.label_texts(i)).unwrap_or(&[]);
+        serde_json::to_string(texts).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Where the page's own panels are over the view: `[x, y, width, height]`
+    /// each, CSS pixels. No name is placed under one.
+    pub fn set_obstacles(&mut self, rects: &[f32]) {
+        self.layers.blocked = rects.chunks_exact(4).map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]).collect();
+        self.dirty = true;
+    }
+
+    /// The names on the last drawn frame: `[{layer, name, box}]`, the box as
+    /// `[centre x, centre y, width, height]` in CSS pixels.
+    pub fn labels(&self) -> String {
+        self.layers.labels_json()
+    }
+
+    /// The picture of a layer's names: `rects` is `[x, y, w, h]` per name, in
+    /// the picture's pixels and in the order `label_texts` gave the names;
+    /// `scale` is how many of those pixels make a CSS pixel.
+    pub fn put_label_atlas(&mut self, id: &str, picture: web_sys::ImageBitmap, rects: &[f32], scale: f32) {
+        if let Some(i) = self.layers.find(id) {
+            self.layers.put_label_atlas(&self.device, &self.queue, &self.globals, i, picture, rects, scale);
+            self.dirty = true;
+        }
+    }
+
     /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
     /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}]}]}`.
     pub fn layers(&self) -> String {
@@ -709,6 +740,28 @@ impl Engine {
         let pose = Pose { target, azimuth: some(azimuth).map(f64::to_radians), elevation: some(elevation).map(f64::to_radians), range: some(range) };
         self.rig.fly_to(pose, some(seconds));
         self.dirty = true;
+    }
+
+    /// Fly to where a layer is, or one of its features (`feature` < 0: the whole
+    /// layer), keeping the view's direction. False if the layer's geometry has
+    /// not arrived.
+    pub fn fly_to_layer(&mut self, id: &str, feature: i32) -> bool {
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
+        let size = self.rig.size();
+        let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
+        // tilted, the box is seen from some side: give its diagonal room both ways
+        if !self.rig.is_plan() {
+            w = w.hypot(h);
+            h = w;
+        }
+        // the box in the middle three fifths of the view; a single point at a working scale
+        let ft_px = (w / (size.x * 0.6)).max(h / (size.y * 0.6)).max(0.35);
+        let range = self.rig.cam.range * ft_px / (self.rig.cam.ft_per_px() * self.scale);
+        let (x, y) = ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let z = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(x, y)).unwrap_or(self.rig.cam.target.z);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(x, y, z)), azimuth: None, elevation: None, range: Some(range) }, None);
+        self.dirty = true;
+        true
     }
 
     /// Fly to the whole site, in plan, north up.
@@ -920,6 +973,11 @@ impl Engine {
                 self.dirty = true;
             }
         }
+        // this frame's names
+        self.stats[12] = match self.world.as_ref() {
+            Some(w) => self.layers.place_labels(&self.device, &self.queue, &self.rig.cam, self.rig.size(), self.rig.cam.ft_per_px() * self.scale, self.cfg.z_scale, &Lands(&w.sources, self.cfg.z_scale)) as f64,
+            None => 0.0,
+        };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
         let frame = match self.surface.get_current_texture() {
@@ -980,7 +1038,11 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.layers.draw(&mut pass, self.rig.cam.ft_per_px() * self.scale);
+            // half a pixel of ground; in a tilted view the ground nearest the eye is about twice as fine as the target's
+            let ft_px = self.rig.cam.ft_per_px() * self.scale;
+            let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.25 } else { 0.5 };
+            self.layers.draw(&mut pass, ft_px, detail);
+            self.layers.draw_labels(&mut pass);
         }
         self.queue.submit([enc.finish()]);
         self.queue.present(frame);

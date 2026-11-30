@@ -13,6 +13,7 @@
 pub mod camera;
 pub mod catalog;
 pub mod drape;
+pub mod labels;
 pub mod pack;
 pub mod pages;
 pub mod rig;

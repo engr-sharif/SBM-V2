@@ -8,6 +8,7 @@ import init, { Engine } from "./pkg/sbmm_web.js";
 import { gate } from "./gate.ts";
 import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
+import { nameLayers } from "./labels.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -94,7 +95,8 @@ async function start(): Promise<void> {
   // a frame is drawn when something asks for one, and never otherwise
   let scheduled = false;
   let tick: (t: number) => void = () => {};
-  const kick = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(tick); } };
+  // `tick` is looked up when the frame comes, not when it is asked for: a kick before the loop exists must still reach it
+  const kick = () => { if (!scheduled) { scheduled = true; requestAnimationFrame(t => tick(t)); } };
 
   let up = await bringUp(canvas, transport, boot, q.has("gl"), dpr, kick);
   if (!q.has("gl") && !drew(canvas)) {
@@ -116,12 +118,29 @@ async function start(): Promise<void> {
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
   attachLayers(canvas, engine, stream, kick);
 
+  // the page's panels, as the engine needs to know them: no name is placed under one
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf")];
+  let chromeWas = "";
+  const obstacles = () => {
+    const view = canvas.getBoundingClientRect();
+    const r = chrome.filter(e => !e.hidden && e.offsetParent !== null).flatMap(e => { const b = e.getBoundingClientRect(); return [b.left - view.left, b.top - view.top, b.width, b.height].map(Math.round); });
+    if (r.join() === chromeWas) return;
+    chromeWas = r.join();
+    engine.set_obstacles(new Float32Array(r));
+    kick();
+  };
+  const watch = new ResizeObserver(obstacles);
+  const hid = new MutationObserver(obstacles);
+  for (const e of chrome) { watch.observe(e); hid.observe(e, { attributes: true, attributeFilter: ["hidden", "class", "style"] }); }
+  obstacles();
+
   let frames = 0;
   let lastDrawn = 0;
   let stats: number[] = Array.from(engine.frame(performance.now()));
   tick = t => {
     scheduled = false;
     const fed = stream.feed(FEED_BUDGET_MS);
+    if (fed) nameLayers(engine, dpr, kick);
     stats = Array.from(engine.frame(t));
     if (stats[11]) {
       frames++;

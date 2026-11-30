@@ -12,6 +12,9 @@
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::catalog::{colour, Catalog, LayerDecl};
 use sbmm_core::drape::{self, FillInst, LineInst, PointInst};
+use sbmm_core::camera::Camera;
+use sbmm_core::glam::{DVec2, DVec3};
+use sbmm_core::labels::{self, Label};
 use sbmm_core::rig::Surface;
 use sbmm_core::vector::{Index, VectorLayer};
 
@@ -81,10 +84,35 @@ struct Loaded {
     vector: VectorLayer,
     index: Index,
     lines: Option<(wgpu::Buffer, u32)>,
+    /// The same linework reduced for far views: `(tolerance in feet, instances, count)`,
+    /// finest first. Only a layer with a great many segments has any.
+    coarse: Vec<(f64, wgpu::Buffer, u32)>,
     fills: Option<(wgpu::Buffer, u32)>,
     points: Option<(wgpu::Buffer, u32)>,
     /// The ground's version this was draped on.
     draped_at: u64,
+    /// The layer's distinct names, and for each named feature `(feature, name, anchor)`.
+    texts: Vec<String>,
+    named: Vec<(u32, u32, [f64; 2])>,
+    /// The ground under each anchor (unscaled feet), found when the layer is draped.
+    named_z: Vec<Option<f32>>,
+    /// The picture of the names, and where each name is in it: `[u, v, w, h]` of
+    /// the texture and `[w, h]` in CSS pixels.
+    atlas: Option<(wgpu::BindGroup, Vec<([f32; 4], [f32; 2])>)>,
+}
+
+/// A layer with at least this many segments is also kept reduced, at these
+/// tolerances (feet).
+const REDUCE_FROM: usize = 1500;
+const REDUCED_AT: [f64; 4] = [1.0, 3.0, 9.0, 27.0];
+
+/// One name on the view, as the shader reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LabelInst {
+    rect: [f32; 4],
+    uv: [f32; 4],
+    tint: [f32; 4],
 }
 
 pub struct Layer {
@@ -117,6 +145,19 @@ pub struct Layers {
     quad_vb: wgpu::Buffer,
     quad_ib: wgpu::Buffer,
     origin: [f64; 2],
+    label_layout: wgpu::BindGroupLayout,
+    label_pipeline: wgpu::RenderPipeline,
+    label_sampler: wgpu::Sampler,
+    label_buf: wgpu::Buffer,
+    label_cap: u64,
+    /// This frame's names: per layer, the range of `label_buf` to draw.
+    label_runs: Vec<(usize, u32, u32)>,
+    /// Which candidates were shown last frame, in candidate order.
+    label_shown: Vec<bool>,
+    /// Boxes of the view the page's own panels cover, `[x0, y0, x1, y1]` in CSS pixels.
+    pub blocked: Vec<[f32; 4]>,
+    /// The names on the last frame: `(layer, name, [centre x, centre y, w, h])`, CSS pixels.
+    label_last: Vec<(usize, u32, [f32; 4])>,
 }
 
 fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, usage: wgpu::BufferUsages, bytes: &[u8]) -> wgpu::Buffer {
@@ -206,8 +247,54 @@ impl Layers {
         // lines and symbols are drawn with one quad: the rectangle around a box, or the symbol itself
         let quad_v: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         let quad_i: [u16; 6] = [0, 1, 2, 2, 1, 3];
+        let label_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("label"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("label.wgsl")).into()) });
+        let label_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("label"),
+            entries: &[
+                uniform(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let label_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("label"), bind_group_layouts: &[Some(&label_layout)], immediate_size: 0 });
+        let label_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("label"),
+            layout: Some(&label_pl),
+            vertex: wgpu::VertexState {
+                module: &label_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }),
+                    Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LabelInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4] }),
+                ],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &label_shader, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })] }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let label_sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("label"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let label_cap = 256u64;
+        let label_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("labels"), size: label_cap * std::mem::size_of::<LabelInst>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let (v, i) = (wgpu::BufferUsages::VERTEX, wgpu::BufferUsages::INDEX);
         Layers {
+            label_layout,
+            label_pipeline,
+            label_sampler,
+            label_buf,
+            label_cap,
+            label_runs: Vec::new(),
+            label_shown: Vec::new(),
+            label_last: Vec::new(),
+            blocked: Vec::new(),
             list: Vec::new(),
             groups: Vec::new(),
             layout,
@@ -276,7 +363,22 @@ impl Layers {
         let Some(i) = self.list.iter().position(|l| l.decl.chunk == key) else { return Ok(false) };
         let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{key}: {e:?}"))?;
         let index = Index::new(&vector);
-        let mut loaded = Loaded { vector, index, lines: None, fills: None, points: None, draped_at: 0 };
+        // the features that are named: their distinct names, and where each name goes
+        let decl = &self.list[i].decl;
+        let (mut texts, mut named): (Vec<String>, Vec<(u32, u32, [f64; 2])>) = (Vec::new(), Vec::new());
+        let mut seen = std::collections::HashMap::new();
+        for (fi, f) in vector.features.iter().enumerate() {
+            if f.label.is_empty() || !decl.classes.get(f.class as usize).is_some_and(|c| c.labelled) {
+                continue;
+            }
+            let Some(at) = vector.anchor(f) else { continue };
+            let t = *seen.entry(f.label.clone()).or_insert_with(|| {
+                texts.push(f.label.clone());
+                texts.len() as u32 - 1
+            });
+            named.push((fi as u32, t, at));
+        }
+        let mut loaded = Loaded { vector, index, lines: None, coarse: Vec::new(), fills: None, points: None, draped_at: 0, texts, named, named_z: Vec::new(), atlas: None };
         self.drape(device, queue, &mut loaded, ground, ground_version);
         self.list[i].loaded = Some(loaded);
         Ok(true)
@@ -301,6 +403,24 @@ impl Layers {
         l.lines = make("lines", bytemuck::cast_slice(&d.lines), d.lines.len(), l.lines.take());
         l.fills = make("fills", bytemuck::cast_slice(&d.fills), d.fills.len(), l.fills.take());
         l.points = make("points", bytemuck::cast_slice(&d.points), d.points.len(), l.points.take());
+        // a layer of thousands of segments is also kept reduced, for views in
+        // which most of them are smaller than a pixel
+        l.coarse.clear();
+        let mut last = d.lines.len();
+        if last >= REDUCE_FROM {
+            for tol in REDUCED_AT {
+                let segs = l.vector.segments_at(tol);
+                if segs.len() * 10 > last * 7 {
+                    continue; // not enough fewer to be worth a level
+                }
+                let inst = drape::lines(&l.vector, &segs, self.origin, ground);
+                last = segs.len();
+                if !inst.is_empty() {
+                    l.coarse.push((tol, buffer(device, queue, "lines, reduced", v, bytemuck::cast_slice(&inst)), inst.len() as u32));
+                }
+            }
+        }
+        l.named_z = l.named.iter().map(|n| ground.height(n.2[0], n.2[1]).map(|h| h as f32)).collect();
         l.draped_at = version;
     }
 
@@ -316,7 +436,9 @@ impl Layers {
     }
 
     /// Draw every layer that is on, in catalog order: fills, then lines; then every layer's points on top.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64) -> u32 {
+    /// `detail` is the smallest thing worth drawing, in feet: about half a pixel
+    /// of the nearest ground in view.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64, detail: f64) -> u32 {
         let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
         let mut drawn = 0;
         for l in self.list.iter().filter(shown) {
@@ -330,7 +452,9 @@ impl Layers {
                 pass.draw_indexed(0..24, 0, 0..*n);
                 drawn += n;
             }
-            if let Some((b, n)) = &x.lines {
+            // the most reduced linework whose error cannot be seen
+            let reduced = x.coarse.iter().rev().find(|c| c.0 <= detail).map(|c| (&c.1, &c.2));
+            if let Some((b, n)) = reduced.or(x.lines.as_ref().map(|l| (&l.0, &l.1))) {
                 pass.set_pipeline(&self.lines);
                 pass.set_bind_group(0, &l.bind, &[]);
                 pass.set_vertex_buffer(0, self.quad_vb.slice(..));
@@ -367,6 +491,159 @@ impl Layers {
         }
         out.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         out
+    }
+
+    /// The box around a loaded layer, or around one of its features: `[x0, y0, x1, y1]`.
+    pub fn extent(&self, i: usize, feature: Option<u32>) -> Option<[f64; 4]> {
+        let v = &self.list[i].loaded.as_ref()?.vector;
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut grow = |f: &sbmm_core::vector::Feature| {
+            let x = v.bbox(f);
+            b = [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[2]), b[3].max(x[3])];
+        };
+        match feature {
+            Some(f) => grow(v.features.get(f as usize)?),
+            None => v.features.iter().for_each(&mut grow),
+        }
+        b[0].is_finite().then_some(b)
+    }
+
+    /// The names a loaded layer wants drawn, if it has no picture of them yet.
+    pub fn label_texts(&self, i: usize) -> Option<&[String]> {
+        let l = self.list[i].loaded.as_ref()?;
+        (l.atlas.is_none() && !l.texts.is_empty()).then_some(&l.texts[..])
+    }
+
+    /// The picture of a layer's names: `rects` is `[x, y, w, h]` per name in
+    /// texture pixels, in the order `label_texts` gave them; `scale` is texture
+    /// pixels per CSS pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_label_atlas(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, i: usize, source: web_sys::ImageBitmap, rects: &[f32], scale: f32) {
+        let Some(l) = self.list[i].loaded.as_mut() else { return };
+        let (w, h) = (source.width().max(1), source.height().max(1));
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("names"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        // straight alpha, as the picture was made: WebGL2 cannot be asked to
+        // premultiply on the way in, and the shader does it in one multiply
+        queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(source), origin: wgpu::Origin2d::ZERO, flip_y: false },
+            wgpu::CopyExternalImageDestInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All, color_space: wgpu::PredefinedColorSpace::Srgb, premultiplied_alpha: false },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("names"),
+            layout: &self.label_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.label_sampler) },
+            ],
+        });
+        let where_ = rects.chunks_exact(4).map(|r| ([r[0] / w as f32, r[1] / h as f32, r[2] / w as f32, r[3] / h as f32], [r[2] / scale, r[3] / scale])).collect();
+        l.atlas = Some((bind, where_));
+    }
+
+    /// Decide this frame's names. `size` is the view in CSS pixels; `z_scale`
+    /// the vertical scale it is drawn at; `ground` (scaled) hides a name whose
+    /// place is behind a hill.
+    pub fn place_labels(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cam: &Camera, size: DVec2, ft_per_px: f64, z_scale: f32, ground: &dyn Surface) -> u32 {
+        // every candidate, layer by layer: (layer, name index within the layer)
+        let mut cands: Vec<Label> = Vec::new();
+        let mut of: Vec<(usize, usize)> = Vec::new();
+        for (li, l) in self.list.iter().enumerate() {
+            let (Some(x), true) = (l.loaded.as_ref(), l.on && l.opacity > 0.0) else { continue };
+            let Some((_, rects)) = x.atlas.as_ref() else { continue };
+            if l.decl.label_max_ft_per_px.is_some_and(|m| ft_per_px > m) || l.decl.max_ft_per_px.is_some_and(|m| ft_per_px > m) {
+                continue;
+            }
+            // a point's name stands beside its symbol; a line's or a polygon's is centred on its anchor
+            let sym = l.decl.classes.iter().filter_map(|c| c.point.as_ref()).map(|p| p.size).fold(0.0f32, f32::max);
+            for (k, n) in x.named.iter().enumerate() {
+                let (Some(z), Some(r)) = (x.named_z.get(k).copied().flatten(), rects.get(n.1 as usize)) else { continue };
+                let point = x.vector.features[n.0 as usize].kind == sbmm_core::vector::Kind::Point;
+                let gap = if point { sym * 0.5 + 4.0 } else { 0.0 };
+                cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority });
+                of.push((li, k));
+            }
+        }
+        if self.label_shown.len() != cands.len() {
+            self.label_shown = vec![false; cands.len()];
+        }
+        let mut placed = labels::place(&cands, cam, size, &self.label_shown, 220, &self.blocked);
+        // in a tilted view, a name whose place is behind a hill is not shown
+        if cam.elevation < 1.45 {
+            let eye = cam.eye();
+            placed.retain(|p| {
+                let at = cands[p.label as usize].at;
+                let d = at - eye;
+                let far = d.length();
+                ground.raycast(eye, d / far).is_none_or(|hit| (hit - eye).length() > far * 0.97 - 12.0)
+            });
+        }
+        self.label_shown.iter_mut().for_each(|s| *s = false);
+        let mut inst: Vec<(usize, LabelInst)> = Vec::with_capacity(placed.len());
+        self.label_last.clear();
+        for p in &placed {
+            self.label_shown[p.label as usize] = true;
+            let (li, k) = of[p.label as usize];
+            let x = self.list[li].loaded.as_ref().unwrap();
+            let r = &x.atlas.as_ref().unwrap().1[x.named[k].1 as usize];
+            inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [1.0, 1.0, 1.0, self.list[li].opacity] }));
+            self.label_last.push((li, x.named[k].1, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
+        }
+        inst.sort_by_key(|i| i.0);
+        self.label_runs.clear();
+        for (k, (li, _)) in inst.iter().enumerate() {
+            match self.label_runs.last_mut() {
+                Some(r) if r.0 == *li => r.2 += 1,
+                _ => self.label_runs.push((*li, k as u32, 1)),
+            }
+        }
+        let data: Vec<LabelInst> = inst.into_iter().map(|i| i.1).collect();
+        if data.len() as u64 > self.label_cap {
+            self.label_cap = (data.len() as u64).next_power_of_two();
+            self.label_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("labels"), size: self.label_cap * std::mem::size_of::<LabelInst>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        queue.write_buffer(&self.label_buf, 0, bytemuck::cast_slice(&data));
+        data.len() as u32
+    }
+
+    /// The names on the last frame, as JSON: `[{layer, name, box: [centre x, centre y, w, h]}]`.
+    pub fn labels_json(&self) -> String {
+        let out: Vec<_> = self
+            .label_last
+            .iter()
+            .filter_map(|(li, t, b)| {
+                let l = &self.list[*li];
+                Some(serde_json::json!({ "layer": l.decl.id, "name": l.loaded.as_ref()?.texts.get(*t as usize)?, "box": b }))
+            })
+            .collect();
+        serde_json::Value::Array(out).to_string()
+    }
+
+    /// Draw the names `place_labels` chose.
+    pub fn draw_labels<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.label_runs.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.label_pipeline);
+        pass.set_vertex_buffer(0, self.quad_vb.slice(..));
+        pass.set_vertex_buffer(1, self.label_buf.slice(..));
+        pass.set_index_buffer(self.quad_ib.slice(..), wgpu::IndexFormat::Uint16);
+        for &(li, first, n) in &self.label_runs {
+            if let Some((bind, _)) = self.list[li].loaded.as_ref().and_then(|l| l.atlas.as_ref()) {
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw_indexed(0..6, 0, first..first + n);
+            }
+        }
     }
 
     pub fn loaded(&self, i: usize) -> Option<usize> {

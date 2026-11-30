@@ -50,6 +50,13 @@ pub struct LayerDecl {
     /// (a dense layer that is noise from far away).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ft_per_px: Option<f64>,
+    /// Names are drawn only while a screen pixel at the target is at most this
+    /// many feet: a hundred well ids mean nothing from across the site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_max_ft_per_px: Option<f64>,
+    /// Which names give way to which: the greater is kept.
+    #[serde(default)]
+    pub label_priority: f32,
     /// Where the data came from, for the layer's information card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
@@ -170,6 +177,8 @@ mod tests {
                 props: Some("p/dus".into()),
                 classes: vec![Class { name: String::new(), stroke: Some(Stroke { color: "#FFD23F".into(), width: 2.0, casing: 1.0, dash: None }), fill: Some("#FFD23F1A".into()), point: None, labelled: true }],
                 max_ft_per_px: None,
+                label_max_ft_per_px: None,
+                label_priority: 0.0,
                 provenance: Some("ABP memo".into()),
             }],
         }
@@ -180,7 +189,7 @@ mod tests {
         let c = sample();
         let j = c.to_json();
         assert_eq!(Catalog::from_json(&j).unwrap(), c);
-        assert!(!j.contains("dash") && !j.contains("max_ft_per_px") && !j.contains("\"sub\""));
+        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\""));
     }
 
     #[test]

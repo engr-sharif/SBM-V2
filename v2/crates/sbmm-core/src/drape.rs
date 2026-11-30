@@ -17,7 +17,7 @@
 //! box too short leaves a gap in the line; a box too tall costs overdraw.
 
 use crate::rig::Surface;
-use crate::vector::{Kind, VectorLayer};
+use crate::vector::{Kind, Segment, VectorLayer};
 use bytemuck::{Pod, Zeroable};
 
 /// Feet added below and above the sampled ground.
@@ -128,18 +128,26 @@ fn over_triangle(t: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
     out
 }
 
+/// Line segments (the layer's own, or a reduced set of them: `VectorLayer::segments_at`)
+/// as they are drawn.
+pub fn lines(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2], ground: &dyn Surface) -> Vec<LineInst> {
+    let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
+    let mut out = Vec::with_capacity(segments.len());
+    for s in segments {
+        if let Some((zmin, zmax)) = span(ground, along_segment(s.a, s.b)) {
+            let class = layer.features[s.feature as usize].class as u32;
+            out.push(LineInst { a: rel(s.a), b: rel(s.b), zmin, zmax, along: s.along as f32, pad: 0.0, feature: s.feature, class });
+        }
+    }
+    out
+}
+
 /// Turn a layer into what is drawn. `origin` is the pack's; `ground` gives
 /// elevations in feet (unscaled). Geometry with no ground under it anywhere
 /// is left out: there is nothing for it to lie on.
 pub fn drape(layer: &VectorLayer, origin: [f64; 2], ground: &dyn Surface) -> Draped {
     let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
-    let mut out = Draped::default();
-    for s in layer.segments() {
-        if let Some((zmin, zmax)) = span(ground, along_segment(s.a, s.b)) {
-            let class = layer.features[s.feature as usize].class as u32;
-            out.lines.push(LineInst { a: rel(s.a), b: rel(s.b), zmin, zmax, along: s.along as f32, pad: 0.0, feature: s.feature, class });
-        }
-    }
+    let mut out = Draped { lines: lines(layer, &layer.segments(), origin, ground), ..Default::default() };
     for (f, mut t) in layer.triangles() {
         // counter-clockwise, which is what the prism's faces are wound for
         if (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]) < 0.0 {

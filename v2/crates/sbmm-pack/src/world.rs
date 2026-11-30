@@ -831,9 +831,11 @@ pub fn verify(w: &World, out: &Path, hchunks: &[Chunk], ichunks: &[Chunk]) -> bo
         let b = mean_rgb(&w.near.img.px, w.near.img.w, c0, r0, 256, 256);
         let d = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
         worst = worst.max(d);
-        bad7 += (d > 3.0) as usize;
+        // a tile cut from the wrong place differs by tens of levels; the JPEG's own
+        // round trip moves a dark tile's mean by up to about three
+        bad7 += (d > 6.0) as usize;
     }
-    println!("7. {n7} random level-2 tiles: mean colour vs graded source, worst |d| {worst:.2} per channel, {bad7} over 3");
+    println!("7. {n7} random level-2 tiles: mean colour vs graded source, worst |d| {worst:.2} per channel, {bad7} over 6");
     ok &= bad7 == 0;
 
     // 8. orientation: the level-2 tile whose source north and south halves

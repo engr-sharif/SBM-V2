@@ -41,21 +41,58 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const body = panel.querySelector<HTMLElement>(".body")!;
   const toggle = document.getElementById("layersBtn")!;
   const open: Record<string, boolean> = {};
+  /** The layer whose strip of controls is open, and the text being searched for. */
+  let detail: string | null = null;
+  let query = "";
+
+  // what was on, and how strongly, is remembered between visits
+  const STORE = "sbv2.layers.v1";
+  let restored = false;
+  const remember = () => {
+    const tree = JSON.parse(engine.layers()) as Tree;
+    try { localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(tree.layers.map(l => [l.id, [l.on ? 1 : 0, Math.round(l.opacity * 100) / 100]])))); } catch { /* a full or private store: the layers still work */ }
+  };
+  const restore = (tree: Tree) => {
+    restored = true;
+    let was: Record<string, [number, number]> = {};
+    try { was = JSON.parse(localStorage.getItem(STORE) ?? "{}") as typeof was; } catch { return; }
+    for (const l of tree.layers) {
+      const w = was[l.id];
+      if (Array.isArray(w) && (!!w[0] !== l.on || w[1] !== l.opacity)) engine.set_layer(l.id, !!w[0], Math.min(1, Math.max(0.05, Number(w[1]) || 1)));
+    }
+    kick();
+  };
+
+  const find = el("div", "find");
+  const q = el("input");
+  q.type = "search";
+  q.placeholder = "Find a layer";
+  q.setAttribute("aria-label", "Find a layer");
+  q.spellcheck = false;
+  q.oninput = () => { query = q.value.trim().toLowerCase(); render(); };
+  q.onkeydown = e => { if (e.key === "Escape" && q.value) { q.value = ""; query = ""; render(); e.stopPropagation(); } };
+  find.append(q);
+  panel.insertBefore(find, body);
 
   const render = () => {
-    const tree = JSON.parse(engine.layers()) as Tree;
+    let tree = JSON.parse(engine.layers()) as Tree;
+    if (!restored && tree.layers.length) { restore(tree); tree = JSON.parse(engine.layers()) as Tree; }
     toggle.hidden = tree.layers.length === 0;
     const onCount = tree.layers.filter(l => l.on).length;
     toggle.querySelector("b")!.textContent = String(onCount);
     body.replaceChildren();
+    const words = query.split(/\s+/).filter(Boolean);
+    let shown = 0;
     for (const g of tree.groups) {
-      const mine = tree.layers.filter(l => l.group === g.id);
+      const all = tree.layers.filter(l => l.group === g.id);
+      const mine = words.length ? all.filter(l => { const hay = `${l.label} ${l.sub ?? ""} ${g.label}`.toLowerCase(); return words.every(w => hay.includes(w)); }) : all;
       if (!mine.length) continue;
+      shown += mine.length;
       const sec = el("section");
       const head = el("button", "group");
-      const isOpen = open[g.id] ?? mine.some(l => l.on);
+      const isOpen = words.length > 0 || (open[g.id] ?? mine.some(l => l.on));
       head.setAttribute("aria-expanded", String(isOpen));
-      head.append(el("span", "chev"), el("span", "", g.label), el("em", "", `${mine.filter(l => l.on).length}/${mine.length}`));
+      head.append(el("span", "chev"), el("span", "", g.label), el("em", "", `${all.filter(l => l.on).length}/${all.length}`));
       head.onclick = () => { open[g.id] = !isOpen; render(); };
       sec.append(head);
       if (isOpen) {
@@ -66,7 +103,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const box = el("input");
           box.type = "checkbox";
           box.checked = l.on;
-          box.onchange = () => { engine.set_layer(l.id, box.checked, l.opacity); kick(); render(); };
+          box.onchange = () => { engine.set_layer(l.id, box.checked, l.opacity); kick(); remember(); render(); };
           const sw = el("span", "sw");
           sw.innerHTML = swatch(l.classes[0]!);
           // the count has its own column
@@ -75,7 +112,32 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           row.append(box, sw, name);
           if (l.on && !l.loaded) row.append(el("i", "wait"));
           else if (l.features !== null) row.append(el("em", "", String(l.features)));
+          if (l.on) {
+            const more = el("button", "more", "⋯");
+            more.title = "Opacity, zoom to";
+            more.setAttribute("aria-expanded", String(detail === l.id));
+            more.onclick = e => { e.preventDefault(); detail = detail === l.id ? null : l.id; render(); };
+            row.append(more);
+          }
           sec.append(row);
+          if (l.on && detail === l.id) {
+            const strip = el("div", "strip");
+            const range = el("input");
+            range.type = "range";
+            range.min = "5";
+            range.max = "100";
+            range.value = String(Math.round(l.opacity * 100));
+            range.setAttribute("aria-label", `Opacity of ${l.label}`);
+            const pct = el("span", "", `${range.value}%`);
+            // a drag changes the view at once and re-renders nothing: the slider under the pointer must stay the same element
+            range.oninput = () => { pct.textContent = `${range.value}%`; engine.set_layer(l.id, true, Number(range.value) / 100); kick(); };
+            range.onchange = remember;
+            const zoom = el("button", "", "Zoom to");
+            zoom.disabled = !l.loaded;
+            zoom.onclick = () => { if (engine.fly_to_layer(l.id, -1)) kick(); };
+            strip.append(range, pct, zoom);
+            sec.append(strip);
+          }
           // a layer with several classes shows what each one is
           if (l.on && l.classes.length > 1) {
             const key = el("div", "key");
@@ -91,12 +153,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       }
       body.append(sec);
     }
+    if (!shown && words.length) body.append(el("p", "none", "No layer matches."));
   };
   stream.onLayers = render;
   toggle.onclick = () => { panel.hidden = !panel.hidden; toggle.setAttribute("aria-pressed", String(!panel.hidden)); };
   panel.querySelector<HTMLElement>(".close")!.onclick = () => toggle.click();
   addEventListener("keydown", e => {
-    if ((e.key === "l" || e.key === "L") && !e.ctrlKey && !e.metaKey && !(e.target as HTMLElement).matches?.("input, textarea")) toggle.click();
+    if (e.ctrlKey || e.metaKey || (e.target as HTMLElement).matches?.("input, textarea")) return;
+    if (e.key === "l" || e.key === "L") toggle.click();
+    else if (e.key === "/") { if (panel.hidden) toggle.click(); q.focus(); q.select(); e.preventDefault(); }
   });
   render();
 
@@ -107,10 +172,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let asked = false;
   let down: { x: number; y: number; t: number } | null = null;
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-  const find = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
+  const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
   const hover = () => {
     asked = false;
-    const f = at && !down ? find(at[0], at[1])[0] : undefined;
+    const f = at && !down ? under(at[0], at[1])[0] : undefined;
     // a polygon the pointer is only inside is named on a click, not on every move across it
     if (!f || f.px === null || !at) { tip.hidden = true; canvas.classList.remove("over"); return; }
     tip.hidden = false;
@@ -128,7 +193,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const [x, y] = local(e);
     // a click, by the events' own clock: not a drag, not a hold
     if (Math.hypot(x - d.x, y - d.y) > 4 || e.timeStamp - d.t > 350) return;
-    void show(find(x, y));
+    void show(under(x, y));
   });
 
   const cache = new Map<string, Record<string, unknown>[]>();
@@ -151,9 +216,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.replaceChildren();
     const head = el("header");
     head.append(el("b", "", f.name || f.label), el("span", "", f.label));
+    const go = el("button", "go", "Zoom to");
+    go.onclick = () => { if (engine.fly_to_layer(f.layer, f.feature)) kick(); };
     const x = el("button", "close", "×");
     x.onclick = () => { card.hidden = true; };
-    head.append(x);
+    head.append(go, x);
     card.append(head);
     const table = el("dl");
     card.append(table);

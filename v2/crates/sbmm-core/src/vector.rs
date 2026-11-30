@@ -148,6 +148,45 @@ impl VectorLayer {
         out
     }
 
+    /// The linework as it is drawn from far away: every run and ring reduced to
+    /// the vertices that matter at `tol` feet (no vertex left out is further
+    /// than that from the line drawn). A ring stays a ring: it is opened at its
+    /// first vertex and at the vertex furthest from it, and each half reduced,
+    /// so it cannot collapse onto a line.
+    pub fn segments_at(&self, tol: f64) -> Vec<Segment> {
+        let mut out = Vec::new();
+        let mut keep: Vec<[f64; 2]> = Vec::new();
+        for (fi, f) in self.features.iter().enumerate() {
+            if f.kind == Kind::Point {
+                continue;
+            }
+            for p in self.parts_of(f) {
+                let pts = self.part(p);
+                keep.clear();
+                let ring = f.kind == Kind::Polygon;
+                if ring && pts.len() > 3 {
+                    let d2 = |q: [f64; 2]| (q[0] - pts[0][0]).powi(2) + (q[1] - pts[0][1]).powi(2);
+                    let far = (1..pts.len()).max_by(|&a, &b| d2(pts[a]).total_cmp(&d2(pts[b]))).unwrap();
+                    reduce(&pts[..=far], tol, &mut keep);
+                    keep.pop();
+                    let back: Vec<[f64; 2]> = pts[far..].iter().copied().chain([pts[0]]).collect();
+                    reduce(&back, tol, &mut keep);
+                    keep.pop();
+                } else {
+                    reduce(pts, tol, &mut keep);
+                }
+                let n = if ring { keep.len() } else { keep.len() - 1 };
+                let mut along = 0.0;
+                for i in 0..n {
+                    let (a, b) = (keep[i], keep[(i + 1) % keep.len()]);
+                    out.push(Segment { feature: fi as u32, a, b, along });
+                    along += ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                }
+            }
+        }
+        out
+    }
+
     /// Every polygon, cut into triangles: `(feature, corners)`.
     pub fn triangles(&self) -> Vec<(u32, [[f64; 2]; 3])> {
         let mut out = Vec::new();
@@ -171,6 +210,41 @@ impl VectorLayer {
             }
         }
         out
+    }
+
+    /// Where a feature's name goes: a point itself, the middle of a line's
+    /// longest run, a place inside a polygon (its centre if that is inside it,
+    /// else the middle of its biggest triangle).
+    pub fn anchor(&self, f: &Feature) -> Option<[f64; 2]> {
+        let parts = self.parts_of(f);
+        match f.kind {
+            Kind::Point => parts.first().map(|p| self.part(p)[0]),
+            Kind::Line => {
+                let len = |pts: &[[f64; 2]]| pts.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum::<f64>();
+                let pts = parts.iter().map(|p| self.part(p)).max_by(|a, b| len(a).total_cmp(&len(b)))?;
+                let mut left = len(pts) * 0.5;
+                for w in pts.windows(2) {
+                    let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                    if d >= left && d > 0.0 {
+                        let t = left / d;
+                        return Some([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
+                    }
+                    left -= d;
+                }
+                pts.first().copied()
+            }
+            Kind::Polygon => {
+                let b = self.bbox(f);
+                let c = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+                if self.contains(f, c[0], c[1]) {
+                    return Some(c);
+                }
+                let fi = self.features.iter().position(|x| std::ptr::eq(x, f))? as u32;
+                let area = |t: &[[f64; 2]; 3]| cross(t[0], t[1], t[2]).abs();
+                let t = self.triangles().into_iter().filter(|t| t.0 == fi).map(|t| t.1).max_by(|a, b| area(a).total_cmp(&area(b)))?;
+                Some([(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0])
+            }
+        }
     }
 
     /// Is the point inside the polygon feature (holes are outside)?
@@ -560,6 +634,35 @@ impl Index {
     }
 }
 
+/// Douglas–Peucker over an open run: append to `out` the vertices of `pts`
+/// that keep every other within `tol` of the line through the kept ones. The
+/// first and last are always kept.
+fn reduce(pts: &[[f64; 2]], tol: f64, out: &mut Vec<[f64; 2]>) {
+    if pts.len() < 3 {
+        out.extend_from_slice(pts);
+        return;
+    }
+    let mut kept = vec![false; pts.len()];
+    kept[0] = true;
+    kept[pts.len() - 1] = true;
+    let mut stack = vec![(0usize, pts.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let (mut worst, mut at) = (tol, 0);
+        for i in a + 1..b {
+            let d = dist_to_segment(pts[i], pts[a], pts[b]);
+            if d > worst {
+                (worst, at) = (d, i);
+            }
+        }
+        if at != 0 {
+            kept[at] = true;
+            stack.push((a, at));
+            stack.push((at, b));
+        }
+    }
+    out.extend(pts.iter().zip(&kept).filter(|k| *k.1).map(|k| *k.0));
+}
+
 pub fn dist_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = vx * vx + vy * vy;
@@ -653,6 +756,21 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_anchored_on_its_feature() {
+        let mut l = sample();
+        // a U: its bounding box's centre is in the gap, not in the polygon
+        let u = [at(400.0, 0.0), at(500.0, 0.0), at(500.0, 100.0), at(480.0, 100.0), at(480.0, 20.0), at(420.0, 20.0), at(420.0, 100.0), at(400.0, 100.0)];
+        l.push_polygon(0, "U", &[(&u, false)]);
+        assert_eq!(l.anchor(&l.features[2]), Some(at(300.0, 30.25)), "a point: itself");
+        assert_eq!(l.anchor(&l.features[1]), Some(at(50.0, 100.0)), "a line: half way along it (the bend, here)");
+        // the lot's centre is in its hole, so the name goes into the solid part
+        let a = l.anchor(&l.features[0]).unwrap();
+        assert!(l.contains(&l.features[0], a[0], a[1]), "{a:?}");
+        let a = l.anchor(&l.features[3]).unwrap();
+        assert!(l.contains(&l.features[3], a[0], a[1]), "the U's name is on the U: {a:?}");
+    }
+
+    #[test]
     fn the_pick_finds_what_is_near_and_what_the_point_is_inside() {
         let l = sample();
         let ix = Index::new(&l);
@@ -672,5 +790,35 @@ mod tests {
         // the bend of the storm main, and nothing far away
         assert_eq!(ix.near(&l, O[0] + 51.0, O[1] + 101.0, 5.0)[0].feature, 1);
         assert_eq!(ix.near(&l, O[0] + 900.0, O[1] + 900.0, 5.0), vec![]);
+    }
+
+    #[test]
+    fn linework_seen_from_far_keeps_its_shape_within_the_tolerance() {
+        let mut l = VectorLayer::default();
+        // a wavy run of 400 vertices, and a 200-gon ring 300 ft across
+        let run: Vec<[f64; 2]> = (0..400).map(|k| at(k as f64 * 5.0, 40.0 * (k as f64 * 0.05).sin() + 0.4 * (k as f64 * 1.9).sin())).collect();
+        let ring: Vec<[f64; 2]> = (0..200).map(|k| (k as f64 / 200.0 * std::f64::consts::TAU).sin_cos()).map(|(s, c)| at(3000.0 + 150.0 * c, 150.0 * s)).collect();
+        l.push_line(0, "run", &[&run]);
+        l.push_polygon(0, "ring", &[(&ring, false)]);
+        let full = l.segments();
+        assert_eq!(l.segments_at(0.0), full, "no tolerance: every vertex");
+        for tol in [1.0, 4.0, 16.0] {
+            let s = l.segments_at(tol);
+            assert!(s.len() < full.len() / 3, "{tol} ft: {} of {}", s.len(), full.len());
+            // every vertex of the original is within the tolerance of the reduced line of its feature
+            for (f, pts) in [(0u32, &run), (1, &ring)] {
+                let mine: Vec<&Segment> = s.iter().filter(|x| x.feature == f).collect();
+                let worst = pts.iter().map(|p| mine.iter().map(|x| dist_to_segment(*p, x.a, x.b)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+                assert!(worst <= tol + 1e-9, "feature {f} at {tol} ft: {worst}");
+            }
+            // the ring is still closed, and still a ring
+            let r: Vec<&Segment> = s.iter().filter(|x| x.feature == 1).collect();
+            assert!(r.len() >= 3 && r.last().unwrap().b == r[0].a && r.windows(2).all(|w| w[0].b == w[1].a));
+            // the run still starts and ends where it did
+            let o: Vec<&Segment> = s.iter().filter(|x| x.feature == 0).collect();
+            assert!(o[0].a == run[0] && o.last().unwrap().b == run[399]);
+        }
+        // a ring at a tolerance wider than itself is still three sides at least
+        assert!(l.segments_at(1000.0).iter().filter(|x| x.feature == 1).count() >= 2);
     }
 }
