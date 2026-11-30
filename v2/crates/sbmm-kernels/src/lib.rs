@@ -49,6 +49,7 @@
 //! | [`network`] | the storm network and its host rules (rims, sunken mouths, `next`, `conduitsFor`) | `js/storm.js` |
 //! | [`overtop`] | the overtopping analysis (rim spill, stage table, conduit spill) and its host | `overtop`, `js/water.js` overtop |
 //! | [`trace`] | the raindrop chained across windows, resumable a window at a time | `js/water.js` `traceRun` |
+//! | [`runoff`] | the design storm (curve numbers, TR-55 Tc, the SCS unit hydrograph) and level-pool routing | `runoff`, `js/runoff.js` `routeOne` |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
 //! in V1 (d3-delaunay). It is ported here as the same algorithm, so the
@@ -71,6 +72,7 @@ mod heap;
 pub mod job;
 pub mod network;
 pub mod overtop;
+pub mod runoff;
 pub mod trace;
 pub mod volume;
 
@@ -83,6 +85,7 @@ pub use flowpath::{flowpath, Conduit, FlowError, FlowJob, FlowResult};
 pub use geom::simplify_path;
 pub use network::{Link, Mouth, Network, Node};
 pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
+pub use runoff::{route_one, runoff, RouteResult, RouteSpec, RunoffJob, RunoffResult, StageRow};
 pub use trace::{trace, Leg, Trace, TraceOptions, Tracer};
 pub use volume::{volume, Base, DesignGrid, VolumeJob, VolumeResult};
 
