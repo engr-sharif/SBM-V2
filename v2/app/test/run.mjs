@@ -832,6 +832,44 @@ for (const mode of modes) {
     check(mode, "maps derived from the same grid, with the current app's recorded numbers: the top 30 ft as one value a node (14.9 Ω·m, 0.64 S), and the top of the conductor (below 10 Ω·m at 3,186 of 3,305 nodes, 23.7 ft down, 26.8 ft thick, 947 at the surface)", dmap.declared === "temmap" && dmap.answered && dmap.interval.lead === "Geometric mean, median" && /^14\.9 Ω·m/.test(dmap.interval.g) && /^0\.64 S/.test(dmap.interval.cond) && /^0–30 ft below ground: 14\.9 Ω·m at the median/.test(dmap.interval.said) && dmap.interval.shown === dmap.interval.said && dmap.interval.from === "0" && dmap.interval.to === "30" && dmap.interval.files === 0 && dmap.interval.scale.lo === 4 && dmap.interval.scale.hi === 48 && dmap.interval.scale.unit === "Ω·m" && dmap.cond.lead === "Conductance, median" && dmap.cond.scale.unit === "S" && dmap.cond.scale.log && dmap.cond.scale.lo !== 4 && dmap.cond.ticks.length > 0 && /^3,186 of 3,305 nodes/.test(dmap.top.found) && /^23\.7 ft/.test(dmap.top.depth) && /^26\.8 ft/.test(dmap.top.thick) && /^947 nodes/.test(dmap.top.surface) && dmap.top.have === 3186 && dmap.top.scale.unit === "ft below ground" && dmap.top.scale.lo === 0 && !dmap.top.scale.log && dmap.top.thr === "10" && dmap.top.hiddenInterval && dmap.read.n > 100 && dmap.read.unit === "ft below ground" && dmap.read.least >= 0 && dmap.read.most < 394, `${dmap.interval.said} · conductance ${dmap.cond.scale.lo}–${dmap.cond.scale.hi} S (${dmap.cond.ticks}) · ${dmap.top.said} · read at ${dmap.read.n} soundings: ${dmap.read.least?.toFixed(1)} to ${dmap.read.most?.toFixed(1)} ft`);
     check(mode, "a map that cannot be made says why; the map follows the slice's own grid; off, its controls go", /nothing below 0\.01 Ω·m/.test(dmap.none.why) && /^No map: nothing below/.test(dmap.none.said) && dmap.none.shown === null && dmap.back.lead === "Geometric mean, median" && dmap.back.kept === "interval" && /inverse distance/.test(dmap.idw.note) && dmap.idw.differs && dmap.idw.slice === "idw" && dmap.krig && !dmap.off.on && !dmap.off.controls, `${dmap.none.said} · gridded by ${dmap.idw.slice}: ${dmap.idw.differs ? "another map" : "the same"} · back ${dmap.krig}`);
 
+    // two interpretations of the same model, read against the borings and the water: the base of waste, and the
+    // conductive zones between the impoundment and the lake — each with the current app's recorded numbers
+    const interp = await S(async () => {
+      const { engine: E, tem: T, compute: C } = SBV2;
+      const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+      const row = re => [...document.querySelectorAll("#layers label.row")].find(r => re.test(r.textContent));
+      const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
+      const rows = p => Object.fromEntries(p.shown()?.rows ?? []);
+      for (const k of ["sbv2.temwaste.v1", "sbv2.temseep.v1"]) localStorage.removeItem(k);
+      const out = { files: C.net.files, declared: [layer("invest/tem_waste")?.worked, layer("invest/tem_seep")?.worked] };
+      row(/Base of waste/).querySelector("input").click();
+      out.wasteAnswered = await until(() => T.waste.shown() && layer("invest/tem_waste").values?.arrived);
+      const wbox = document.querySelector('#layers .worked[data-layer="invest/tem_waste"]');
+      out.waste = { said: T.waste.shown()?.said, finding: T.waste.shown()?.finding, shown: wbox?.querySelector("output")?.textContent, kind: wbox?.querySelector("output")?.dataset.finding, listed: wbox?.querySelectorAll(".rows dt").length, borings: rows(T.waste)["Error, borings only"], tem: rows(T.waste)["Error, borings + TEM"], mean: rows(T.waste)["Error, average of holes"], r: rows(T.waste)["TEM break vs contact"], volume: rows(T.waste)["Waste volume"], unit: layer("invest/tem_waste").values?.unit, have: T.waste.shown()?.have, files: C.net.files - out.files };
+      const show = wbox.querySelector('select[aria-label="Shown as"]');
+      show.value = "se";
+      show.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => layer("invest/tem_waste").values?.unit === "ft, standard error");
+      out.se = { unit: layer("invest/tem_waste").values?.unit, lo: layer("invest/tem_waste").values?.lo };
+      row(/Base of waste/).querySelector("input").click();
+      row(/Conductive zones/).querySelector("input").click();
+      out.seepAnswered = await until(() => T.seep.shown() && layer("invest/tem_seep").values?.arrived);
+      const zbox = document.querySelector('#layers .worked[data-layer="invest/tem_seep"]');
+      out.seep = { said: T.seep.shown()?.said, finding: T.seep.shown()?.finding, below: rows(T.seep)["Conductive below"], low: rows(T.seep)["Lowest connecting ρ"], length: rows(T.seep)["Route length"], median: rows(T.seep)["Band median ρ"], joined: rows(T.seep)["Zones joining both"], band: rows(T.seep)["Band"], unit: layer("invest/tem_seep").values?.unit, thr: zbox?.querySelector("input[type=number]")?.value, shown: zbox?.querySelector("output")?.textContent };
+      // a threshold set by hand above the worst point of the route: the two waters are joined
+      const thr = zbox.querySelector("input[type=number]");
+      thr.value = "10.1";
+      thr.dispatchEvent(new Event("change", { bubbles: true }));
+      await until(() => T.seep.shown()?.finding === "joined");
+      out.joined = { said: T.seep.shown()?.said, below: rows(T.seep)["Conductive below"] };
+      await T.seep.set({ thr: 0 });
+      row(/Conductive zones/).querySelector("input").click();
+      out.off = [layer("invest/tem_waste").on, layer("invest/tem_seep").on, !!document.querySelector('#layers .worked[data-layer="invest/tem_seep"]')];
+      return out;
+    });
+    check(mode, "the base of waste, between the holes: the borings' logged contacts kriged over the dry survey footprint, and the TEM does not earn its place (±12.4 ft borings only, ±12.2 with the TEM, ±12.8 for their plain average; r = 0.45 over 13 holes)", interp.declared.join() === "temwaste,temseep" && interp.wasteAnswered && interp.waste.finding === "flat" && interp.waste.kind === "flat" && /^Between holes the logged base varies more than 13 borings resolve/.test(interp.waste.said) && interp.waste.shown === interp.waste.said && interp.waste.listed === 9 && interp.waste.borings === "±12.4 ft · used" && interp.waste.tem === "±12.2 ft" && interp.waste.mean === "±12.8 ft" && interp.waste.r === "r = 0.45 · 13 holes" && /yd³/.test(interp.waste.volume) && interp.waste.unit === "ft of waste" && interp.waste.have > 2500 && interp.waste.have < 3305 && interp.waste.files === 1 && interp.se.unit === "ft, standard error" && interp.se.lo === 0, `${interp.waste.said} · ${interp.waste.volume} · ${interp.waste.have} dry nodes · ${interp.waste.files} file`);
+    check(mode, "the conductive zones 0 to 100 ft under the impoundment's water: conductive below 6.32 Ω·m, the least-resistive way to the lake 951 ft long and 10.0 Ω·m at its worst point, no zone joining the two; set by hand above that, one does", interp.seepAnswered && interp.seep.finding === "path" && /^6\.32 Ω·m · the band's most conductive tenth/.test(interp.seep.below) && interp.seep.low === "10.0 Ω·m" && interp.seep.length === "951 ft" && /^10\.5 Ω·m/.test(interp.seep.median) && interp.seep.joined === "none" && /1,236–1,336 ft elevation/.test(interp.seep.band) && interp.seep.unit === "Ω·m" && interp.seep.thr === "" && interp.seep.shown === interp.seep.said && /^A continuous zone below 10\.1 Ω·m joins/.test(interp.joined.said) && interp.joined.below === "10.1 Ω·m · set by hand" && interp.off.join() === "false,false,false", `${interp.seep.said} · ${interp.seep.below} · route ${interp.seep.length} · by hand: ${interp.joined.said}`);
+
     // the ground cut open to the slice: a rectangle of the survey's surface lowered, wearing the model that is under it.
     // The model is a block of colour on the GPU, so moving the cut or deepening it is a number in the frame: nothing is asked for.
     const cutc = await S(async () => {

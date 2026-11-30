@@ -16,7 +16,7 @@ import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
 import { STORM } from "./storm.ts";
 import type { Compute } from "./compute.ts";
-import { attachTem, MAP, SLICE, soundingAt, soundingChart, type Models, type Tem } from "./tem.ts";
+import { attachTem, MAP, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
 
 type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
 type Symbol = { shape: string; size: number; color: string; outline?: string };
@@ -183,7 +183,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const onCount = tree.layers.filter(l => l.on).length;
     toggle.querySelector("b")!.textContent = String(onCount);
     const slice = tree.layers.find(l => l.id === SLICE);
-    if (slice) tem.sync(slice.on, !!tree.layers.find(l => l.id === MAP)?.on);
+    const isOn = (id: string) => !!tree.layers.find(l => l.id === id)?.on;
+    if (slice) tem.sync(slice.on, isOn(MAP), isOn(WASTE), isOn(SEEP));
     body.replaceChildren();
     const words = query.split(/\s+/).filter(Boolean);
     let shown = 0;
@@ -246,7 +247,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           if (l.provenance) row.title = l.provenance;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === MAP && tem.map.why())))) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())))) row.append(el("i", "wait"));
           else if (l.worked) { /* worked out, not counted */ }
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
@@ -364,6 +365,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           // and one that is worked out has what it is worked out by under it: where the slice is cut
           if (l.on && l.id === SLICE) sec.append(tem.controls());
           if (l.on && l.id === MAP) sec.append(tem.map.controls());
+          if (l.on && l.id === WASTE) sec.append(tem.waste.controls());
+          if (l.on && l.id === SEEP) sec.append(tem.seep.controls());
         }
       }
       body.append(sec);

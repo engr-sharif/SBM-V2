@@ -608,9 +608,26 @@ lowered). So deepening the cut, or moving it, asks for nothing and works
 nothing out: the slider moves and the next frame is the cut at that depth.
 Straight down on a sounding the floor's pixel is the scale's own colour for
 the slice's value there (62, 192, 183 drawn for 58, 194, 187 at 30 ft), on
-both renderers. Not yet: the cut's rectangle dragged on the view, sections
-standing alone, the base of waste and the conductive route as layers, the
-probe's card, the exports.
+both renderers.
+
+**What the TEM says about the waste and the water.** Two more layers are read
+against more than the model: the pack carries, beside the soundings, the
+native contact each 2025 boring logged, EA's water bodies and the
+impoundment's surveyed water level (`g/tem_ref`, read back whole by the
+verify). *The base of waste* is those contacts kriged over the survey
+footprint less open water, with the depth of the TEM's steepest drop in
+resistivity as a drift only where it cuts the leave-one-out error by a tenth
+— and here it does not: ±12.4 ft from the borings alone, ±12.2 with the TEM,
+±12.8 for the holes' plain average, r = 0.45 over 13 holes; the layer's own
+sentence says so. *The conductive zones* are the harmonic-mean resistivity of
+a band of elevations under the impoundment's water, what of it is conductive,
+and the least-resistive way through it from the impoundment to the lake: 0 to
+100 ft under the water, conductive below 6.32 Ω·m, the way 951 ft long and
+10.0 Ω·m at its worst point, no zone joining the two waters; a threshold set
+by hand above that joins them. Both are the current app's kernels and its
+recorded numbers. Not yet: the route and the proposed borings drawn on the
+view, the cut's rectangle dragged, sections standing alone, the probe's card,
+the exports.
 
 **What a card is about stays in sight.** A sheet across the view (a card on a
 phone, a drawer anywhere) covers part of it. When a card opens for something
@@ -618,7 +635,7 @@ the sheet now covers, the view moves it — up or down only, at the scale it
 had — into the part still showing; with nothing across the view, or for
 something whose middle is not on the view at all, nothing moves.
 
-About 260 native tests cover the rules. Known and not yet done: the photograph is
+About 265 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

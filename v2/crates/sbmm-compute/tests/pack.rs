@@ -511,3 +511,51 @@ fn a_tem_map_is_derived_from_the_same_grid_with_the_recorded_numbers() {
     let id = h.start(r#"{"kind":"temmap","what":"top","thr":0.01}"#).unwrap();
     assert!(matches!(h.step(id), Step::Fail(why) if why.contains("nothing below")));
 }
+
+/// The two interpretations of the TEM, with the numbers the current app
+/// records for them (its handover file, v38): the base of waste, where the
+/// TEM does not earn its place, and the conductive zones between the
+/// impoundment and the lake.
+#[test]
+fn the_tem_interpretations_answer_the_recorded_numbers() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let row = |r: &serde_json::Value, k: &str| r["rows"].as_array().unwrap().iter().find(|x| x[0] == k).map(|x| x[1].as_str().unwrap().to_string()).unwrap_or_default();
+    // the base of waste: r = 0.45 over 13 holes; ±12.4 ft borings only, ±12.2 with the TEM, ±12.8 for the average
+    let (w, files) = run(&mut h, &pack, r#"{"kind":"temwaste"}"#);
+    assert_eq!((files, h.gridded()), (2, 1), "the reference, the soundings, one gridding");
+    assert_eq!(row(&w, "Error, borings only"), "±12.4 ft · used");
+    assert_eq!(row(&w, "Error, borings + TEM"), "±12.2 ft");
+    assert_eq!(row(&w, "Error, average of holes"), "±12.8 ft");
+    assert_eq!(row(&w, "TEM break vs contact"), "r = 0.45 · 13 holes");
+    assert_eq!((w["finding"].as_str(), w["method"].as_str()), (Some("flat"), Some("borings")));
+    assert_eq!(w["targets"].as_array().unwrap().len(), 5);
+    let v: sbmm_core::catalog::Values = serde_json::from_value(w["values"].clone()).unwrap();
+    v.check().unwrap();
+    assert!(!v.log && v.unit == "ft of waste" && v.stops.len() == 7);
+    // open water is out of it: fewer nodes than the model reaches
+    assert!(w["have"].as_u64().unwrap() < 3305 && w["have"].as_u64().unwrap() > 2500, "{}", w["have"]);
+    // the standard error is another picture of the same map; it is nothing at a hole
+    let (se, _) = run(&mut h, &pack, r#"{"kind":"temwaste","show":"se"}"#);
+    let sv: sbmm_core::catalog::Values = serde_json::from_value(se["values"].clone()).unwrap();
+    assert!(sv.lo == 0.0 && sv.unit == "ft, standard error" && se["rows"] == w["rows"]);
+    println!("TEM base of waste: {} | {} | {}", w["said"].as_str().unwrap(), row(&w, "Waste volume"), row(&w, "Thickness, mean · max"));
+
+    // the conductive zones, 0–100 ft under the water: threshold 6.32 ohm-m, bottleneck 10.04, band median 10.5, route 951 ft, none joining
+    let (z, files) = run(&mut h, &pack, r#"{"kind":"temseep"}"#);
+    assert_eq!((files, h.gridded()), (0, 1));
+    assert!(row(&z, "Conductive below").starts_with("6.32 Ω·m · the band's most conductive tenth"), "{}", row(&z, "Conductive below"));
+    assert_eq!(row(&z, "Lowest connecting ρ"), "10.0 Ω·m");
+    assert_eq!(row(&z, "Route length"), "951 ft");
+    assert!(row(&z, "Band median ρ").starts_with("10.5 Ω·m"), "{}", row(&z, "Band median ρ"));
+    assert_eq!(row(&z, "Zones joining both"), "none");
+    assert!((z["route"]["bottleneck"].as_f64().unwrap() - 10.04).abs() < 0.005);
+    assert!(row(&z, "Band").contains("1,236–1,336 ft elevation") && row(&z, "Band").contains("1,336.45 ft"), "{}", row(&z, "Band"));
+    let pts = z["route"]["pts"].as_array().unwrap();
+    assert!(pts.len() > 10);
+    println!("TEM conductive zones: {} | {} points on the route", z["said"].as_str().unwrap(), pts.len());
+    // a threshold set by hand above the bottleneck joins the two waters
+    let (j, _) = run(&mut h, &pack, r#"{"kind":"temseep","thr":10.1}"#);
+    assert_eq!((j["finding"].as_str(), row(&j, "Conductive below").as_str()), (Some("joined"), "10.1 Ω·m · set by hand"));
+    assert!(h.start(r#"{"kind":"temseep","top":50,"bot":20}"#).is_err() && h.start(r#"{"kind":"temwaste","map":"guess"}"#).is_err());
+}

@@ -18,6 +18,11 @@ import type { Engine } from "./pkg/sbmm_web.js";
 /** The layer a slice is drawn on, and the one a derived map is. */
 export const SLICE = "invest/tem_slice";
 export const MAP = "invest/tem_map";
+/** Two interpretations of the model: the base of waste, and the conductive zones between the impoundment and the lake. */
+export const WASTE = "invest/tem_waste";
+export const SEEP = "invest/tem_seep";
+const WASTE_STORE = "sbv2.temwaste.v1";
+const SEEP_STORE = "sbv2.temseep.v1";
 const STORE = "sbv2.tem.v1";
 const MAP_STORE = "sbv2.temmap.v1";
 
@@ -47,9 +52,42 @@ export type Block = { values: { rect: [number, number, number, number] }; layers
 export type MapSetting = { what: "interval" | "top"; datum: "depth" | "elev"; top: number; bot: number; ztop: number; zbot: number; ishow: "rhoG" | "rhoL" | "rhoT" | "cond" | "aniso"; thr: number; dir: "below" | "above"; from: number; tshow: "depth" | "elev" | "thick" };
 /** What the worker answers for one. */
 export type Derived = { values: unknown; cells: string; what: string; title: string; said: string; have: number; rows: [string, string][]; note: string };
+/** The base of waste: mapped from what, shown as what. */
+export type WasteSetting = { map: "auto" | "borings" | "tem"; show: "thick" | "se" };
+/** The conductive zones: the band (feet under the impoundment's water, top to bottom) and the resistivity under which ground is conductive (0: the band's most conductive tenth). */
+export type SeepSetting = { band: string; thr: number };
+/** What the worker answers for either. */
+export type Read = { values: unknown; cells: string; have: number; rows: [string, string][]; said: string; finding: string; note: string };
+type Part<S> = { controls(): HTMLElement; setting(): S; set(change: Partial<S>): Promise<void>; shown(): Read | null; why(): string };
+/** js/teminterp.js `BANDS`. */
+export const BANDS: [string, number, number][] = [["0-50", 0, 50], ["0-100", 0, 100], ["50-150", 50, 150], ["100-200", 100, 200]];
+
+/** The job the base of waste asks, on the grid the slice's setting names. */
+export function wasteJobOf(w: WasteSetting, s: Setting): Record<string, unknown> {
+  return { kind: "temwaste", method: s.method, map: w.map, show: w.show };
+}
+/** And the conductive zones'. */
+export function seepJobOf(z: SeepSetting, s: Setting): Record<string, unknown> {
+  const b = BANDS.find(b => b[0] === z.band) ?? BANDS[1]!;
+  return { kind: "temseep", method: s.method, top: b[1], bot: b[2], thr: z.thr > 0 ? z.thr : 0 };
+}
+export function wasteSettingFrom(text: string | null): WasteSetting {
+  let was: Partial<WasteSetting> = {};
+  try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<WasteSetting>; } catch { /* the default */ }
+  return { map: was.map === "borings" || was.map === "tem" ? was.map : "auto", show: was.show === "se" ? "se" : "thick" };
+}
+export function seepSettingFrom(text: string | null): SeepSetting {
+  let was: Partial<SeepSetting> = {};
+  try { was = (JSON.parse(text ?? "{}") ?? {}) as Partial<SeepSetting>; } catch { /* the default */ }
+  return { band: BANDS.some(b => b[0] === was.band) ? was.band! : "0-100", thr: typeof was.thr === "number" && Number.isFinite(was.thr) && was.thr > 0 ? was.thr : 0 };
+}
+
 export type Tem = {
-  /** A layer was switched on or off, or the panel was drawn again. */
-  sync(on: boolean, mapOn: boolean): void;
+  /** A layer was switched on or off, or the panel was drawn again: which of the TEM's layers are on. */
+  sync(on: boolean, mapOn: boolean, wasteOn?: boolean, seepOn?: boolean): void;
+  /** The two interpretations. */
+  waste: Part<WasteSetting>;
+  seep: Part<SeepSetting>;
   /** The slice's controls: one element, kept, so a slider being dragged stays itself. */
   controls(): HTMLElement;
   setting(): Setting;
@@ -351,7 +389,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   const change = (c: Partial<Setting>): Promise<void> => {
     const done = S.change(c);
     applyCut();
-    if ("method" in c || "blend" in c) { paintMap(); void M.work(); }
+    if ("method" in c || "blend" in c) { paintMap(); void M.work(); void W.R.work(); void Z.R.work(); }
     return done;
   };
   cut.onchange = () => {
@@ -446,14 +484,62 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   tDir.onchange = () => void M.change({ dir: tDir.value as MapSetting["dir"] });
   tThr.onchange = () => { const v = Number(tThr.value); if (v > 0 && Number.isFinite(v)) void M.change({ thr: v }); };
   tShow.onchange = () => void M.change({ tshow: tShow.value as MapSetting["tshow"] });
+  // ---- the two interpretations: a few choices each, the sentence that says what was found, and the numbers under it
+  const pickOf = <T extends string>(label: string, of: [T, string][]) => { const s = el("select"); s.setAttribute("aria-label", label); for (const [v, name] of of) { const o = el("option", "", name); o.value = v; s.append(o); } return s; };
+  const read = <Z extends object>(layer: string, store: string, first: Z, job: (z: Z) => Record<string, unknown>, asks: (HTMLElement | string)[], put: (z: Z) => void) => {
+    const b = el("div", "worked");
+    b.dataset.layer = layer;
+    const ask = el("div", "ask");
+    ask.append(...asks);
+    const out = el("output");
+    const rows = el("dl", "rows");
+    const foot = el("p", "note");
+    b.append(ask, out, rows, foot);
+    const paintIt = () => {
+      put(R.set);
+      b.classList.toggle("busy", R.busy);
+      const now = R.current();
+      if (now) {
+        out.textContent = now.said;
+        out.dataset.finding = now.finding;
+        rows.replaceChildren(...now.rows.flatMap(([k, v]) => [el("dt", "", k), el("dd", "", v)]));
+        foot.textContent = now.note;
+      } else if (R.why && !R.busy) { out.textContent = `No map: ${R.why}.`; rows.replaceChildren(); foot.textContent = ""; }
+      else if (!R.shown) { out.textContent = R.busy ? "Working it out…" : ""; }
+    };
+    const R = worked<Z, Read>({ engine, compute, kick, redraw, layer, store, first, key: z => JSON.stringify(job(z)), job, paint: () => paintIt() });
+    paintIt();
+    return { R, box: b, paint: paintIt };
+  };
+  const wMap = pickOf<WasteSetting["map"]>("Mapped from", [["auto", "Whichever holds better"], ["borings", "Borings only"], ["tem", "Borings + TEM"]]);
+  const wShow = pickOf<WasteSetting["show"]>("Shown as", [["thick", "Thickness"], ["se", "Standard error"]]);
+  const W = read<WasteSetting>(WASTE, WASTE_STORE, wasteSettingFrom(kept(WASTE_STORE)), w => wasteJobOf(w, S.set), [wMap, wShow], w => { wMap.value = w.map; wShow.value = w.show; });
+  wMap.onchange = () => void W.R.change({ map: wMap.value as WasteSetting["map"] });
+  wShow.onchange = () => void W.R.change({ show: wShow.value as WasteSetting["show"] });
+  const zBand = pickOf("Band, feet under the impoundment's water", BANDS.map(([id, a, b]) => [id, `${a}–${b} ft under the water`] as [string, string]));
+  const zThr = el("input");
+  zThr.type = "number";
+  zThr.step = "any";
+  zThr.min = "0";
+  zThr.placeholder = "auto";
+  zThr.setAttribute("aria-label", "Conductive below, Ω·m (empty: the band's most conductive tenth)");
+  zThr.title = "Ground is conductive below this resistivity; empty, the band's most conductive tenth";
+  const Z = read<SeepSetting>(SEEP, SEEP_STORE, seepSettingFrom(kept(SEEP_STORE)), z => seepJobOf(z, S.set), [zBand, "below", zThr, "Ω·m"], z => { zBand.value = z.band; if (document.activeElement !== zThr) zThr.value = z.thr > 0 ? String(z.thr) : ""; });
+  zBand.onchange = () => void Z.R.change({ band: zBand.value });
+  zThr.onchange = () => { const v = Number(zThr.value); void Z.R.change({ thr: zThr.value !== "" && v > 0 && Number.isFinite(v) ? v : 0 }); };
+  const part = <Z2 extends object>(x: { R: ReturnType<typeof worked<Z2, Read>>; box: HTMLElement }): Part<Z2> => ({ controls: () => x.box, setting: () => ({ ...x.R.set }), set: c => x.R.change(c), shown: () => x.R.current(), why: () => x.R.why });
   paint();
   paintMap();
 
   return {
-    sync(on, mapOn) {
+    waste: part(W),
+    seep: part(Z),
+    sync(on, mapOn, wasteOn = false, seepOn = false) {
       const was = S.on;
       S.sync(on);
       M.sync(mapOn);
+      W.R.sync(wasteOn);
+      Z.R.sync(seepOn);
       if (was !== on || (on && S.set.cut)) applyCut();
     },
     controls: () => box,

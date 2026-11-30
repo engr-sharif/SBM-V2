@@ -24,6 +24,9 @@ use sbmm_core::catalog::{Stop, Values};
 use sbmm_kernels::geom::js_pow;
 use sbmm_kernels::tem::{TemJob, TemMethod, TemResult, VgType};
 use sbmm_kernels::temmap::{temmap, TemDatum, TemDir, TemMapJob, TemMapResult, TemMapWhat, TemStats};
+use sbmm_kernels::temseep::{temseep, TemSeepJob};
+use sbmm_kernels::temwaste::{temwaste, TemWasteJob, WasteHole, WasteMethod};
+use sbmm_kernels::point_in_poly;
 use sbmm_kernels::{js_round, js_to_fixed};
 use serde_json::{json, Value};
 
@@ -612,6 +615,197 @@ pub fn map_json(s: &Soundings, how: &How, r: &TemResult, map: &Map, blend: bool)
         "note": format!("thickness-weighted over the model's layers · {} · interpolated from {} soundings · interpreted, planning-level", how.method_said(), thousands(s.n as f64, 0)),
         "depths": { "top_ft": s.top_ft, "bot_ft": s.bot_ft, "deepest_ft": s.deepest() },
         "elev": s.elev_range(),
+    }))
+}
+
+// ---------------------------------------------------------- interpretations --
+
+/// The pack's key for what the interpretations read beside the model.
+pub const REF: &str = "g/tem_ref";
+/// js/teminterp.js: a thickness of waste; a standard error.
+pub const RAMP_T: [&str; 7] = ["#FFF1BF", "#FDD589", "#F9AE52", "#EB7F2E", "#C9561D", "#963813", "#5E230B"];
+pub const RAMP_E: [&str; 6] = ["#E6F0F4", "#B8D2DF", "#88B3CA", "#5A93B4", "#33729A", "#1C5177"];
+/// The band map's colours (the slice's, less its last).
+const HYDRO_BAND: usize = 10;
+
+/// What the interpretations read beside the model: the borings' logged native
+/// contacts, EA's water bodies, and the impoundment's surveyed water level.
+pub struct Reference {
+    pub holes: Vec<WasteHole>,
+    pub water: Vec<(String, Vec<[f64; 2]>)>,
+    pub level: Option<f64>,
+}
+
+impl Reference {
+    pub fn from_json(text: &str) -> Result<Reference, String> {
+        let d: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let holes = d["holes"].as_array().map(|a| a.iter().filter_map(|h| Some(WasteHole { id: h["id"].as_str()?.to_string(), x: h["x"].as_f64()?, y: h["y"].as_f64()?, d: h["d"].as_f64()? })).collect()).unwrap_or_default();
+        let water = d["water"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|w| Some((w["name"].as_str()?.to_string(), w["ring"].as_array()?.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect::<Vec<_>>()))).filter(|(_, r)| r.len() >= 3).collect())
+            .unwrap_or_default();
+        Ok(Reference { holes, water, level: d["water_level_ft"].as_f64() })
+    }
+    /// `tiRing`: the first water body of that name.
+    pub fn ring(&self, name: &str) -> Option<&[[f64; 2]]> {
+        self.water.iter().find(|(n, _)| n == name).map(|(_, r)| r.as_slice())
+    }
+    /// `holesNear`: every logged native contact within 400 ft of the grid.
+    pub fn holes_near(&self, r: &TemResult) -> Vec<WasteHole> {
+        let pad = 400.0;
+        let (x1, y1) = (r.x0 + (r.nx - 1) as f64 * r.dx, r.y0 + (r.ny - 1) as f64 * r.dx);
+        self.holes.iter().filter(|h| h.x >= r.x0 - pad && h.x <= x1 + pad && h.y >= r.y0 - pad && h.y <= y1 + pad).cloned().collect()
+    }
+    /// `dryMask`: the model's nodes less those under open water — a thickness
+    /// of waste under the impoundment or the lake is not a quantity anyone
+    /// digs. Answers the mask and how many nodes it took out.
+    pub fn dry_mask(&self, r: &TemResult) -> (Vec<u8>, usize) {
+        let mut dry = r.mask.clone();
+        let mut wet = 0;
+        for id in 0..r.nx * r.ny {
+            let (x, y) = (r.x0 + (id % r.nx) as f64 * r.dx, r.y0 + (id / r.nx) as f64 * r.dx);
+            if dry[id] != 0 && self.water.iter().any(|(_, ring)| point_in_poly(x, y, ring)) {
+                dry[id] = 0;
+                wet += 1;
+            }
+        }
+        (dry, wet)
+    }
+    /// `masksFor`: the model's nodes inside a water body.
+    fn nodes_in(&self, r: &TemResult, ring: &[[f64; 2]]) -> Vec<u8> {
+        (0..r.nx * r.ny).map(|id| (r.mask[id] != 0 && point_in_poly(r.x0 + (id % r.nx) as f64 * r.dx, r.y0 + (id / r.nx) as f64 * r.dx, ring)) as u8).collect()
+    }
+}
+
+/// What the base-of-waste map shows: the thickness, or its standard error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WasteShow {
+    Thick,
+    Se,
+}
+
+fn grid_out(values: &Values, cells: &[f32]) -> (String, usize) {
+    let bytes: Vec<u8> = cells.iter().flat_map(|c| c.to_le_bytes()).collect();
+    (base64::engine::general_purpose::STANDARD.encode(bytes), cells.iter().filter(|c| !c.is_nan()).count() * (values.size[0] > 0) as usize)
+}
+
+/// The base of waste (js/teminterp.js `runWaste`, `wasteRows`, `wasteFinding`):
+/// the borings' logged native contacts kriged over the dry survey footprint,
+/// with the TEM's break depth as a drift only where it earns its place.
+pub fn waste_json(s: &Soundings, r: &TemResult, refd: &Reference, method: WasteMethod, targets: usize, show: WasteShow) -> Result<Value, String> {
+    let (dry, wet) = refd.dry_mask(r);
+    let mut model = r.model(&s.top_ft, &s.bot_ft);
+    model.mask = &dry;
+    let mut job = TemWasteJob::new(model, refd.holes_near(r));
+    (job.method, job.targets) = (method, Some(targets));
+    let w = temwaste(&job).map_err(|e| e.0)?;
+    let (Some(b), Some(t)) = (w.cv.borings, w.cv.tem) else { return Err("too few borings inside the survey to say how well a map of them holds".into()) };
+    let m = if w.method == WasteMethod::Tem { t } else { b };
+    let values = match show {
+        WasteShow::Se => scaled(r, 0.0, up5(w.se.iter().filter(|v| !v.is_nan()).fold(0.0f64, |a, v| a.max(*v as f64)), 5.0), false, "ft, standard error", RAMP_E.iter().copied()),
+        WasteShow::Thick => {
+            let mn = w.depth.iter().filter(|v| !v.is_nan()).fold(f64::INFINITY, |a, v| a.min(*v as f64));
+            let lo = if mn.is_finite() { ((mn / 5.0).floor() * 5.0).max(0.0) } else { 0.0 };
+            scaled(r, lo, (lo + 5.0).max(up5(w.max_ft, 5.0)), false, "ft of waste", RAMP_T.iter().copied())
+        }
+    };
+    let cells = north_first(r, if show == WasteShow::Se { &w.se } else { &w.depth });
+    let (grid, have) = grid_out(&values, &cells);
+    let inside = w.holes.iter().filter(|h| h.in_survey).count();
+    let used = |k: WasteMethod| if w.method == k { " · used" } else { "" };
+    let word = |k: WasteMethod| match k {
+        WasteMethod::Tem => "borings + TEM",
+        _ => "borings only",
+    };
+    let rows = vec![
+        ["Waste volume".to_string(), format!("{} yd³ · over the {} dry acres of the survey footprint", crate::two_figures(w.volume_yd3), acres(w.cells as f64 * w.dx * w.dx))],
+        ["Waste ≥ 1 ft thick".into(), format!("{} ac", acres(w.area_ft2))],
+        ["Thickness, mean · max".into(), format!("{} · {} ft", thousands(w.mean_ft, 1), thousands(w.max_ft, 1))],
+        ["Map from".into(), format!("{} · {} holes{}", word(w.method), m.holes, if w.asked == WasteMethod::Auto { " · chosen by cross-validation" } else { "" })],
+        ["Error, borings only".into(), format!("±{} ft{}", thousands(b.rmse, 1), used(WasteMethod::Borings))],
+        ["Error, borings + TEM".into(), format!("±{} ft{}", thousands(t.rmse, 1), used(WasteMethod::Tem))],
+        ["Error, average of holes".into(), format!("±{} ft", thousands(w.cv.mean.rmse, 1))],
+        ["TEM break vs contact".into(), format!("r = {} · {} holes", t.r.map_or("—".into(), |v| thousands(v, 2)), t.holes)],
+        ["Variogram".into(), format!("exponential · {} ft · nugget {} %", thousands(m.range, 0), js_round(m.nug_ratio * 100.0))],
+    ];
+    let (said, kind) = if w.method == WasteMethod::Tem {
+        (format!("TEM improves the map: ±{} ft against ±{} ft from the borings alone.", thousands(t.rmse, 1), thousands(b.rmse, 1)), "tem")
+    } else if b.rmse.min(t.rmse) >= w.cv.mean.rmse * 0.95 {
+        (format!("Between holes the logged base varies more than {} borings resolve: the map's error is ±{} ft against ±{} ft for their plain average, and the TEM does not close the gap (±{} ft).", w.cv.mean.n, thousands(b.rmse, 1), thousands(w.cv.mean.rmse, 1), thousands(t.rmse, 1)), "flat")
+    } else {
+        (format!("TEM does not improve on the borings here: ±{} ft against ±{} ft.", thousands(t.rmse, 1), thousands(b.rmse, 1)), "borings")
+    };
+    Ok(json!({
+        "values": values, "cells": grid, "have": have, "rows": rows, "said": said, "finding": kind,
+        "note": format!("logged native contacts, leave-one-out over the {inside} holes inside the survey · {wet} nodes under open water left out · planning-level, 2 significant figures · interpreted"),
+        "method": w.method.as_str(),
+        "holes": w.holes.iter().map(|h| json!({ "id": h.id, "x": h.x, "y": h.y, "d": h.d, "in_survey": h.in_survey, "loo": h.loo })).collect::<Vec<_>>(),
+        "targets": w.targets.iter().map(|t| json!({ "x": t.x, "y": t.y, "depth_ft": t.depth, "se_ft": t.se })).collect::<Vec<_>>(),
+    }))
+}
+
+/// The conductive zones (`runSeep`, `seepRows`, `seepFinding`): the harmonic-mean
+/// resistivity of a band of elevations below the impoundment's surveyed water
+/// (`top` to `bot` ft under it), what of it is conductive (under `thr` ohm-m,
+/// or the band's most conductive tenth when that is not above zero), and the
+/// least-resistive way from the impoundment to the lake.
+pub fn seep_json(s: &Soundings, r: &TemResult, refd: &Reference, top: f64, bot: f64, thr: f64) -> Result<Value, String> {
+    let level = refd.level.ok_or("the impoundment's surveyed water level is not in this pack")?;
+    let (Some(herman), Some(lake)) = (refd.ring("Herman Impoundment"), refd.ring("Clear Lake")) else { return Err("the impoundment or the lake is not among this pack's water bodies".into()) };
+    let (src, dst) = (refd.nodes_in(r, herman), refd.nodes_in(r, lake));
+    let mut job = TemSeepJob::new(r.model(&s.top_ft, &s.bot_ft), level - top, level - bot);
+    (job.thr, job.src, job.dst) = (thr.max(0.0), Some(src.as_slice()), Some(dst.as_slice()));
+    let z = temseep(&job).map_err(|e| e.0)?;
+    let mut v: Vec<f64> = z.rho.iter().filter(|x| x.is_finite()).map(|x| *x as f64).collect();
+    if v.is_empty() {
+        return Err("the model does not reach this band".into());
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let q = |f: f64| v[(js_round(f * (v.len() - 1) as f64) as usize).min(v.len() - 1)];
+    let (mut lo, mut hi) = (to_precision(q(0.02), 2), to_precision(q(0.98), 2));
+    if !(hi > lo) {
+        (lo, hi) = (z.stats.min * 0.9, z.stats.max * 1.1);
+    }
+    let values = scaled(r, lo, hi, true, "Ω·m", HYDRO.iter().take(HYDRO_BAND).copied());
+    let cells = north_first(r, &z.rho);
+    let (grid, have) = grid_out(&values, &cells);
+    let band = format!("{}–{} ft elevation", thousands(level - bot, 0), thousands(level - top, 0));
+    let mut rows = vec![
+        ["Band".to_string(), format!("{band} · {}–{} ft below the impoundment's water, {} ft", thousands(top, 0), thousands(bot, 0), thousands(level, 2))],
+        ["Conductive below".into(), format!("{} Ω·m · {}", ohm(z.thr), if z.thr_auto { "the band's most conductive tenth" } else { "set by hand" })],
+    ];
+    match &z.route {
+        Some(p) => rows.extend([
+            ["Lowest connecting ρ".to_string(), format!("{} Ω·m", ohm(p.bottleneck))],
+            ["Route length".into(), format!("{} ft", thousands(p.length_ft, 0))],
+            ["Route median ρ".into(), format!("{} Ω·m", ohm(p.median))],
+            ["Route below threshold".into(), format!("{} %", js_round(p.below_frac * 100.0))],
+        ]),
+        None => rows.push(["Route".into(), "none in this band".into()]),
+    }
+    rows.extend([
+        ["Conductive area".to_string(), format!("{} ac", acres(z.area_ft2))],
+        ["Zones joining both".into(), if z.linked_zones > 0 { z.linked_zones.to_string() } else { "none".into() }],
+        ["Band median ρ".into(), format!("{} Ω·m · {} nodes", ohm(z.stats.p50), thousands(z.stats.n as f64, 0))],
+        ["Band 10–90 %".into(), format!("{}–{} Ω·m", ohm(z.stats.p10), ohm(z.stats.p90))],
+    ]);
+    let (said, kind) = match &z.route {
+        None => ("The model does not reach both waters in this band.".to_string(), "none"),
+        Some(_) if z.linked_zones > 0 => (format!("A continuous zone below {} Ω·m joins the Herman impoundment to Clear Lake in this band.", ohm(z.thr)), "joined"),
+        Some(p) => {
+            let rel = p.bottleneck / z.stats.p50;
+            if rel < 1.0 {
+                (format!("The most conductive connection reaches {} Ω·m at its worst point — {} % below the band's median of {} Ω·m.", ohm(p.bottleneck), js_round((1.0 - rel) * 100.0), ohm(z.stats.p50)), "path")
+            } else {
+                (format!("The most conductive connection reaches {} Ω·m at its worst point — no lower than the band's median of {} Ω·m.", ohm(p.bottleneck), ohm(z.stats.p50)), "weak")
+            }
+        }
+    };
+    Ok(json!({
+        "values": values, "cells": grid, "have": have, "rows": rows, "said": said, "finding": kind,
+        "note": format!("harmonic mean over the band · the impoundment's water as surveyed, {} ft · interpreted, planning-level", thousands(level, 2)),
+        "threshold": z.thr, "linked": z.linked_zones,
+        "route": z.route.as_ref().map(|p| json!({ "pts": p.pts, "length_ft": p.length_ft, "bottleneck": p.bottleneck, "at": p.at, "median": p.median })),
     }))
 }
 

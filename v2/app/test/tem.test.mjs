@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cutAt, jobOf, mapJobOf, mapSettingFrom, settingFrom, soundingAt, soundingChart } from "../src/tem.ts";
+import { BANDS, cutAt, jobOf, mapJobOf, mapSettingFrom, seepJobOf, seepSettingFrom, settingFrom, soundingAt, soundingChart, wasteJobOf, wasteSettingFrom } from "../src/tem.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 let bad = 0;
@@ -41,6 +41,11 @@ check("an interval between elevations names them, the higher first", JSON.string
 const mbad = mapSettingFrom(JSON.stringify({ what: "bottom", datum: "elev", top: 50, bot: 20, ztop: 1200, zbot: 1250, ishow: "mean", thr: -3, dir: "sideways", from: -1, tshow: "depth" }));
 check("a spoiled map setting falls back value by value, and an interval kept upside down is the default's", JSON.stringify(mbad) === JSON.stringify({ ...mdef, datum: "elev" }), JSON.stringify(mbad));
 check("a kept one is read back", JSON.stringify(mapSettingFrom(JSON.stringify({ ...mdef, what: "top", thr: 25, dir: "above", from: 12, tshow: "thick" }))) === JSON.stringify({ ...mdef, what: "top", thr: 25, dir: "above", from: 12, tshow: "thick" }));
+
+// ---- the two interpretations' settings and jobs
+check("with nothing kept, the base of waste is mapped by whichever way holds better and shown as its thickness", JSON.stringify(wasteJobOf(wasteSettingFrom(null), def)) === JSON.stringify({ kind: "temwaste", method: "krig", map: "auto", show: "thick" }) && JSON.stringify(wasteSettingFrom(JSON.stringify({ map: "tem", show: "se" }))) === JSON.stringify({ map: "tem", show: "se" }) && JSON.stringify(wasteSettingFrom(JSON.stringify({ map: "guess", show: 3 }))) === JSON.stringify({ map: "auto", show: "thick" }) && JSON.stringify(wasteSettingFrom("{")) === JSON.stringify({ map: "auto", show: "thick" }));
+check("the conductive zones are looked for 0 to 100 ft under the impoundment's water, below the band's own most conductive tenth", JSON.stringify(seepJobOf(seepSettingFrom(null), def)) === JSON.stringify({ kind: "temseep", method: "krig", top: 0, bot: 100, thr: 0 }) && BANDS.length === 4);
+check("a band and a threshold set by hand are asked for; a band there is not, or a threshold not above zero, is the default", JSON.stringify(seepJobOf(seepSettingFrom(JSON.stringify({ band: "50-150", thr: 8 })), { ...def, method: "nn" })) === JSON.stringify({ kind: "temseep", method: "nn", top: 50, bot: 150, thr: 8 }) && JSON.stringify(seepSettingFrom(JSON.stringify({ band: "9-9", thr: -1 }))) === JSON.stringify({ band: "0-100", thr: 0 }));
 
 // ---- a sounding made by hand: three layers, 20 / 5 / 200 ohm-m
 const m = { n: 2, nl: 3, id: ["A", "B<1>"], x: [0, 10], y: [0, 0], z: [1300, 1310], top_ft: [0, 10, 30], bot_ft: [10, 30, 90], r: [20, 5, 200, 7, 7, 7], unit: "ohm-m" };

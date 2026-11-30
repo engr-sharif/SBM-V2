@@ -40,6 +40,57 @@ pub const SUB: &str = "Geophysics — TEM 2026";
 const DOT: &str = "#E7EEF2";
 const SOURCE: &str = "data/tem2026.json";
 
+/// What the TEM interpretations read beside the model (js/teminterp.js): the
+/// borings' logged native contacts, EA's water bodies, and the impoundment's
+/// surveyed water level. One small chunk, for the worker.
+pub const REF: &str = "g/tem_ref";
+const LOGS: &str = "data/borings_logs.json";
+const GIS: &str = "data/design_gis.json";
+const SURVEY: &str = "data/datasets/ds_survey_2026.json";
+
+fn source(repo: &Path, rel: &str) -> R<Option<Value>> {
+    let p = repo.join(rel);
+    if !p.exists() {
+        return Ok(None);
+    }
+    serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?).map(Some).map_err(|e| format!("{rel}: {e}"))
+}
+
+/// The reference as it travels, from the repository's own files; `None` when
+/// the borings' logs or EA's water bodies are not there to read.
+///
+/// * `holes`: every hole of the 2025 investigation with a logged native
+///   contact and a place (`holesNear` takes those near the grid);
+/// * `water`: the outer ring of each of EA's water polygons, by name
+///   (`dryMask` takes every one; `masksFor` the impoundment and the lake);
+/// * `water_level_ft`: the impoundment's water as surveyed in August 2026,
+///   where the survey's dataset has it.
+pub fn reference(repo: &Path) -> R<Option<Value>> {
+    let (Some(logs), Some(gis)) = (source(repo, LOGS)?, source(repo, GIS)?) else { return Ok(None) };
+    let holes: Vec<Value> = logs["holes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|h| {
+                    let (x, y, d) = (h["x"].as_f64()?, h["y"].as_f64()?, h["contacts"]["native_contact"].as_f64()?);
+                    (x.is_finite() && y.is_finite() && d.is_finite()).then(|| json!({ "id": h["id"].as_str().unwrap_or(""), "x": x, "y": y, "d": d }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let water: Vec<Value> = gis["features"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|f| f["properties"]["layer"] == "water" && f["geometry"]["type"] == "Polygon")
+                .map(|f| json!({ "name": f["properties"]["name"].as_str().unwrap_or(""), "ring": f["geometry"]["coordinates"][0] }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let level = source(repo, SURVEY)?.and_then(|s| s["points"].as_array()?.iter().find(|p| p["id"] == "Water Level")?["a"]["elevation"].as_f64());
+    Ok(Some(json!({ "holes": holes, "water": water, "water_level_ft": level, "from": format!("{LOGS}; {GIS} (layer water); {SURVEY} (Water Level)") })))
+}
+
 /// The soundings as the source has them.
 pub struct Tem {
     pub n: usize,
@@ -174,6 +225,33 @@ pub fn derived_layer(t: &Tem) -> Layer {
     l
 }
 
+/// The two interpretations' layers: worked out like the slice, and read against
+/// the borings and the water bodies as well.
+pub fn interpretation_layers() -> Vec<Layer> {
+    let mut waste = Layer::new(
+        "invest/tem_waste",
+        Some(SUB),
+        "Base of waste — the borings, and the TEM where it helps",
+        false,
+        vec![class("", None, Some(col("#EB7F2E", 0.85)), None)],
+        Some("How thick the waste is, between the holes: the native contact the 2025 borings logged, kriged over the survey footprint (open water left out), with the depth of the TEM's steepest drop in resistivity as a drift only where that cuts the leave-one-out error by a tenth. The error of each way is said beside it, and so is the error of the holes' plain average. Worked out when the layer is switched on. Interpreted, planning-level.".into()),
+    );
+    let mut seep = Layer::new(
+        "invest/tem_seep",
+        Some(SUB),
+        "Conductive zones — the impoundment to the lake",
+        false,
+        vec![class("", None, Some(col("#1F5FC9", 0.85)), None)],
+        Some("The resistivity of a band of elevations below the Herman Impoundment's surveyed water, as current running along it meets it (the harmonic mean); what of it is conductive; and the least-resistive way through it from the impoundment to Clear Lake, with the resistivity at that way's worst point: under that, no continuous conductive zone joins the two waters. Worked out when the layer is switched on. Interpreted, planning-level: a conductive zone is not a flow path.".into()),
+    );
+    for (l, job) in [(&mut waste, "temwaste"), (&mut seep, "temseep")] {
+        l.decl.chunk = String::new();
+        l.decl.props = None;
+        l.decl.worked = Some(job.into());
+    }
+    vec![waste, seep]
+}
+
 pub fn layers(repo: &Path) -> R<Vec<Layer>> {
     let Some(t) = Tem::read(repo)? else {
         println!("layers: no {SOURCE}: the TEM soundings are not packed");
@@ -181,8 +259,20 @@ pub fn layers(repo: &Path) -> R<Vec<Layer>> {
     };
     let l = layer(&t);
     println!("layers: tem_soundings: {} soundings of {} layers to {} ft; the models travel as {} bytes", t.n, t.nl, t.bot_ft.last().copied().unwrap_or(0.0), l.more[0].1.len());
+    let mut l = l;
+    let mut read = Vec::new();
+    match reference(repo)? {
+        Some(r) => {
+            read = interpretation_layers();
+            println!("layers: tem_ref: {} logged contacts, {} water bodies, water level {}", r["holes"].as_array().map_or(0, Vec::len), r["water"].as_array().map_or(0, Vec::len), r["water_level_ft"]);
+            l.more.push((REF.into(), serde_json::to_vec(&r).expect("the reference serialises")));
+        }
+        None => println!("layers: no {LOGS} or {GIS}: the TEM interpretations have nothing to read beside the model"),
+    }
     let (slice, derived) = (slice_layer(&t), derived_layer(&t));
-    Ok(vec![l, slice, derived])
+    let mut out = vec![l, slice, derived];
+    out.append(&mut read);
+    Ok(out)
 }
 
 /// The layer table's reference: a point a sounding, from the source.
@@ -214,9 +304,23 @@ pub fn check(repo: &Path, file: &dyn Fn(&str) -> R<Vec<u8>>, cat: &Catalog) -> R
     if bad > 0 || rows.len() != t.n {
         return Err(format!("{SOUNDINGS}: {bad} of {} rows are not their sounding's own model", rows.len()));
     }
+    // what the interpretations read beside the model: the sources' own, read back whole
+    let mut also = String::new();
+    if let Some(want) = reference(repo)? {
+        let got: Value = serde_json::from_slice(&file(REF)?).map_err(|e| format!("{REF}: {e}"))?;
+        if got != want {
+            return Err(format!("{REF}: not the logged contacts, water bodies and water level of the sources"));
+        }
+        let (holes, water) = (got["holes"].as_array().map_or(0, Vec::len), got["water"].as_array().map_or(0, Vec::len));
+        let named = |n: &str| got["water"].as_array().is_some_and(|a| a.iter().any(|w| w["name"] == n && w["ring"].as_array().is_some_and(|r| r.len() >= 4)));
+        if holes == 0 || !named("Herman Impoundment") || !named("Clear Lake") {
+            return Err(format!("{REF}: no logged contact, or no ring for the impoundment or for the lake"));
+        }
+        also = format!("; beside them {holes} logged native contacts, {water} water bodies and the impoundment's water at {} ft", got["water_level_ft"]);
+    }
     let all: Vec<f64> = t.r.clone();
     let (lo, hi) = (all.iter().cloned().fold(f64::MAX, f64::min), all.iter().cloned().fold(f64::MIN, f64::max));
-    Ok(Some(format!("TEM soundings: {} models of {} layers read back number for number ({} resistivities, {lo} to {hi} {}), every row its own model's", t.n, t.nl, t.r.len(), t.unit)))
+    Ok(Some(format!("TEM soundings: {} models of {} layers read back number for number ({} resistivities, {lo} to {hi} {}), every row its own model's{also}", t.n, t.nl, t.r.len(), t.unit)))
 }
 
 #[cfg(test)]

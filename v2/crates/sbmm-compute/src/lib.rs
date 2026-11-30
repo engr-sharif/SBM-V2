@@ -78,6 +78,12 @@ enum Job {
     /// The same gridded model as a block, slice under slice, for the engine to
     /// show where the ground is cut open.
     TemVolume { how: tem::How, blend: bool, layers: usize },
+    /// The base of waste: the borings' logged contacts kriged over the survey,
+    /// the TEM as a drift where it earns its place.
+    TemWaste { how: tem::How, method: sbmm_kernels::temwaste::WasteMethod, targets: usize, show: tem::WasteShow },
+    /// The conductive zones of a band of elevations under the impoundment's
+    /// water, and the least-resistive way from it to the lake.
+    TemSeep { how: tem::How, top: f64, bot: f64, thr: f64 },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -86,7 +92,7 @@ const AROUND: f64 = 24.0;
 const MOST_NODES: f64 = 40.0e6;
 
 /// Two significant figures, as a volume is reported: a planning-level number.
-fn two_figures(v: f64) -> String {
+pub(crate) fn two_figures(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return "0".into();
     }
@@ -316,6 +322,8 @@ pub struct Host {
     /// and the model gridded from them last, with how it was gridded.
     soundings: Option<Option<tem::Soundings>>,
     model: Option<(tem::How, sbmm_kernels::TemResult)>,
+    /// What the TEM interpretations read beside the model (`Some(None)`: the pack has none).
+    reference: Option<Option<tem::Reference>>,
     /// How many times the soundings have been gridded.
     gridded: u32,
     jobs: HashMap<u32, Job>,
@@ -334,7 +342,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, gridded: 0, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, reference: None, gridded: 0, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -385,6 +393,28 @@ impl Host {
                     return Err("a block of the model is 2 to 256 slices deep".into());
                 }
                 Job::TemVolume { how: tem::How::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true), layers }
+            }
+            Some("temwaste") => {
+                use sbmm_kernels::temwaste::WasteMethod;
+                let method = match j["map"].as_str() {
+                    None | Some("auto") => WasteMethod::Auto,
+                    Some("borings") => WasteMethod::Borings,
+                    Some("tem") => WasteMethod::Tem,
+                    Some(other) => return Err(format!("the base of waste is mapped from the borings, with the TEM, or by whichever holds better: not {other}")),
+                };
+                let show = match j["show"].as_str() {
+                    None | Some("thick") => tem::WasteShow::Thick,
+                    Some("se") => tem::WasteShow::Se,
+                    Some(other) => return Err(format!("the base of waste is not shown as {other}")),
+                };
+                Job::TemWaste { how: tem::How::from_json(&j)?, method, targets: j["targets"].as_u64().unwrap_or(5).min(20) as usize, show }
+            }
+            Some("temseep") => {
+                let (top, bot) = (j["top"].as_f64().unwrap_or(0.0), j["bot"].as_f64().unwrap_or(100.0));
+                if !(top >= 0.0 && bot > top && bot <= 1000.0) {
+                    return Err("a band runs down from a depth under the water to a greater one".into());
+                }
+                Job::TemSeep { how: tem::How::from_json(&j)?, top, bot, thr: j["thr"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) }
             }
             other => return Err(format!("no such job: {other:?}")),
         };
@@ -465,6 +495,25 @@ impl Host {
                 Ok(())
             }
             None => Err(Step::Need(self.ask(tem::CHUNK).into_iter().collect())),
+        }
+    }
+
+    /// What the interpretations read beside the model, from its chunk: `Err` with the file to fetch first.
+    fn reference(&mut self) -> Result<(), Step> {
+        if self.reference.is_some() {
+            return Ok(());
+        }
+        if !self.chunks.contains_key(tem::REF) {
+            self.reference = Some(None);
+            return Ok(());
+        }
+        match self.got.remove(tem::REF) {
+            Some(bytes) => {
+                let text = std::str::from_utf8(&bytes).map_err(|e| Step::Fail(format!("the TEM's reference: {e}")))?;
+                self.reference = Some(Some(tem::Reference::from_json(text).map_err(|e| Step::Fail(format!("the TEM's reference: {e}")))?));
+                Ok(())
+            }
+            None => Err(Step::Need(self.ask(tem::REF).into_iter().collect())),
         }
     }
 
@@ -595,6 +644,25 @@ impl Host {
                 }
                 let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
                 Step::Done(tem::volume_json(s, r, *blend, *layers))
+            }
+            Job::TemWaste { how, .. } | Job::TemSeep { how, .. } => {
+                if let Err(step) = self.reference() {
+                    return step;
+                }
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                let Some(Some(refd)) = &self.reference else { return Step::Fail("this pack has no borings or water bodies for the TEM to be read against".into()) };
+                let answer = match job {
+                    Job::TemWaste { method, targets, show, .. } => tem::waste_json(s, r, refd, *method, *targets, *show),
+                    Job::TemSeep { top, bot, thr, .. } => tem::seep_json(s, r, refd, *top, *bot, *thr),
+                    _ => unreachable!("matched above"),
+                };
+                match answer {
+                    Ok(v) => Step::Done(v),
+                    Err(why) => Step::Fail(why),
+                }
             }
             Job::TemMap { how, map, blend } => {
                 if let Err(step) = self.gridded_as(how) {
