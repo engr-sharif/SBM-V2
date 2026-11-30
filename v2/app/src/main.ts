@@ -13,6 +13,7 @@ import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
 import { attachTools } from "./tools.ts";
+import { Compute } from "./compute.ts";
 
 const q = new URLSearchParams(location.search);
 const T: Record<string, number> = {};
@@ -73,7 +74,7 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   await Promise.all(taking);
   stream.feed(Infinity);
   engine.frame(performance.now());
-  return { engine, stream };
+  return { engine, stream, compute: new Compute(transport, manifest) };
 }
 
 async function start(): Promise<void> {
@@ -109,7 +110,7 @@ async function start(): Promise<void> {
     up = await bringUp(canvas, transport, boot, true, dpr, kick);
     T["fallback"] = 1;
   }
-  const { engine, stream } = up;
+  const { engine, stream, compute } = up;
   mark("first frame");
   T["total"] = +(performance.now() - t00).toFixed(1);
   T["bootBytes"] = boot.length;
@@ -171,7 +172,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, timings: T, backend, canvas,
+    engine, stream, compute, timings: T, backend, canvas,
     kick,
     get frames() { return frames; },
     get stats() { return stats; },

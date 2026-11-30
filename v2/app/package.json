@@ -4,7 +4,7 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "wasm": "cd .. && cargo build -p sbmm-web --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir app/src/pkg target/wasm32-unknown-unknown/release/sbmm_web.wasm",
+    "wasm": "cd .. && cargo build -p sbmm-web -p sbmm-compute --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir app/src/pkg target/wasm32-unknown-unknown/release/sbmm_web.wasm && wasm-bindgen --target no-modules --out-dir app/src/pkg-compute target/wasm32-unknown-unknown/release/sbmm_compute.wasm",
     "check": "tsc --noEmit",
     "build": "node build.mjs",
     "test": "node test/run.mjs"

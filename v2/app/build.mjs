@@ -35,6 +35,8 @@ if (only !== "hosted") {
   // the engine as a script: nothing can be fetched from a folder on disk
   const wasm = fs.readFileSync(path.join(HERE, "src/pkg/sbmm_web_bg.wasm"));
   fs.writeFileSync(path.join(out, "engine.js"), `__sbwasm="${wasm.toString("base64")}";\n`);
+  // and the analyses' engine, read by the page the first time a job is asked for and handed to its worker
+  fs.writeFileSync(path.join(out, "compute.js"), `__sbcompute="${fs.readFileSync(path.join(HERE, "src/pkg-compute/sbmm_compute_bg.wasm")).toString("base64")}";\n`);
   for (const f of fs.readdirSync(out)) if (f.endsWith(".wasm")) fs.rmSync(path.join(out, f));
   // module scripts and cross-origin links do not load over file://
   let html = fs.readFileSync(path.join(out, "index.html"), "utf8");

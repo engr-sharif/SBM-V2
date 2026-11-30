@@ -710,6 +710,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sbmm-compute"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "png",
+ "sbmm-core",
+ "sbmm-kernels",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "sbmm-core"
 version = "0.1.0"
 dependencies = [

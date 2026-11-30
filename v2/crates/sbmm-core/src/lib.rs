@@ -18,6 +18,7 @@ pub mod labels;
 pub mod pack;
 pub mod pages;
 pub mod rig;
+pub mod survey;
 pub mod terrain;
 pub mod vector;
 pub mod work;

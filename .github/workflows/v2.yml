@@ -55,6 +55,9 @@ jobs:
       - name: Data pack, verified
         run: cargo run --release -p sbmm-pack -- .. pack "$(git log -1 --format=%cs)" --verify
 
+      - name: Analyses, against the pack just built
+        run: cargo test -p sbmm-compute
+
       - name: wasm-bindgen
         run: command -v wasm-bindgen || cargo install wasm-bindgen-cli --version 0.2.130 --locked
 

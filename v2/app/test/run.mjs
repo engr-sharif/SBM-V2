@@ -216,6 +216,22 @@ for (const mode of modes) {
     check(mode, "a layer's geometry and its reduced linework wait for the view to rest, and are there when it does", inFlight.length >= 1 && inFlight.every(f => !f[2] && f[1] < 12) && rest.loaded && rest.features === 3159, `${inFlight.length} frames in flight, the longest ${Math.max(0, ...inFlight.map(f => f[1])).toFixed(1)} ms on layers; ${rest.frames.length - inFlight.length} at rest, the longest ${Math.max(0, ...rest.frames.filter(f => f[0]).map(f => f[1])).toFixed(1)} ms`);
     await S(L => { SBV2.engine.set_layer(L, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); }, BIG);
 
+    // ---- an analysis runs in a worker, fed the survey's own tiles by the page: the elevation at a
+    // point, off the finest grid with ground there, is what the view's own ground says there
+    const job = await S(async () => {
+      const c = SBV2.engine.camera();
+      const z = SBV2.engine.pick(SBV2.canvas.clientWidth / 2, SBV2.canvas.clientHeight / 2);
+      const t0 = performance.now();
+      const r = await SBV2.compute.run({ kind: "elev", x: z[0], y: z[1] });
+      const ms = performance.now() - t0;
+      const again = performance.now();
+      const r2 = await SBV2.compute.run({ kind: "elev", x: z[0], y: z[1] });
+      let refused = "";
+      try { await SBV2.compute.run({ kind: "tea" }); } catch (e) { refused = e.message; }
+      return { z: r.z, cell: r.cell, view: z[2], ms, ms2: performance.now() - again, same: r2.z === r.z, refused, net: SBV2.compute.net, at: [c[0], c[1]] };
+    });
+    check(mode, "a job runs in a worker on the survey's own nodes, fetched for it, and a job that is not one is refused by name", Number.isFinite(job.z) && Math.abs(job.z - job.view) < 6 && job.same && job.net.files >= 1 && /no such job/.test(job.refused), `${job.z?.toFixed(2)} ft on the ${job.cell}-ft grid (the view's ground: ${job.view.toFixed(2)}); ${job.ms.toFixed(0)} ms with the worker's start and ${job.net.files} files, ${job.ms2.toFixed(1)} ms again`);
+
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out by the moved kernels on the
     // survey's 1-ft nodes, which are streamed for it if the view does not have them.
