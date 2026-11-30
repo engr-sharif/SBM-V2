@@ -569,6 +569,94 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
     serde_json::to_string_pretty(&fc).expect("GeoJSON serialises")
 }
 
+
+/// The layers of a drawing exchange file, and each one's colour (AutoCAD's index).
+const DXF_LAYERS: [(&str, u8); 6] = [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8)];
+
+/// The features as a drawing: ASCII DXF, release 12 (the flavour everything
+/// reads), in raw State Plane feet — what a drafter opens beside the survey.
+/// A distance is an open polyline, an area a closed one, a point a point with
+/// its name; a raindrop's run is a polyline a stretch of ground on `SBMM-FLOW`,
+/// with its ponds closed on `WATER-PONDS` and its pipes on `WATER-PIPES`. Only
+/// the layers that are used are declared. Empty when there is nothing to write.
+pub fn dxf(features: &[Feature]) -> String {
+    if features.is_empty() {
+        return String::new();
+    }
+    let n = |v: f64| format!("{v:.6}");
+    let mut ent: Vec<String> = Vec::new();
+    let mut used = [false; DXF_LAYERS.len()];
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let mut poly = |ent: &mut Vec<String>, layer: usize, pts: &[[f64; 2]], closed: bool| {
+        if pts.len() < 2 {
+            return;
+        }
+        used[layer] = true;
+        let l = DXF_LAYERS[layer].0;
+        ent.extend(["0", "POLYLINE", "8", l, "66", "1", "70", if closed { "1" } else { "0" }, "10", "0.0", "20", "0.0", "30", "0.0"].map(String::from));
+        for p in pts {
+            lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+            hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+            ent.extend(["0".into(), "VERTEX".into(), "8".into(), l.into(), "10".into(), n(p[0]), "20".into(), n(p[1]), "30".into(), "0.0".into()]);
+        }
+        ent.extend(["0", "SEQEND", "8", l].map(String::from));
+    };
+    let mut names: Vec<(usize, [f64; 2], String)> = Vec::new();
+    for f in features {
+        let layer = match (f.kind, &f.flow) {
+            (_, Some(_)) => 3,
+            (Kind::Line, _) => 0,
+            (Kind::Area, _) => 1,
+            (Kind::Point, _) => 2,
+        };
+        names.push((layer, f.pts[0], f.name.clone()));
+        match (f.kind, &f.flow) {
+            (_, Some(flow)) => {
+                for s in flow.stretches(&f.pts) {
+                    poly(&mut ent, 3, s, false);
+                }
+                for p in &flow.ponds {
+                    for r in &p.rings {
+                        poly(&mut ent, 4, r, true);
+                    }
+                }
+                for g in &flow.legs {
+                    poly(&mut ent, 5, &g.pts, false);
+                }
+            }
+            (Kind::Line, _) => poly(&mut ent, 0, &f.pts, false),
+            (Kind::Area, _) => poly(&mut ent, 1, &f.pts, true),
+            (Kind::Point, _) => {}
+        }
+    }
+    for (layer, at, name) in names {
+        used[layer] = true;
+        lo = [lo[0].min(at[0]), lo[1].min(at[1])];
+        hi = [hi[0].max(at[0]), hi[1].max(at[1])];
+        let l = DXF_LAYERS[layer].0;
+        if layer == 2 {
+            ent.extend(["0".into(), "POINT".into(), "8".into(), l.into(), "10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into()]);
+        }
+        // its name beside its first point, six feet tall; a line break has no place in a DXF string
+        let text: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        ent.extend(["0".into(), "TEXT".into(), "8".into(), l.into(), "10".into(), n(at[0] + 3.0), "20".into(), n(at[1] + 3.0), "30".into(), "0.0".into(), "40".into(), n(6.0), "1".into(), text, "50".into(), n(0.0)]);
+    }
+    let mut o: Vec<String> = Vec::new();
+    o.extend(["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009"].map(String::from));
+    o.extend(["9".into(), "$EXTMIN".into(), "10".into(), n(lo[0]), "20".into(), n(lo[1]), "30".into(), n(0.0)]);
+    o.extend(["9".into(), "$EXTMAX".into(), "10".into(), n(hi[0]), "20".into(), n(hi[1]), "30".into(), n(0.0)]);
+    o.extend(["9", "$LUNITS", "70", "2", "0", "ENDSEC"].map(String::from));
+    o.extend(["0", "SECTION", "2", "TABLES", "0", "TABLE", "2", "LTYPE", "70", "1", "0", "LTYPE", "2", "CONTINUOUS", "70", "0", "3", "Solid line", "72", "65", "73", "0", "40", "0.0", "0", "ENDTAB"].map(String::from));
+    o.extend(["0".into(), "TABLE".into(), "2".into(), "LAYER".into(), "70".into(), used.iter().filter(|u| **u).count().to_string()]);
+    for (name, colour) in DXF_LAYERS.iter().zip(&used).filter(|l| *l.1).map(|l| l.0) {
+        o.extend(["0".into(), "LAYER".into(), "2".into(), name.to_string(), "70".into(), "0".into(), "62".into(), colour.to_string(), "6".into(), "CONTINUOUS".into()]);
+    }
+    o.extend(["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"].map(String::from));
+    o.append(&mut ent);
+    o.extend(["0", "ENDSEC", "0", "EOF"].map(String::from));
+    o.join("\r\n") + "\r\n"
+}
+
 /// The features as a table: a row a feature, what each measures. Commas in a
 /// name are kept by quoting it.
 pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
@@ -800,6 +888,37 @@ mod tests {
         assert!(rows[1].starts_with("\"MW, north\",point,") && rows[1].contains(",1405.00,"));
         assert!(rows[2].starts_with("Distance 1,distance,") && rows[2].contains(",300.00,301.50,"));
         assert!(rows[3].contains(",400.00,,10000.0,0.2296,"));
+    }
+
+    #[test]
+    fn the_work_is_written_as_a_drawing_a_drafter_can_open() {
+        assert_eq!(dxf(&[]), "");
+        let mut s = Store::default();
+        s.add(Kind::Line, "", &[at(0.0, 0.0), at(100.0, 0.0), at(100.0, 50.0)]);
+        s.add(Kind::Area, "Pad\nA", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0)]);
+        s.add(Kind::Point, "MW-1", &[at(5.5, 5.25)]);
+        let pts = [at(0.0, 0.0), at(10.0, 0.0), at(20.0, 0.0), at(120.0, 50.0), at(130.0, 50.0)];
+        let flow = Flow { legs: vec![Leg { at: 2, pts: vec![at(20.0, 0.0), at(120.0, 50.0)], ..Default::default() }], ponds: vec![Pond { rings: vec![vec![at(0.0, -5.0), at(8.0, -5.0), at(8.0, 5.0)]], ..Default::default() }], ..Default::default() };
+        s.add_flow("", &pts, flow);
+        let d = dxf(s.features());
+        // pairs of code and value, CRLF, from HEADER to EOF
+        let lines: Vec<&str> = d.split("\r\n").collect();
+        assert!(d.ends_with("0\r\nEOF\r\n") && lines.len() % 2 == 1 && lines[..4] == ["0", "SECTION", "2", "HEADER"] && d.contains("AC1009"));
+        let pairs: Vec<(&str, &str)> = lines.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let count = |what: &str| pairs.iter().filter(|p| p.0 == "0" && p.1 == what).count();
+        // a distance, an area, two stretches of the run, its pond, its pipe; one point; a name each
+        assert_eq!((count("POLYLINE"), count("SEQEND"), count("POINT"), count("TEXT"), count("LAYER")), (6, 6, 1, 4, 6), "six polylines, a point, four names, and the six layers declared");
+        assert_eq!(count("VERTEX"), 3 + 3 + 3 + 2 + 3 + 2);
+        // the area and the pond are closed, the rest open; the coordinates are State Plane feet as they are
+        let closed: Vec<&str> = pairs.windows(4).filter(|w| w[0] == ("0", "POLYLINE")).map(|w| w[3].1).collect();
+        assert_eq!(closed, ["0", "1", "0", "0", "1", "0"]);
+        assert!(d.contains(&format!("10\r\n{:.6}\r\n20\r\n{:.6}", O[0] + 5.5, O[1] + 5.25)));
+        assert!(d.contains("1\r\nPad A\r\n") && d.contains("8\r\nWATER-PONDS") && d.contains("8\r\nWATER-PIPES") && d.contains("8\r\nSBMM-FLOW"));
+        // a drawing of distances alone declares that layer alone
+        let mut t = Store::default();
+        t.add(Kind::Line, "", &[at(0.0, 0.0), at(1.0, 0.0)]);
+        let d = dxf(t.features());
+        assert!(d.contains("SBMM-DISTANCE") && !d.contains("SBMM-AREA") && !d.contains("WATER"));
     }
 
     #[test]

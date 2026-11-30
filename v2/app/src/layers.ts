@@ -221,9 +221,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               // out of the app: the same features, for a GIS, for CAD's neighbours, for a spreadsheet
               const out = el("div", "out");
               out.append(el("span", "", "Export"));
-              for (const [what, label, file, mime] of [["geojson", "GeoJSON", "sbmm_features_wgs84.geojson", "application/geo+json"], ["geojson-6418", "State Plane", "sbmm_features_stateplane_6418.geojson", "application/geo+json"], ["csv", "CSV", "sbmm_measurements.csv", "text/csv"]] as const) {
+              for (const [what, label, file, mime] of [["geojson", "GeoJSON", "sbmm_features_wgs84.geojson", "application/geo+json"], ["geojson-6418", "State Plane", "sbmm_features_stateplane_6418.geojson", "application/geo+json"], ["csv", "CSV", "sbmm_measurements.csv", "text/csv"], ["dxf", "DXF", "sbmm_features_stateplane.dxf", "application/dxf"]] as const) {
                 const b = el("button", "", label);
-                b.title = what === "geojson" ? "GeoJSON in WGS84 (through the site's affine, about a foot)" : what === "csv" ? "A table of what each measures" : "GeoJSON in State Plane feet, EPSG:6418";
+                b.title = what === "geojson" ? "GeoJSON in WGS84 (through the site's affine, about a foot)" : what === "csv" ? "A table of what each measures" : what === "dxf" ? "A drawing (DXF R12) in State Plane feet, for AutoCAD or Civil 3D" : "GeoJSON in State Plane feet, EPSG:6418";
                 b.onclick = () => {
                   const text = engine.work_export(what);
                   if (!text) return;

@@ -11,7 +11,7 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, csv, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Flow, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, csv, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Flow, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -549,7 +549,8 @@ impl Engine {
 
     /// What the user has made, as a file for another program: `"geojson"`
     /// (WGS84, through the site's affine), `"geojson-6418"` (State Plane feet,
-    /// which is what the measurements are in) or `"csv"`. Empty when there is
+    /// which is what the measurements are in), `"csv"` or `"dxf"` (a release-12
+    /// drawing in State Plane feet). Empty when there is
     /// nothing to write, or the pack does not say where the site is.
     pub fn work_export(&self, what: &str) -> String {
         let Some(w) = self.world.as_ref().filter(|_| !self.work.features().is_empty()) else { return String::new() };
@@ -558,6 +559,7 @@ impl Engine {
             ("geojson", Some(ll)) => geojson(self.work.features(), &ground, Some(&|x, y| ll.of(x, y))),
             ("geojson-6418", _) => geojson(self.work.features(), &ground, None),
             ("csv", _) => csv(self.work.features(), &ground),
+            ("dxf", _) => dxf(self.work.features()),
             _ => String::new(),
         }
     }
