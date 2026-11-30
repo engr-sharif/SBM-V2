@@ -165,7 +165,13 @@ Since then (same phase):
   perimeter, lowest and highest ground). The user's features and the sketch in
   hand are two layers of the engine's own — draped, named and picked by the
   same code as every other — so drawing is the same in plan and in 3D, and a
-  drag still moves the view in the middle of a sketch;
+  drag still moves the view in the middle of a sketch. A point aimed within a
+  few pixels of a vertex of anything drawn lands exactly on it (Alt held: on
+  the ground itself). A feature's shape is changed by dragging its points,
+  and a double-click adds or removes one — each one edit to undo. A line's
+  card charts the ground along it. The work goes out as GeoJSON (WGS84 and
+  State Plane) in the shape the current app reads, and as a table; and a
+  place is found by name in any layer, on or off;
 - **kernels (phase 4, begun)**: the current app's Rust kernels — volume,
   contours, the fill, the flow path with its conduits, the drainage map, the
   simplifier — are a library of the workspace (`sbmm-kernels`): moved, not
@@ -198,7 +204,7 @@ survey's 30,000 contour segments, all in view at once, add 0.7 s. A GPU does
 that work in well under a millisecond; the numbers that matter are the ones
 from a real one, and the diagnostics line is there to collect them.
 
-99 native tests cover the rules. Known and not yet done: the engine still
+101 native tests cover the rules. Known and not yet done: the engine still
 runs on the page's thread (the first use of a level of a very large layer is
 one frame of up to 0.1 s); CAD text is not drawn; the photograph is sharpened at grazing
 angles only on a real GPU.

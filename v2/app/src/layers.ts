@@ -372,7 +372,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ren.onclick = () => { const name = prompt("Name", m.name); if (name) { tools.rename(m.id, name); card.hidden = true; } };
       const del = el("button", "del", "Delete");
       del.onclick = () => { tools.remove(m.id); card.hidden = true; };
-      acts.append(ren, del);
+      const ed = el("button", "", "Edit shape");
+      ed.onclick = () => { tools.edit(m.id); card.hidden = true; };
+      acts.append(ed, ren, del);
       volumeOf(f, acts, table, turn);
       card.insertBefore(acts, table.nextSibling);
       return;

@@ -216,6 +216,34 @@ for (const mode of modes) {
     const [gll, gsp] = [JSON.parse(files.ll || "{}"), JSON.parse(files.sp || "{}")];
     const c0 = gll.features?.[0]?.geometry.coordinates[0] ?? [], s0 = gsp.features?.[0]?.geometry.coordinates[0] ?? [];
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane) and as a table", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 3, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
+    const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));
+    const c1 = await coords();
+    await page.keyboard.press("d");
+    await page.mouse.move(T1[0] + 4, T1[1] + 3);
+    const snapSaid = await S(() => document.querySelector("#mode .d")?.textContent ?? "");
+    await page.mouse.click(T1[0] + 4, T1[1] + 3);
+    await page.mouse.click(T1[0] + 4, T1[1] + 90);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    const c2 = await coords();
+    check(mode, "a point placed four pixels from a vertex snaps onto it exactly, and the tool says so", c2.length === 3 && c2[2][0][0] === c1[0][0][0] && c2[2][0][1] === c1[0][0][1] && /^on /.test(snapSaid), `"${snapSaid}"; ${c2[2]?.[0]} on ${c1[0][0]}`);
+    await page.keyboard.press("Control+z");
+    // changing a shape: drag a point, add one, take one out — each one edit, each undone
+    const lengthNow = async () => (await made())[0].rows.find(r => r[0] === "Length")[1];
+    const len0 = await lengthNow();
+    await S(id => { SBV2.engine.edit(id); SBV2.kick(); }, m1[0].id);
+    await page.mouse.move(...T2); await page.mouse.down(); await page.mouse.move(T2[0], T2[1] + 100, { steps: 5 }); await page.mouse.up();
+    const dragged = parseFloat((await lengthNow()).replace(/,/g, "")), wantDrag = Math.hypot(300, 100) * ftPx0;
+    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
+    const added = (await coords())[0].length;
+    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
+    const taken = (await coords())[0].length;
+    await page.keyboard.press("Escape");
+    const stopped = await S(() => SBV2.engine.editing());
+    for (let k = 0; k < 3; k++) await page.keyboard.press("Control+z");
+    const lenBack = await lengthNow();
+    check(mode, "a shape is changed by dragging a point, a double-click adds or removes one, and each is one edit to undo", Math.abs(dragged - wantDrag) < wantDrag * 0.01 + 0.5 && added === 3 && taken === 2 && stopped === -1 && lenBack === len0 && (await made()).length === 2, `${dragged} ft for ${wantDrag.toFixed(0)}; ${added} then ${taken} points; back to ${lenBack}`);
     // a click on a measurement, with no tool in hand, opens its card
     await page.mouse.click(910, 300);
     await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});

@@ -712,6 +712,22 @@ impl Layers {
         out
     }
 
+    /// A vertex to snap to: the nearest vertex, within `reach` feet of a point,
+    /// of anything drawn (the sketch aside), and whose it is.
+    pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Option<([f64; 2], String)> {
+        let mut best: Option<([f64; 2], f64, String)> = None;
+        for l in self.list.iter().filter(|l| l.on && l.opacity > 0.0 && l.decl.id != SKETCH && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
+            let Some(v) = l.loaded.as_ref() else { continue };
+            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite()) {
+                if let Some((p, d)) = v.vector.nearest_vertex(h.feature, x, y).filter(|n| n.1 <= reach && best.as_ref().is_none_or(|b| n.1 < b.1)) {
+                    let name = &v.vector.features[h.feature as usize].label;
+                    best = Some((p, d, if name.is_empty() || l.decl.id == WORK { l.decl.label.clone() } else { name.clone() }));
+                }
+            }
+        }
+        best.map(|b| (b.0, b.2))
+    }
+
     /// The names of a loaded layer's features, in feature order.
     pub fn feature_names(&self, i: usize) -> Option<Vec<&str>> {
         Some(self.list[i].loaded.as_ref()?.vector.features.iter().map(|f| f.label.as_str()).collect())

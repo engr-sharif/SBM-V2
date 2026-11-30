@@ -305,6 +305,34 @@ pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
     m
 }
 
+/// Where on a path a point is nearest: the segment (the one from `pts[i]`),
+/// the place on it, and how far. An area's path closes on itself.
+pub fn nearest_on_path(kind: Kind, pts: &[[f64; 2]], p: [f64; 2]) -> Option<(usize, [f64; 2], f64)> {
+    let n = match kind {
+        Kind::Point => 0,
+        Kind::Line => pts.len().saturating_sub(1),
+        Kind::Area => pts.len(),
+    };
+    (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = if dx == 0.0 && dy == 0.0 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0) };
+            let q = [a[0] + dx * t, a[1] + dy * t];
+            (i, q, (q[0] - p[0]).hypot(q[1] - p[1]))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+/// The fewest points a feature of a kind can have.
+pub fn fewest(kind: Kind) -> usize {
+    match kind {
+        Kind::Point => 1,
+        Kind::Line => 2,
+        Kind::Area => 3,
+    }
+}
+
 /// The ground along a path: `[distance from the start, elevation, x, y]` for
 /// about `most` evenly spaced places and every corner of the path. Where there
 /// is no ground the elevation is NaN.
@@ -624,5 +652,22 @@ mod tests {
         assert!(rows[1].starts_with("\"MW, north\",point,") && rows[1].contains(",1405.00,"));
         assert!(rows[2].starts_with("Distance 1,distance,") && rows[2].contains(",300.00,301.50,"));
         assert!(rows[3].contains(",400.00,,10000.0,0.2296,"));
+    }
+
+    #[test]
+    fn the_place_on_a_path_nearest_a_point_is_on_the_right_segment() {
+        let sq = [at(0.0, 0.0), at(100.0, 0.0), at(100.0, 100.0), at(0.0, 100.0)];
+        // beside the second side of an open line
+        let (i, q, d) = nearest_on_path(Kind::Line, &sq, at(104.0, 40.0)).unwrap();
+        assert_eq!((i, q, d), (1, at(100.0, 40.0), 4.0));
+        // an open line has no side from its last point back to its first; an area has
+        let west = at(-3.0, 50.0);
+        assert_eq!(nearest_on_path(Kind::Line, &sq, west).unwrap().0, 0);
+        let (i, q, d) = nearest_on_path(Kind::Area, &sq, west).unwrap();
+        assert_eq!((i, q, d), (3, at(0.0, 50.0), 3.0));
+        // past an end, the end itself
+        assert_eq!(nearest_on_path(Kind::Line, &sq[..2], at(130.0, 0.0)).unwrap().1, at(100.0, 0.0));
+        assert!(nearest_on_path(Kind::Point, &sq[..1], west).is_none());
+        assert_eq!((fewest(Kind::Point), fewest(Kind::Line), fewest(Kind::Area)), (1, 2, 3));
     }
 }

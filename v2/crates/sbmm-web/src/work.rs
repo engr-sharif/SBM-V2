@@ -11,7 +11,7 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, csv, elev_text, geojson, length_text, measure, profile, Feature, Kind, Measure};
+use sbmm_core::work::{area_text, coord_text, csv, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Kind, Measure};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -19,6 +19,23 @@ pub struct Tool {
     pts: Vec<[f64; 2]>,
     hover: Option<[f64; 2]>,
 }
+
+/// A feature whose shape is being changed: its points as they are being moved,
+/// and the one in the hand. The store is changed when the hand lets go, so a
+/// drag is one edit to undo, however far it went.
+pub struct Editing {
+    id: u64,
+    kind: Kind,
+    pts: Vec<[f64; 2]>,
+    grabbed: Option<usize>,
+    moved: bool,
+}
+
+/// How near the pointer must be, in pixels, to take hold of a point; to be on
+/// a line; and to snap to a vertex of something drawn.
+const HOLD_PX: f64 = 11.0;
+const ON_LINE_PX: f64 = 8.0;
+const SNAP_PX: f64 = 9.0;
 
 /// Two clicks closer than this (feet) are one point: the second click of a double-click.
 const SAME: f64 = 0.05;
@@ -108,8 +125,45 @@ impl Engine {
         }
     }
 
+    /// Where a pointer position aims: the ground under it, or — when a vertex
+    /// of something drawn is within a few pixels and snapping is on — that
+    /// vertex exactly, and whose it is.
+    fn aim(&self, x: f64, y: f64) -> Option<([f64; 2], Option<String>)> {
+        let p = self.ground_under(x, y)?;
+        if !self.snap {
+            return Some((p, None));
+        }
+        let ft_px = self.rig.cam.ft_per_px() * self.scale;
+        match self.layers.snap(p[0], p[1], SNAP_PX * ft_px, ft_px) {
+            Some((v, whose)) => Some((v, Some(whose))),
+            None => Some((p, None)),
+        }
+    }
+
+    /// Where a point of the ground is on the view, pixels; `None` behind the eye.
+    fn on_view(&self, p: [f64; 2]) -> Option<DVec2> {
+        let w = self.world.as_ref()?;
+        let z = Lands(&w.sources, self.cfg.z_scale).height(p[0], p[1])?;
+        let (q, front) = self.rig.cam.project(DVec3::new(p[0], p[1], z), self.rig.size());
+        front.then_some(q)
+    }
+
+    /// The point of the feature being changed that is under the pointer.
+    fn handle_under(&self, x: f64, y: f64) -> Option<usize> {
+        let e = self.editing.as_ref()?;
+        e.pts.iter().enumerate().filter_map(|(i, p)| self.on_view(*p).map(|q| (i, (q - DVec2::new(x, y)).length()))).filter(|h| h.1 <= HOLD_PX).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+    }
+
     /// The store has changed: its layer is made again.
     pub(crate) fn sync_work(&mut self) {
+        // a feature being changed follows the store (an undo under the hand), and is let go if it has gone
+        if let Some(e) = self.editing.as_mut() {
+            match self.work.get(e.id) {
+                Some(f) => e.pts = f.pts.clone(),
+                None => self.editing = None,
+            }
+            self.sync_sketch();
+        }
         let Some(i) = self.layers.find(layers::WORK) else { return };
         let v = self.work.layer(|f| label(f, &self.measured(f.kind, &f.pts)));
         self.layers.install(&self.device, i, v);
@@ -132,9 +186,20 @@ impl Engine {
                 v.push_point(2, "", *p);
             }
         }
-        // the place the page is pointing at (a profile's cursor)
-        if let Some(m) = self.marker {
-            v.push_point(3, "", m);
+        // a feature whose shape is being changed: as it would be, and a handle a point
+        if let Some(e) = &self.editing {
+            match e.kind {
+                Kind::Area => v.push_polygon(1, "", &[(&e.pts, false)]),
+                Kind::Line => v.push_line(0, "", &[&e.pts]),
+                Kind::Point => {}
+            }
+            for p in &e.pts {
+                v.push_point(2, "", *p);
+            }
+        }
+        // the place the page is pointing at (a profile's cursor), and the vertex the pointer has snapped to
+        for m in self.marker.iter().chain(&self.snapped) {
+            v.push_point(3, "", *m);
         }
         self.layers.install(&self.device, i, v);
         self.dirty = true;
@@ -155,6 +220,9 @@ impl Engine {
     /// A sketch in hand is dropped. True if a tool is now in hand.
     pub fn tool(&mut self, kind: &str) -> bool {
         self.tool = kind_of(kind).map(|kind| Tool { kind, pts: Vec::new(), hover: None });
+        self.editing = None;
+        self.snapped = None;
+        self.snap_name = None;
         self.sync_sketch();
         self.tool.is_some()
     }
@@ -164,10 +232,13 @@ impl Engine {
         if self.tool.is_none() {
             return;
         }
-        let at = self.ground_under(x, y);
+        let aim = self.aim(x, y);
+        let (at, snapped) = (aim.as_ref().map(|a| a.0), aim.as_ref().and_then(|a| a.1.as_ref().map(|_| a.0)));
+        self.snap_name = aim.and_then(|a| a.1);
         if let Some(t) = self.tool.as_mut() {
-            if t.hover != at {
+            if t.hover != at || self.snapped != snapped {
                 t.hover = at;
+                self.snapped = snapped;
                 self.sync_sketch();
             }
         }
@@ -177,7 +248,7 @@ impl Engine {
     /// id of the feature it made (the point tool makes one at once), 0 when it
     /// placed a point of a sketch, -1 when there was no ground under it.
     pub fn tool_click(&mut self, x: f64, y: f64) -> f64 {
-        let Some(at) = self.ground_under(x, y) else { return -1.0 };
+        let Some((at, _)) = self.aim(x, y) else { return -1.0 };
         let Some(t) = self.tool.as_mut() else { return -1.0 };
         if t.kind == Kind::Point {
             let id = self.work.add(Kind::Point, "", &[at]);
@@ -223,6 +294,16 @@ impl Engine {
     /// or `null` with none. `text` is the measurement so far with the pointer
     /// as the next point.
     pub fn tool_state(&self) -> String {
+        if let Some(e) = &self.editing {
+            let name = self.work.get(e.id).map_or(String::new(), |f| f.name.clone());
+            let m = self.measured(e.kind, &e.pts);
+            let text = match e.kind {
+                Kind::Line => length_text(m.length),
+                Kind::Area => area_text(m.area),
+                Kind::Point => m.z0.map_or(String::new(), elev_text),
+            };
+            return serde_json::json!({ "kind": "edit", "points": e.pts.len(), "text": text, "detail": name, "snap": self.snap_name }).to_string();
+        }
         let Some((kind, pts)) = self.in_hand() else { return "null".into() };
         let placed = self.tool.as_ref().map_or(0, |t| t.pts.len());
         let m = self.measured(kind, &pts);
@@ -240,7 +321,90 @@ impl Engine {
             Kind::Area if pts.len() == 2 => (length_text(m.length), String::new()),
             _ => (String::new(), String::new()),
         };
-        serde_json::json!({ "kind": word(kind), "points": placed, "text": text, "detail": detail }).to_string()
+        serde_json::json!({ "kind": word(kind), "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string()
+    }
+
+    /// Snap to the vertices of what is drawn (on by default), or do not.
+    pub fn set_snap(&mut self, on: bool) {
+        self.snap = on;
+        if !on && self.snapped.take().is_some() {
+            self.snap_name = None;
+            self.sync_sketch();
+        }
+    }
+
+    /// Change the shape of one of the user's features (its id), or stop (a
+    /// negative id). Any tool in hand is put down. True if a feature is now
+    /// being changed.
+    pub fn edit(&mut self, id: f64) -> bool {
+        self.tool = None;
+        self.snapped = None;
+        self.snap_name = None;
+        self.editing = (id >= 0.0).then(|| self.work.get(id as u64)).flatten().map(|f| Editing { id: f.id, kind: f.kind, pts: f.pts.clone(), grabbed: None, moved: false });
+        self.sync_sketch();
+        self.editing.is_some()
+    }
+
+    /// The id of the feature being changed, or -1.
+    pub fn editing(&self) -> f64 {
+        self.editing.as_ref().map_or(-1.0, |e| e.id as f64)
+    }
+
+    /// A press while a feature is being changed: true if it took hold of one of its points.
+    pub fn edit_grab(&mut self, x: f64, y: f64) -> bool {
+        let h = self.handle_under(x, y);
+        if let Some(e) = self.editing.as_mut() {
+            e.grabbed = h;
+            e.moved = false;
+        }
+        h.is_some()
+    }
+
+    /// The pointer moved with a point in the hand.
+    pub fn edit_drag(&mut self, x: f64, y: f64) {
+        let Some(i) = self.editing.as_ref().and_then(|e| e.grabbed) else { return };
+        let Some((at, whose)) = self.aim(x, y) else { return };
+        self.snapped = whose.is_some().then_some(at);
+        self.snap_name = whose;
+        let e = self.editing.as_mut().unwrap();
+        e.pts[i] = at;
+        e.moved = true;
+        self.sync_sketch();
+    }
+
+    /// The hand let go: the feature takes its new shape (one edit). True if it changed.
+    pub fn edit_drop(&mut self) -> bool {
+        let Some(e) = self.editing.as_mut() else { return false };
+        let (id, pts, moved) = (e.id, e.pts.clone(), e.moved && e.grabbed.is_some());
+        e.grabbed = None;
+        e.moved = false;
+        self.snapped = None;
+        self.snap_name = None;
+        let done = moved && self.work.reshape(id, &pts);
+        self.sync_work();
+        self.sync_sketch();
+        done
+    }
+
+    /// A double-click while a feature is being changed: on one of its points,
+    /// the point is taken out (if the feature can spare it); on its line, a
+    /// point is put in there. True if the feature changed.
+    pub fn edit_double(&mut self, x: f64, y: f64) -> bool {
+        let Some((id, kind, mut pts)) = self.editing.as_ref().map(|e| (e.id, e.kind, e.pts.clone())) else { return false };
+        if let Some(i) = self.handle_under(x, y) {
+            if pts.len() <= fewest(kind) {
+                return false;
+            }
+            pts.remove(i);
+        } else {
+            let Some(p) = self.ground_under(x, y) else { return false };
+            let ft_px = self.rig.cam.ft_per_px() * self.scale;
+            let Some((i, q, _)) = nearest_on_path(kind, &pts, p).filter(|n| n.2 <= ON_LINE_PX * ft_px) else { return false };
+            pts.insert(i + 1, q);
+        }
+        let done = self.work.reshape(id, &pts);
+        self.sync_work();
+        done
     }
 
     /// What the user has made: `[{id, kind, name, text, rows}]`, in the order of

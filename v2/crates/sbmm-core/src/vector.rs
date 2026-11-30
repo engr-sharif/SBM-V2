@@ -127,6 +127,12 @@ impl VectorLayer {
         b
     }
 
+    /// The vertex of a feature nearest a point, and how far it is.
+    pub fn nearest_vertex(&self, feature: u32, x: f64, y: f64) -> Option<([f64; 2], f64)> {
+        let f = self.features.get(feature as usize)?;
+        self.parts_of(f).iter().flat_map(|p| self.part(p)).map(|c| (*c, (c[0] - x).hypot(c[1] - y))).min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     /// How many edges `segments` would give.
     pub fn segment_count(&self) -> usize {
         self.features.iter().filter(|f| f.kind != Kind::Point).flat_map(|f| self.parts_of(f).iter().map(move |p| if f.kind == Kind::Polygon { p.len as usize } else { (p.len as usize).saturating_sub(1) })).sum()

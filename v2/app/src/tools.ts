@@ -18,6 +18,10 @@ export type Tools = {
   made(): Made[];
   remove(id: number): void;
   rename(id: number, name: string): void;
+  /** Change a feature's shape: its points become handles to drag. */
+  edit(id: number): void;
+  /** A feature's shape is being changed: a click on the view is not a pick. */
+  editing(): boolean;
 };
 
 const STORE = "sbv2.work.v1";
@@ -25,6 +29,7 @@ const HINT: Record<string, string> = {
   distance: "click to add a point · double-click or Enter to finish · Esc to stop",
   area: "click round the area · double-click or Enter to finish · Esc to stop",
   point: "click a place · Esc to stop",
+  edit: "drag a point · double-click the line to add one, a point to remove it · Esc when done",
 };
 
 /** `changed` is called whenever what the user has made is different. */
@@ -45,13 +50,15 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
 
   /** The line at the foot of the view, from the engine's account of the tool in hand. */
   const say = () => {
-    const s = JSON.parse(engine.tool_state()) as { kind: string; points: number; text: string; detail: string } | null;
+    const s = JSON.parse(engine.tool_state()) as { kind: string; points: number; text: string; detail: string; snap?: string | null } | null;
     mode.hidden = !s;
     if (!s) return;
     const [b, v, d, hint] = mode.children as unknown as HTMLElement[];
     b!.textContent = s.kind;
     v!.textContent = s.text;
-    d!.textContent = s.detail;
+    // a vertex the pointer has snapped to is named: the point will be exactly on it
+    d!.textContent = s.snap ? `on ${s.snap}` : s.detail;
+    d!.classList.toggle("snap", !!s.snap);
     hint!.textContent = HINT[s.kind] ?? "";
   };
   const buttons = () => {
@@ -59,12 +66,13 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     const [u, r] = engine.work_history();
     undoBtn.disabled = !u;
     redoBtn.disabled = !r;
-    canvas.classList.toggle("tool", tool !== "");
+    canvas.classList.toggle("tool", tool !== "" || engine.editing() >= 0);
   };
   const save = () => { try { localStorage.setItem(STORE, engine.work_json()); } catch { /* a full or private store: the work is still on the view */ } };
   const after = () => { save(); buttons(); say(); changed(); kick(); };
 
   const take = (kind: string) => {
+    // taking up a tool, or putting one down, also stops a shape being changed
     tool = engine.tool(kind === tool ? "" : kind) ? kind : "";
     buttons();
     say();
@@ -99,10 +107,48 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     else if (k === "d") take("distance");
     else if (k === "a") take("area");
     else if (k === "p") take("point");
+    else if (engine.editing() >= 0 && (k === "escape" || k === "enter")) { engine.edit(-1); buttons(); say(); kick(); e.stopPropagation(); }
     else if (!tool) return;
     else if (k === "escape") { take(tool); e.stopPropagation(); }
     else if (k === "enter") finish();
     else if (k === "backspace") { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
+  }, true);
+
+  // Alt held: aim at the ground itself, not at the nearest vertex
+  addEventListener("keydown", e => { if (e.key === "Alt") engine.set_snap(false); });
+  addEventListener("keyup", e => { if (e.key === "Alt") engine.set_snap(true); });
+  addEventListener("blur", () => engine.set_snap(true));
+
+  // A shape being changed: a press on one of its points takes hold of it, ahead of the hand that
+  // moves the view (these listen first, and stop the event when they have used it).
+  const local = (e: MouseEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  let held = -1;
+  canvas.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || engine.editing() < 0 || !engine.edit_grab(...local(e))) return;
+    held = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    e.stopImmediatePropagation();
+  }, true);
+  canvas.addEventListener("pointermove", e => {
+    if (e.pointerId !== held) return;
+    engine.edit_drag(...local(e));
+    say();
+    kick();
+    e.stopImmediatePropagation();
+  }, true);
+  const letGo = (e: PointerEvent) => {
+    if (e.pointerId !== held) return;
+    held = -1;
+    if (engine.edit_drop()) after(); else { say(); kick(); }
+    e.stopImmediatePropagation();
+  };
+  canvas.addEventListener("pointerup", letGo, true);
+  canvas.addEventListener("pointercancel", letGo, true);
+  canvas.addEventListener("dblclick", e => {
+    if (engine.editing() < 0) return;
+    if (engine.edit_double(...local(e))) after();
+    e.stopImmediatePropagation();
+    e.preventDefault();
   }, true);
 
   // what was made on an earlier visit
@@ -113,15 +159,18 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   buttons();
 
   return {
-    active: () => tool !== "",
+    active: () => tool !== "" || engine.editing() >= 0,
+    editing: () => engine.editing() >= 0,
+    edit(id) { tool = ""; engine.edit(id); buttons(); say(); kick(); },
     click(x, y) {
+      if (engine.editing() >= 0) return;
       const r = engine.tool_click(x, y);
       if (r < 0) toast("No ground there.");
       else if (r > 0) after();
       else { say(); kick(); }
     },
-    move(x, y) { engine.tool_move(x, y); say(); kick(); },
-    finish,
+    move(x, y) { if (engine.editing() >= 0) return; engine.tool_move(x, y); say(); kick(); },
+    finish() { if (engine.editing() < 0) finish(); },
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },

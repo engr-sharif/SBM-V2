@@ -133,6 +133,11 @@ pub struct Engine {
     work: sbmm_core::work::Store,
     tool: Option<work::Tool>,
     marker: Option<[f64; 2]>,
+    /// A feature whose shape is being changed; whether aiming snaps to vertices; the vertex snapped to, and whose.
+    editing: Option<work::Editing>,
+    snap: bool,
+    snapped: Option<[f64; 2]>,
+    snap_name: Option<String>,
     /// The survey's tiles an analysis is waiting for or using, and until when they are held.
     needed: Vec<TileId>,
     needed_until: f64,
@@ -364,6 +369,10 @@ impl Engine {
             work: Default::default(),
             tool: None,
             marker: None,
+            editing: None,
+            snap: true,
+            snapped: None,
+            snap_name: None,
             needed: Vec::new(),
             needed_until: 0.0,
             surface,
