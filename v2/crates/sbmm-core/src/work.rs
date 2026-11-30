@@ -134,7 +134,20 @@ enum Edit {
     Remove(Feature, usize),
     /// Before and after: points or name.
     Change(Feature, Feature),
+    /// Several at once, as one: a file opened.
+    Many(Vec<Edit>),
 }
+
+/// What opening a file took, and what it left: kinds of thing this app does
+/// not keep yet, each with how many there were.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Opened {
+    pub took: usize,
+    pub left: Vec<(String, usize)>,
+}
+
+/// What a session file of this app says it is.
+pub const SESSION_APP: &str = "SBMM Site Explorer V2";
 
 #[derive(Clone, Debug, Default)]
 pub struct Store {
@@ -262,6 +275,8 @@ impl Store {
                     *f = to.clone();
                 }
             }
+            (Edit::Many(all), true) => all.iter().for_each(|e| self.apply(e, true)),
+            (Edit::Many(all), false) => all.iter().rev().for_each(|e| self.apply(e, false)),
         }
     }
 
@@ -285,6 +300,66 @@ impl Store {
     /// The features as a session keeps them.
     pub fn to_json(&self) -> String {
         serde_json::to_string(&self.features).expect("features serialise")
+    }
+
+    /// What is here as a file to keep: this app's session.
+    pub fn session(&self) -> String {
+        serde_json::json!({ "app": SESSION_APP, "version": 1, "crs": "EPSG:6418 (NAD83(2011) CA SP Zone 2, ftUS)", "features": self.features }).to_string()
+    }
+
+    /// Open a file: ADD its features to what is here, as one edit (one undo
+    /// takes them all back). The file is this app's session, or the current
+    /// app's (`.sbmm.json`, any version): there a line, a profile and a redline
+    /// are lines, an area and a volume are areas, a spot is a point, and a
+    /// raindrop's run is kept as it was traced; what this app does not keep yet
+    /// — dimensions, text, design surfaces, sections, fences, photographs — is
+    /// left, and counted.
+    pub fn open(&mut self, json: &str) -> Result<Opened, String> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a session file: {e}"))?;
+        let list = match &v {
+            serde_json::Value::Array(a) => a,
+            _ => v["features"].as_array().ok_or("not a session file: it has no features")?,
+        };
+        let mut out = Opened::default();
+        let mut edits = Vec::new();
+        let leave = |out: &mut Opened, what: &str| match out.left.iter_mut().find(|l| l.0 == what) {
+            Some(l) => l.1 += 1,
+            None => out.left.push((what.to_string(), 1)),
+        };
+        for f in list {
+            // this app's own feature, or the current app's
+            let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>)> = if f.get("kind").is_some() {
+                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow))
+            } else {
+                let pts: Vec<[f64; 2]> = f["pts"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
+                let name = f["name"].as_str().unwrap_or("").to_string();
+                match f["type"].as_str().unwrap_or("") {
+                    "line" | "profile" | "ink" => Some((Kind::Line, name, pts, None)),
+                    "area" | "volume" => Some((Kind::Area, name, pts, None)),
+                    "spot" => Some((Kind::Point, name, pts, None)),
+                    "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))))),
+                    other => {
+                        leave(&mut out, if other.is_empty() { "unnamed kind" } else { other });
+                        None
+                    }
+                }
+            };
+            let Some((kind, name, pts, flow)) = read else { continue };
+            if pts.len() < fewest(kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
+                leave(&mut out, "without points");
+                continue;
+            }
+            self.next += 1;
+            let name = if name.is_empty() { self.name_for(kind) } else { name };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow };
+            self.features.push(f.clone());
+            edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        out.took = edits.len();
+        if !edits.is_empty() {
+            self.did(Edit::Many(edits));
+        }
+        Ok(out)
     }
 
     /// Take a session's features in place of what is here. History starts again.
@@ -365,12 +440,50 @@ impl Store {
     }
 }
 
+/// A raindrop's run as the current app kept it (`props` of a `flow` feature).
+/// A pipe there is its two ends: the app drew it from its network.
+fn flow_of_v1(p: &serde_json::Value) -> Flow {
+    let xy = |v: &serde_json::Value| Some([v[0].as_f64()?, v[1].as_f64()?]);
+    let num = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    let each = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    Flow {
+        legs: each(&p["legs"])
+            .iter()
+            .filter_map(|g| {
+                let (from, to) = (xy(&g["from"])?, xy(&g["to"])?);
+                Some(Leg { at: g["at"].as_u64()? as usize, id: text(&g["id"]), name: if g["name"].is_string() { text(&g["name"]) } else { text(&g["id"]).replace('_', " ") }, length_ft: num(&g["length_ft"]), pts: vec![from, to] })
+            })
+            .collect(),
+        ponds: each(&p["ponds"])
+            .iter()
+            .map(|d| Pond {
+                level: num(&d["level"]),
+                depth_ft: num(&d["depth_ft"]),
+                area_ft2: num(&d["area_ft2"]),
+                volume_ft3: num(&d["volume_ft3"]),
+                via: d["via"].as_str().map(String::from),
+                rings: each(&d["rings"]).iter().map(|r| each(r).iter().filter_map(xy).collect()).collect(),
+            })
+            .collect(),
+        length_ft: num(&p["length_ft"]),
+        pipe_ft: num(&p["pipe_ft"]),
+        fall_ft: p["fall_ft"].as_f64(),
+        end: p["end"]["reason"].as_str().unwrap_or("steps").to_string(),
+        outfall: p["outfall"].as_bool().unwrap_or(false),
+        storm: p["storm"].as_bool().unwrap_or(false),
+        // "1-ft …" is a grid of 1-ft cells
+        cells: each(&p["grids"]).iter().filter_map(|g| g.as_str()?.split('-').next()?.trim().parse::<f64>().ok()).collect(),
+    }
+}
+
 fn describe(e: &Edit) -> String {
     match e {
         Edit::Add(f, _) => format!("add {}", f.name),
         Edit::Remove(f, _) => format!("delete {}", f.name),
         Edit::Change(a, b) if a.name != b.name => format!("rename {}", b.name),
         Edit::Change(_, b) => format!("edit {}", b.name),
+        Edit::Many(all) => format!("open {} features", all.len()),
     }
 }
 
@@ -888,6 +1001,54 @@ mod tests {
         assert!(rows[1].starts_with("\"MW, north\",point,") && rows[1].contains(",1405.00,"));
         assert!(rows[2].starts_with("Distance 1,distance,") && rows[2].contains(",300.00,301.50,"));
         assert!(rows[3].contains(",400.00,,10000.0,0.2296,"));
+    }
+
+    #[test]
+    fn a_file_is_opened_into_what_is_here_as_one_edit() {
+        let mut s = Store::default();
+        s.add(Kind::Point, "Here already", &[at(1.0, 1.0)]);
+        // a session of the current app: what this app keeps is taken, the rest left and counted
+        let v1 = format!(
+            r#"{{"app":"SBMM Site Explorer","version":8,"features":[
+            {{"name":"Line 1","type":"line","pts":[[{x},{y}],[{x1},{y}]],"props":{{}}}},
+            {{"name":"Pile","type":"volume","pts":[[{x},{y}],[{x1},{y}],[{x1},{y1}]],"props":{{"fill":12}}}},
+            {{"name":"","type":"spot","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"D","type":"dim","pts":[[{x},{y}],[{x1},{y}]],"props":{{}}}},
+            {{"name":"T","type":"text","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"T2","type":"text","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"Broken","type":"area","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"Raindrop 4","type":"flow","pts":[[{x},{y}],[{x1},{y}],[{x1},{y1}]],"props":{{"length_ft":44.1,"pipe_ft":75,"fall_ft":2.5,"storm":true,"outfall":false,
+              "end":{{"reason":"nodata"}},"grids":["1-ft mine","2-ft site"],
+              "legs":[{{"id":"pond_culvert","at":0,"length_ft":75,"from":[{x},{y}],"to":[{x1},{y}],"name":"Frog Pond outlet → culvert"}}],
+              "ponds":[{{"level":1415.74,"depth_ft":1.2,"area_ft2":300,"volume_ft3":120.5,"via":"pond_culvert","rings":[[[{x},{y}],[{x1},{y}],[{x1},{y1}]]]}}]}}}}]}}"#,
+            x = O[0],
+            y = O[1],
+            x1 = O[0] + 10.0,
+            y1 = O[1] + 10.0
+        );
+        let o = s.open(&v1).unwrap();
+        assert_eq!((o.took, o.left.clone()), (4, vec![("dim".to_string(), 1), ("text".to_string(), 2), ("without points".to_string(), 1)]));
+        let f = s.features();
+        assert_eq!(f.iter().map(|f| (f.kind, f.name.as_str())).collect::<Vec<_>>(), [(Kind::Point, "Here already"), (Kind::Line, "Line 1"), (Kind::Area, "Pile"), (Kind::Point, "Point 1"), (Kind::Line, "Raindrop 4")]);
+        let flow = f[4].flow.as_ref().unwrap();
+        assert_eq!((flow.legs[0].name.as_str(), flow.legs[0].pts.len(), flow.ponds[0].via.as_deref(), flow.end.as_str(), flow.cells.clone(), flow.fall_ft), ("Frog Pond outlet → culvert", 2, Some("pond_culvert"), "nodata", vec![1.0, 2.0], Some(2.5)));
+        // one edit: undone, the file's features are gone and what was here is not; redone, they are back
+        assert_eq!(s.undo().as_deref(), Some("open 4 features"));
+        assert_eq!(s.features().len(), 1);
+        s.redo();
+        assert_eq!(s.features().len(), 5);
+        // this app's own session opens into another store whole, with ids of its own
+        let mut t = Store::default();
+        t.add(Kind::Line, "Mine", &[at(0.0, 0.0), at(5.0, 0.0)]);
+        let o = t.open(&s.session()).unwrap();
+        assert_eq!((o.took, o.left.len(), t.features().len()), (5, 0, 6));
+        assert_eq!(t.features()[5].flow, s.features()[4].flow);
+        let mut ids: Vec<u64> = t.features().iter().map(|f| f.id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+        assert!(t.open("{}").is_err() && t.open("nonsense").is_err());
+        assert_eq!(t.open("[]").unwrap().took, 0, "an empty file is no edit");
+        assert!(t.undo().is_some() && t.features().len() == 1);
     }
 
     #[test]

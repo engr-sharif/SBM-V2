@@ -336,13 +336,38 @@ for (const mode of modes) {
     const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.work.v1") ?? "[]").length);
     check(mode, "what was made is written on the view, undone and redone, and kept for the next visit", written.length >= 1 && /ft|ac/.test(written.join()) && afterUndo === 1 && afterRedo.length === 2 && afterRedo[1].id === m2[1].id && kept === 2, `on the view: ${written.join(", ")}; ${afterUndo} after undo, ${afterRedo.length} after redo, ${kept} kept`);
     // out of the app: GeoJSON the current app reads (WGS84 and State Plane), and a table
-    const files = await S(() => ({ ll: SBV2.engine.work_export("geojson"), sp: SBV2.engine.work_export("geojson-6418"), csv: SBV2.engine.work_export("csv"), dxf: SBV2.engine.work_export("dxf"), buttons: [...document.querySelectorAll("#layers .out button")].map(b => b.textContent) }));
+    const files = await S(() => ({ ll: SBV2.engine.work_export("geojson"), sp: SBV2.engine.work_export("geojson-6418"), csv: SBV2.engine.work_export("csv"), dxf: SBV2.engine.work_export("dxf"), buttons: [...document.querySelectorAll("#layers .out:not(.file) button")].map(b => b.textContent) }));
     const [gll, gsp] = [JSON.parse(files.ll || "{}"), JSON.parse(files.sp || "{}")];
     const c0 = gll.features?.[0]?.geometry.coordinates[0] ?? [], s0 = gsp.features?.[0]?.geometry.coordinates[0] ?? [];
     // and as a drawing: release-12 DXF in State Plane feet, a distance open and an area closed
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 4 && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    // a file is opened INTO what is here, as one edit: the current app's session (what this app keeps is taken, the
+    // rest counted and said), and this app's own; a file that is not one is refused in words
+    const opened = await S(async s0 => {
+      const before = SBV2.tools.made().length;
+      const v1 = JSON.stringify({ app: "SBMM Site Explorer", version: 8, features: [
+        { name: "Old line", type: "line", pts: [s0, [s0[0] + 40, s0[1] + 10]], props: {} },
+        { name: "Old pile", type: "volume", pts: [s0, [s0[0] + 30, s0[1]], [s0[0] + 30, s0[1] + 30]], props: {} },
+        { name: "A note", type: "text", pts: [s0], props: {} },
+        { name: "Old drop", type: "flow", pts: [s0, [s0[0] + 20, s0[1] - 20], [s0[0] + 50, s0[1] - 30]], props: { length_ft: 61.9, pipe_ft: 0, fall_ft: 3.1, storm: true, end: { reason: "nodata" }, grids: ["1-ft"], legs: [], ponds: [] } }] });
+      const ok = SBV2.tools.open(v1, "old.sbmm.json");
+      const said = document.getElementById("toast").textContent;
+      const made = SBV2.tools.made();
+      const own = JSON.parse(SBV2.tools.session());
+      const bad = SBV2.tools.open("{\"nothing\": 1}", "bad.json");
+      const badSaid = document.getElementById("toast").textContent;
+      const buttons = [...document.querySelectorAll("#layers .out.file button")].map(b => b.textContent);
+      const undid = SBV2.engine.work_undo();
+      const after = SBV2.tools.made().length;
+      // this app's own file, opened on top: everything again, under ids of its own
+      const again = SBV2.tools.open(JSON.stringify(own), "mine.sbmm2.json");
+      const twice = SBV2.tools.made();
+      SBV2.engine.work_undo();
+      return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
+    }, s0);
+    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,raindrop:Old drop" && /Opened 3 from old\.sbmm\.json · left: 1 text/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 3 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 3 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 3 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
     // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
     const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));
     const c1 = await coords();

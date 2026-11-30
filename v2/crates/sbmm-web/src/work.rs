@@ -564,6 +564,26 @@ impl Engine {
         }
     }
 
+    /// What the user has made, as a file to keep.
+    pub fn work_session(&self) -> String {
+        self.work.session()
+    }
+
+    /// Open a file into what is here: this app's session, or the current app's
+    /// (`.sbmm.json`). Answers JSON `{"took": n, "left": [[kind, n]…]}`, or
+    /// `{"why": "…"}` when the file is not one.
+    pub fn work_open(&mut self, json: &str) -> String {
+        match self.work.open(json) {
+            Ok(o) => {
+                if o.took > 0 {
+                    self.sync_work();
+                }
+                serde_json::to_string(&o).unwrap_or_default()
+            }
+            Err(why) => serde_json::json!({ "why": why }).to_string(),
+        }
+    }
+
     /// The features as a session keeps them, and back. Loading replaces what
     /// is there and starts history again; it answers how many it took.
     pub fn work_json(&self) -> String {

@@ -237,6 +237,31 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               }
               sec.append(out);
             }
+            // the work as a file: kept, and opened again here or from the current app (.sbmm.json)
+            const file = el("div", "out file");
+            file.append(el("span", "", "File"));
+            if (made.length) {
+              const keep = el("button", "", "Save");
+              keep.title = "Keep what is here as a session file";
+              keep.onclick = () => {
+                const a = el("a");
+                a.href = URL.createObjectURL(new Blob([tools.session()], { type: "application/json" }));
+                a.download = `sbmm_v2_${new Date().toISOString().slice(0, 10)}.sbmm2.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+              };
+              file.append(keep);
+            }
+            const pick = el("input");
+            pick.type = "file";
+            pick.accept = ".json,application/json";
+            pick.hidden = true;
+            pick.onchange = () => { const f = pick.files?.[0]; if (f) void f.text().then(t => tools.open(t, f.name)); pick.value = ""; };
+            const open = el("button", "", "Open…");
+            open.title = "Add a session file's features to what is here: this app's, or the current app's (.sbmm.json). A file dropped on the view is opened too.";
+            open.onclick = () => pick.click();
+            file.append(open, pick);
+            sec.append(file);
             continue;
           }
           // a layer with several classes shows what each one is

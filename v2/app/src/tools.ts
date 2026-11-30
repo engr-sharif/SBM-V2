@@ -19,6 +19,10 @@ export type Tools = {
   made(): Made[];
   remove(id: number): void;
   rename(id: number, name: string): void;
+  /** What has been made, as a file to keep. */
+  session(): string;
+  /** Open a file's features into what is here (this app's session, or the current app's). Says what it did. */
+  open(text: string, name: string): boolean;
   /** Change a feature's shape: its points become handles to drag. */
   edit(id: number): void;
   /** A feature's shape is being changed: a click on the view is not a pick. */
@@ -61,11 +65,11 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const drains = () => !water.storm ? "storm drains left out" : water.broken.length ? `storm drains taken to work, ${water.broken.length} broken` : "storm drains taken to work";
 
   let toastTimer = 0;
-  const toast = (text: string) => {
+  const toast = (text: string, ms = 2200) => {
     toastEl.textContent = text;
     toastEl.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, 2200);
+    toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, ms);
   };
 
   /** The line at the foot of the view, from the engine's account of the tool in hand. */
@@ -96,6 +100,28 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   };
   const save = () => { try { localStorage.setItem(STORE, engine.work_json()); } catch { /* a full or private store: the work is still on the view */ } };
   const after = () => { save(); buttons(); say(); changed(); kick(); };
+
+  // a file opened ADDS to what is here, as one edit; what this app does not keep yet is said, not dropped in silence
+  const open = (text: string, name: string): boolean => {
+    let r: { took?: number; left?: [string, number][]; why?: string };
+    try { r = JSON.parse(engine.work_open(text)) as typeof r; } catch { r = { why: "not a session file" }; }
+    const left = (r.left ?? []).map(([what, n]) => `${n} ${what}`).join(", ");
+    if (r.why || !r.took) {
+      toast(r.why ? `${name}: ${r.why}` : left ? `${name}: nothing this app keeps yet (${left})` : `${name}: no features in it`, 5000);
+      return false;
+    }
+    after();
+    toast(`Opened ${r.took} from ${name}` + (left ? ` · left: ${left}` : ""), left ? 6000 : 2600);
+    return true;
+  };
+  // a file dropped on the view is opened
+  window.addEventListener("dragover", e => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); });
+  window.addEventListener("drop", e => {
+    const f = e.dataTransfer?.files[0];
+    if (!f) return;
+    e.preventDefault();
+    void f.text().then(t => open(t, f.name));
+  });
 
   const take = (kind: string) => {
     // taking up a tool, or putting one down, also stops a shape being changed
@@ -239,6 +265,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
+    session: () => engine.work_session(),
+    open,
   };
   return api;
 }

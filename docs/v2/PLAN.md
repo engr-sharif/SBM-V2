@@ -305,7 +305,14 @@ declaration.
 
 **3 — Work.** The feature store with undo and redo, sessions (v2–v8 load),
 snapping, drawing, measuring, the modify tools, sheets and sheet marking,
-exports (GeoJSON, DXF, CSV), reports.
+exports (GeoJSON, DXF, CSV), reports. *Done:* the store with undo and redo,
+distance / area / point / raindrop, snapping, reshaping, GeoJSON (WGS84 and
+State Plane), CSV and DXF R12 out, and session files: this app's own, and the
+current app's `.sbmm.json` opened INTO what is here as one edit — a line, a
+profile and a redline as lines, an area and a volume as areas, a spot as a
+point, a raindrop's run as it was traced; what V2 does not keep yet
+(dimensions, text, design surfaces, sections, fences, photographs) is counted
+and said, never dropped in silence.
 
 **4 — Kernels.** All 23 compute kinds in Rust (4 are today, 7 partly), each
 proven natively against its golden; SIMD and threads where the browser allows;
