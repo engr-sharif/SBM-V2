@@ -316,7 +316,13 @@ ported to the bit (its hash is past what a JavaScript number holds exactly,
 and is worked the same way). They are drawn in the ground's pass against its
 depth, so a hill hides a tree and a tree hides a boundary behind it; in a plan
 view the photograph already shows every tree, so they fade in as the view
-tilts and none is drawn straight down. Not yet: a tree's card, shadows.
+tilts and none is drawn straight down. A tree is pointed at as it stands: the
+pointer's ray against each crown as an upright ellipsoid, the nearest one in
+front of the ground (24,298 of them, a fraction of a millisecond), offered
+after whatever lies on the ground there and never named on a mere hover —
+where trees stand they are under every pointer. Its card says what the
+lidar's canopy says: height, crown, form (the crown's shape, not a species),
+the ground it stands on. Not yet: the tree marked on the view, shadows.
 
 **Buildings.** The 73 footprints EA drew as a building's or a shed's outline
 stand as solids: each from 1.5 ft under its lowest ground to an eave at the
@@ -704,7 +710,7 @@ adapter and holds that it is on WebGPU, that nothing was refused, and that
 the ground is drawn closed and cut open. It was written after the cut's
 shader was refused exactly so, and it fails on that shader.
 
-About 275 native tests cover the rules. Known and not yet done: the photograph is
+About 276 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

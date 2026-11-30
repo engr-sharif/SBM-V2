@@ -29,6 +29,8 @@ struct Stand {
     inst: wgpu::Buffer,
     cells: Vec<Cell>,
     count: usize,
+    /// The table itself, in its own order: what a pointer is asked against.
+    list: Vec<trees::Tree>,
 }
 
 pub struct Forest {
@@ -130,8 +132,15 @@ impl Forest {
             .collect();
         let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trees"), size: (inst.len().max(1) * std::mem::size_of::<Inst>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         queue.write_buffer(&buf, 0, bytemuck::cast_slice(&inst));
-        self.stand = Some(Stand { inst: buf, cells, count: inst.len() });
+        self.stand = Some(Stand { inst: buf, cells, count: inst.len(), list: t.list });
         Ok(inst.len())
+    }
+
+    /// The tree a ray meets first within `far` feet (the ground behind it):
+    /// its place in the table, and the tree.
+    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, trees::Tree)> {
+        let s = self.stand.as_ref()?;
+        trees::pick(&s.list, o, d, z_scale, far).map(|(i, _)| (i, s.list[i]))
     }
 
     /// How many trees there are; `None` until the table has arrived.

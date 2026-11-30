@@ -1273,6 +1273,39 @@ for (const mode of modes) {
       return { n: first.trees, on: first.on, stood: tilted.stood, faces: tilted.faces, changed: differ(tilted.px, bare.px), none: bare.stood, plan: plan.stood, planChanged: differ(plan.px, planBare.px) };
     });
     check(mode, "the trees stand once the view is tilted, and in plan the photograph shows them", trees.on && trees.n > 20000 && trees.n <= 24310 && trees.stood > 50 && trees.faces > trees.stood * 4 && trees.changed > 0.02 && trees.none === 0 && trees.plan === 0 && trees.planChanged === 0, `${trees.n} trees; tilted: ${trees.stood} drawn in ${trees.faces} triangles, ${(trees.changed * 100).toFixed(1)} % of the view; off ${trees.none}; in plan ${trees.plan}, ${trees.planChanged} changed`);
+    // a tree is pointed at as it stands: a click on one opens what the lidar's canopy says of it; with the
+    // trees off, or from straight above (where none is drawn), there is none to point at
+    const tpick = await S(async () => {
+      const E = SBV2.engine, ID = "base/trees", cam = Array.from(E.camera()), was = JSON.parse(E.layers()).layers.find(l => l.id === ID);
+      const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+      const first = () => { for (let j = 0.35; j < 0.8; j += 0.03) for (let i = 0.3; i < 0.8; i += 0.02) { const f = JSON.parse(E.pick_features(i * W, j * H)); const t = f.find(o => o.tree); if (t) return { x: i * W, y: j * H, t, last: f[f.length - 1] === t, others: f.length - 1 }; } return null; };
+      E.set_layer(ID, true, 1); E.fly(6372150, 2128750, 20, 40, 700, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const hit = first();
+      E.set_layer(ID, false, 1);
+      const off = first();
+      E.set_layer(ID, true, 1); E.fly(6372150, 2128750, 20, 90, 700, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const above = first();
+      E.fly(6372150, 2128750, 20, 40, 700, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { hit, off, above, cam, was: was.on, at: hit && [r.left + hit.x, r.top + hit.y] };
+    });
+    if (tpick.at) await page.mouse.click(tpick.at[0], tpick.at[1]);
+    await page.waitForFunction(() => [...document.querySelectorAll("#card dt")].some(d => d.textContent === "Crown"), null, { timeout: 30000 }).catch(() => {});
+    const tcard = await S(async p => {
+      const E = SBV2.engine;
+      // (whatever lies on the ground behind the tree leads the card; the tree is offered beside it)
+      if (!document.querySelector("#card dt") || ![...document.querySelectorAll("#card dt")].some(d => d.textContent === "Crown")) [...document.querySelectorAll("#card footer button")].find(b => /· \d+ ft$/.test(b.textContent))?.click();
+      await new Promise(r => setTimeout(r, 300));
+      const out = { head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" };
+      document.querySelector("#card .close")?.click();
+      E.set_layer("base/trees", p.was, 1);
+      E.fly(p.cam[0], p.cam[1], p.cam[3], p.cam[4], p.cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return out;
+    }, tpick);
+    check(mode, "a tree is pointed at as it stands, and its card says what the lidar's canopy says of it", !!tpick.hit && tpick.hit.last && /^(Broadleaf|Conifer|Brush) · \d+ ft$/.test(tpick.hit.t.name) && tpick.hit.t.px === null && tpick.off === null && tpick.above === null && tcard.head.startsWith(tpick.hit.t.name) && tcard.rows["Height"] === `${tpick.hit.t.tree.height_ft.toFixed(1)} ft` && /^\d+ ft across$/.test(tcard.rows["Crown"] ?? "") && tcard.rows["Form"] === tpick.hit.t.tree.form.toLowerCase() && /ft$/.test(tcard.rows["Ground"] ?? "") && /not a species/.test(tcard.note), JSON.stringify({ hit: tpick.hit, off: tpick.off, above: tpick.above, card: tcard }));
     await page.screenshot({ path: path.join(SHOTS, `${mode}_3_tilted.png`) });
 
     // an orbit: right-drag turns about the point it began on

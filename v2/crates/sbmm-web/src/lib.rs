@@ -1001,20 +1001,34 @@ impl Engine {
         let Some(w) = self.world.as_ref() else { return "[]".into() };
         let cam = &self.rig.cam;
         let (o, d) = cam.ray(DVec2::new(x, y), self.rig.size());
-        let Some(p) = Lands(&w.sources, self.cfg.z_scale).raycast(o, d) else { return "[]".into() };
-        // feet across one pointer pixel where the ray lands
-        let depth = (p - o).dot(cam.basis()[2]);
-        let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
-        let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
-        let out: Vec<serde_json::Value> = found
-            .iter()
-            .map(|f| {
+        let ground = Lands(&w.sources, self.cfg.z_scale).raycast(o, d);
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        if let Some(p) = ground {
+            // feet across one pointer pixel where the ray lands
+            let depth = (p - o).dot(cam.basis()[2]);
+            let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+            let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
+            out.extend(found.iter().map(|f| {
                 let l = &self.layers.list[f.layer].decl;
                 // `px` is how far the pointer is from the feature's linework, or null when it is only inside it
                 let px = f.distance.is_finite().then(|| f.distance / ft_px);
                 serde_json::json!({ "layer": l.id, "label": l.label, "feature": f.feature, "name": f.label, "px": px, "inside": f.inside, "props": l.props })
-            })
-            .collect();
+            }));
+        }
+        // a tree standing in front of that ground, while the trees are shown. After everything
+        // else, and only ever "inside": where trees stand they are under every pointer.
+        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0) {
+            let far = ground.map_or(f64::INFINITY, |p| (p - o).length());
+            let d = d.normalize();
+            if let Some((i, t)) = self.forest.pick([o.x, o.y, o.z], [d.x, d.y, d.z], self.cfg.z_scale as f64, far) {
+                let l = &self.layers.list[layer].decl;
+                let form = sbmm_core::trees::form_name(t.form);
+                out.push(serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": format!("{form} · {} ft", (t.h as f64).round()), "px": null, "inside": true, "props": null,
+                    "tree": { "x": t.x, "y": t.y, "ground_ft": t.z, "height_ft": t.h, "crown_ft": t.r * 2.0, "form": form },
+                }));
+            }
+        }
         serde_json::Value::Array(out).to_string()
     }
 

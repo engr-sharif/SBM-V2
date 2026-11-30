@@ -204,6 +204,59 @@ pub fn cells(trees: &Trees) -> (Vec<u32>, Vec<Cell>) {
     (order, out)
 }
 
+/// What a form is called.
+pub fn form_name(form: u8) -> &'static str {
+    match form {
+        1 => "Conifer",
+        2 => "Brush",
+        _ => "Broadleaf",
+    }
+}
+
+/// The tree a ray meets first within `far` feet of its start: its place in
+/// the table, and how far along the ray. `d` is a unit direction; heights are
+/// stretched by `z_scale`, as the ground's are.
+///
+/// A tree is taken as the shape it is drawn as, near enough to point at: an
+/// upright ellipsoid from a fifth of its height to its top, as wide as its
+/// crown is drawn (a conifer's two thirds of that: a cone is narrower than
+/// its base over most of its height), and never thinner than a yard, so a
+/// sapling can still be pointed at.
+pub fn pick(trees: &[Tree], o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64)> {
+    let plan = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let mut best: Option<(usize, f64)> = None;
+    for (i, t) in trees.iter().enumerate() {
+        let a = ((t.r as f64 * 0.9).max(1.0) * if t.form == 1 { 0.67 } else { 1.0 }).max(1.5);
+        let (px, py) = (t.x - o[0], t.y - o[1]);
+        // the ray's line in plan passes farther from the stem than the crown reaches
+        if plan > 1e-9 {
+            if ((px * d[1] - py * d[0]) / plan).abs() > a {
+                continue;
+            }
+        } else if px * px + py * py > a * a {
+            continue;
+        }
+        let (h, z) = (t.h as f64 * z_scale, t.z as f64 * z_scale);
+        let c = (0.4 * h).max(1.5);
+        // the ray in the ellipsoid's own space, where it is the unit ball
+        let (ox, oy, oz) = (-px / a, -py / a, (o[2] - (z + 0.6 * h)) / c);
+        let (dx, dy, dz) = (d[0] / a, d[1] / a, d[2] / c);
+        let (qa, qb, qc) = (dx * dx + dy * dy + dz * dz, ox * dx + oy * dy + oz * dz, ox * ox + oy * oy + oz * oz - 1.0);
+        let disc = qb * qb - qa * qc;
+        if disc < 0.0 || qa <= 0.0 {
+            continue;
+        }
+        let root = disc.sqrt();
+        let near = (-qb - root) / qa;
+        // (from inside a crown, the way out)
+        let at = if near >= 0.0 { near } else { (-qb + root) / qa };
+        if at >= 0.0 && at <= far && best.is_none_or(|b| at < b.1) {
+            best = Some((i, at));
+        }
+    }
+    best
+}
+
 /// The level of detail for trees `dist` feet from the eye: 0 near, 1 middle,
 /// 2 far. `detail` scales the distances (1 on a GPU; less on a renderer that
 /// counts triangles).
@@ -389,6 +442,31 @@ pub fn mesh(form: usize, lod: usize) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ray_meets_the_nearer_crown_and_misses_the_gap() {
+        let tree = |x: f64, h: f32, r: f32, form: u8| Tree { x, y: 0.0, z: 100.0, h, r, form, tint: [0; 3] };
+        let trees = [tree(50.0, 40.0, 10.0, 0), tree(120.0, 80.0, 12.0, 1), tree(200.0, 6.0, 0.5, 2)];
+        // level, at the height of the first crown's middle (100 + 0.6 x 40), along the row
+        let hit = pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        assert_eq!(hit.0, 0);
+        assert!((hit.1 - (50.0 - 9.0)).abs() < 1e-9, "the crown is drawn nine tenths of its radius wide: {}", hit.1);
+        // above the first tree's top and it is the conifer behind, two thirds as wide
+        let over = pick(&trees, [0.0, 0.0, 148.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        assert_eq!(over.0, 1);
+        assert!((over.1 - (120.0 - 12.0 * 0.9 * 0.67)).abs() < 1e-9, "{}", over.1);
+        // beside the row by more than any crown: nothing; and nothing beyond `far`
+        assert_eq!(pick(&trees, [0.0, 20.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
+        assert_eq!(pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 30.0), None);
+        // straight down on the sapling: it is a yard thick whatever its crown, and met at its top
+        let down = pick(&trees, [200.5, 0.0, 500.0], [0.0, 0.0, -1.0], 1.0, 1e4).unwrap();
+        assert_eq!(down.0, 2);
+        assert!(down.1 > 500.0 - 106.01 && down.1 < 500.0 - 103.0, "{}", down.1);
+        // heights stretch with the ground's: at twice the relief the first crown's middle is at 248
+        assert_eq!(pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 2.0, 1e4), None);
+        assert_eq!(pick(&trees, [0.0, 0.0, 248.0], [1.0, 0.0, 0.0], 2.0, 1e4).map(|h| h.0), Some(0));
+        assert_eq!((form_name(0), form_name(1), form_name(2)), ("Broadleaf", "Conifer", "Brush"));
+    }
 
     fn tree(x: f64, y: f64, form: u8) -> Tree {
         Tree { x, y, z: 1400.25, h: 46.3, r: 12.5, form, tint: [64, 51, 51] }
