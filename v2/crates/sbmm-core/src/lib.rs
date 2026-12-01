@@ -22,6 +22,7 @@ pub mod layer;
 pub mod pack;
 pub mod pages;
 pub mod rig;
+pub mod snap;
 pub mod solids;
 pub mod surface;
 pub mod survey;

@@ -12,6 +12,7 @@
 use super::*;
 use sbmm_core::vector::VectorLayer;
 use sbmm_core::draft;
+use sbmm_core::snap;
 use sbmm_core::work::{area_text, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Kind, Measure, Note, TEXT_FT};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
@@ -21,6 +22,17 @@ pub struct Tool {
     job: Job,
     pts: Vec<[f64; 2]>,
     hover: Option<[f64; 2]>,
+    /// The pointer is held to a bearing from the last point: `[degrees
+    /// counter-clockwise from east, feet along it]`.
+    held: Option<[f64; 2]>,
+}
+
+/// Where a pointer aims: the place, what it snapped to there if it did (the
+/// kind, and the words for it), and the bearing it is held to if it is.
+struct Aim {
+    at: [f64; 2],
+    snap: Option<(snap::Kind, String)>,
+    held: Option<[f64; 2]>,
 }
 
 /// What a tool's points are for.
@@ -248,20 +260,55 @@ impl Engine {
         }
     }
 
-    /// Where a pointer position aims: the ground under it, or — when a vertex
-    /// of something drawn is within a few pixels and snapping is on — that
-    /// vertex exactly, and whose it is.
-    fn aim(&self, x: f64, y: f64) -> Option<([f64; 2], Option<String>)> {
+    /// Where the next point is measured from: the sketch's last point, or the
+    /// point an operation was begun at. None with nothing placed, and for a
+    /// dimension with both its points down (its third click is not a point of it).
+    fn anchor(&self) -> Option<[f64; 2]> {
+        let t = self.tool.as_ref()?;
+        match t.job {
+            Job::Ink | Job::Text(_) => None,
+            Job::Dim if t.pts.len() >= 2 => None,
+            _ => t.pts.last().copied(),
+        }
+    }
+
+    /// What a point aimed at `p` snaps to, within `reach` feet, and the words
+    /// for it: the kind of place and whose it is. One of the user's own is
+    /// named as they named it (the layer's features are the store's, in its order).
+    fn snap_at(&self, p: [f64; 2], reach: f64, ft_px: f64) -> Option<([f64; 2], snap::Kind, String)> {
+        // a shape in the hand gives its points and not its lines
+        let held = self.editing.as_ref().and_then(|e| self.work.features().iter().position(|f| f.id == e.id)).map(|i| i as u32);
+        let s = self.layers.snap(p[0], p[1], reach, ft_px, self.anchor(), held)?;
+        let name = |o: &layers::Owner| o.own.and_then(|i| self.work.features().get(i as usize)).map_or(o.name.clone(), |f| f.name.clone());
+        let of = name(&s.of);
+        let words = match (s.kind, s.with.as_ref().map(name)) {
+            (snap::Kind::Point, _) => format!("on {of}"),
+            (snap::Kind::End, _) => format!("on a point of {of}"),
+            (snap::Kind::Intersection, Some(other)) => format!("intersection of {of} and {other}"),
+            (snap::Kind::Intersection, None) => format!("intersection in {of}"),
+            (snap::Kind::Midpoint, _) => format!("midpoint of {of}"),
+            (snap::Kind::Perpendicular, _) => format!("perpendicular to {of}"),
+            (snap::Kind::Nearest, _) => format!("on {of}"),
+        };
+        Some((s.at, s.kind, words))
+    }
+
+    /// Where a pointer position aims: the ground under it; or — when
+    /// something drawn offers a place within a few pixels and snapping is on
+    /// — that place exactly; or, with the pointer held to a bearing and a
+    /// last point to hold it from, the pointer's place along the nearest of
+    /// the bearings. A snap is taken before the bearing: what is drawn is
+    /// more exact than a direction.
+    fn aim(&self, x: f64, y: f64) -> Option<Aim> {
         let p = self.ground_under(x, y)?;
-        if !self.snap {
-            return Some((p, None));
-        }
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
-        match self.layers.snap(p[0], p[1], SNAP_PX * ft_px, ft_px) {
-            // one of the user's own is named as they named it (the layer's features are the store's, in its order)
-            Some((v, whose, own)) => Some((v, Some(own.and_then(|i| self.work.features().get(i as usize)).map_or(whose, |f| f.name.clone())))),
-            None => Some((p, None)),
+        if let Some((at, kind, words)) = self.snap.then(|| self.snap_at(p, SNAP_PX * ft_px, ft_px)).flatten() {
+            return Some(Aim { at, snap: Some((kind, words)), held: None });
         }
+        if let Some(h) = self.anchor().filter(|_| self.ortho).and_then(|a| snap::polar(a, p, snap::POLAR_STEP)) {
+            return Some(Aim { at: h.at, snap: None, held: Some([h.angle, h.distance]) });
+        }
+        Some(Aim { at: p, snap: None, held: None })
     }
 
     /// Where a point of the ground is on the view, pixels; `None` behind the eye.
@@ -361,9 +408,12 @@ impl Engine {
                 v.push_point(2, "", *p);
             }
         }
-        // the place the page is pointing at (a profile's cursor), and the vertex the pointer has snapped to
-        for m in self.marker.iter().chain(&self.snapped) {
-            v.push_point(3, "", *m);
+        // the place the page is pointing at (a profile's cursor), and the place the pointer has snapped to, marked by its kind
+        if let Some(m) = self.marker {
+            v.push_point(3, "", m);
+        }
+        if let Some(m) = self.snapped {
+            v.push_point(layers::snap_class(self.snap_kind), "", m);
         }
         // where the device says it is, and the circle it could be anywhere in
         if let Some((at, off)) = self.here {
@@ -595,7 +645,7 @@ impl Engine {
             "redline" => Some((Kind::Line, Job::Ink)),
             k => kind_of(k).map(|k| (k, Job::Make)),
         };
-        self.tool = made.map(|(kind, job)| Tool { kind, job, pts: Vec::new(), hover: None });
+        self.tool = made.map(|(kind, job)| Tool { kind, job, pts: Vec::new(), hover: None, held: None });
         self.editing = None;
         self.snapped = None;
         self.snap_name = None;
@@ -613,8 +663,8 @@ impl Engine {
     }
 
     /// The same from a place on the ground (world feet) rather than on the
-    /// view — a pointer over a drawing sheet laid out flat. A vertex within
-    /// `reach_ft` is snapped to.
+    /// view — a pointer over a drawing sheet laid out flat. What is drawn
+    /// within `reach_ft` is snapped to; a reach of 0 is that place exactly.
     pub fn tool_move_world(&mut self, x: f64, y: f64, reach_ft: f64) {
         if self.tool.is_some() && x.is_finite() && y.is_finite() {
             let aim = self.aim_world([x, y], reach_ft);
@@ -623,6 +673,8 @@ impl Engine {
     }
 
     /// A click at a place on the ground (world feet): as `tool_click` answers.
+    /// With a reach of 0 the point is exactly where it was said to be — a
+    /// point typed in — with no snap and no bearing.
     pub fn tool_click_world(&mut self, x: f64, y: f64, reach_ft: f64) -> f64 {
         if !(x.is_finite() && y.is_finite()) {
             return -1.0;
@@ -640,31 +692,33 @@ impl Engine {
 }
 
 impl Engine {
-    fn tool_move_to(&mut self, aim: Option<([f64; 2], Option<String>)>) {
-        let (at, snapped) = (aim.as_ref().map(|a| a.0), aim.as_ref().and_then(|a| a.1.as_ref().map(|_| a.0)));
-        self.snap_name = aim.and_then(|a| a.1);
+    fn tool_move_to(&mut self, aim: Option<Aim>) {
+        let (at, held) = (aim.as_ref().map(|a| a.at), aim.as_ref().and_then(|a| a.held));
+        let snapped = aim.as_ref().and_then(|a| a.snap.as_ref().map(|s| (a.at, s.0)));
+        self.snap_name = aim.and_then(|a| a.snap.map(|s| s.1));
         if let Some(t) = self.tool.as_mut() {
-            if t.hover != at || self.snapped != snapped {
+            t.held = held;
+            if t.hover != at || self.snapped.map(|p| (p, self.snap_kind)) != snapped {
                 t.hover = at;
-                self.snapped = snapped;
+                self.snapped = snapped.map(|s| s.0);
+                self.snap_kind = snapped.map_or(self.snap_kind, |s| s.1);
                 self.sync_sketch();
             }
         }
     }
 
-    fn aim_world(&self, p: [f64; 2], reach_ft: f64) -> ([f64; 2], Option<String>) {
-        if !self.snap || !(reach_ft > 0.0) {
-            return (p, None);
-        }
-        match self.layers.snap(p[0], p[1], reach_ft, reach_ft / SNAP_PX) {
-            Some((v, whose, own)) => (v, Some(own.and_then(|i| self.work.features().get(i as usize)).map_or(whose, |f| f.name.clone()))),
-            None => (p, None),
+    fn aim_world(&self, p: [f64; 2], reach_ft: f64) -> Aim {
+        match (self.snap && reach_ft > 0.0).then(|| self.snap_at(p, reach_ft, reach_ft / SNAP_PX)).flatten() {
+            Some((at, kind, words)) => Aim { at, snap: Some((kind, words)), held: None },
+            None => Aim { at: p, snap: None, held: None },
         }
     }
 
-    fn tool_click_to(&mut self, aim: Option<([f64; 2], Option<String>)>) -> f64 {
-        let Some((at, _)) = aim else { return -1.0 };
+    fn tool_click_to(&mut self, aim: Option<Aim>) -> f64 {
+        let Some(at) = aim.map(|a| a.at) else { return -1.0 };
         let Some(t) = self.tool.as_mut() else { return -1.0 };
+        // the point is placed: the pointer is held to nothing until it moves again
+        t.held = None;
         match &t.job {
             Job::Ink => return -1.0,
             Job::Text(words) => {
@@ -715,6 +769,16 @@ impl Engine {
         0.0
     }
 
+    /// A tool's account of itself, with what the pointer is aimed at added:
+    /// what it has snapped to and of what kind, and the bearing it is held to.
+    fn aimed(&self, mut o: serde_json::Value) -> String {
+        let snapped = self.snap_name.as_ref().filter(|_| self.snapped.is_some());
+        o["snap"] = serde_json::json!(snapped);
+        o["snap_kind"] = serde_json::json!(snapped.map(|_| self.snap_kind.word()));
+        // degrees counter-clockwise from east, as an angle typed is read
+        o["held"] = serde_json::json!(self.tool.as_ref().and_then(|t| t.held).map(|h| format!("{:.0}° · {}", h[0], length_text(h[1]))));
+        o.to_string()
+    }
 }
 
 #[wasm_bindgen]
@@ -753,7 +817,7 @@ impl Engine {
             Op::Offset => f.kind != Kind::Point && f.flow.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. })),
             _ => true,
         });
-        self.tool = able.map(|(op, f)| Tool { kind: Kind::Line, job: Job::Op(op, f.id, value), pts: Vec::new(), hover: None });
+        self.tool = able.map(|(op, f)| Tool { kind: Kind::Line, job: Job::Op(op, f.id, value), pts: Vec::new(), hover: None, held: None });
         self.editing = None;
         self.snapped = None;
         self.snap_name = None;
@@ -901,9 +965,13 @@ impl Engine {
         id.unwrap() as f64
     }
 
-    /// The tool in hand, as the page shows it: `{kind, points, text, detail}`,
-    /// or `null` with none. `text` is the measurement so far with the pointer
-    /// as the next point.
+    /// The tool in hand, as the page shows it: `{kind, points, text, detail,
+    /// snap, snap_kind, held}`, or `null` with none. `text` is the measurement
+    /// so far with the pointer as the next point. `snap` is what the pointer
+    /// has snapped to, in words ("midpoint of Distance 2"), and `snap_kind`
+    /// its kind in one (`point`, `end`, `intersection`, `midpoint`,
+    /// `perpendicular`, `nearest`); `held` is the bearing the pointer is held
+    /// to and how far along it ("45° · 212.1 ft"). Each is null when it is not so.
     pub fn tool_state(&self) -> String {
         if let Some(e) = &self.editing {
             let name = self.work.get(e.id).map_or(String::new(), |f| f.name.clone());
@@ -913,7 +981,7 @@ impl Engine {
                 Kind::Area => area_text(m.area),
                 Kind::Point => m.z0.map_or(String::new(), elev_text),
             };
-            return serde_json::json!({ "kind": "edit", "points": e.pts.len(), "text": text, "detail": name, "snap": self.snap_name }).to_string();
+            return self.aimed(serde_json::json!({ "kind": "edit", "points": e.pts.len(), "text": text, "detail": name }));
         }
         let Some((kind, pts)) = self.in_hand() else { return "null".into() };
         let placed = self.tool.as_ref().map_or(0, |t| t.pts.len());
@@ -938,11 +1006,11 @@ impl Engine {
                         (Op::Offset, _, Some(h)) => (self.work.get(*id).map_or(String::new(), |f| length_text(draft::distance_to(&f.pts, f.kind == Kind::Area, h))), "through"),
                         _ => (String::new(), ""),
                     };
-                    return serde_json::json!({ "kind": op.word(), "points": placed, "text": text, "detail": format!("{name} · {want}"), "snap": self.snap_name, "of": id }).to_string();
+                    return self.aimed(serde_json::json!({ "kind": op.word(), "points": placed, "text": text, "detail": format!("{name} · {want}"), "of": id }));
                 }
                 _ => unreachable!("measurements are below"),
             };
-            return serde_json::json!({ "kind": word, "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string();
+            return self.aimed(serde_json::json!({ "kind": word, "points": placed, "text": text, "detail": detail }));
         }
         let m = self.measured(kind, &pts);
         let (text, detail) = match kind {
@@ -960,16 +1028,47 @@ impl Engine {
             _ => (String::new(), String::new()),
         };
         let kind = if self.tool.as_ref().is_some_and(|t| t.job == Job::Fence) { "fence" } else { word(kind) };
-        serde_json::json!({ "kind": kind, "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string()
+        self.aimed(serde_json::json!({ "kind": kind, "points": placed, "text": text, "detail": detail }))
     }
 
-    /// Snap to the vertices of what is drawn (on by default), or do not.
+    /// Snap to what is drawn — its points, crossings and midpoints, the
+    /// perpendicular to it and the nearest point of it — (on by default), or
+    /// do not.
     pub fn set_snap(&mut self, on: bool) {
         self.snap = on;
         if !on && self.snapped.take().is_some() {
             self.snap_name = None;
             self.sync_sketch();
         }
+    }
+
+    /// Hold the pointer to a bearing from the last point placed (off by
+    /// default): the next point is on the nearest of the rays fifteen degrees
+    /// apart — east, north and the 45s among them — unless something drawn
+    /// is snapped to. It is read at the next `tool_move` or `tool_click`:
+    /// switched off, the sketch stays where it was aimed until then.
+    pub fn set_ortho(&mut self, on: bool) {
+        self.ortho = on;
+    }
+
+    /// Where the next point is measured from, and where the pointer aims:
+    /// `[x, y]` of the last point placed (an operation's base point), then —
+    /// when the pointer is on the ground — the `[x, y]` it aims at, world
+    /// feet. Empty when the tool has no point to measure from. What a point
+    /// typed in relative to the last one is worked out from.
+    pub fn tool_anchor(&self) -> Vec<f64> {
+        let Some(a) = self.anchor() else { return Vec::new() };
+        let mut out = a.to_vec();
+        out.extend(self.tool.as_ref().and_then(|t| t.hover).into_iter().flatten());
+        out
+    }
+
+    /// The sketch in hand as it would be drawn: `[x, y]` of each point placed,
+    /// then of where the pointer aims, world feet. Empty with no sketch in
+    /// hand. A sheet laid out flat draws the sketch from this: the view's own
+    /// drawing of it is on the ground, which the sheet's panel covers.
+    pub fn tool_points(&self) -> Vec<f64> {
+        self.in_hand().map_or(Vec::new(), |(_, pts)| pts.into_iter().flatten().collect())
     }
 
     /// Change the shape of one of the user's features (its id), or stop (a
@@ -1002,9 +1101,10 @@ impl Engine {
     /// The pointer moved with a point in the hand.
     pub fn edit_drag(&mut self, x: f64, y: f64) {
         let Some(i) = self.editing.as_ref().and_then(|e| e.grabbed) else { return };
-        let Some((at, whose)) = self.aim(x, y) else { return };
-        self.snapped = whose.is_some().then_some(at);
-        self.snap_name = whose;
+        let Some(Aim { at, snap, .. }) = self.aim(x, y) else { return };
+        self.snapped = snap.is_some().then_some(at);
+        self.snap_kind = snap.as_ref().map_or(self.snap_kind, |s| s.0);
+        self.snap_name = snap.map(|s| s.1);
         let e = self.editing.as_mut().unwrap();
         e.pts[i] = at;
         e.moved = true;

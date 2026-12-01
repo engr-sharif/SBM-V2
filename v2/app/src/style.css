@@ -572,3 +572,37 @@ body.tooled #sheet .pane { cursor: crosshair; }
 #card .vlegend .ticks span:first-child { transform: none; }
 #card .vlegend .ticks span:last-child { transform: translateX(-100%); }
 #card .vrange .rhead { margin: 0; padding: 4px 12px 0; font-size: 11.5px; font-weight: 600; color: var(--text); }
+
+/* ---- what a walk through the app found (desktop) ---------------------------- */
+@media (min-width: 901px) {
+  /* the top band is the tools' and the tool's line: a card opens under it, level with the layers, and covers neither Undo nor Redo */
+  #card { top: 100px; max-height: calc(100% - 158px); }
+  body.sectioned #card { max-height: calc(54% - 114px); }
+  /* a section standing in the ground leaves only the drawer's bar at the foot: the panel and the card have the height back */
+  body.sectioned.stood #layers, body.sectioned.stood #card { max-height: calc(100% - 208px); }
+  /* so does a sheet laid out flat, which would otherwise lie over the tool's line; asked to, it has the width of the view beside the layers */
+  #sheet { top: 100px; }
+  #sheet.wide { width: calc(100% - 64px - 304px); }
+  /* with the card out of the band, the tool's line has the width to say its reading whole */
+  #mode { max-width: calc(100% - 300px); }
+}
+/* what a tool reads is never the part cut short: the words after it give way first */
+#mode b, #mode .v { flex: none; }
+#mode .d { flex: 0 1 auto; min-width: 0; }
+#mode em { flex: 0 1000 auto; min-width: 0; }
+/* the ways out of what was made wrap under the list rather than run off the panel, and the list never scrolls sideways */
+#layers .out { flex-wrap: wrap; row-gap: 4px; }
+#layers .out button { white-space: nowrap; }
+#layers .body { overflow-x: hidden; }
+/* with a drawer at the foot the panel scrolls as one, its name held at the top, so the list is not left a few rows under the ground's controls */
+body.sectioned:not(.stood) #layers { overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+body.sectioned:not(.stood) #layers > * { flex: none; }
+body.sectioned:not(.stood) #layers .body { overflow: visible; }
+body.sectioned:not(.stood) #layers > header { position: sticky; top: 0; z-index: 1; background: #0d1317; }
+/* the storm on show is not the one being asked for */
+#storm .body.stale { opacity: 0.35; }
+#sheet > header .wide[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+@media (max-width: 900px) { #sheet > header .wide { display: none; } }
+/* the graphics taken away: said over the view, with the way on */
+#fatal.lost { background: rgba(11, 16, 19, 0.86); z-index: 20; }
+#fatal.lost button { border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-radius: 8px; padding: 7px 16px; font: 500 13px/1.2 var(--sans); cursor: pointer; }

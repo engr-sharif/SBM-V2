@@ -188,6 +188,10 @@ pub struct Engine {
     snap: bool,
     snapped: Option<[f64; 2]>,
     snap_name: Option<String>,
+    /// What kind of place was snapped to (it says something only while `snapped` does).
+    snap_kind: sbmm_core::snap::Kind,
+    /// Whether the pointer is held to a bearing from the last point placed (`set_ortho`).
+    ortho: bool,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -489,6 +493,8 @@ impl Engine {
             snap: true,
             snapped: None,
             snap_name: None,
+            snap_kind: sbmm_core::snap::Kind::End,
+            ortho: false,
             surface,
             device,
             queue,

@@ -894,6 +894,52 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**Drawing exactly.** A point aimed within a few pixels of what is drawn and
+on lands on it: a point that stands for something (a well, a boring, a
+structure, a point of one's own), a vertex, where two lines cross, the middle
+of an edge, the foot of the perpendicular from the sketch's last point, or —
+last — the nearest point of a line. Of those in reach the kind decides, in
+that order, which is the current app's; between two of a kind, the nearer. The
+tool's line says which, by kind and by whose it is ("midpoint of Distance 2",
+"intersection of Lot 25 and Distance 3"), and the mark on the view has a shape
+for each. A class put away, a place that is only a name and the sketch itself
+offer nothing; with Alt held nothing does. With Shift held the next point is
+held to the nearest of the bearings fifteen degrees apart from the last — the
+current app's polar step; east, north and the 45s are among them, and square
+is exact to the last bit — said as a bearing and a distance. A snap in reach
+is taken first, and a Shift-drag is still the hand that turns the view. A
+point can be typed instead of clicked: a key that begins a number opens the
+tool's line, which reads an easting and a northing, a latitude and a longitude
+(through the site's affine), `@dx,dy` from the last point, `@d<a` (a distance
+and an angle counter-clockwise from east, the current app's rule), or a bare
+distance along the line to the pointer. It is placed exactly there, with no
+snap. What cannot be read, has no last point to be measured from, or is
+nowhere near the site is refused in words and nothing is made. The geometry
+is `sbmm_core::snap`, held by arithmetic; the reading is `app/src/typed.ts`,
+held in node; the suite types a line to 150.0 ft at 45 degrees and lands on a
+midpoint and a crossing to the hundredth of a foot.
+
+**What a walk through the app found.** Someone who had not built it walked
+the app with a camera, and what they tripped on was put right. The view's keys
+are single letters, so a key is left to whatever is being typed in — but only
+to that (`typing.ts`): a tick box or a button last pressed takes no letters,
+so ticking a layer no longer makes every key go dead; a list chosen from with
+the pointer gives the keyboard back; the search box leaves it on Enter and on
+a second Esc. The top band is the tools' and the tool's line: a card and a
+sheet laid out flat open under it, level with the layers, and the tool's
+reading is the last thing its line cuts short. With a drawer at the foot the
+layers panel scrolls as one under its name; with a section standing, the
+panel and the card have their height back. The ways out of what was made wrap
+inside the panel. A sheet laid out flat draws the sketch in hand as it is
+placed, finishes it on a double-click as the view does, and can have the
+view's width (*Wide*). A storm of one's own takes any hours, and the storm it
+replaces is set back until it is answered. A fence typed by its borings
+switches their layer on if it is off, and the view goes to it. A card says a
+unit after its number, not in the label, and leaves out the storm network's
+own bookkeeping; a layer row's tooltip is its whole name. When the browser
+takes the graphics away the view says so, with the way on (a reload: what was
+made is kept as it is made) — it used to go black and say nothing.
+
 **A volume against a chosen base.** An area's volume is taken against one of
 the current app's four bases: the perimeter TIN (the memo method, still the
 default and the golden number), a best-fit plane through its edge, its lowest

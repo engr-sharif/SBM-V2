@@ -2,6 +2,8 @@
 // the brand, opened by its "?" or by the "?" key. A reference, not a tour:
 // nothing here opens by itself.
 
+import { typingIn } from "./typing.ts";
+
 const ROWS: [string, [string, string][]][] = [
   ["The view", [
     ["drag", "move the ground"],
@@ -26,6 +28,8 @@ const ROWS: [string, [string, string][]][] = [
     ["M · T", "dimension · text"],
     ["Enter · double-click", "finish"],
     ["Backspace", "take back the last point"],
+    ["Shift", "hold the next point to a bearing: every 15°"],
+    ["0–9 · @ · - · .", "type the next point: E,N · @dx,dy · @d<a · a distance"],
     ["Alt", "no snapping while held"],
     ["Esc", "put the tool down"],
     ["Ctrl+Z · Ctrl+Y", "undo · redo"],
@@ -73,7 +77,7 @@ export function attachKeys(): { toggle(): void; panel: HTMLElement } {
   };
   b.onclick = toggle;
   addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches?.("input, textarea, select, [contenteditable]")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || typingIn(e)) return;
     if (e.key === "?") { toggle(); e.preventDefault(); }
     else if (e.key === "Escape" && !el.hidden) toggle();
   });

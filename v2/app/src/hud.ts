@@ -3,6 +3,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import { typingIn } from "./typing.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -31,7 +32,7 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
   $("home").onclick = () => { engine.home(); kick(); };
 
   addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches?.("input, textarea, select")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || typingIn(e)) return;
     const k = e.key;
     if (k === "n" || k === "N") $("compass").click();
     else if (k === "3") $("tilt").click();

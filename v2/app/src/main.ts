@@ -26,6 +26,7 @@ import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pa
 import { Stream } from "./stream.ts";
 import { attachTools } from "./tools.ts";
 import { Compute } from "./compute.ts";
+import { settleLists } from "./typing.ts";
 
 const q = new URLSearchParams(location.search);
 const T: Record<string, number> = {};
@@ -41,6 +42,17 @@ function fatal(what: string, detail: unknown): void {
   el.hidden = false;
   el.innerHTML = `<div><h1>${what}</h1><p>The view needs WebGL2 or WebGPU. Any browser from 2018 on has one; a locked-down or very old one may not.</p><code></code></div>`;
   el.querySelector("code")!.textContent = String(detail instanceof Error ? detail.message : detail);
+}
+
+/** The browser took the graphics away (a tab that ran out of memory, a driver that restarted): the view is black and
+ *  will stay so. Said, with the one way on — what was made is kept as it is made, so a reload has it. */
+function lost(): void {
+  const el = document.getElementById("fatal")!;
+  if (!el.hidden) return;
+  el.hidden = false;
+  el.classList.add("lost");
+  el.innerHTML = `<div><h1>The browser took the graphics away</h1><p>It does that when a tab runs short of memory, or a graphics driver restarts. What you have made is kept.</p><button type="button">Reload</button></div>`;
+  el.querySelector("button")!.onclick = () => location.reload();
 }
 
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
@@ -136,6 +148,9 @@ async function start(): Promise<void> {
     T["fallback"] = 1;
   }
   const { engine, stream, compute, software } = up;
+  // a WebGL context the browser takes away does not come back by itself: the engine's own buffers went with it
+  // (and it is not asked back: a context restored is an empty one, which the engine would go on drawing into with what it made in the old)
+  canvas.addEventListener("webglcontextlost", () => lost());
   mark("first frame");
   T["total"] = +(performance.now() - t00).toFixed(1);
   T["bootBytes"] = boot.length;
@@ -147,6 +162,7 @@ async function start(): Promise<void> {
   let panel: ReturnType<typeof attachLayers> | undefined;
   let section: Section | null = null;
   let sheets: Sheets | null = null;
+  settleLists();
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
   section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
   const storm = attachStorm(stream, compute);

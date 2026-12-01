@@ -8,6 +8,8 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
+import { parseTyped, tooFar, type Typed } from "./typed.ts";
+import { typingIn } from "./typing.ts";
 
 export type Made = {
   id: number; kind: string; name: string; text: string; rows: [string, string][]; can?: string[]; at: [number, number];
@@ -93,6 +95,10 @@ const NO_FINISH = new Set(["dimension", "text", "redline", "move", "copy", "rota
 /** What is typed for a tool in the line at the foot of the view, and how it is asked for. */
 const TYPED: Record<string, string> = { text: "the words", rotate: "angle, degrees", offset: "distance, ft", fence: "or holes: SB-9 SB-10 SB-11" };
 
+/** The tools whose next point can be typed in instead of clicked (typed.ts), and how that is asked for. */
+const POINTS = new Set(["distance", "area", "point", "fence", "dimension", "move", "copy", "mirror"]);
+const POINT_ASK = "E,N · @dx,dy · @d<a · distance";
+
 /** A boring as it is typed, as it is named: 9, sb9, SB-9 and sb-6a are SB-9, SB-9, SB-9 and SB-6A. */
 export function holeName(typed: string): string {
   const t = typed.trim().toUpperCase().replace(/\s+/g, "");
@@ -119,6 +125,14 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   /** Which shape the trace reads (an index into SHAPES), and how many are being read. */
   let shape = 0, reading = 0;
   const typed = document.getElementById("typed") as HTMLInputElement;
+  /** A point is being typed in: the line it is typed in is shown for a tool that has none of its own. */
+  let typing = false;
+  /** What the typed line reads as so far, said in the tool's line while it is typed. */
+  let reads = "";
+  /** Where the pointer last was on the view (null: not over it), whether a button is down, and whether Shift is. */
+  let ptr: [number, number] | null = null, pressed = false, shift = false;
+  /** The way the pointer lies from the last point placed, as the pointer left it: what a bare distance goes along. */
+  let dir: [number, number] | null = null;
   /** Raindrops being traced. */
   let tracing = 0;
   // what a raindrop assumes of the storm drains: remembered between visits
@@ -141,7 +155,9 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
 
   /** The line at the foot of the view, from the engine's account of the tool in hand. */
   const say = () => {
-    type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null };
+    // (whatever else draws the sketch — a sheet laid out flat — hears that it may have changed)
+    document.dispatchEvent(new Event("sbv2:tool"));
+    type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null; held?: string | null };
     const s = tool === RAINDROP || tracing
       ? { kind: RAINDROP, points: 0, text: tracing ? "tracing…" : "", detail: `lidar ground · ${drains()}` } as Said
       : tool === BOUNDARY || reading
@@ -152,53 +168,142 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     const [b, v, d, hint] = mode.children as unknown as HTMLElement[];
     b!.textContent = s.kind;
     v!.textContent = s.text;
-    // a vertex the pointer has snapped to is named: the point will be exactly on it
-    d!.textContent = s.snap ? `on ${s.snap}` : s.detail;
-    d!.classList.toggle("snap", !!s.snap);
+    // what the pointer has snapped to is said, by its kind and whose it is: the point will be exactly there.
+    // A point being typed in is read back as it is typed; a pointer held to a bearing says the bearing.
+    d!.textContent = reads || s.snap || (s.held ? `held to ${s.held}` : s.detail);
+    d!.classList.toggle("snap", !reads && !!s.snap);
     // with the raindrop in hand, the line's own words are the switch for the drains
     d!.classList.toggle("switch", s.kind === RAINDROP || s.kind === BOUNDARY);
     d!.title = s.kind === RAINDROP ? "Click to take the storm drains to work, or to leave them out (S)" : s.kind === BOUNDARY ? "Click for another kind of shape (S)" : "";
     hint!.textContent = HINT[s.kind] ?? "";
     // a tool that takes something typed has a place to type it
-    const ask = TYPED[s.kind];
+    const ask = TYPED[s.kind] ?? (typing && POINTS.has(s.kind) ? POINT_ASK : undefined);
     if (typed.hidden === !!ask) {
       typed.hidden = !ask;
       typed.value = "";
       if (ask) { typed.placeholder = ask; if (s.kind === "text") typed.focus(); }
     }
   };
-  // what is typed goes to the tool as it is typed: the words of a text, an angle, a distance
+  /** The way the pointer now lies from the last point placed. */
+  const aimed = () => {
+    const a = engine.tool_anchor();
+    const [dx, dy] = a.length >= 4 ? [a[2]! - a[0]!, a[3]! - a[1]!] : [0, 0], l = Math.hypot(dx, dy);
+    dir = l > 1e-6 ? [dx / l, dy / l] : null;
+  };
+  /** Aim the tool again where the pointer already is: Shift went down or came up, or a point went in from the typed line. */
+  const reaim = (): boolean => {
+    if (!ptr || pressed || !tool || tool === RAINDROP || tool === BOUNDARY || engine.editing() >= 0) return false;
+    engine.tool_move(ptr[0], ptr[1]);
+    aimed();
+    return true;
+  };
+  /** What is typed, read as a point (typed.ts) — or null where it is not to be read as one: a tool that takes no
+   *  typed points, or the fence's line holding the names of borings (two small numbers are holes, not a place). */
+  const typedPoint = (text: string): Typed | null => {
+    if (!POINTS.has(tool) || !text.trim()) return null;
+    const a = engine.tool_anchor(), cam = engine.camera();
+    let p = parseTyped(text, { from: a.length >= 2 ? [a[0]!, a[1]!] : null, dir, toPlane: (lon, lat) => engine.to_plane(lon, lat) });
+    const far = p.ok && (p.how === "absolute" || p.how === "lonlat") ? tooFar(p, [cam[0]!, cam[1]!], text) : "";
+    if (tool === "fence" && !/[@<]/.test(text) && (!p.ok || far)) return null;
+    if (far) p = { ok: false, why: far };
+    return p;
+  };
+  /** Put the typed line away again, for a tool that has none of its own. */
+  const stopTyping = () => {
+    if (typing || reads) typed.value = "";
+    typing = false;
+    reads = "";
+    if (document.activeElement === typed) typed.blur();
+  };
+  /** A key that begins a number was pressed with a tool in hand: it begins the typed line. */
+  const startTyping = (key: string) => {
+    if (POINTS.has(tool) && !TYPED[tool]) typing = true;
+    say();
+    typed.value = key;
+    typed.focus();
+    typed.setSelectionRange(key.length, key.length);
+    typed.oninput?.(new Event("input"));
+  };
+  /** Enter on a point typed in: it is placed exactly there — no snap, no bearing — or refused in words, and the line is left to be put right. */
+  const placeTyped = (p: Typed) => {
+    if (!p.ok) { toast(p.why, 5000); return; }
+    typed.value = "";
+    stopTyping();
+    api.clickWorld(p.x, p.y, 0);
+    // the pointer is where it was: the sketch runs on from the new point to it
+    reaim();
+    say();
+    kick();
+  };
+  // what is typed goes to the tool as it is typed: the words of a text, an angle, a distance, a point
   typed.oninput = () => {
     if (tool === "text") engine.tool_words(typed.value);
     else if (opOf && (tool === "rotate" || tool === "offset")) {
       const v = typed.value.trim() === "" ? NaN : Number(typed.value);
       engine.op(tool, opOf, Number.isFinite(v) ? v : NaN);
+    } else {
+      // a point: read back as it is typed, and the sketch drawn to where Enter would put it
+      const p = typedPoint(typed.value);
+      reads = !p ? "" : p.ok ? `→ ${p.said}` : "not a point yet";
+      if (p?.ok) engine.tool_move_world(p.x, p.y, 0);
     }
     say();
     kick();
   };
+  // (a typed line left with a click elsewhere is put away with what was in it)
+  typed.onblur = () => { if (typing || reads) { stopTyping(); say(); } };
   /** A fence through the borings named, in the order named: each is found on the layers that have logs. */
   const fenceThrough = (names: string): number => {
     const want = names.split(/[\s,;]+/).filter(Boolean).map(holeName);
     if (want.length < 2) { toast("A fence runs through two borings or more."); return 0; }
-    type L = { id: string; logs?: string | null };
-    const found = new Map<string, [number, number]>();
-    for (const l of (JSON.parse(engine.layers()) as { layers: L[] }).layers.filter(l => l.logs)) {
-      const ids = JSON.parse(engine.feature_names(l.id) || "[]") as string[], at = engine.feature_points(l.id);
-      ids.forEach((id, i) => { const [x, y] = [at[i * 2], at[i * 2 + 1]]; if (x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y) && !found.has(id.toUpperCase())) found.set(id.toUpperCase(), [x, y]); });
+    type L = { id: string; on: boolean; logs?: string | null };
+    const logged = () => (JSON.parse(engine.layers()) as { layers: L[] }).layers.filter(l => l.logs);
+    const look = () => {
+      const found = new Map<string, [number, number]>();
+      for (const l of logged()) {
+        const ids = JSON.parse(engine.feature_names(l.id) || "[]") as string[], at = engine.feature_points(l.id);
+        ids.forEach((id, i) => { const [x, y] = [at[i * 2], at[i * 2 + 1]]; if (x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y) && !found.has(id.toUpperCase())) found.set(id.toUpperCase(), [x, y]); });
+      }
+      return found;
+    };
+    const make = (found: Map<string, [number, number]>): number => {
+      const lost = want.filter(w => !found.has(w));
+      if (lost.length) { toast(`No boring called ${lost.join(", ")}.`, 5000); return 0; }
+      const at = want.map(w => found.get(w)!);
+      const id = engine.work_add_fence(new Float64Array(at.flat()), want, "");
+      if (!id) { toast("Those borings do not make a line."); return 0; }
+      tool = ""; engine.tool("");
+      // the fence is brought into the view: it may run under a panel, or lie somewhere else altogether
+      const [x0, x1, y0, y1] = [Math.min(...at.map(p => p[0])), Math.max(...at.map(p => p[0])), Math.min(...at.map(p => p[1])), Math.max(...at.map(p => p[1]))];
+      engine.fly((x0 + x1) / 2, (y0 + y1) / 2, NaN, NaN, Math.max(300, Math.hypot(x1 - x0, y1 - y0) * 1.5), NaN);
+      after();
+      api.onMade(id);
+      return id;
+    };
+    const found = look();
+    // a boring's layer that is off has not been fetched: it is switched on, and the fence is made when its holes are here
+    const off = logged().filter(l => !l.on);
+    if (want.some(w => !found.has(w)) && off.length) {
+      for (const l of off) engine.set_layer(l.id, true, 1);
+      after();
+      toast("Fetching the borings…", 8000);
+      const began = performance.now();
+      const wait = () => {
+        const now = look();
+        if (want.every(w => now.has(w)) || performance.now() - began > 8000) make(now); else setTimeout(wait, 150);
+      };
+      setTimeout(wait, 150);
+      return 0;
     }
-    const lost = want.filter(w => !found.has(w));
-    if (lost.length) { toast(`No boring called ${lost.join(", ")} on the view: is its layer switched on?`, 5000); return 0; }
-    const id = engine.work_add_fence(new Float64Array(want.flatMap(w => found.get(w)!)), want, "");
-    if (!id) { toast("Those borings do not make a line."); return 0; }
-    tool = ""; engine.tool("");
-    after();
-    api.onMade(id);
-    return id;
+    return make(found);
   };
   typed.onkeydown = e => {
-    if (e.key === "Enter" && tool === "fence" && typed.value.trim()) { fenceThrough(typed.value); typed.blur(); e.preventDefault(); }
+    const p = e.key === "Enter" ? typedPoint(typed.value) : null;
+    if (p) { placeTyped(p); e.preventDefault(); }
+    else if (e.key === "Enter" && tool === "fence" && typed.value.trim()) { fenceThrough(typed.value); typed.blur(); e.preventDefault(); }
     else if (e.key === "Enter") { typed.blur(); e.preventDefault(); }
+    // Esc on a point being typed puts the typed line away and keeps the tool; on a tool's own line, the tool goes down
+    else if (e.key === "Escape" && (typing || reads)) { stopTyping(); reaim(); say(); kick(); e.preventDefault(); }
     else if (e.key === "Escape") { typed.blur(); take(tool); e.preventDefault(); }
     e.stopPropagation();
   };
@@ -241,6 +346,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const take = (kind: string) => {
     // taking up a tool, or putting one down, also stops a shape being changed
     opOf = 0;
+    typing = false; reads = ""; dir = null;
     if (kind === RAINDROP || kind === BOUNDARY) {
       engine.tool("");
       tool = tool === kind ? "" : kind;
@@ -338,7 +444,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   };
   const undo = () => {
     // with a sketch in hand, undo takes back its last point
-    if (tool && engine.tool_back()) { say(); kick(); return; }
+    if (tool && engine.tool_back()) { aimed(); say(); kick(); return; }
     const what = engine.work_undo();
     if (what) { toast(`Undid: ${what}`); after(); }
   };
@@ -351,12 +457,15 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   undoBtn.onclick = undo;
   redoBtn.onclick = redo;
   addEventListener("keydown", e => {
-    if ((e.target as HTMLElement).matches?.("input, textarea, [contenteditable]")) return;
+    if (typingIn(e)) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === "z") { (e.shiftKey ? redo : undo)(); e.preventDefault(); }
     else if (mod && k === "y") { redo(); e.preventDefault(); }
     else if (mod || e.altKey) return;
+    // a key that begins a number, with a tool in hand that takes one: it is typed in the tool's line.
+    // (So with such a tool in hand these are not the view's keys: 3 does not tilt it and - does not zoom out.)
+    else if (/^[0-9.@-]$/.test(e.key) && engine.editing() < 0 && (POINTS.has(tool) || ((tool === "rotate" || tool === "offset") && e.key !== "@"))) { startTyping(e.key); e.preventDefault(); e.stopPropagation(); }
     else if (k === "d") take("distance");
     else if (k === "a") take("area");
     else if (k === "p") take("point");
@@ -371,13 +480,35 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     else if (!tool) return;
     else if (k === "escape") { take(tool); e.stopPropagation(); }
     else if (k === "enter") finish();
-    else if (k === "backspace" && tool !== RAINDROP && tool !== BOUNDARY) { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
+    else if (k === "backspace" && tool !== RAINDROP && tool !== BOUNDARY) { if (engine.tool_back()) { aimed(); say(); kick(); } e.preventDefault(); }
   }, true);
 
   // Alt held: aim at the ground itself, not at the nearest vertex
   addEventListener("keydown", e => { if (e.key === "Alt") engine.set_snap(false); });
   addEventListener("keyup", e => { if (e.key === "Alt") engine.set_snap(true); });
   addEventListener("blur", () => engine.set_snap(true));
+
+  // Shift held: the next point is held to a bearing from the last (the engine's `set_ortho`). It is read
+  // from the pointer's own events — while it moves with no button down, and on the click that places the
+  // point — so a Shift-DRAG is still the hand that turns the view (input.ts), and nothing is held then.
+  // These listen first: the tool is aimed after them, by the listeners that move and click it.
+  const hold = (on: boolean) => { if (on !== shift) { shift = on; engine.set_ortho(on); } };
+  const seen = (e: PointerEvent) => { const r = canvas.getBoundingClientRect(); ptr = [e.clientX - r.left, e.clientY - r.top]; pressed = e.type === "pointerup" ? false : e.buttons !== 0; hold(e.shiftKey); };
+  for (const type of ["pointermove", "pointerdown", "pointerup"] as const) canvas.addEventListener(type, seen, true);
+  canvas.addEventListener("pointerleave", () => { ptr = null; });
+  // The key itself, with the pointer still: pressed, the sketch goes to the bearing at once. Let go, the
+  // sketch stays where it is until the pointer moves — so a distance typed next goes along the bearing
+  // (a number cannot be typed with Shift down). Shift pressed in a typed line is an @ or a <: it holds nothing.
+  const shifted = (e: KeyboardEvent) => {
+    if (e.key !== "Shift") return;
+    const down = e.type === "keydown";
+    if (down && typingIn(e)) return;
+    hold(down);
+    if (down && !e.repeat && reaim()) { say(); kick(); }
+  };
+  addEventListener("keydown", shifted);
+  addEventListener("keyup", shifted);
+  addEventListener("blur", () => hold(false));
 
   // A shape being changed: a press on one of its points takes hold of it, ahead of the hand that
   // moves the view (these listen first, and stop the event when they have used it).
@@ -483,6 +614,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
       if (tool === "text" && !typed.value.trim()) { toast("Type the words first."); typed.focus(); return; }
       const was = opOf;
       const r = engine.tool_click(x, y);
+      aimed();
       if (r < 0) toast("No ground there.");
       else if (r > 0) {
         // an operation is done once: its tool is put down, and what it left is shown
@@ -493,7 +625,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
       }
       else { say(); kick(); }
     },
-    move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move(x, y); say(); kick(); },
+    move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move(x, y); aimed(); say(); kick(); },
     finish() { if (engine.editing() < 0) finish(); },
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },
@@ -513,6 +645,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
       if (tool === "text" && !typed.value.trim()) { toast("Type the words first."); typed.focus(); return; }
       const was = opOf;
       const r = engine.tool_click_world(x, y, reach);
+      aimed();
       if (r > 0) {
         if (was) { tool = ""; opOf = 0; }
         if (tool === "text") { typed.value = ""; engine.tool_words(""); }
@@ -520,7 +653,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
         if (was) api.onMade(r);
       } else { say(); kick(); }
     },
-    moveWorld(x, y, reach) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move_world(x, y, reach); say(); kick(); },
+    moveWorld(x, y, reach) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move_world(x, y, reach); aimed(); say(); kick(); },
     open,
   };
   return api;

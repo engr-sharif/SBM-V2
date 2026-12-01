@@ -1481,6 +1481,166 @@ for (const mode of modes) {
       await SBV2.settled(60000);
     }, draftWas);
 
+    // ---- drafting to the foot: the next point is typed, held to a bearing, or snapped to what is drawn. Held: a line
+    // whose second point is typed @150<45 is 150.0 ft long at 45 degrees counter-clockwise from east (the current
+    // app's angle); a point typed as an easting and a northing, or a latitude and a longitude, is on them, and one
+    // that cannot be read is refused in words with nothing made; with Shift held the next point is on a 45-degree ray
+    // from the last, and a Shift-drag still turns the view; the midpoint and the crossing of two lines of one's own —
+    // and the foot of a perpendicular to one, and the nearest point of it — are landed on and said by kind, and none
+    // of it with Alt held. (Every other layer is put away meanwhile: only the two lines are there to be snapped to.)
+    {
+      const dWas = await S(async () => {
+        const E = SBV2.engine, cam = Array.from(E.camera());
+        const layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
+        for (const [id] of layers) if (!id.startsWith("mywork/")) E.set_layer(id, false, 1);
+        document.getElementById("card").hidden = true;
+        E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
+        await SBV2.settled(60000);
+        const r = SBV2.canvas.getBoundingClientRect();
+        return { cam, layers, ids: SBV2.tools.made().map(m => m.id), box: [r.left, r.top, r.width, r.height] };
+      });
+      const dNew = () => S(ids => SBV2.tools.made().filter(m => !ids.includes(m.id)), dWas.ids);
+      const dState = () => S(() => ({ ...JSON.parse(SBV2.engine.tool_state() ?? "null"), line: document.querySelector("#mode .d")?.textContent ?? "", typed: document.getElementById("typed").value, typing: document.activeElement?.id === "typed", shown: !document.getElementById("typed").hidden, toast: document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent }));
+      // where a place on the ground is on the page: the view's own pick, turned round
+      const dAt = xy => S(([x, y]) => {
+        const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(), k = E.camera()[6];
+        let [px, py] = [r.width / 2, r.height / 2];
+        for (let i = 0; i < 6; i++) { const g = E.pick(px, py); if (!g.length) break; px += (x - g[0]) / k; py -= (y - g[1]) / k; }
+        return [r.left + px, r.top + py];
+      }, xy);
+      const [cx, cy] = [dWas.box[0] + dWas.box[2] / 2, dWas.box[1] + dWas.box[3] / 2];
+
+      // a line: its first point clicked, its second typed
+      await page.keyboard.press("d");
+      await page.mouse.move(cx - 120, cy + 90); await page.mouse.click(cx - 120, cy + 90);
+      await page.keyboard.type("@150<45");
+      const typing = await dState();
+      await page.keyboard.press("Enter");
+      const typedIn = await dState();
+      await page.keyboard.press("Enter");
+      const L1 = (await dNew())[0];
+      const [a1, b1] = L1?.pts ?? [[0, 0], [0, 0]];
+      const len1 = Math.hypot(b1[0] - a1[0], b1[1] - a1[1]), brg1 = Math.atan2(b1[1] - a1[1], b1[0] - a1[0]) * 180 / Math.PI;
+      check(mode, "a line whose second point is typed @150<45 is 150.0 ft long at 45 degrees counter-clockwise from east, read back as it is typed and placed by Enter", L1?.kind === "distance" && Math.abs(len1 - 150) < 0.005 && Math.abs(brg1 - 45) < 0.001 && typing.typing && typing.shown && typing.typed === "@150<45" && /^→ E [\d,.]+  N [\d,.]+$/.test(typing.line) && typing.points === 1 && typedIn.points === 2 && !typedIn.typing && !typedIn.shown && /^150\.0 ft/.test(L1.rows[0][1]), `${len1.toFixed(4)} ft at ${brg1.toFixed(5)} deg; while typed: "${typing.line}"; its card: ${L1?.rows[0]?.[1]}`);
+
+      // a point: an easting and a northing; a latitude and a longitude; and what is no point
+      const want = [a1[0] + 61.25, a1[1] + 140.5];
+      await page.keyboard.press("p");
+      await page.keyboard.type(`${want[0].toLocaleString("en-US", { maximumFractionDigits: 3 })}, ${want[1].toFixed(3)}`);
+      await page.keyboard.press("Enter");
+      const P1 = (await dNew())[1];
+      const ll = await S(() => { const c = SBV2.engine.camera(), q = Array.from(SBV2.engine.to_plane(-122.6627, 39.0057)); return { q, here: [c[0], c[1]] }; });
+      await page.keyboard.type("39.0057, -122.6627");
+      await page.keyboard.press("Enter");
+      const P2 = (await dNew())[2];
+      await page.keyboard.type("@10,0");
+      await page.keyboard.press("Enter");
+      const refused = await dState(), nRefused = (await dNew()).length;
+      await page.keyboard.press("Escape");
+      const putAway = await dState();
+      await page.keyboard.type("150,75");
+      await page.keyboard.press("Enter");
+      const farOff = await dState(), nFar = (await dNew()).length;
+      await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
+      const down = await S(() => SBV2.engine.tool_state());
+      check(mode, "a point typed as an easting and a northing lands on them, and one typed as a latitude and a longitude where the site's affine puts it; one from a last point there is not, or nowhere near the site, is refused in words and nothing is made; Esc puts the typed line away first and the tool down second", P1?.kind === "point" && Math.hypot(P1.at[0] - want[0], P1.at[1] - want[1]) < 0.01 && ll.q.length === 2 && P2?.kind === "point" && Math.hypot(P2.at[0] - ll.q[0], P2.at[1] - ll.q[1]) < 0.01 && /no last point/.test(refused.toast) && refused.typed === "@10,0" && refused.typing && nRefused === 3 && putAway.kind === "point" && !putAway.shown && !putAway.typing && /^"150,75" is [\d,]+ miles from here: for a point from the last one, type @150,75\.$/.test(farOff.toast) && nFar === 3 && down === "null", `${P1?.at} for ${want}; ${P2?.at} for ${ll.q.map(v => v.toFixed(2))}; "${refused.toast}"; "${farOff.toast}"`);
+
+      // Shift: the pointer is held to the nearest bearing from the last point, and the click lands on it
+      const camS = await S(() => Array.from(SBV2.engine.camera()));
+      await page.keyboard.press("d");
+      await page.mouse.move(cx + 140, cy + 150); await page.mouse.click(cx + 140, cy + 150);
+      await page.mouse.move(cx + 260, cy + 40);
+      const free = await dState();
+      await page.keyboard.down("Shift");
+      const heldKey = await dState();
+      await page.mouse.move(cx + 262, cy + 42);
+      const held = await dState();
+      await page.mouse.click(cx + 262, cy + 42);
+      // still held, the pointer goes north of the new point; then Shift is let go with the pointer still, and a
+      // distance typed goes along the bearing the sketch was left on (a number cannot be typed with Shift down)
+      const [bx, by] = await dAt(await S(() => Array.from(SBV2.engine.tool_anchor()).slice(0, 2)));
+      await page.mouse.move(bx + 6, by - 110);
+      const north = await dState();
+      await page.keyboard.up("Shift");
+      const let_go = await dState();
+      await page.keyboard.type("80");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      const L2 = (await dNew())[3];
+      const [a2, b2, c2] = L2?.pts?.length === 3 ? L2.pts : [[0, 0], [0, 0], [1, 0]];
+      const brg2 = Math.atan2(b2[1] - a2[1], b2[0] - a2[0]) * 180 / Math.PI, len2 = Math.hypot(b2[0] - a2[0], b2[1] - a2[1]);
+      const camT = await S(() => Array.from(SBV2.engine.camera()));
+      // and a Shift-DRAG, the tool still in hand, is the hand that turns the view: no point is placed
+      await page.keyboard.down("Shift");
+      await page.mouse.move(cx, cy + 60); await page.mouse.down(); await page.mouse.move(cx + 160, cy + 40, { steps: 6 });
+      await page.waitForTimeout(300);
+      await page.mouse.up(); await page.keyboard.up("Shift");
+      await S(() => SBV2.settled());
+      const turned = await S(() => ({ cam: Array.from(SBV2.engine.camera()), points: JSON.parse(SBV2.engine.tool_state()).points }));
+      await S(c => { SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); return SBV2.settled(60000); }, camS);
+      const turn = Math.abs(((turned.cam[3] - camT[3] + 540) % 360) - 180);
+      check(mode, "with Shift held the next point of a line lies on a 45-degree ray from the last — said as a bearing and a distance, at the key and at the click; let go with the pointer still, a distance typed goes along the bearing it was left on: 80 ft due north to the last bit; and a Shift-drag still turns the view and places nothing", L2?.kind === "distance" && Math.abs(brg2 - 45) < 0.01 && len2 > 50 && !free.held && /^45° · [\d.]+ ft$/.test(heldKey.held ?? "") && /^45° · [\d.]+ ft$/.test(held.held ?? "") && /^held to 45° · /.test(held.line) && /^90° · /.test(north.held ?? "") && /^90° · /.test(let_go.held ?? "") && c2[0] === b2[0] && Math.abs(c2[1] - b2[1] - 80) < 1e-6 && Math.abs(camT[3] - camS[3]) < 0.01 && Math.hypot(camT[0] - camS[0], camT[1] - camS[1]) < 0.01 && turn > 20 && turned.points === 0, `${brg2.toFixed(5)} deg, ${len2.toFixed(2)} ft; "${held.line}"; then ${(c2[0] - b2[0]).toExponential(1)} ft east and ${(c2[1] - b2[1]).toFixed(6)} ft north; the click turned the view ${Math.abs(camT[3] - camS[3]).toFixed(3)} deg, the drag ${turn.toFixed(1)} deg`);
+      await page.keyboard.press("Escape");
+
+      // a second line across the first, typed from end to end; then what the two offer a point aimed near them
+      await page.keyboard.press("d");
+      await page.keyboard.type(`${(a1[0] + 40).toFixed(3)},${a1[1].toFixed(3)}`); await page.keyboard.press("Enter");
+      await page.keyboard.type("@100<110"); await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+      const L3 = (await dNew())[4];
+      const [a3, b3] = L3?.pts ?? [[0, 0], [0, 1]];
+      const mid = [(a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2];
+      // where a1→b1 and a3→b3 cross
+      const den = (b1[0] - a1[0]) * (b3[1] - a3[1]) - (b1[1] - a1[1]) * (b3[0] - a3[0]), t = ((a3[0] - a1[0]) * (b3[1] - a3[1]) - (a3[1] - a1[1]) * (b3[0] - a3[0])) / den;
+      const cross = [a1[0] + (b1[0] - a1[0]) * t, a1[1] + (b1[1] - a1[1]) * t];
+      await page.keyboard.press("p");
+      const snapTo = async (xy, off) => {
+        const [x, y] = await dAt(xy);
+        await page.mouse.move(x + off[0], y + off[1]);
+        const said = await dState();
+        await page.keyboard.down("Alt");
+        await page.mouse.move(x + off[0] + 1, y + off[1]);
+        const alt = await dState();
+        await page.keyboard.up("Alt");
+        await page.mouse.move(x + off[0], y + off[1]);
+        await page.mouse.click(x + off[0], y + off[1]);
+        const at = (await dNew()).at(-1).at;
+        return { said, alt, at, off: Math.hypot(at[0] - xy[0], at[1] - xy[1]) };
+      };
+      const sMid = await snapTo(mid, [4, 3]), sCross = await snapTo(cross, [-3, 4]);
+      // three quarters of the way along the first line, clear of its middle, its ends and the crossing: the nearest point of it
+      const q34 = [a1[0] + (b1[0] - a1[0]) * 0.78, a1[1] + (b1[1] - a1[1]) * 0.78];
+      const sNear = await snapTo(q34, [3, 3]);
+      const onLine = Math.abs((sNear.at[0] - a1[0]) * (b1[1] - a1[1]) - (sNear.at[1] - a1[1]) * (b1[0] - a1[0])) / len1;
+      await page.keyboard.press("Escape");
+      // a line begun off the first and aimed near the foot of its perpendicular lands on the foot
+      const foot = [a1[0] + (b1[0] - a1[0]) * 0.64, a1[1] + (b1[1] - a1[1]) * 0.64], off1 = [foot[0] + 60 * Math.SQRT1_2, foot[1] - 60 * Math.SQRT1_2];
+      await page.keyboard.press("d");
+      await page.keyboard.type(`${off1[0].toFixed(4)},${off1[1].toFixed(4)}`); await page.keyboard.press("Enter");
+      const [fx, fy] = await dAt(foot);
+      await page.mouse.move(fx + 4, fy - 2);
+      const sPerp = await dState();
+      await page.mouse.click(fx + 4, fy - 2); await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+      const L4 = (await dNew()).at(-1);
+      const footOff = Math.hypot(L4.pts[1][0] - foot[0], L4.pts[1][1] - foot[1]);
+      check(mode, "a point aimed a few pixels from the midpoint of a line of one's own, and from where two of them cross, lands on it to the hundredth of a foot and the tool says which by kind; with Alt held it says nothing", !!L3 && Math.abs(Math.hypot(b3[0] - a3[0], b3[1] - a3[1]) - 100) < 0.005 && sMid.said.snap_kind === "midpoint" && sMid.said.snap === `midpoint of ${L1.name}` && sMid.said.line === sMid.said.snap && sMid.off < 0.01 && sCross.said.snap_kind === "intersection" && sCross.said.snap === `intersection of ${L1.name} and ${L3.name}` && sCross.off < 0.01 && sMid.alt.snap === null && sCross.alt.snap === null, `midpoint: "${sMid.said.line}", ${sMid.off.toFixed(4)} ft off; crossing: "${sCross.said.line}", ${sCross.off.toFixed(4)} ft off; with Alt: ${JSON.stringify(sMid.alt.snap)}`);
+      check(mode, "anywhere else along the line a point lands on the line itself, and a line begun off it lands on the foot of its perpendicular: each said by kind", sNear.said.snap_kind === "nearest" && sNear.said.snap === `on ${L1.name}` && onLine < 0.01 && sNear.off < 12 * camS[6] && sPerp.snap_kind === "perpendicular" && sPerp.snap === `perpendicular to ${L1.name}` && footOff < 0.01, `"${sNear.said.line}", ${onLine.toFixed(4)} ft off the line; "${sPerp.snap}", ${footOff.toFixed(4)} ft off the foot; at ${camS[6].toFixed(2)} ft to a pixel`);
+
+      // as it was found: what was made is undone, the layers and the view are put back, and nothing is left typed in
+      const dEnd = await S(async was => {
+        const E = SBV2.engine;
+        document.activeElement?.blur?.();
+        for (let k = 0; k < 20 && SBV2.tools.made().some(m => !was.ids.includes(m.id)); k++) E.work_undo();
+        SBV2.tools.touched();
+        for (const [id, on, opacity] of was.layers) E.set_layer(id, on, opacity);
+        document.getElementById("card").hidden = true;
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
+        await SBV2.settled(60000);
+        return { left: SBV2.tools.made().length - was.ids.length, tool: E.tool_state(), focus: document.activeElement?.tagName };
+      }, dWas);
+      check(mode, "what the drafting made is undone and the view is as it was", dEnd.left === 0 && dEnd.tool === "null" && dEnd.focus !== "INPUT", JSON.stringify(dEnd));
+    }
+
     // ---- a storm of one's own: a depth and a duration go to the worker, which runs the pack's own kernels over the
     // set-up the pack carries; the answer is a storm like the baked ones, and stands beside them in Compare
     {
@@ -1590,6 +1750,98 @@ for (const mode of modes) {
       check(mode, "a fence stands in the ground: its section on a wall along its line, the ground beside it cut open down to the section's datum on the side it is looked at from", st.id > 0 && st.up.standing && st.up.corners > 100 && st.up.pressed === "true" && st.up.drawer === "none" && !!c && c.level && Math.abs(Math.hypot(c.axis[0], c.axis[1]) - 1) < 1e-9 && len > 840 && len < 900 && wide >= 80 && Math.min(Math.abs(c.rect[1]), Math.abs(c.rect[3])) === 6 && Math.abs(st.up.cam[4] - 28) < 0.5 && st.stood > 0.03 && Math.sign(st.round[1] + st.round[3]) === -Math.sign(c.rect[1] + c.rect[3]), `${st.up.corners} corners; cut ${JSON.stringify(c)}; from the other side ${JSON.stringify(st.round)}; the view changed ${st.stood}`);
       check(mode, "the TEM's cut and a standing section's trench are each their own: one cut and closed leaves the other as it was", st.apart === true, String(st.apart));
       check(mode, "lying down again, or its drawer closed, the wall is gone and the ground is whole", !st.down.standing && st.down.corners === 0 && st.down.cut === null && st.down.drawer !== "none" && st.closed.corners === 0 && st.closed.cut === null && st.left === 0, JSON.stringify({ down: st.down, closed: st.closed, left: st.left }));
+    }
+
+    // ---- what a walk through the app found: the view's keys go on working with a tick box last pressed, and the search box
+    // gives the keyboard back; a card opens under the tools' band; the ways out of what was made stay on the panel; a storm of
+    // one's own takes any hours; a fence typed by its borings switches their layer on and is brought into the view
+    {
+      const walk = await S(async () => {
+        const E = SBV2.engine, cam = Array.from(E.camera());
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const key = (k, target = document.activeElement ?? document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+        const layers0 = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
+        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        // a tick box has the keyboard: 3 still tilts the view
+        E.fly(cam[0], cam[1], 0, 90, cam[5], 0); SBV2.kick(); await SBV2.settled();
+        const box = document.querySelector('#layers input[type="checkbox"]');
+        box.focus();
+        key("3", box);
+        await SBV2.settled();
+        const tilted = E.camera()[4];
+        // a list chosen from with the pointer gives the keyboard back; chosen by key it keeps it
+        const sel = document.createElement("select"); sel.innerHTML = "<option>a</option><option>b</option>"; document.body.append(sel);
+        sel.focus(); document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); sel.value = "b"; sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const afterPointer = document.activeElement === sel;
+        sel.focus(); key("ArrowDown", sel); sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const afterKey = document.activeElement === sel;
+        sel.remove();
+        // the search box: Enter goes to the place and leaves the box; Esc clears, then leaves
+        const q = document.querySelector("#layers .find input, #layers input[aria-label='Find a layer or a place']");
+        q.focus(); q.value = "MW-05"; q.dispatchEvent(new Event("input"));
+        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
+        key("Enter", q);
+        await wait(100);
+        const leftOnEnter = document.activeElement !== q;
+        q.focus(); q.value = "zz"; q.dispatchEvent(new Event("input"));
+        key("Escape", q); const cleared = q.value === "" && document.activeElement === q;
+        key("Escape", q); const leftOnEsc = document.activeElement !== q;
+        for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
+        await SBV2.settled();
+        // the card is under the tools' band and beside nothing of theirs
+        const r = el => el.getBoundingClientRect();
+        const [card, tools, redo] = [r(document.getElementById("card")), r(document.getElementById("tools")), r(document.getElementById("redo"))];
+        const over = document.elementFromPoint(redo.left + redo.width / 2, redo.top + redo.height / 2);
+        document.querySelector("#card .close")?.click();
+        // what was made: its ways out wrap inside the panel
+        const id = E.work_add("distance", new Float64Array([cam[0] - 60, cam[1], cam[0] + 60, cam[1]]), "Walk");
+        SBV2.tools.touched();
+        await wait(50);
+        const out = document.querySelector("#layers .out"), panel = r(document.getElementById("layers"));
+        const outs = [...out.querySelectorAll("button")].map(b => r(b));
+        const body = document.querySelector("#layers .body");
+        const fits = outs.length >= 5 && outs.every(b => b.left >= panel.left && b.right <= panel.right + 0.5) && body.scrollWidth <= body.clientWidth;
+        // undo and redo each say what they did
+        const said = [];
+        document.getElementById("undo").click(); said.push(document.getElementById("toast").textContent);
+        document.getElementById("redo").click(); said.push(document.getElementById("toast").textContent);
+        E.work_undo(); SBV2.tools.touched();
+        // a storm of one's own with the hours as they stand (24) is run: the form refuses nothing the worker would take
+        await SBV2.storm.open();
+        const pick = document.querySelector("#storm select.which");
+        const n0 = pick.options.length;
+        pick.value = "own"; pick.dispatchEvent(new Event("change", { bubbles: true }));
+        const stale = document.querySelector("#storm .body").classList.contains("stale");
+        const form = document.querySelector("#storm form.own");
+        form.querySelector(".p").value = "3.7"; form.querySelector(".h").value = "24";
+        form.requestSubmit();
+        for (let k = 0; k < 600 && document.querySelector("#storm select.which").options.length === n0; k++) await wait(50);
+        const ran = { n: document.querySelector("#storm select.which").options.length - n0, what: document.querySelector("#storm .what").textContent, stale: document.querySelector("#storm .body").classList.contains("stale") };
+        SBV2.storm.close();
+        // a fence typed by its borings, with their layer off: the layer is switched on, the fence made, and the view goes to it
+        const logs = JSON.parse(E.layers()).layers.filter(l => l.logs);
+        for (const l of logs) E.set_layer(l.id, false, 1);
+        E.fly(cam[0] + 3000, cam[1] - 2500, 0, 90, 400, 0); SBV2.kick(); await SBV2.settled();
+        const m0 = SBV2.tools.made().length;
+        const at0 = SBV2.tools.fenceThrough("SB-9 SB-10 SB-11");
+        for (let k = 0; k < 200 && SBV2.tools.made().length === m0; k++) await wait(50);
+        await SBV2.settled();
+        const made = SBV2.tools.made().slice(m0);
+        const c = E.camera();
+        const fence = { at0, n: made.length, kind: made[0]?.kind ?? null, on: JSON.parse(E.layers()).layers.filter(l => l.logs).every(l => l.on), far: made[0] ? Math.hypot(c[0] - made[0].at[0], c[1] - made[0].at[1]) : null };
+        // put back
+        SBV2.section.close();
+        while (SBV2.tools.made().length > m0) { E.work_undo(); }
+        SBV2.tools.touched();
+        for (const [lid, on, op] of layers0) E.set_layer(lid, on, op);
+        document.querySelector("#card .close")?.click();
+        E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled();
+        return { tilted, afterPointer, afterKey, leftOnEnter, cleared, leftOnEsc, card: [Math.round(card.top), Math.round(tools.bottom)], redoIs: over?.id || over?.closest?.("button")?.id || over?.tagName, fits, outs: outs.length, said, stale, ran, fence, id, left: SBV2.tools.made().length };
+      });
+      check(mode, "with a tick box last pressed the view's keys still work, a list chosen with the pointer gives the keyboard back, and the search box leaves it on Enter and on a second Esc", walk.tilted > 20 && walk.tilted < 60 && !walk.afterPointer && walk.afterKey && walk.leftOnEnter && walk.cleared && walk.leftOnEsc, JSON.stringify({ tilted: walk.tilted, afterPointer: walk.afterPointer, afterKey: walk.afterKey, leftOnEnter: walk.leftOnEnter, cleared: walk.cleared, leftOnEsc: walk.leftOnEsc }));
+      check(mode, "a card opens under the tools' band and covers neither Undo nor Redo; the ways out of what was made wrap inside the panel; undo and redo each say what they did", walk.card[0] >= walk.card[1] && walk.redoIs === "redo" && walk.fits && /^Undid: /.test(walk.said[0]) && /^Redid: /.test(walk.said[1]), JSON.stringify({ card: walk.card, redoIs: walk.redoIs, outs: walk.outs, fits: walk.fits, said: walk.said }));
+      check(mode, "a storm of one's own is run with its hours as they stand, the storm it replaces set back until it is answered", walk.stale && walk.ran.n === 1 && !walk.ran.stale && /3\.70 in/.test(walk.ran.what), JSON.stringify({ stale: walk.stale, ran: walk.ran }));
+      check(mode, "a fence typed by its borings with their layer off switches the layer on, is made when they are here, and is brought into the view", walk.fence.at0 === 0 && walk.fence.n === 1 && walk.fence.kind === "fence" && walk.fence.on && walk.fence.far < 600, JSON.stringify(walk.fence));
     }
 
     // ---- canopy stands: an area's card traces the canopy inside it (the current app's STANDS), every

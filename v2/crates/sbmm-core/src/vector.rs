@@ -713,6 +713,32 @@ impl Index {
         out.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.feature.cmp(&b.feature)));
         out
     }
+
+    /// Every edge within `reach` feet of the point: its feature and its two
+    /// vertices, each edge once, in the layer's own order. What a snap is
+    /// worked out from (`crate::snap`): found through the grid, so it costs
+    /// what is near the point and not what is in the layer.
+    pub fn segments_near(&self, layer: &VectorLayer, x: f64, y: f64, reach: f64) -> Vec<(u32, [f64; 2], [f64; 2])> {
+        if x < self.origin[0] - reach || y < self.origin[1] - reach || x > self.origin[0] + self.w as f64 * self.cell + reach || y > self.origin[1] + self.h as f64 * self.cell + reach {
+            return Vec::new();
+        }
+        let ends = |s: &[u32; 3]| (layer.coords[s[1] as usize], layer.coords[s[2] as usize]);
+        let (i0, j0, i1, j1) = self.span([x - reach, y - reach, x + reach, y + reach]);
+        let mut found: Vec<u32> = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let c = (j * self.w + i) as usize;
+                found.extend(self.items[self.start[c] as usize..self.start[c + 1] as usize].iter().filter(|item| *item & !WHICH == SEGMENT).map(|item| item & WHICH).filter(|&si| {
+                    let (a, b) = ends(&self.segments[si as usize]);
+                    dist_to_segment([x, y], a, b) <= reach
+                }));
+            }
+        }
+        // an edge that runs through several cells was found in each
+        found.sort_unstable();
+        found.dedup();
+        found.iter().map(|&si| { let s = &self.segments[si as usize]; let (a, b) = ends(s); (s[0], a, b) }).collect()
+    }
 }
 
 /// Douglas–Peucker over an open run: append to `out` the vertices of `pts`
@@ -887,6 +913,25 @@ mod tests {
         // the bend of the storm main, and nothing far away
         assert_eq!(ix.near(&l, O[0] + 51.0, O[1] + 101.0, 5.0)[0].feature, 1);
         assert_eq!(ix.near(&l, O[0] + 900.0, O[1] + 900.0, 5.0), vec![]);
+    }
+
+    #[test]
+    fn the_edges_near_a_point_are_found_each_once_and_only_those_within_reach() {
+        let l = sample();
+        let ix = Index::new(&l);
+        // at the lot's south-west corner: the two edges that meet there (the ring's last edge closes it)
+        let c = ix.segments_near(&l, O[0] + 1.0, O[1] + 1.0, 3.0);
+        assert_eq!(c, vec![(0, at(0.0, 0.0), at(0.0, 60.0)), (0, at(100.0, 0.0), at(0.0, 0.0))]);
+        // the bend of the storm main: both its runs, and nothing of the lot
+        let b = ix.segments_near(&l, O[0] + 51.0, O[1] + 101.0, 5.0);
+        assert_eq!(b, vec![(1, at(-50.0, 100.0), at(50.0, 100.0)), (1, at(50.0, 100.0), at(50.0, 200.0))]);
+        // a reach wide enough for every cell an edge runs through still gives the edge once
+        let all = ix.segments_near(&l, O[0] + 50.0, O[1] + 60.0, 500.0);
+        assert_eq!(all.len(), l.segment_count());
+        // a point is not an edge; and nothing far away, or beyond the layer
+        assert_eq!(ix.segments_near(&l, O[0] + 300.0, O[1] + 30.25, 5.0), vec![]);
+        assert_eq!(ix.segments_near(&l, O[0] + 20.0, O[1] + 30.0, 5.0), vec![]);
+        assert_eq!(ix.segments_near(&l, O[0] - 9000.0, O[1], 5.0), vec![]);
     }
 
     #[test]

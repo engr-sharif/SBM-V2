@@ -245,6 +245,22 @@ impl<T: Laid> Batch<T> {
     }
 }
 
+/// Whose a place snapped to is: its name (its layer's, if it has none), and
+/// — when it is one of the user's own features — which, for the store to name.
+pub struct Owner {
+    pub name: String,
+    pub own: Option<u32>,
+}
+
+/// Where an aimed point snapped to (`Layers::snap`). A crossing of two
+/// different things has a second owner.
+pub struct Snapped {
+    pub at: [f64; 2],
+    pub kind: sbmm_core::snap::Kind,
+    pub of: Owner,
+    pub with: Option<Owner>,
+}
+
 /// The ids of the engine's own layers: the user's features, and the sketch in hand.
 pub const WORK: &str = "mywork/features";
 pub const SKETCH: &str = "mywork/sketch";
@@ -265,10 +281,28 @@ const FENCE: &str = "#C9A7FF";
 /// A redline: a mark-up is red, whatever it is drawn over.
 const REDLINE: &str = "#FF4D4D";
 const PIPE: &str = "#7FA7C9";
+/// The mark of a snap: the colour of the ring a snapped vertex has always had.
+const SNAP: &str = "#FFD166";
+
+/// The sketch's class for the mark of a snap of each kind: a ring on a point
+/// or a vertex, a triangle on a midpoint, a cross on a crossing, a square at
+/// the foot of a perpendicular, a diamond on the nearest point of a line.
+pub fn snap_class(kind: sbmm_core::snap::Kind) -> u16 {
+    use sbmm_core::snap::Kind;
+    match kind {
+        Kind::Point | Kind::End => 3,
+        Kind::Midpoint => 9,
+        Kind::Intersection => 10,
+        Kind::Perpendicular => 11,
+        Kind::Nearest => 12,
+    }
+}
 
 /// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`);
 /// the sketch has a fourth, the mark the page points with, a fifth where the
-/// device is, and a sixth for how far off that may be.
+/// device is, and a sixth for how far off that may be. Its last four are the
+/// marks of a snap that is not to a point (`snap_class`): a point or a vertex
+/// snapped to is marked with the fourth, the ring, as it always was.
 fn own_layers() -> Vec<LayerDecl> {
     use sbmm_core::catalog::{Class, Stroke, Symbol};
     let class = |name: &str, color: &str, width: f32, fill: Option<&str>, point: Option<(&str, f32)>, dash: Option<[f32; 2]>, labelled: bool| Class {
@@ -325,7 +359,7 @@ fn own_layers() -> Vec<LayerDecl> {
     vec![
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0), class("fence swath", "#C9A7FF73", 1.0, Some("#C9A7FF0F"), None, Some([3.0, 4.0]), false), named(class("route", "#FFFFFF", 2.2, None, None, Some([10.0, 5.0]), true), "note", 0.0), named(class("proposed", "#FFD166", 2.0, None, Some(("ring", 12.0)), None, true), "note", 0.0)], 19.0),
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true), class("dimension", "#FFD166", 1.5, None, None, None, true), class("text", "#FFFFFF", 1.4, None, Some(("circle", 5.0)), None, true), class("redline", REDLINE, 3.0, None, None, None, false), class("photo", "#FFFFFF", 2.0, None, Some(("square", 12.0)), None, true)], 20.0),
-        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false), class("", REDLINE, 3.0, None, None, None, false)], 0.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false), class("", REDLINE, 3.0, None, None, None, false), class("", SNAP, 2.0, None, Some(("triangle", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("cross", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("square", 12.0)), None, false), class("", SNAP, 2.0, None, Some(("diamond", 15.0)), None, false)], 0.0),
     ]
 }
 
@@ -1140,24 +1174,53 @@ impl Layers {
         out
     }
 
-    /// A vertex to snap to: the nearest vertex, within `reach` feet of a point,
-    /// of anything drawn (the sketch aside), and whose it is.
-    /// The vertex of what is drawn nearest a point, within `reach`: where it is,
-    /// what it belongs to by name, and — when it is one of the user's own
-    /// features — which (the store knows what that one is called).
-    pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64) -> Option<([f64; 2], String, Option<u32>)> {
-        let mut best: Option<([f64; 2], f64, String, Option<u32>)> = None;
+    /// Where a point aimed at the ground snaps to: the best of what everything
+    /// drawn and on offers within `reach` feet (`sbmm_core::snap`: a named
+    /// point, a vertex, a crossing, a midpoint, the perpendicular from `from`
+    /// — the sketch's last point — and the nearest point of a line), what kind
+    /// of place it is, and whose. The sketch itself offers nothing, nor does
+    /// a class put away or a place that is only a name. `held` is one of the
+    /// user's own features whose shape is in the hand: it offers its points
+    /// and nothing of its lines, or a point being pulled off a line would
+    /// stick to the line it is leaving.
+    pub fn snap(&self, x: f64, y: f64, reach: f64, ft_per_px: f64, from: Option<[f64; 2]>, held: Option<u32>) -> Option<Snapped> {
+        use sbmm_core::snap::{best, Mark, Seg};
+        let (mut segs, mut marks, mut owners): (Vec<Seg>, Vec<Mark>, Vec<(usize, u32)>) = (Vec::new(), Vec::new(), Vec::new());
+        // (a feature's edges come one after another, and a point comes once: the last owner is the only one to look at)
+        let mut owner = |li: usize, feature: u32| {
+            if owners.last() != Some(&(li, feature)) {
+                owners.push((li, feature));
+            }
+            owners.len() as u32 - 1
+        };
         for (li, l) in self.list.iter().enumerate().filter(|(_, l)| l.on && l.opacity > 0.0 && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
             let Some(v) = l.loaded.as_ref() else { continue };
-            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && !self.only_a_name(li, h.feature) && !self.put_away(li, h.feature)) {
-                if let Some((p, d)) = v.vector.nearest_vertex(h.feature, x, y).filter(|n| n.1 <= reach && best.as_ref().is_none_or(|b| n.1 < b.1)) {
-                    let name = &v.vector.features[h.feature as usize].label;
-                    let own = (l.decl.id == WORK).then_some(h.feature);
-                    best = Some((p, d, if name.is_empty() || own.is_some() { l.decl.label.clone() } else { name.clone() }, own));
+            let own = l.decl.id == WORK;
+            for (feature, a, b) in v.index.segments_near(&v.vector, x, y, reach).into_iter().filter(|s| !self.put_away(li, s.0)) {
+                let of = owner(li, feature);
+                if own && held == Some(feature) {
+                    marks.extend([a, b].map(|at| Mark { at, of, named: false }));
+                } else {
+                    segs.push(Seg { a, b, of });
+                }
+            }
+            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && v.vector.features[h.feature as usize].kind == sbmm_core::vector::Kind::Point && !self.only_a_name(li, h.feature) && !self.put_away(li, h.feature)) {
+                if let Some((at, _)) = v.vector.nearest_vertex(h.feature, x, y) {
+                    // one of the user's own points is named by the store, whatever the layer writes beside it
+                    marks.push(Mark { at, of: owner(li, h.feature), named: own || !v.vector.features[h.feature as usize].label.is_empty() });
                 }
             }
         }
-        best.map(|b| (b.0, b.2, b.3))
+        let s = best([x, y], reach, from, &segs, &marks)?;
+        // whose: its own name, or its layer's; one of the user's own by its number, for the store to name
+        let whose = |of: u32| {
+            let (li, feature) = owners[of as usize];
+            let l = &self.list[li];
+            let name = l.loaded.as_ref().map_or("", |v| v.vector.features[feature as usize].label.as_str());
+            let own = (l.decl.id == WORK).then_some(feature);
+            Owner { name: if name.is_empty() || own.is_some() { l.decl.label.clone() } else { name.to_string() }, own }
+        };
+        Some(Snapped { at: s.at, kind: s.kind, of: whose(s.of), with: s.with.filter(|w| *w != s.of).map(whose) })
     }
 
     /// The names of a loaded layer's features, in feature order.

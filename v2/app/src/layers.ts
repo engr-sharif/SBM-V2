@@ -24,6 +24,7 @@ import type { Compute } from "./compute.ts";
 import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
 
 import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
+import { typingIn } from "./typing.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
@@ -101,6 +102,11 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
+/** Units a property's key carries in its name: said after the number on a card. */
+const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_ft$/, "ft"], [/_in$/, "in"], [/_ac$/, "ac"], [/_cfs$/, "cfs"], [/_pct$/, "%"]];
+/** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
+const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "handles", "outfall"]);
+
 export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; table: Table; tem: Tem; report(): string } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
@@ -140,8 +146,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   q.spellcheck = false;
   q.oninput = () => { query = q.value.trim().toLowerCase(); render(); };
   q.onkeydown = e => {
-    if (e.key === "Escape" && q.value) { q.value = ""; query = ""; render(); e.stopPropagation(); }
-    else if (e.key === "Enter") body.querySelector<HTMLButtonElement>(".place")?.click();
+    // Esc clears what is typed, and with nothing typed gives the keyboard back to the view; so does going to a place
+    if (e.key === "Escape") { if (q.value) { q.value = ""; query = ""; render(); } else q.blur(); e.stopPropagation(); }
+    else if (e.key === "Enter") { const to = body.querySelector<HTMLButtonElement>(".place"); if (to) { to.click(); q.blur(); } }
   };
   find.append(q);
   panel.insertBefore(find, body);
@@ -281,7 +288,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           sw.innerHTML = swatch(l.classes[0]!);
           // the count has its own column
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
-          if (l.provenance) row.title = l.provenance;
+          row.title = l.provenance ? `${l.label} · ${l.provenance}` : l.label;
           row.append(box, sw, name);
           if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())))) row.append(el("i", "wait"));
           else if (l.worked) { /* worked out, not counted */ }
@@ -475,7 +482,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   if (phone.matches) { panel.hidden = true; toggle.setAttribute("aria-pressed", "false"); }
   panel.querySelector<HTMLElement>(".close")!.onclick = () => toggle.click();
   addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || (e.target as HTMLElement).matches?.("input, textarea")) return;
+    if (e.ctrlKey || e.metaKey || typingIn(e)) return;
     if (e.key === "l" || e.key === "L") toggle.click();
     else if (e.key === "/") { if (panel.hidden) toggle.click(); q.focus(); q.select(); e.preventDefault(); }
   });
@@ -1169,10 +1176,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       acts.append(b);
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
     }
+    const plumbing = /^framework\/storm_/.test(f.layer);
     for (const [k, v] of Object.entries(p)) {
-      if (v === null || v === "" || k.startsWith("_")) continue;
+      if (v === null || v === "" || k.startsWith("_") || (Array.isArray(v) && !v.length)) continue;
+      // the network's own bookkeeping — which node, which handle, what the builder assumed — is not what a conduit is
+      if (plumbing && PLUMBING.has(k)) continue;
+      // a unit carried in a key's name is said after the number, not in the label ("length ft" · 16.5 → "length" · 16.5 ft)
+      const unit = typeof v === "number" ? UNITS.find(u => u[0].test(k)) : undefined;
       // a latitude or a longitude is read to the sixth place (four inches), not to the second
-      const pair = [el("dt", "", k.replace(/_/g, " ")), el("dd", "", typeof v === "number" && /^(lat|lon)/i.test(k) ? v.toFixed(6) : fmt(v))];
+      const pair = [el("dt", "", (unit ? k.replace(unit[0], "") : k).replace(/_/g, " ")), el("dd", "", typeof v === "number" && /^(lat|lon)/i.test(k) ? v.toFixed(6) : unit ? `${fmt(v)} ${unit[1]}` : fmt(v))];
       rows?.push(...pair);
       table.append(...pair);
     }

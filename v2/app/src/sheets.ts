@@ -16,6 +16,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import { typingIn } from "./typing.ts";
 
 /** Pixel to world feet: `x = a·u + b·v + c`, `y = d·u + e·v + f` (u a column, v a row from the top). */
 export type Affine = [number, number, number, number, number, number];
@@ -93,6 +94,25 @@ export function overlay(s: Sheet, features: Feat[], px: number): string {
   return s.affine ? draw(s.affine) : "";
 }
 
+/** A sketch in hand over the picture: a dashed line through its points (the last is where the pointer aims) and a mark on each one placed. */
+export function sketched(s: Sheet, pts: number[][], px: number): string {
+  if (!pts.length) return "";
+  const draw = (a: Affine): string => {
+    const at = pts.map(c => invert(a, c[0]!, c[1]!));
+    const line = at.length > 1 ? `<polyline class="sk" points="${at.map(([u, v]) => `${u.toFixed(1)},${v.toFixed(1)}`).join(" ")}" fill="none" stroke="#fff" stroke-width="${(2 * px).toFixed(2)}" stroke-dasharray="${(7 * px).toFixed(2)} ${(5 * px).toFixed(2)}" stroke-linejoin="round" style="paint-order:stroke"/>` : "";
+    // every point but the last is one placed; a sketch of one point is that point, placed or aimed at
+    const placed = at.length > 1 ? at.slice(0, -1) : at;
+    return `<g class="sketch">${line.replace('stroke="#fff"', 'stroke="#1a1a1a"').replace(/stroke-width="([\d.]+)"/, (_, w: string) => `stroke-width="${(Number(w) * 2).toFixed(2)}"`).replace(/ stroke-dasharray="[^"]*"/, "")}${line}${placed.map(([u, v]) => `<rect class="skp" x="${(u - 3.5 * px).toFixed(1)}" y="${(v - 3.5 * px).toFixed(1)}" width="${(7 * px).toFixed(2)}" height="${(7 * px).toFixed(2)}" fill="#fff" stroke="#1a1a1a" stroke-width="${px.toFixed(2)}"/>`).join("")}</g>`;
+  };
+  if (s.viewports.length) {
+    // the plan the sketch began on: its first point says which
+    const [u0, v0] = [pts[0]![0]!, pts[0]![1]!];
+    const w = s.viewports.find(w => { const [u, v] = invert(w.affine, u0, v0); return u >= w.px[0] && u <= w.px[2] && v >= w.px[1] && v <= w.px[3]; }) ?? s.viewports[0]!;
+    return draw(w.affine);
+  }
+  return s.affine ? draw(s.affine) : "";
+}
+
 export type Sheets = {
   /** Lay a sheet out flat: by its layer on the ground (`design/sheet_c_106`) or by its number (`C-106`). False if there is no such sheet. */
   open(which: string): Promise<boolean>;
@@ -106,7 +126,7 @@ export type Sheets = {
   worldAt(px: number, py: number): [number, number] | null;
 };
 
-export function attachSheets(engine: Engine, stream: Stream, kick: () => void, tools: { active(): boolean; clickWorld(x: number, y: number, reach: number): void; moveWorld(x: number, y: number, reach: number): void; say(text: string, ms?: number): void }): Sheets {
+export function attachSheets(engine: Engine, stream: Stream, kick: () => void, tools: { active(): boolean; clickWorld(x: number, y: number, reach: number): void; moveWorld(x: number, y: number, reach: number): void; finish(): void; say(text: string, ms?: number): void }): Sheets {
   const box = document.createElement("aside");
   box.id = "sheet";
   box.className = "glass";
@@ -116,6 +136,7 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
     `<header><select class="which" aria-label="Which sheet"></select><span class="what"></span>` +
     `<button class="out" title="Smaller (−)" aria-label="Smaller">−</button><button class="in" title="Larger (+)" aria-label="Larger">+</button>` +
     `<button class="fit" title="The whole sheet">Fit</button>` +
+    `<button class="wide" title="Give the sheet the width of the view, or half of it again" aria-pressed="false">Wide</button>` +
     `<button class="go" title="Where this sheet's plan lies on the ground: the view goes there, with the plan on">On the ground</button>` +
     `<button class="close" aria-label="Close">×</button></header>` +
     `<div class="pane" tabindex="0"><canvas></canvas><svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg></div>`;
@@ -167,13 +188,24 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
     const ft = feetPerPixel(cur.sheet) / pan.k, s = cur.sheet;
     what.textContent = !ft ? "not placed on the ground: read only" : `${ft < 1 ? ft.toFixed(2) : ft.toFixed(1)} ft to a pixel${s.viewports.length > 1 ? ` · ${s.viewports.length} plans` : ""}${s.set && s.set !== "Final" ? ` · ${s.set}` : ""}`;
   };
+  /** What was made, as it was last drawn: the sketch in hand is drawn over it without asking for it again. */
+  let made = "";
+  /** The sketch in hand, drawn on the sheet as it is on the ground: its points as they are placed and the line on to the pointer. */
+  const sketch = () => {
+    if (!cur) return;
+    const p: number[] = tools.active() ? Array.from(engine.tool_points() as ArrayLike<number>) : [];
+    const pts = Array.from({ length: p.length / 2 }, (_, i) => [p[i * 2]!, p[i * 2 + 1]!]);
+    svg.innerHTML = made + sketched(cur.sheet, pts, 1 / pan.k);
+  };
   const marks = () => {
     if (!cur) return;
     const fc = JSON.parse(engine.work_export("geojson-6418") || '{"features":[]}') as { features: Feat[] };
     drawn = fc.features.length;
     // lines stay a couple of screen pixels wide whatever the zoom
-    svg.innerHTML = overlay(cur.sheet, fc.features, 1 / pan.k);
+    made = overlay(cur.sheet, fc.features, 1 / pan.k);
+    sketch();
   };
+  document.addEventListener("sbv2:tool", () => { if (cur) sketch(); });
   const whole = () => { if (cur) { pan = fit(cur.sheet, pane.clientWidth, pane.clientHeight); least = pan.k / 2; place(); marks(); } };
   const zoom = (px: number, py: number, f: number) => { pan = zoomAt(pan, px, py, f, least); place(); marks(); };
   const at = (e: { clientX: number; clientY: number }): [number, number] => { const r = pane.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -212,6 +244,8 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
     if (w) tools.clickWorld(w[0], w[1], reach()); else tools.say(nowhere(), 4200);
   };
   pane.addEventListener("pointerup", up);
+  // a double-click finishes what is in hand, as it does on the view
+  pane.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });
   pane.addEventListener("pointercancel", up);
   // a pointer whose lift the pane never hears of (a menu took it, the panel closed under it) is not still down
   pane.addEventListener("lostpointercapture", e => { held.delete(e.pointerId); });
@@ -219,10 +253,13 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
   q<HTMLButtonElement>(".in").onclick = () => zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1.4);
   q<HTMLButtonElement>(".out").onclick = () => zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1 / 1.4);
   q<HTMLButtonElement>(".fit").onclick = whole;
+  // a sheet is wider than it is tall: it can have the view's width, and is fitted to it again
+  const wide = q<HTMLButtonElement>(".wide");
+  wide.onclick = () => { const on = !box.classList.contains("wide"); box.classList.toggle("wide", on); wide.setAttribute("aria-pressed", String(on)); requestAnimationFrame(whole); };
   go.onclick = () => { const l = cur?.sheet.layer; if (!l || !engine.picture_of(l)) return; engine.set_layer(l, true, 1); if (engine.fly_to_layer(l, 0)) kick(); };
   const close = () => { turn++; held.clear(); box.hidden = true; document.body.classList.remove("sheeted"); cur?.bmp.close(); cur = null; svg.innerHTML = ""; };
   q<HTMLButtonElement>(".close").onclick = close;
-  addEventListener("keydown", e => { if (e.key === "Escape" && !box.hidden && !tools.active() && !(e.target as HTMLElement).matches?.("input, textarea")) close(); });
+  addEventListener("keydown", e => { if (e.key === "Escape" && !box.hidden && !tools.active() && !typingIn(e)) close(); });
   new ResizeObserver(() => { if (cur) { place(); marks(); } }).observe(pane);
 
   const open: Sheets["open"] = async name => {

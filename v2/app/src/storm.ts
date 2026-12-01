@@ -140,8 +140,8 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   el.hidden = true;
   el.innerHTML =
     `<header><b>Design storm</b><select class="which" aria-label="Which storm"></select>` +
-    `<form class="own" hidden><input class="p" type="number" step="0.1" min="0.1" max="40" value="4" aria-label="Depth, inches" title="Rain, inches"> in ` +
-    `<input class="h" type="number" step="0.5" min="0.1" max="72" value="24" aria-label="Duration, hours" title="Over this many hours"> h ` +
+    `<form class="own" hidden novalidate><input class="p" type="number" step="any" min="0.1" max="40" value="4" aria-label="Depth, inches" title="Rain, inches"> in ` +
+    `<input class="h" type="number" step="any" min="0.1" max="72" value="24" aria-label="Duration, hours" title="Over this many hours"> h ` +
     `<select class="dist" aria-label="How the rain falls in time" title="How the rain falls in time">${DISTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select>` +
     `<select class="soil" aria-label="Soil group" title="The hydrologic soil group the curve numbers are read for">${SOILS.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select>` +
     `<button class="run" type="submit" title="Run this storm over the same catchments, cover and ponds">Run</button></form>` +
@@ -164,6 +164,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
 
   const paint = () => {
     if (!data || !cur) return;
+    body.classList.remove("stale");
     const [d, r] = [data, cur];
     if (comparing) {
       const t = compare(all());
@@ -211,7 +212,9 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   pick.onchange = () => {
     // "a storm of one's own" opens its line of numbers; a storm picked puts it away
     form.hidden = pick.value !== OWN;
-    if (pick.value === OWN) { form.querySelector<HTMLInputElement>(".p")!.focus(); return; }
+    // the storm on show is not the one being asked for: it is set back until an answer takes its place
+    body.classList.toggle("stale", pick.value === OWN);
+    if (pick.value === OWN) { what.textContent = "not run yet"; form.querySelector<HTMLInputElement>(".p")!.focus(); return; }
     cur = all().find(s => s.id === pick.value) ?? cur;
     paint();
   };

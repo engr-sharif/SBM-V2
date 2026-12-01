@@ -4,6 +4,7 @@
 // change is the next frame, and the sun relights it.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import { typingIn } from "./typing.ts";
 
 export type Wear = "photo" | "relief" | "slope" | "aspect" | "elevation";
 type Said = { wear: Wear; contours: boolean; interval: number; lo: number; hi: number };
@@ -90,7 +91,7 @@ export function attachGround(engine: Engine, kick: () => void, moves: boolean): 
 
   // G: the next thing to wear; C: contours
   addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches?.("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || typingIn(e)) return;
     const k = e.key.toLowerCase();
     const g = said();
     if (k === "g") set(WEARS[(WEARS.findIndex(w => w[0] === g.wear) + (e.shiftKey ? WEARS.length - 1 : 1)) % WEARS.length]![0], g.contours);

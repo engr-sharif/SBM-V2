@@ -14,6 +14,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
+import { typingIn } from "./typing.ts";
 
 type XY = [number, number];
 export type Pad = {
@@ -293,7 +294,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     if (st) { engine.mark(st.x, st.y); kick(); }
   });
   body.addEventListener("pointerleave", () => { engine.mark(NaN, NaN); kick(); });
-  addEventListener("keydown", e => { if (e.key === "Escape" && !box.hidden && !(e.target as HTMLElement).matches?.("input, textarea")) close(); });
+  addEventListener("keydown", e => { if (e.key === "Escape" && !box.hidden && !typingIn(e)) close(); });
 
   return {
     pad,
