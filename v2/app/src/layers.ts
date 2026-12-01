@@ -555,28 +555,145 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     return cache.get(key)![i] ?? null;
   };
   const fmt = (v: unknown): string => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })) : v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  /** An area's volume as the worker answers it: the rows for the base asked for, what that base was, and — when asked — the range and the cut/fill map. */
+  type VolBase = "tin" | "plane" | "lowest" | "fixed";
+  type Volume = { rows: [string, string][]; note: string; fill_yd3: number; cut_yd3: number; base: { mode: VolBase; label: string; z: number | null }; range: { said: string; row: [string, string]; rows: [string, string][]; note: string; low_yd3: number; best_yd3: number; high_yd3: number } | null; map: { values: Scale & { rect: number[]; size: number[] }; cells: string } | null };
+  /** The base each area's volume was last asked against, for the visit (js/tools.js keeps it on the feature). */
+  const volBases = new Map<string, { base: VolBase; z: number | null }>();
+  /** The cut/fill map on the view: it shares the analyses' own layer with an overtopping's rim band, the
+   *  one asked for last holding it; `lost` is told when the band takes it. */
+  let cutFill: { lost: () => void } | null = null;
+  const cutFillOff = () => {
+    if (!cutFill) return;
+    cutFill.lost();
+    cutFill = null;
+    engine.clear_grid(BAND);
+    kick();
+  };
+  // the map goes when the card does
+  new MutationObserver(() => { if (card.hidden) cutFillOff(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   /** The button that works out an area's volume, and where its answer goes. The survey's own
-   *  nodes under the area are fetched if they are not here: the engine says "wait" until they are. */
+   *  nodes under the area are fetched if they are not here: the engine says "wait" until they are.
+   *  Once answered, the base can be changed (js/tools.js's four terrain bases), the range across the
+   *  five bases asked for, and the cut/fill map laid on the view. */
   const volumeOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
     if (!engine.is_area(f.layer, f.feature)) return;
     const b = el("button", "", "Volume");
     b.title = "The ground standing above, and lying below, the surface across its own edge; and, where it lies on a design surface, the cut to it";
     const note = el("p", "note");
+    const key = `${f.layer}#${f.layer === WORK ? tools.made()[f.feature]?.id ?? f.feature : f.feature}`;
+    const flat = engine.ring(f.layer, f.feature);
+    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
+    const choice = () => volBases.get(key) ?? { base: "tin" as VolBase, z: null };
+    const job = (more: Record<string, unknown> = {}) => { const c = choice(); return { kind: "volume", ring, base: c.base, ...(c.base === "fixed" ? { z: c.z } : {}), ...more }; };
+    const ask = async (more: Record<string, unknown> = {}): Promise<Volume | string> => {
+      try { return await compute.run<Volume>(job(more)); } catch (e) { return e instanceof Error ? e.message : String(e); }
+    };
+    // the rows of the base in hand, put in place of the last base's
+    let mine: HTMLElement[] = [];
+    const say = (r: Volume | string) => {
+      for (const e of mine) e.remove();
+      mine = [];
+      if (typeof r === "string") { note.textContent = `No volume: ${r}.`; return; }
+      for (const [k, v] of r.rows) { const dt = el("dt", "", k), dd = el("dd", "", v); table.append(dt, dd); mine.push(dt, dd); }
+      note.textContent = r.note;
+    };
+    // the controls: the base, the range, the map
+    const ctl = el("div", "vol");
+    const pick = el("select");
+    pick.setAttribute("aria-label", "Base surface");
+    for (const [v, t] of [["tin", "perimeter TIN (memo)"], ["plane", "best-fit plane"], ["lowest", "lowest rim point"], ["fixed", "fixed elevation…"]] as const) {
+      const o = el("option", "", t);
+      o.value = v;
+      pick.append(o);
+    }
+    const zBox = el("label", "z");
+    const z = el("input");
+    z.type = "number";
+    z.step = "0.5";
+    z.setAttribute("aria-label", "Base elevation, ft NAVD88");
+    zBox.append(z, el("span", "", "ft NAVD88"));
+    const rangeB = el("button", "", "Range");
+    rangeB.title = "Low, best and high across five base surfaces";
+    const mapBox = el("label", "map");
+    const mapOn = el("input");
+    mapOn.type = "checkbox";
+    mapBox.append(mapOn, el("span", "", "Cut/fill map"));
+    const baseLbl = el("label", "base");
+    baseLbl.append(el("span", "", "Base"), pick);
+    ctl.append(baseLbl, zBox, rangeB, mapBox);
+    const ranged = el("div", "vrange");
+    const legend = el("div", "vlegend");
+    const sync = () => { const c = choice(); pick.value = c.base; zBox.hidden = c.base !== "fixed"; if (c.z !== null) z.value = String(c.z); };
+    // the map, from an answer that carries one: on the analyses' layer, with its scale on the card
+    const lay = (r: Volume) => {
+      if (!r.map || !mapOn.checked) return;
+      const bytes = Uint8Array.from(atob(r.map.cells), c => c.charCodeAt(0));
+      engine.put_grid_exact(BAND, JSON.stringify(r.map.values), new Float32Array(bytes.buffer));
+      banded = null;
+      cutFill = { lost: () => { mapOn.checked = false; legend.replaceChildren(); } };
+      legend.replaceChildren(scaleOf(BAND, { ...r.map.values, arrived: true, names: [] }));
+      kick();
+    };
+    let busy = 0;
+    const redo = async () => {
+      const asked = ++busy;
+      pick.disabled = true;
+      const r = await ask(mapOn.checked ? { map: true } : {});
+      if (turn !== showing || asked !== busy) return;
+      pick.disabled = false;
+      say(r);
+      if (typeof r === "string") { if (mapOn.checked) { cutFillOff(); mapOn.checked = false; } return; }
+      lay(r);
+    };
+    pick.onchange = () => {
+      const base = pick.value as VolBase;
+      volBases.set(key, { base, z: base === "fixed" ? (Number.isFinite(z.valueAsNumber) ? z.valueAsNumber : null) : choice().z });
+      zBox.hidden = base !== "fixed";
+      // a fixed base waits for its elevation
+      if (base === "fixed" && !Number.isFinite(z.valueAsNumber)) { z.focus(); return; }
+      void redo();
+    };
+    z.onchange = () => {
+      if (!Number.isFinite(z.valueAsNumber)) return;
+      volBases.set(key, { base: "fixed", z: z.valueAsNumber });
+      void redo();
+    };
+    rangeB.onclick = async () => {
+      rangeB.disabled = true;
+      rangeB.textContent = "Range…";
+      const r = await ask({ range: true });
+      if (turn !== showing) return;
+      rangeB.textContent = "Range";
+      rangeB.disabled = false;
+      if (typeof r === "string" || !r.range) { ranged.replaceChildren(el("p", "note", `No range: ${typeof r === "string" ? r : "nothing integrated"}.`)); return; }
+      const g = r.range;
+      const dl = el("dl");
+      dl.append(el("dt", "", g.row[0]), el("dd", "", g.row[1]));
+      for (const [k, v] of g.rows) dl.append(el("dt", "", k), el("dd", "", v));
+      ranged.replaceChildren(el("p", "rhead", g.said), dl, el("p", "note", g.note));
+    };
+    mapOn.onchange = async () => {
+      if (!mapOn.checked) { cutFillOff(); return; }
+      mapOn.disabled = true;
+      const r = await ask({ map: true });
+      mapOn.disabled = false;
+      if (turn !== showing || !mapOn.checked) return;
+      if (typeof r === "string") { mapOn.checked = false; legend.replaceChildren(el("p", "note", `No map: ${r}.`)); return; }
+      lay(r);
+    };
     b.onclick = async () => {
       b.disabled = true;
       b.textContent = "Working it out…";
       // a job for the worker: the survey's own nodes under the area, fetched for it
-      const flat = engine.ring(f.layer, f.feature);
-      const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
-      let r: { rows: [string, string][]; note: string } | null = null;
-      let why = "";
-      try { r = await compute.run<{ rows: [string, string][]; note: string }>({ kind: "volume", ring }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      const r = await ask();
       if (turn !== showing) return;
       b.remove();
-      if (!r) { note.textContent = `No volume: ${why}.`; table.after(note); return; }
-      for (const [k, v] of r.rows) table.append(el("dt", "", k), el("dd", "", v));
-      note.textContent = r.note;
+      say(r);
       table.after(note);
+      if (typeof r === "string" && choice().base === "tin") return;
+      sync();
+      note.after(ctl, legend, ranged);
     };
     acts.append(b);
   };
@@ -630,6 +747,17 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!] as [number, number]);
     earth.pad(ring, m?.id ?? null, m?.pad, acts, table, () => turn === showing && !card.hidden);
   };
+  /** On an area's card: the canopy stands inside it, each kept as an area of the user's own. */
+  const standsOf = (f: Found, acts: HTMLElement) => {
+    if (!engine.is_area(f.layer, f.feature)) return;
+    const flat = engine.ring(f.layer, f.feature);
+    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!] as [number, number]);
+    const b = el("button", "", "Stands");
+    b.dataset["act"] = "stands";
+    b.title = "The canopy stands inside this area: every patch of canopy 6 ft or taller and over 500 sq ft, each an area of your own · the canopy model covers the mine area only";
+    b.onclick = () => { b.disabled = true; b.textContent = "Tracing…"; void tools.standsIn(ring).then(() => { b.disabled = false; b.textContent = "Stands"; }); };
+    acts.append(b);
+  };
   // what a pad drew on the view goes when the card does
   new MutationObserver(() => { if (card.hidden) earth.cardGone(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
 
@@ -648,6 +776,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const on = staged ? r : null;
     if (on !== banded) {
       banded = on;
+      if (cutFill && on) { cutFill.lost(); cutFill = null; }
       if (on?.band) engine.put_grid(BAND, JSON.stringify(on.band.values), Uint8Array.from(atob(on.band.grid), c => c.charCodeAt(0)));
       else engine.clear_grid(BAND);
     }
@@ -834,6 +963,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const turn = ++showing;
     // the water of an analysis belongs to the card that asked for it
     stageOn(null);
+    cutFillOff();
     earth.cardGone();
     if (!f) { card.hidden = true; return; }
     card.hidden = false;
@@ -948,6 +1078,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       }
       volumeOf(f, acts, table, turn);
       if (m.kind === "area") padOf(f, acts, table, turn, m);
+      if (m.kind === "area") standsOf(f, acts);
       if (m.kind === "distance" && m.pts) earth.sections(m.pts, m.id, m.name, m.sections, acts);
       card.insertBefore(acts, table.nextSibling);
       return;
@@ -986,6 +1117,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const acts = el("div", "acts");
     volumeOf(f, acts, table, turn);
     padOf(f, acts, table, turn);
+    standsOf(f, acts);
     overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
     const [log, lab, p, model] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature), modelFor(f)]);

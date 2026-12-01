@@ -754,6 +754,16 @@ fn run() -> R<()> {
         println!("drainage setup: EA's water layer, {} features, {} bytes", sbmm_compute::drainmap::setup_of(&gis).get("features").arr().len(), b.len());
         vchunks.push((sbmm_compute::drainmap::SETUP.to_string(), chunk_name(&b), b));
     }
+    // ---- the canopy height model, for the canopy stands the worker traces inside an area
+    // (fetched when a job asks: it is not in the boot bundle)
+    match read_canopy(&repo)? {
+        Some(c) => {
+            let b = c.encode();
+            println!("canopy height model: {}x{} nodes at {} ft from data/chm.png, {} as {}", c.w, c.h, c.cell, mb(b.len() as u64), sbmm_compute::stands::CANOPY);
+            vchunks.push((sbmm_compute::stands::CANOPY.to_string(), chunk_name(&b), b));
+        }
+        None => println!("no data/chm.png: the canopy height model is not packed"),
+    }
     {
         let kb: Vec<(String, Vec<u8>)> = vchunks.iter().map(|c| (c.0.clone(), c.2.clone())).collect();
         layers::guard_cultural(&repo, &kb, origin)?;
@@ -830,12 +840,50 @@ fn run() -> R<()> {
         ok &= layers::verify(&repo, &out, &stack, origin, &man)?;
         ok &= verify_storm(&repo, &out, &stack, origin, &man)?;
         ok &= verify_survey(&out, &stack, &man)?;
+        ok &= verify_canopy(&repo, &out, &man)?;
         println!("verified in {:.1} s total", t0.elapsed().as_secs_f64());
         if !ok {
             return Err("verification failed".into());
         }
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ canopy
+
+/// The canopy height model (`data/chm.json` + `data/chm.png`, terrain-RGB on
+/// the grid of dem_abp) as the steps its raster holds; none without it.
+fn read_canopy(repo: &Path) -> R<Option<sbmm_core::surface::Surface>> {
+    let (Ok(meta), Ok(png)) = (fs::read_to_string(repo.join("data/chm.json")), fs::read(repo.join("data/chm.png"))) else { return Ok(None) };
+    let j: serde_json::Value = serde_json::from_str(&meta).map_err(|e| format!("data/chm.json: {e}"))?;
+    let (w, h, v) = decode_png_rgb(&png)?;
+    let (jw, jh) = (num(&j, "w")? as u32, num(&j, "h")? as u32);
+    if (w, h) != (jw, jh) {
+        return Err(format!("chm: png is {w}x{h}, json says {jw}x{jh}"));
+    }
+    Ok(Some(sbmm_core::surface::Surface { x0: num(&j, "x0")?, y0: num(&j, "y0")?, cell: num(&j, "cell")?, w: w as usize, h: h as usize, zmin: num(&j, "zmin")?, zstep: num(&j, "step")?, v }))
+}
+
+/// The canopy chunk read back from the disk against the raster, node for node.
+fn verify_canopy(repo: &Path, out: &Path, man: &Manifest) -> R<bool> {
+    let Some(src) = read_canopy(repo)? else {
+        println!("canopy: no data/chm.png, nothing packed");
+        return Ok(true);
+    };
+    let Some((_, file)) = man.chunks.get(sbmm_compute::stands::CANOPY) else {
+        println!("canopy: data/chm.png is there and the manifest names no {}", sbmm_compute::stands::CANOPY);
+        return Ok(false);
+    };
+    let back = sbmm_core::surface::Surface::decode(&fs::read(out.join(format!("http/{file}.bin"))).map_err(|e| e.to_string())?)?;
+    let same_grid = (back.x0, back.y0, back.cell, back.w, back.h, back.zmin, back.zstep) == (src.x0, src.y0, src.cell, src.w, src.h, src.zmin, src.zstep);
+    let differ = if same_grid { back.v.iter().zip(&src.v).filter(|(a, b)| a != b).count() } else { src.v.len() };
+    let with = back.v.iter().filter(|v| **v != 0).count();
+    // step 1 is a height of zmin (0 ft): ground with nothing standing on it
+    let canopy = back.v.iter().filter(|v| **v > 1).count();
+    let top = back.v.iter().filter(|v| **v != 0).map(|v| back.zmin + (*v as f64 - 1.0) * back.zstep).fold(f64::NEG_INFINITY, f64::max);
+    let boot = man.boot.iter().any(|k| k == sbmm_compute::stands::CANOPY);
+    println!("canopy height model as a stand is traced from it: {} nodes, {} with data, {} of them with canopy, highest {:.2} ft; {} differ from the raster{}", back.v.len(), with, canopy, top, differ, if boot { "; it is in the boot bundle and must not be" } else { "" });
+    Ok(same_grid && differ == 0 && !boot)
 }
 
 // ------------------------------------------------------------------ verify

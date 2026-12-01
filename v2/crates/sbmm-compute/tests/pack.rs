@@ -297,6 +297,151 @@ fn the_golden_number_from_the_pack_s_tiles() {
     assert_eq!(h.step(off), Step::Fail("outside the surveyed ground".into()));
 }
 
+/// Pile 1 as traced from Fig 2, and Lot 13's limit of excavation: the two areas the volume's bases are held to.
+fn volume_areas() -> [(&'static str, Vec<[f64; 2]>); 2] {
+    let piles = support::read_json("data/piles.json");
+    let pile = piles.as_array().unwrap().iter().find(|p| p["name"] == "Pile 1 (Fig 2)").expect("Pile 1 (Fig 2)");
+    let gis = support::read_json("data/design_gis.json");
+    let lot = gis["features"].as_array().unwrap().iter().find(|f| f["properties"]["layer"] == "exc" && f["properties"]["area"] == "Lot 13").expect("Lot 13's limit");
+    [("Pile 1 (Fig 2)", support::pts2(&pile["ring"])), ("Lot 13 limit of excavation", support::pts2(&lot["geometry"]["coordinates"][0]))]
+}
+
+/// A volume job against one base: `"tin"`, `"plane"`, `"lowest"`, or a fixed elevation.
+fn volume_job(ring: &[[f64; 2]], base: &str, z: Option<f64>, more: serde_json::Value) -> String {
+    let mut j = serde_json::json!({ "kind": "volume", "ring": ring, "base": base });
+    if let Some(z) = z {
+        j["z"] = z.into();
+    }
+    if let serde_json::Value::Object(m) = more {
+        j.as_object_mut().unwrap().extend(m);
+    }
+    j.to_string()
+}
+
+/// The three volume rows' numbers, as printed ("280" of "280 cu yd").
+fn printed(r: &serde_json::Value) -> Vec<String> {
+    (0..3).map(|k| r["rows"][k][1].as_str().unwrap().trim_end_matches(" cu yd").to_string()).collect()
+}
+
+/// The numbers the current app gives for each base, recorded from
+/// `the_volume_by_each_base_is_the_current_app_s` (tests/support/volume_ref.mjs
+/// over js/tools.js and js/compute.js) on this commit: Pile 1 and Lot 13, cut
+/// and fill in cu yd, held to the tenth V1 keeps on the feature (`fill_yd3`,
+/// `cut_yd3`), and the numbers the card prints.
+#[test]
+fn the_volume_by_each_base_holds_the_recorded_numbers() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let [(_, pile), (_, lot)] = volume_areas();
+    // (base, fixed elevation, fill, cut, printed, the base as the card names it)
+    let want: [(&[[f64; 2]], &str, Option<f64>, f64, f64, [&str; 3], &str); 10] = [
+        (&pile, "tin", None, 278.470, 326.879, ["280", "330", "-48"], "perimeter TIN (memo method)"),
+        (&pile, "plane", None, 326.622, 304.225, ["330", "300", "22"], "best-fit plane"),
+        (&pile, "lowest", None, 1139.896, 61.863, ["1,100", "62", "1,100"], "lowest rim (1,386.6 ft)"),
+        (&pile, "fixed", Some(1390.0), 473.031, 303.241, ["470", "300", "170"], "fixed 1,390.0 ft"),
+        (&pile, "fixed", Some(1444.0), 0.0, 14436.210, ["0", "14,000", "-14,000"], "fixed 1,444.0 ft"),
+        (&lot, "tin", None, 100.886, 104.867, ["100", "100", "-4"], "perimeter TIN (memo method)"),
+        (&lot, "plane", None, 138.915, 238.627, ["140", "240", "-100"], "best-fit plane"),
+        (&lot, "lowest", None, 4060.855, 0.0, ["4,100", "0", "4,100"], "lowest rim (1,343.6 ft)"),
+        (&lot, "fixed", Some(1350.0), 391.434, 1766.158, ["390", "1,800", "-1,400"], "fixed 1,350.0 ft"),
+        (&lot, "fixed", Some(1406.0), 0.0, 48765.242, ["0", "49,000", "-49,000"], "fixed 1,406.0 ft"),
+    ];
+    for (ring, base, z, fill, cut, print, label) in want {
+        let (r, _) = run(&mut h, &pack, &volume_job(ring, base, z, serde_json::json!({})));
+        let (f, c) = (r["fill_yd3"].as_f64().unwrap(), r["cut_yd3"].as_f64().unwrap());
+        assert!((f - fill).abs() < 0.0015 && (c - cut).abs() < 0.0015, "{base} {z:?}: {f} fill, {c} cut against {fill}, {cut}");
+        assert_eq!(printed(&r), print, "{base} {z:?}");
+        assert_eq!((r["base"]["mode"].as_str(), r["base"]["label"].as_str()), (Some(base), Some(label)));
+        // the memo method keeps the card it had: three rows, its own words; another base is named on its card
+        let n = r["rows"].as_array().unwrap().iter().filter(|p| !p[0].as_str().unwrap().starts_with("Cut to") && !p[0].as_str().unwrap().starts_with("Fill to")).count();
+        assert_eq!(n, if base == "tin" { 3 } else { 4 }, "{}", r["rows"]);
+        if base != "tin" {
+            assert_eq!(r["rows"][3][1].as_str(), Some(label));
+        }
+    }
+    // the default is the memo method, as it always was
+    let (d, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": pile }).to_string());
+    let (t, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({})));
+    assert_eq!((d["rows"].clone(), d["fill_yd3"].clone(), d["note"].clone()), (t["rows"].clone(), t["fill_yd3"].clone(), t["note"].clone()));
+    assert!(d["range"].is_null() && d["map"].is_null());
+    // the range: the five bases js/tools.js runs, fill only, the memo's TIN best
+    let (r, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({ "range": true })));
+    let g = &r["range"];
+    let fills: Vec<f64> = g["methods"].as_array().unwrap().iter().map(|m| m["fill_yd3"].as_f64().unwrap()).collect();
+    for (a, b) in fills.iter().zip([278.470, 278.470, 278.365, 326.622, 1139.896]) {
+        assert!((a - b).abs() < 0.0015, "{fills:?}");
+    }
+    assert_eq!((g["said"].as_str(), g["row"][1].as_str()), (Some("Uncertainty range — 5 base surfaces"), Some("280 – 1,100 cu yd · best 280")));
+    assert!(g["low_yd3"].as_f64().unwrap() <= r["fill_yd3"].as_f64().unwrap() && g["high_yd3"].as_f64().unwrap() >= r["fill_yd3"].as_f64().unwrap());
+    // the cut/fill map: a cell a step of the integration, the ground less the base, on a scale both ways to the larger end
+    let (r, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({ "map": true })));
+    let m = &r["map"];
+    let v: sbmm_core::catalog::Values = serde_json::from_value(m["values"].clone()).unwrap();
+    // Pile 1's deepest is 8.02 ft below its TIN, its highest 5.61 above: the scale runs 8.02 both ways
+    assert_eq!((v.size, v.lo, v.unit.as_str()), ([107, 81], -v.hi, "ft above the base"));
+    assert!((v.hi - 8.019).abs() < 0.001 && v.check().is_ok(), "{v:?}");
+    use base64::Engine as _;
+    let cells = base64::engine::general_purpose::STANDARD.decode(m["cells"].as_str().unwrap()).unwrap();
+    let hs: Vec<f32> = cells.chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    assert_eq!(hs.iter().filter(|h| !h.is_nan()).count(), 7303);
+    // and the refusals, in words
+    let id = h.start(&volume_job(&pile, "fixed", None, serde_json::json!({}))).unwrap();
+    assert_eq!(h.step(id), Step::Fail("a fixed base needs its elevation".into()));
+    assert!(h.start(&volume_job(&pile, "design", None, serde_json::json!({}))).is_err());
+}
+
+/// The volume against each base, the range and the cut/fill map are the current
+/// app's: js/tools.js's own job building and js/compute.js's kernel, run by
+/// tests/support/volume_ref.mjs.
+///
+///   node v2/crates/sbmm-compute/tests/support/volume_ref.mjs /tmp/volume_ref.json
+///   SBMM_JS_REF_VOLUME=/tmp/volume_ref.json cargo test --release -p sbmm-compute --test pack -- --ignored volume --nocapture
+#[test]
+#[ignore = "needs SBMM_JS_REF_VOLUME: the output of tests/support/volume_ref.mjs"]
+fn the_volume_by_each_base_is_the_current_app_s() {
+    let Some(pack) = pack() else { return };
+    let p = std::env::var("SBMM_JS_REF_VOLUME").expect("set SBMM_JS_REF_VOLUME");
+    let refs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let mut h = host(&pack);
+    let mut worst: f64 = 0.0;
+    for a in refs["areas"].as_array().unwrap() {
+        let name = a["name"].as_str().unwrap();
+        let ring = support::pts2(&a["ring"]);
+        for (key, b) in a["bases"].as_object().unwrap() {
+            let base = b["opts"]["baseMode"].as_str().unwrap();
+            let z = b["opts"]["fixedZ"].as_f64();
+            let (r, _) = run(&mut h, &pack, &volume_job(&ring, base, z, serde_json::json!({ "map": true })));
+            let (df, dc) = ((r["fill_yd3"].as_f64().unwrap() - b["fill_yd3"].as_f64().unwrap()).abs(), (r["cut_yd3"].as_f64().unwrap() - b["cut_yd3"].as_f64().unwrap()).abs());
+            worst = worst.max(df).max(dc);
+            assert!(df < 0.05 && dc < 0.05, "{name} {key}: {} fill, {} cut against the app's {}, {}", r["fill_yd3"], r["cut_yd3"], b["fill_yd3"], b["cut_yd3"]);
+            let theirs: Vec<String> = b["printed"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
+            assert_eq!(printed(&r), theirs, "{name} {key}: as printed");
+            assert_eq!(r["base"]["label"].as_str(), b["label"].as_str(), "{name} {key}: the base named");
+            // the map: the same cells, the same heights above the base
+            use base64::Engine as _;
+            let cells = base64::engine::general_purpose::STANDARD.decode(r["map"]["cells"].as_str().unwrap()).unwrap();
+            let hs: Vec<f32> = cells.chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let (n, sum) = hs.iter().filter(|h| !h.is_nan()).fold((0u64, 0f64), |(n, s), h| (n + 1, s + *h as f64));
+            assert_eq!(n, b["cells"].as_u64().unwrap(), "{name} {key}: cells on the map");
+            assert!((sum - b["h_sum"].as_f64().unwrap()).abs() < 1e-6 * b["h_sum"].as_f64().unwrap().abs().max(1.0), "{name} {key}: {sum} against {}", b["h_sum"]);
+            println!("{name} · {key}: {} fill, {} cut · printed {:?} · {} · {n} cells", r["fill_yd3"], r["cut_yd3"], printed(&r), r["base"]["label"]);
+        }
+        let (r, _) = run(&mut h, &pack, &volume_job(&ring, "tin", None, serde_json::json!({ "range": true })));
+        let (ours, theirs) = (r["range"]["methods"].as_array().unwrap(), a["range"]["methods"].as_array().unwrap());
+        assert_eq!(ours.len(), theirs.len(), "{name}: the range's methods");
+        for (o, t) in ours.iter().zip(theirs) {
+            assert_eq!(o["label"], t["label"]);
+            let d = (o["fill_yd3"].as_f64().unwrap() - t["fill_yd3"].as_f64().unwrap()).abs();
+            worst = worst.max(d);
+            assert!(d < 0.05, "{name} {}: {} against {}", t["label"], o["fill_yd3"], t["fill_yd3"]);
+        }
+        let pr = a["range"]["printed"].as_array().unwrap();
+        assert_eq!(r["range"]["row"][1].as_str().unwrap(), format!("{} – {} cu yd · best {}", pr[0].as_str().unwrap(), pr[2].as_str().unwrap(), pr[1].as_str().unwrap()), "{name}: the range as printed");
+        println!("{name} · range: {}", r["range"]["row"][1]);
+    }
+    println!("worst difference from the current app: {worst:e} cu yd");
+}
+
 /// The outline of a water body EA mapped, by name (`data/design_gis.json`, the largest ring of that name).
 fn water_ring(name: &str) -> Vec<[f64; 2]> {
     let d = support::read_json("data/design_gis.json");
@@ -1024,4 +1169,119 @@ fn a_storm_that_is_not_one_is_refused_in_words() {
             other => panic!("{job}: {other:?}"),
         }
     }
+}
+
+// ---------------------------------------------------------------- canopy stands
+
+/// The first area of `support/stands_ref.mjs`: a few hundred feet across, over trees.
+const STAND_RING: &str = "[[6371200,2129000],[6371700,2129000],[6371760,2129300],[6371450,2129520],[6371180,2129380]]";
+
+/// The stands inside an area, as the job answers them.
+fn stands_of(r: &serde_json::Value) -> &Vec<serde_json::Value> {
+    r["stands"].as_array().expect("the job answers its stands")
+}
+
+#[test]
+fn canopy_stands_answer_the_recorded_numbers() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (r, files) = run(&mut h, &pack, &format!(r#"{{"kind":"stands","ring":{STAND_RING}}}"#));
+    // recorded from the reference run of js/smartbound.js runStands over data/chm.png
+    // (tests/support/stands_ref.mjs, the identity test below): 7 stands, 4.0553 ac of
+    // canopy, the largest 136,260 sq ft (3.1281 ac) standing 72.3 ft at its tallest
+    let s = stands_of(&r);
+    assert_eq!(s.len(), 7, "{r}");
+    assert!((r["total_ac"].as_f64().unwrap() - 4.055257116620753).abs() < 1e-12, "{}", r["total_ac"]);
+    assert_eq!((s[0]["area_ft2"].as_f64().unwrap(), s[0]["area_ac"].as_f64().unwrap(), s[0]["canopy_max_ft"].as_f64().unwrap()), (136260.0, 3.1281, 72.3));
+    assert_eq!(files, 1, "the canopy model is one chunk, fetched when the job asks");
+    assert!(r["said"].as_str().unwrap().starts_with("7 stands — 4.06 ac"), "{}", r["said"]);
+    assert!(r["note"].as_str().unwrap().contains("planning-level"));
+    // every stand is an area of three points or more, largest first, none under the minimum
+    for w in s.windows(2) {
+        assert!(w[0]["area_ft2"].as_f64() >= w[1]["area_ft2"].as_f64());
+    }
+    assert!(s.iter().all(|x| x["pts"].as_array().unwrap().len() >= 3 && x["area_ft2"].as_f64().unwrap() >= 500.0));
+    // asked again, the model is in hand: nothing is fetched
+    let (_, files) = run(&mut h, &pack, &format!(r#"{{"kind":"stands","ring":{STAND_RING}}}"#));
+    assert_eq!(files, 0);
+    // and it is not in the boot bundle: it travels only when asked for
+    let boot = std::fs::read(pack.join("boot.bin")).unwrap();
+    let entries = sbmm_core::pack::read_bundle(&boot).unwrap();
+    assert!(entries.iter().all(|e| e.0 != sbmm_compute::stands::CANOPY), "the canopy model must not be in the boot bundle");
+}
+
+#[test]
+fn canopy_stands_are_refused_in_words() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    for (job, said) in [
+        // off the model: the canopy model covers the mine-area window only
+        (r#"{"kind":"stands","ring":[[6368000,2125000],[6368300,2125000],[6368300,2125300]]}"#, "outside the canopy height model (mine-area window only)"),
+        // open ground: nothing stands 6 ft tall over 500 sq ft (a 10-ft square cannot hold 500 sq ft)
+        (r#"{"kind":"stands","ring":[[6371300,2129100],[6371310,2129100],[6371310,2129110],[6371300,2129110]]}"#, "No canopy stand at or above 6 ft larger than 500 sq ft"),
+        (r#"{"kind":"stands","ring":[[6371300,2129100],[6371310,2129100]]}"#, "at least three points"),
+        (r#"{"kind":"stands"}"#, "at least three points"),
+    ] {
+        match ends(&mut h, &pack, job) {
+            Step::Fail(why) => assert!(why.contains(said), "{job}: {why}"),
+            other => panic!("{job}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs SBMM_JS_REF_STANDS: the output of tests/support/stands_ref.mjs"]
+fn canopy_stands_are_the_javascript_s() {
+    let p = std::env::var("SBMM_JS_REF_STANDS").expect("set SBMM_JS_REF_STANDS");
+    let refv: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).expect("the reference file")).expect("JSON");
+    let pack = pack().expect("this test needs the pack");
+    let mut h = host(&pack);
+    // the defaults the reference read out of js/smartbound.js are the job's
+    let d = &refv["defaults"];
+    assert_eq!((d["thresh"].as_f64(), d["minArea"].as_f64(), d["closeR"].as_f64()), (Some(sbmm_compute::stands::THRESH), Some(sbmm_compute::stands::MIN_AREA), Some(sbmm_compute::stands::CLOSE_R)));
+    // the canopy chunk, decoded, is the model the reference decoded: its window is the same nodes
+    let chm = sbmm_core::surface::Surface::decode(&chunk(&pack, sbmm_compute::stands::CANOPY)).unwrap();
+    let (mut rings, mut stands, mut values, mut worst) = (0, 0, 0usize, 0.0f64);
+    for c in refv["cases"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let job = serde_json::json!({ "kind": "stands", "ring": c["ring"] }).to_string();
+        let ring: Vec<[f64; 2]> = serde_json::from_value(c["ring"].clone()).unwrap();
+        match (ends(&mut h, &pack, &job), c["error"].as_str()) {
+            (Step::Fail(why), Some("outside")) => assert!(why.contains("outside the canopy height model"), "{name}: {why}"),
+            (Step::Fail(why), Some("none")) => assert!(why.contains("No canopy stand"), "{name}: {why}"),
+            (Step::Done(r), None) => {
+                let g = sbmm_compute::stands::window(&chm, &ring).unwrap();
+                let w = &c["window"];
+                assert_eq!([g.i0, g.j0, g.sw, g.sh].map(|v| v as u64), ["i0", "j0", "sw", "sh"].map(|k| w[k].as_u64().unwrap()), "{name}: the window");
+                let (mine, theirs) = (stands_of(&r), c["stands"].as_array().unwrap());
+                assert_eq!(mine.len(), theirs.len(), "{name}: stands");
+                for (k, (a, b)) in mine.iter().zip(theirs).enumerate() {
+                    for key in ["area_ft2", "area_ac", "ring_area_ft2", "canopy_mean_ft", "canopy_max_ft"] {
+                        let (x, y) = (a[key].as_f64().unwrap(), b[key].as_f64().unwrap());
+                        worst = worst.max((x - y).abs());
+                        values += 1;
+                        assert_eq!(x, y, "{name}: stand {k} {key}");
+                    }
+                    let (pa, pb): (Vec<[f64; 2]>, Vec<[f64; 2]>) = (serde_json::from_value(a["pts"].clone()).unwrap(), serde_json::from_value(b["pts"].clone()).unwrap());
+                    assert_eq!(pa.len(), pb.len(), "{name}: stand {k} points");
+                    for (q, s) in pa.iter().zip(&pb) {
+                        worst = worst.max((q[0] - s[0]).abs()).max((q[1] - s[1]).abs());
+                        values += 2;
+                    }
+                    assert_eq!(pa, pb, "{name}: stand {k} ring");
+                    stands += 1;
+                }
+                let (x, y) = (r["total_ac"].as_f64().unwrap(), c["total_ac"].as_f64().unwrap());
+                worst = worst.max((x - y).abs());
+                assert_eq!(x, y, "{name}: total acres");
+                assert_eq!(r["dropped"].as_u64(), c["dropped"].as_u64(), "{name}: dropped");
+                values += 2;
+                println!("  PASS  {name:<44} {} stands", mine.len());
+                rings += 1;
+            }
+            (got, want) => panic!("{name}: {got:?}, the JavaScript said {want:?}"),
+        }
+    }
+    println!("{rings} areas with stands, {stands} stands, {values} values compared, worst difference {worst:e}");
+    assert!(rings >= 3);
 }

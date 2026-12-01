@@ -1143,6 +1143,32 @@ impl Engine {
         }
     }
 
+    /// Keep several areas worked out together (the canopy stands traced inside
+    /// an area) as ONE edit, one undo taking them all back: `json` is
+    /// `[{"name", "pts": [[x, y], …], "attrs": [[key, value], …]}, …]` (a
+    /// number in `attrs` is kept as it is written), and the edit is said
+    /// "add N `word`". Answers how many were added, 0 (and no edit) for none.
+    pub fn work_add_areas(&mut self, json: &str, word: &str) -> f64 {
+        let Ok(serde_json::Value::Array(list)) = serde_json::from_str::<serde_json::Value>(json) else { return 0.0 };
+        let text = |v: &serde_json::Value| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let items = list
+            .iter()
+            .map(|it| {
+                let pts = it["pts"].as_array().map(|a| a.iter().map(|p| [p[0].as_f64().unwrap_or(f64::NAN), p[1].as_f64().unwrap_or(f64::NAN)]).collect()).unwrap_or_default();
+                let attrs = it["attrs"].as_array().map(|a| a.iter().filter_map(|kv| Some((kv[0].as_str()?.to_string(), text(kv.get(1)?)))).collect()).unwrap_or_default();
+                (it["name"].as_str().unwrap_or("").to_string(), pts, attrs)
+            })
+            .collect();
+        let n = self.work.add_areas(items, word);
+        if n > 0 {
+            self.sync_work();
+        }
+        n as f64
+    }
+
     /// Keep a photograph at a place: its picture as a data URL, when it says
     /// it was taken (empty: it does not say), and how it was placed (`exif`,
     /// `device` or `tap`). Answers its id, 0 if it is not one.

@@ -554,3 +554,21 @@ body.tooled #sheet .pane { cursor: crosshair; }
 #keys .offline button:hover { background: rgba(255, 255, 255, 0.12); }
 #keys .offline button:disabled { opacity: 0.5; cursor: default; }
 #keys .offline button[hidden] { display: none; }
+/* An area's volume: its base, the range across the bases, the cut/fill map (and the map's scale). */
+#card .vol { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 2px 12px 8px; font-size: 11.5px; color: var(--dim); }
+#card .vol label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+#card .vol label[hidden] { display: none; }
+#card .vol select { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 6px; font: 400 11.5px/1.2 var(--sans); }
+#card .vol select option { background: #12181c; color: var(--text); }
+#card .vol input[type="number"] { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.3); color: #fff; font: 12px/1.2 var(--mono); }
+#card .vol button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#card .vol button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+#card .vol button:disabled { opacity: 0.6; cursor: default; }
+#card .vlegend .scale { padding: 0 12px 8px; font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#card .vlegend .bar { position: relative; height: 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1); }
+#card .vlegend .mark { display: none; }
+#card .vlegend .ticks { position: relative; height: 13px; margin-top: 2px; }
+#card .vlegend .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+#card .vlegend .ticks span:first-child { transform: none; }
+#card .vlegend .ticks span:last-child { transform: translateX(-100%); }
+#card .vrange .rhead { margin: 0; padding: 4px 12px 0; font-size: 11.5px; font-weight: 600; color: var(--text); }

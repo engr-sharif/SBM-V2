@@ -62,6 +62,9 @@ export type Tools = {
   touched(): void;
   /** Keep the ground that drains through a place (world feet) as an area: its id, or 0. */
   catchmentAt(x: number, y: number): Promise<number>;
+  /** Trace the canopy stands inside an area (its ring, world feet) and keep each as an area of the user's own,
+   *  all of them one edit: how many were kept, 0 when the worker refused (the refusal is said). */
+  standsIn(ring: [number, number][]): Promise<number>;
   /** Called when a tool has made a feature by itself (a raindrop's run has landed). */
   onMade: (id: number) => void;
 };
@@ -293,6 +296,28 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     if (id && show) api.onMade(id);
     return id;
   };
+  /** Canopy stands as the worker answers them. */
+  type Stand = { pts: [number, number][]; area_ft2: number; area_ac: number; ring_area_ft2: number; canopy_mean_ft: number; canopy_max_ft: number };
+  /** Trace the stands inside an area and keep them, one edit for all of them (js/smartbound.js runStands). */
+  const standsIn = async (ring: [number, number][]): Promise<number> => {
+    reading++;
+    say();
+    let n = 0;
+    try {
+      const r = await compute.run<{ stands: Stand[]; said: string }>({ kind: "stands", ring });
+      // numbered on from the stands already kept, so a second area's are not the first's names again
+      const from = (JSON.parse(engine.work()) as { name: string }[]).reduce((m, f) => { const k = /^Stand (\d+)$/.exec(f.name); return k ? Math.max(m, Number(k[1])) : m; }, 0);
+      const items = r.stands.map((s, i) => ({
+        name: `Stand ${from + i + 1}`, pts: s.pts,
+        attrs: [["Canopy area (sq ft)", s.area_ft2], ["Canopy area (ac)", s.area_ac], ["Ring area (sq ft)", s.ring_area_ft2], ["Mean canopy height (ft)", s.canopy_mean_ft], ["Tallest canopy (ft)", s.canopy_max_ft]],
+      }));
+      n = engine.work_add_areas(JSON.stringify(items), "canopy stands");
+      toast(r.said, 4000);
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
+    reading--;
+    after();
+    return n;
+  };
   const trace = (x: number, y: number) => {
     const g = engine.pick(x, y);
     if (!g.length) { toast("No ground there."); return; }
@@ -476,6 +501,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     session: () => engine.work_session(),
     dropAt: (x, y, opts) => dropAt(x, y, false, opts),
     catchmentAt: (x, y) => read({ kind: "catchment", x, y }, true),
+    standsIn,
     keep(name, pts, closed) { const id = engine.work_add(closed ? "area" : "distance", new Float64Array(pts.flat()), name); if (id) after(); return id; },
     touched: () => after(),
     fenceThrough,

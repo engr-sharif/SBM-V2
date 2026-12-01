@@ -330,6 +330,32 @@ impl Store {
         Some(self.next)
     }
 
+    /// Add several areas worked out together (the canopy stands traced inside
+    /// an area), each with its name and what was found of it, as ONE edit:
+    /// one undo takes them all back. The edit is "add N `word`" ("add 7
+    /// canopy stands"). An item that is not an area (fewer than three points,
+    /// or a point that is not a number) is left out; answers how many were
+    /// added, and with none there is no edit.
+    pub fn add_areas(&mut self, items: Vec<(String, Vec<[f64; 2]>, Vec<(String, String)>)>, word: &str) -> usize {
+        let mut edits = Vec::new();
+        for (name, pts, attrs) in items {
+            if pts.len() < 3 || pts.iter().flatten().any(|v| !v.is_finite()) {
+                continue;
+            }
+            self.next += 1;
+            let name = if name.trim().is_empty() { self.name_for(Kind::Area) } else { name.trim().to_string() };
+            let f = Feature { id: self.next, kind: Kind::Area, name, pts, flow: None, fence: None, note: None, attrs };
+            self.features.push(f.clone());
+            edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        let n = edits.len();
+        if n > 0 {
+            let word = if word.trim().is_empty() { "areas" } else { word.trim() };
+            self.did(Edit::Named(format!("add {n} {word}"), edits));
+        }
+        n
+    }
+
     /// Add a raindrop's run: a line, with what its trace found. One edit, like any other.
     pub fn add_flow(&mut self, name: &str, pts: &[[f64; 2]], flow: Flow) -> Option<u64> {
         if pts.len() < 2 || pts.iter().flatten().any(|v| !v.is_finite()) {
@@ -640,9 +666,13 @@ impl Store {
             None => out.left.push((what.to_string(), 1)),
         };
         for f in list {
-            // this app's own feature, or the current app's
+            // this app's own feature (what was found of it kept with it), or the current app's
+            let mut attrs: Vec<(String, String)> = Vec::new();
             let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>, Option<Box<Note>>)> = if f.get("kind").is_some() {
-                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note))
+                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| {
+                    attrs = f.attrs;
+                    (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note)
+                })
             } else {
                 let pts: Vec<[f64; 2]> = f["pts"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 let name = f["name"].as_str().unwrap_or("").to_string();
@@ -711,7 +741,7 @@ impl Store {
                     _ => self.name_for(kind),
                 }
             };
-            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs: Vec::new() };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -1465,6 +1495,41 @@ mod tests {
         fn height(&self, x: f64, _: f64) -> Option<f64> {
             (x - O[0] < 1000.0).then(|| 1400.0 + (x - O[0]) * 0.1)
         }
+    }
+
+    #[test]
+    fn areas_worked_out_together_are_one_edit_and_keep_what_was_found() {
+        let mut s = Store::default();
+        let before = s.add(Kind::Point, "", &[at(5.0, 5.0)]).unwrap();
+        let sq = |x: f64| vec![at(x, 0.0), at(x + 10.0, 0.0), at(x + 10.0, 10.0), at(x, 10.0)];
+        let attrs = |a: &str| vec![("area_ft2".to_string(), a.to_string()), ("canopy_max_ft".to_string(), "72.3".to_string())];
+        let items = vec![
+            ("Stand 1".to_string(), sq(0.0), attrs("136260")),
+            ("Stand 2".to_string(), sq(20.0), attrs("21834")),
+            // not an area: left out, and not counted
+            ("Stand 3".to_string(), vec![at(0.0, 0.0), at(1.0, 1.0)], attrs("1")),
+            ("Stand 4".to_string(), vec![at(0.0, 0.0), at(f64::NAN, 1.0), at(2.0, 0.0)], attrs("1")),
+        ];
+        assert_eq!(s.add_areas(items, "canopy stands"), 2);
+        let f = s.features();
+        assert_eq!(f.len(), 3);
+        assert_eq!((f[1].kind, f[1].name.as_str(), f[2].name.as_str()), (Kind::Area, "Stand 1", "Stand 2"));
+        assert_eq!(f[2].attrs, attrs("21834"));
+        // they travel in a session, what was found of them with them
+        let mut back = Store::default();
+        assert_eq!(back.open(&s.session()).unwrap().took, 3);
+        assert_eq!(back.features()[1].attrs, attrs("136260"));
+        let mut again = Store::default();
+        again.load(&s.to_json()).unwrap();
+        assert_eq!(again.features()[2].attrs, attrs("21834"));
+        // one undo takes them all back, and one redo brings them all
+        assert_eq!(s.undo().as_deref(), Some("add 2 canopy stands"));
+        assert_eq!(s.features().iter().map(|f| f.id).collect::<Vec<_>>(), vec![before]);
+        assert_eq!(s.redo().as_deref(), Some("add 2 canopy stands"));
+        assert_eq!(s.features().len(), 3);
+        // none to add is no edit
+        assert_eq!(s.add_areas(Vec::new(), "canopy stands"), 0);
+        assert_eq!(s.undo().as_deref(), Some("add 2 canopy stands"));
     }
 
     #[test]

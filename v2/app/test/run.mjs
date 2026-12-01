@@ -1592,6 +1592,44 @@ for (const mode of modes) {
       check(mode, "lying down again, or its drawer closed, the wall is gone and the ground is whole", !st.down.standing && st.down.corners === 0 && st.down.cut === null && st.down.drawer !== "none" && st.closed.corners === 0 && st.closed.cut === null && st.left === 0, JSON.stringify({ down: st.down, closed: st.closed, left: st.left }));
     }
 
+    // ---- canopy stands: an area's card traces the canopy inside it (the current app's STANDS), every
+    // stand an area of the user's own named "Stand N", as many as the worker found, all of them ONE undo;
+    // an area off the canopy model (the mine area only) is refused in words
+    {
+      const st = await S(async () => {
+        const E = SBV2.engine, T = SBV2.tools, wait = ms => new Promise(r => setTimeout(r, ms));
+        const card = document.getElementById("card"), toastEl = document.getElementById("toast");
+        const button = () => [...card.querySelectorAll(".acts button")].find(b => b.textContent === "Stands");
+        const ring = [[6371200, 2129000], [6371700, 2129000], [6371760, 2129300], [6371450, 2129520], [6371180, 2129380]];
+        const n0 = T.made().length;
+        const id = E.work_add("area", new Float64Array(ring.flat()), "Woodland");
+        T.touched(); T.onMade(id);
+        for (let k = 0; k < 50 && !button(); k++) await wait(50);
+        const b = button(), title = b?.title ?? "";
+        b?.click();
+        for (let k = 0; k < 600 && T.made().length === n0 + 1; k++) await wait(100);
+        await wait(200);
+        const made = T.made().slice(n0 + 1).map(m => ({ name: m.name, kind: m.kind, rows: m.rows.map(r => r[0]) }));
+        const said = toastEl.textContent;
+        const job = await SBV2.compute.run({ kind: "stands", ring });
+        const undone = E.work_undo(); T.touched();
+        const left = T.made().length - n0;
+        // off the canopy model
+        const off = E.work_add("area", new Float64Array([6368000, 2125000, 6368300, 2125000, 6368300, 2125300]), "Off the canopy");
+        T.touched(); T.onMade(off);
+        for (let k = 0; k < 50 && !button(); k++) await wait(50);
+        toastEl.textContent = "";
+        button()?.click();
+        for (let k = 0; k < 300 && !toastEl.textContent; k++) await wait(100);
+        const refused = { said: toastEl.textContent, added: T.made().length - n0 - 2 };
+        E.work_undo(); E.work_undo(); T.touched();
+        card.hidden = true;
+        return { title, made, said, job: job.stands.length, said_job: job.said, undone, left, refused, back: T.made().length === n0 };
+      });
+      check(mode, "an area's card traces the canopy stands inside it: each an area named Stand N carrying its numbers, as many as the worker found, all of them one undo", st.made.length > 1 && st.made.length === st.job && st.made.every((m, i) => m.kind === "area" && m.name.startsWith("Stand ") && m.name === `Stand ${i + 1}` && m.rows.includes("Tallest canopy (ft)")) && st.said === st.said_job && /mine area only/.test(st.title) && st.undone === `add ${st.job} canopy stands` && st.left === 1, JSON.stringify({ n: st.made.length, job: st.job, said: st.said, undone: st.undone, left: st.left }));
+      check(mode, "an area off the canopy model is refused in words, and nothing is added", /outside the canopy height model \(mine-area window only\)/.test(st.refused.said) && st.refused.added === 0 && st.back, JSON.stringify(st.refused));
+    }
+
     // ---- the TEM behind a fence: across the TEM survey, the resistivity model is painted behind the columns down the
     // line's own ground, on the slice's colours; standing, the wall carries it too
     {
@@ -1684,6 +1722,97 @@ for (const mode of modes) {
       await S(() => document.activeElement?.blur?.());
       check(mode, "a class of a layer is drawn in another colour, put away and brought back: put away it is neither drawn nor picked", cls0.names.length === 5 && cls0.none === 0 && cls0.which >= 0 && cls0.lit > 20 && cls0.away === 0 && cls0.back === 0 && cls0.hitBefore > 0 && cls0.hitAway < cls0.hitBefore && cls0.hitBack === cls0.hitBefore && cls0.awayList.join() === String(cls0.which) && cls0.tints.length === 1 && !cls0.bad, JSON.stringify({ ...cls0, was: undefined }));
       check(mode, "a layer of the CAD is found by one of EA's own layer names; its legend puts that class away with a click (remembered by name), shows it alone with Shift, and puts all as drawn", found.keys.join() === ID && found.hit.includes(name) && /click: put away · Shift-click: only this · Alt-click: another colour/.test(found.title) && off.away.join() === String(cls0.which) && off.kept?.away.join() === name && off.pressed === "false" && solo.length === cls0.names.length - 1 && !solo.includes(cls0.which) && end.away.length === 0 && end.tints.length === 0 && end.kept === "{}" && !end.all, `${name}: ${JSON.stringify(found)} ${JSON.stringify(off)} solo ${solo} ${JSON.stringify(end)}`);
+    }
+
+    // ---- an area's volume against each of the current app's bases: the memo's perimeter TIN, a best-fit
+    // plane, the lowest rim point, a fixed elevation; the range across the five bases; the cut/fill map
+    {
+      // Pile 1 as traced from Fig 2, drawn as an area of the user's own: the numbers are the current app's for that ring
+      const volSet = await S(async () => {
+        const E = SBV2.engine;
+        const RING = [6371601, 2129049.3, 6371564.5, 2129063.2, 6371561.5, 2129067.7, 6371558.5, 2129065.7, 6371552.8, 2129069.5, 6371552.3, 2129081.5, 6371555.8, 2129087.5, 6371549.3, 2129097.5, 6371559.2, 2129128, 6371562.5, 2129130.7, 6371611.5, 2129129.2, 6371640.9, 2129127.8, 6371650.4, 2129124.8, 6371657.2, 2129110, 6371647.7, 2129091.5, 6371651.2, 2129066, 6371647.2, 2129053, 6371641.5, 2129049.8, 6371601, 2129049.3];
+        const layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
+        window.__vol = { layers, cam: Array.from(E.camera()), n: SBV2.tools.made().length };
+        // nothing else under the pointer: every other layer off while the area is asked about
+        for (const [id] of layers) if (id !== "mywork/features") E.set_layer(id, false, 1);
+        E.set_layer("mywork/features", true, 1);
+        const id = E.work_add("area", new Float64Array(RING), "Pile by base");
+        SBV2.tools.touched();
+        E.fly(6371600, 2129090, 0, 90, 420, 0); SBV2.kick(); await SBV2.settled(60000);
+        const r = SBV2.canvas.getBoundingClientRect();
+        return { id, at: [r.left + r.width / 2, r.top + r.height / 2] };
+      });
+      const openVol = async () => {
+        await page.mouse.click(volSet.at[0], volSet.at[1]);
+        await page.waitForFunction(() => [...document.querySelectorAll("#card .acts button")].some(b => b.textContent === "Volume"), null, { timeout: 10000 }).catch(() => {});
+        await S(() => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Volume")?.click());
+        await page.waitForFunction(() => !!document.querySelector("#card .vol select"), null, { timeout: 60000 }).catch(() => {});
+      };
+      await openVol();
+      const vol = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const rows = () => Object.fromEntries([...document.querySelectorAll("#card > dl > dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
+        const pick = document.querySelector("#card .vol select"), z = document.querySelector("#card .vol input[type=number]");
+        const until = async (f, n = 600) => { for (let k = 0; k < n && !f(); k++) await wait(100); return f(); };
+        const out = { tin: rows(), base: pick?.value, opts: [...(pick?.options ?? [])].map(o => o.textContent) };
+        const to = async (v, label) => { pick.value = v; pick.dispatchEvent(new Event("change")); await until(() => rows()["Base"] === label); return rows(); };
+        out.plane = await to("plane", "best-fit plane");
+        out.lowest = await to("lowest", "lowest rim (1,386.6 ft)");
+        pick.value = "fixed"; pick.dispatchEvent(new Event("change"));
+        out.zShown = !z.closest("label").hidden;
+        z.value = "1444"; z.dispatchEvent(new Event("change"));
+        await until(() => rows()["Base"] === "fixed 1,444.0 ft");
+        out.fixed = rows();
+        out.back = await to("tin", undefined);
+        out.notes = [...document.querySelectorAll("#card .note")].map(n => n.textContent).filter(t => /planning-level/.test(t)).length;
+        // the range: one job, on demand
+        document.querySelector("#card .vol button").click();
+        await until(() => !!document.querySelector("#card .vrange dl"));
+        out.range = { said: document.querySelector("#card .vrange .rhead")?.textContent, rows: Object.fromEntries([...document.querySelectorAll("#card .vrange dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .vrange .note")?.textContent };
+        // the cut/fill map: on the view while asked for, read under the pointer
+        const reads = (x, y) => JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === "mywork/water") ?? null;
+        const box = document.querySelector("#card .vol .map input");
+        out.mapBefore = reads(6371600, 2129090);
+        box.checked = true; box.dispatchEvent(new Event("change"));
+        await until(() => !!reads(6371600, 2129090));
+        out.map = { at: reads(6371600, 2129090), outside: reads(6371700, 2129200), legend: [...document.querySelectorAll("#card .vlegend .ticks span")].map(s => s.textContent), unit: document.querySelector("#card .vlegend .unit")?.textContent };
+        box.checked = false; box.dispatchEvent(new Event("change"));
+        out.mapOff = reads(6371600, 2129090);
+        // on again, and the card closed: gone with it
+        box.checked = true; box.dispatchEvent(new Event("change"));
+        await until(() => !!reads(6371600, 2129090));
+        out.mapAgain = !!reads(6371600, 2129090);
+        // the base chosen is kept for the visit: plane, closed, reopened
+        await to("plane", "best-fit plane");
+        document.querySelector("#card header .close").click();
+        await wait(100);
+        out.mapClosed = reads(6371600, 2129090);
+        return out;
+      });
+      await openVol();
+      const kept = await S(async () => {
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        for (let k = 0; k < 600 && ![...document.querySelectorAll("#card > dl > dt")].some(dt => dt.textContent === "Base"); k++) await wait(100);
+        const out = { base: document.querySelector("#card .vol select")?.value, row: [...document.querySelectorAll("#card > dl > dt")].find(dt => dt.textContent === "Base")?.nextElementSibling.textContent };
+        // and everything as it was found
+        const E = SBV2.engine, w = window.__vol;
+        document.querySelector("#card header .close")?.click();
+        for (let k = 0; k < 3 && SBV2.tools.made().length > w.n; k++) E.work_undo();
+        SBV2.tools.touched();
+        for (const [id, on, op] of w.layers) E.set_layer(id, on, op);
+        E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        out.left = SBV2.tools.made().length - w.n;
+        out.layersBack = JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.layers);
+        delete window.__vol;
+        return out;
+      });
+      const r3 = o => o ? [o["Standing above its edge"] ?? o["Standing above the base"], o["Lying below its edge"] ?? o["Lying below the base"], o["Net"]].join(" / ") : "";
+      check(mode, "an area's volume by the perimeter TIN is what it was: Pile 1 as traced, 280 above its edge, 330 below, -48 net", vol.base === "tin" && r3(vol.tin) === "280 cu yd / 330 cu yd / -48 cu yd" && !("Base" in vol.tin) && vol.opts.join("|") === "perimeter TIN (memo)|best-fit plane|lowest rim point|fixed elevation…", `${r3(vol.tin)} · ${vol.opts.join(", ")}`);
+      check(mode, "each other base restates the rows in the current app's numbers: plane 330 / 300 / 22, lowest rim (1,386.6 ft) 1,100 / 62 / 1,100, and back to the TIN", r3(vol.plane) === "330 cu yd / 300 cu yd / 22 cu yd" && vol.plane["Base"] === "best-fit plane" && r3(vol.lowest) === "1,100 cu yd / 62 cu yd / 1,100 cu yd" && vol.lowest["Base"] === "lowest rim (1,386.6 ft)" && r3(vol.back) === r3(vol.tin) && !("Base" in vol.back) && vol.notes === 1, `${r3(vol.plane)} · ${r3(vol.lowest)} · ${r3(vol.back)} · ${vol.notes} planning-level note`);
+      check(mode, "a fixed base above all the ground puts all of it below the base and nothing above (the current app's cut): 14,000 cu yd", vol.zShown && r3(vol.fixed) === "0 cu yd / 14,000 cu yd / -14,000 cu yd" && vol.fixed["Base"] === "fixed 1,444.0 ft", `${r3(vol.fixed)} · ${vol.fixed["Base"]}`);
+      check(mode, "the range lists the five bases with a low and a high that bracket the TIN's 280", vol.range.said === "Uncertainty range — 5 base surfaces" && vol.range.rows["Range"] === "280 – 1,100 cu yd · best 280" && vol.range.rows["perimeter TIN (memo method)"] === "280 cu yd" && vol.range.rows["best-fit plane"] === "330 cu yd" && vol.range.rows["lowest rim point"] === "1,100 cu yd" && Object.keys(vol.range.rows).length === 6 && /bracket the modelling choice/.test(vol.range.note ?? ""), JSON.stringify(vol.range.rows));
+      check(mode, "the cut/fill map is on the view while asked for, read under the pointer in feet above the base, and gone when put away and when the card closes", vol.mapBefore === null && vol.map.at?.unit === "ft above the base" && vol.map.at.exact === true && Math.abs(vol.map.at.value) < 9 && vol.map.outside === null && vol.map.legend.length === 5 && /ft above the base/.test(vol.map.unit ?? "") && vol.mapOff === null && vol.mapAgain && vol.mapClosed === null, JSON.stringify(vol.map) + ` · off ${vol.mapOff} · closed ${vol.mapClosed}`);
+      check(mode, "the base chosen is kept for the area for the visit, and the store, layers and view are left as they were", kept.base === "plane" && kept.row === "best-fit plane" && kept.left === 0 && kept.layersBack, JSON.stringify(kept));
     }
 
     // ---- a drawing sheet laid out flat: every sheet of the set, whole, in a panel of its own; with a tool in hand a

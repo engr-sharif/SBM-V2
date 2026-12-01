@@ -14,6 +14,7 @@
 pub mod drainmap;
 pub mod earth;
 pub mod shape;
+pub mod stands;
 pub mod storm;
 pub mod tem;
 
@@ -69,8 +70,11 @@ enum Job {
     /// from its rim).
     Drop { x: f64, y: f64, storm: bool, broken: Vec<String>, block: Option<Vec<[f64; 2]>>, tracer: Option<Box<Tracer>> },
     /// The ground standing above (fill) and lying below (cut) the surface
-    /// stretched across an area's own edge: the memo method of the current app.
-    Volume { ring: Vec<[f64; 2]> },
+    /// stretched across an area's own edge: the memo method of the current app
+    /// — or against one of its other three bases (`base`). `range` adds the
+    /// volume by each of the five bases the current app's range runs; `map` the
+    /// ground less the base, cell by cell, as a grid the engine can draw.
+    Volume { ring: Vec<[f64; 2]>, base: VolBase, range: bool, map: bool },
     /// What it takes for a body of water to overtop: from its flat return on the
     /// lidar up, the first way out the rising water finds (a conduit, then the
     /// rim), with the area and the storage at each level. `ring` is the water's
@@ -119,6 +123,10 @@ enum Job {
     /// over the setup the pack ships. The request is kept as asked and read
     /// once the rainfall table is here, so what makes no storm is a `Fail`.
     Storm { ask: Value },
+    /// The canopy stands inside an area: every patch of canopy at or above a
+    /// height, larger than an area, traced. `ring` is the area's outline as
+    /// given; a ring that is not one is refused when the job is stepped.
+    Stands { ring: Vec<[f64; 2]> },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -274,6 +282,131 @@ fn rim_band(r: &overtop::OvertopResult) -> Value {
     json!({ "values": values, "grid": base64::engine::general_purpose::STANDARD.encode(values.encode(&steps)) })
 }
 
+/// The base an area's volume is taken against: js/tools.js's four terrain
+/// bases. A fixed base without its elevation is refused when the job is stepped.
+#[derive(Clone, Copy, Debug)]
+enum VolBase {
+    Tin,
+    Plane,
+    Lowest,
+    Fixed(Option<f64>),
+}
+
+impl VolBase {
+    fn name(&self) -> &'static str {
+        match self {
+            VolBase::Tin => "tin",
+            VolBase::Plane => "plane",
+            VolBase::Lowest => "lowest",
+            VolBase::Fixed(_) => "fixed",
+        }
+    }
+    /// js/tools.js `baseLabel`, word for word: what the card names the base.
+    fn label(&self, z: Option<f64>) -> String {
+        let z = z.map(ft1).unwrap_or_default();
+        match self {
+            VolBase::Tin => "perimeter TIN (memo method)".into(),
+            VolBase::Plane => "best-fit plane".into(),
+            VolBase::Lowest => format!("lowest rim ({z} ft)"),
+            VolBase::Fixed(_) => format!("fixed {z} ft"),
+        }
+    }
+}
+
+/// An elevation as the card says it: to a tenth of a foot, with separators.
+fn ft1(v: f64) -> String {
+    let s = format!("{:.1}", v.abs());
+    let (whole, tenth) = s.split_once('.').unwrap_or((&s, "0"));
+    let sep = coord_text(whole.parse::<f64>().unwrap_or(0.0));
+    format!("{}{sep}.{tenth}", if v < 0.0 && s != "0.0" { "-" } else { "" })
+}
+
+/// js/tools.js `RANGE_METHODS`: the five bases its "range" runs the same
+/// footprint against, the memo's perimeter TIN first and taken as best.
+/// `perimMul` is how far apart the perimeter is sampled, in steps: ½ is twice as dense.
+const RANGE_METHODS: [(&str, BaseMode, f64, bool); 5] = [
+    ("perimeter TIN (memo method)", BaseMode::Tin, 1.0, true),
+    ("perimeter TIN, 2× perimeter density", BaseMode::Tin, 0.5, false),
+    ("perimeter TIN, ½× perimeter density", BaseMode::Tin, 2.0, false),
+    ("best-fit plane", BaseMode::Plane, 1.0, false),
+    ("lowest rim point", BaseMode::Lowest, 1.0, false),
+];
+
+/// js/tools.js `volumeRange`: the volume ABOVE each base (the low and high
+/// bracket the modelling choice, not survey error); a base that cannot be
+/// built, or integrates nothing, is left out, as there.
+fn volume_range(stack: &[Grid], ring: &[[f64; 2]]) -> Value {
+    let mut methods = Vec::new();
+    for (label, mode, mul, best) in RANGE_METHODS {
+        let Some(b) = build_volume_job(stack, ring, mode, mul) else { continue };
+        let r = sbmm_kernels::volume::volume(&b.job);
+        let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
+        if fill.is_finite() {
+            methods.push(json!({ "label": label, "best": best, "fill_yd3": fill, "cut_yd3": cut, "net_yd3": fill - cut }));
+        }
+    }
+    let fills: Vec<f64> = methods.iter().filter_map(|m| m["fill_yd3"].as_f64()).collect();
+    if fills.is_empty() {
+        return Value::Null;
+    }
+    let (lo, hi) = fills.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
+    let best = methods.iter().find(|m| m["best"] == true).unwrap_or(&methods[0])["fill_yd3"].as_f64().unwrap_or(lo);
+    json!({
+        "said": format!("Uncertainty range — {} base surfaces", methods.len()),
+        "row": ["Range", format!("{} – {} cu yd · best {}", two_figures(lo), two_figures(hi), two_figures(best))],
+        "rows": methods.iter().map(|m| json!([m["label"], format!("{} cu yd", two_figures(m["fill_yd3"].as_f64().unwrap_or(0.0)))])).collect::<Vec<_>>(),
+        "low_yd3": lo, "best_yd3": best, "high_yd3": hi, "methods": methods,
+        "note": "cu yd above the base · low and high bracket the modelling choice, not survey error",
+    })
+}
+
+/// js/util.js `RAMPS.cutfill`, cut red to fill blue: the ground below the base
+/// is the red end, above it the blue (js/tools.js `renderCutFill`, h = ground
+/// minus base). The middle is laid on clear here, where the current app paints
+/// it a pale grey: level with the base is nothing to show.
+const CUTFILL_STOPS: [[u8; 3]; 5] = [[178, 60, 50], [226, 133, 62], [240, 236, 228], [92, 156, 196], [40, 84, 140]];
+
+/// The cut/fill map: the ground less the base at each integration cell, NaN
+/// outside the area, on a scale symmetric about zero to the larger of the
+/// deepest cut and the highest fill (js/tools.js `renderCutFill`'s `M`, at
+/// least 0.1 ft). `{"values", "grid": base64 of Values::encode, "cells": base64
+/// of the numbers as little-endian f32, the north row first}`: the engine reads
+/// the numbers themselves at the pointer.
+fn cut_fill_map(r: &sbmm_kernels::volume::VolumeResult, job: &sbmm_kernels::volume::VolumeJob) -> Value {
+    use base64::Engine as _;
+    use sbmm_core::catalog::{Stop, Values};
+    let (nx, ny) = (job.nx, job.ny);
+    let m = r.hmax.max(-r.hmin).max(0.1);
+    let stops = CUTFILL_STOPS
+        .iter()
+        .enumerate()
+        .map(|(k, c)| Stop { at: -m + m * k as f64 / 2.0, color: format!("#{:02X}{:02X}{:02X}{:02X}", c[0], c[1], c[2], if k == 2 { 0 } else { 185 }) })
+        .collect();
+    let values = Values {
+        chunk: String::new(),
+        rect: [job.bx0, job.by0, job.bx0 + nx as f64 * job.step, job.by0 + ny as f64 * job.step],
+        size: [nx as u32, ny as u32],
+        lo: -m,
+        hi: m,
+        log: false,
+        unit: "ft above the base".into(),
+        stops,
+        names: Vec::new(),
+        least: false,
+    };
+    // the kernel's rows run south to north; a grid's first row is its north one
+    let (mut steps, mut cells) = (Vec::with_capacity(nx * ny), Vec::with_capacity(nx * ny * 4));
+    for j in (0..ny).rev() {
+        for i in 0..nx {
+            let h = r.h_grid[j * nx + i];
+            steps.push(values.step_of(h as f64));
+            cells.extend_from_slice(&h.to_le_bytes());
+        }
+    }
+    let b64 = &base64::engine::general_purpose::STANDARD;
+    json!({ "values": values, "grid": b64.encode(values.encode(&steps)), "cells": b64.encode(cells), "hmax": r.hmax, "hmin": r.hmin })
+}
+
 /// js/water.js `BAND_STOPS`: feet above the rim's low point, and the colour there.
 const BAND_STOPS: [(f64, [u8; 3]); 4] = [(0.0, [255, 77, 61]), (0.5, [255, 138, 61]), (1.5, [255, 209, 102]), (3.0, [255, 243, 176])];
 
@@ -374,6 +507,8 @@ pub struct Host {
     origin: [f64; 2],
     /// The design storm's setup, once a storm has needed it.
     rain: Option<Box<rainfall::Setup>>,
+    /// The canopy height model, once a job has needed it.
+    canopy: Option<Box<sbmm_core::surface::Surface>>,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -390,7 +525,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, canopy: None, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -412,7 +547,15 @@ impl Host {
                 if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
                     return Err("the job has no ring of three points or more".into());
                 }
-                Job::Volume { ring }
+                let base = match j["base"].as_str() {
+                    None | Some("tin") => VolBase::Tin,
+                    Some("plane") => VolBase::Plane,
+                    Some("lowest") => VolBase::Lowest,
+                    // an elevation that is not there is refused when the job is stepped, in words the card can say
+                    Some("fixed") => VolBase::Fixed(j["z"].as_f64().filter(|z| z.is_finite())),
+                    Some(other) => return Err(format!("a volume is taken against the perimeter TIN, a best-fit plane, the lowest rim point or a fixed elevation: not {other}")),
+                };
+                Job::Volume { ring, base, range: j["range"].as_bool().unwrap_or(false), map: j["map"].as_bool().unwrap_or(false) }
             }
             Some("overtop") => {
                 let ring: Vec<[f64; 2]> = j["ring"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
@@ -491,6 +634,7 @@ impl Host {
                 }
             }
             Some("storm") => Job::Storm { ask: j.clone() },
+            Some("stands") => Job::Stands { ring: j["ring"].as_array().map(|a| a.iter().map(|p| [p[0].as_f64().unwrap_or(f64::NAN), p[1].as_f64().unwrap_or(f64::NAN)]).collect()).unwrap_or_default() },
             Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
             Some("sections") => {
                 let align: Vec<[f64; 2]> = j["align"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
@@ -797,7 +941,17 @@ impl Host {
                 self.drainage(storm, &broken, cell, grid, merged)
             }
             Job::Storm { ask } => self.storm(ask),
-            Job::Volume { ring } => {
+            Job::Stands { ring } => {
+                if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
+                    return Step::Fail("An area needs at least three points.".into());
+                }
+                let ring = ring.clone();
+                self.stands(&ring)
+            }
+            Job::Volume { ring, base, range, map } => {
+                if let VolBase::Fixed(None) = base {
+                    return Step::Fail("a fixed base needs its elevation".into());
+                }
                 let (mut b0, mut b1) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
                 for p in ring.iter() {
                     b0 = [b0[0].min(p[0]), b0[1].min(p[1])];
@@ -832,15 +986,52 @@ impl Host {
                 if !lacking.is_empty() {
                     return Step::Need(lacking);
                 }
-                let Some(built) = build_volume_job(&stack, ring, BaseMode::Tin, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
+                let mode = match *base {
+                    VolBase::Tin => BaseMode::Tin,
+                    VolBase::Plane => BaseMode::Plane,
+                    VolBase::Lowest => BaseMode::Lowest,
+                    VolBase::Fixed(z) => BaseMode::Fixed(z.unwrap_or(f64::NAN)),
+                };
+                let Some(built) = build_volume_job(&stack, ring, mode, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
                 let r = sbmm_kernels::volume::volume(&built.job);
                 let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
-                let mut rows = vec![
-                    ["Standing above its edge".to_string(), format!("{} cu yd", two_figures(fill))],
-                    ["Lying below its edge".to_string(), format!("{} cu yd", two_figures(cut))],
-                    ["Net".to_string(), format!("{} cu yd", two_figures(fill - cut))],
-                ];
-                let mut note = format!("against the surface across its own edge · {} lidar, {}-ft step · planning-level, 2 significant figures", g.name.replace("dem_", "").replace('_', " "), built.step);
+                // the base the job built: the lowest rim point is read off the perimeter it sampled
+                let base_z = match built.job.base {
+                    sbmm_kernels::volume::Base::Fixed(z) => Some(z),
+                    _ => None,
+                };
+                let lidar = g.name.replace("dem_", "").replace('_', " ");
+                // the memo method keeps its own words; another base is named on the card (js/tools.js `baseLabel`)
+                let (mut rows, mut note) = match *base {
+                    VolBase::Tin => (
+                        vec![
+                            ["Standing above its edge".to_string(), format!("{} cu yd", two_figures(fill))],
+                            ["Lying below its edge".to_string(), format!("{} cu yd", two_figures(cut))],
+                            ["Net".to_string(), format!("{} cu yd", two_figures(fill - cut))],
+                        ],
+                        format!("against the surface across its own edge · {lidar} lidar, {}-ft step · planning-level, 2 significant figures", built.step),
+                    ),
+                    _ => {
+                        let z = base_z.map(ft1).unwrap_or_default();
+                        let (label, words) = match base {
+                            VolBase::Plane => ("best-fit plane".to_string(), "the best-fit plane through its edge".to_string()),
+                            VolBase::Lowest => (format!("lowest rim ({z} ft)"), format!("the lowest point on its edge, {z} ft")),
+                            _ => (format!("fixed {z} ft"), format!("a level base at {z} ft NAVD88")),
+                        };
+                        (
+                            vec![
+                                ["Standing above the base".to_string(), format!("{} cu yd", two_figures(fill))],
+                                ["Lying below the base".to_string(), format!("{} cu yd", two_figures(cut))],
+                                ["Net".to_string(), format!("{} cu yd", two_figures(fill - cut))],
+                                ["Base".to_string(), label],
+                            ],
+                            format!("against {words} · {lidar} lidar, {}-ft step · planning-level, 2 significant figures", built.step),
+                        )
+                    }
+                };
+                let base_json = json!({ "mode": base.name(), "label": base.label(base_z), "z": base_z });
+                let range_json = if *range { volume_range(&stack, ring) } else { Value::Null };
+                let map_json = if *map { cut_fill_map(&r, &built.job) } else { Value::Null };
                 let (step_ft, n_perim, n_in) = (built.step, built.n_perim, r.n);
                 // and against each design surface it lies on: what is dug, and filled, to reach it
                 let ring = ring.clone();
@@ -866,6 +1057,7 @@ impl Host {
                     "rows": rows, "note": note, "design": design,
                     "fill_yd3": fill, "cut_yd3": cut, "net_yd3": fill - cut,
                     "area_ft2": n_in as f64 * step_ft * step_ft, "step": step_ft, "grid": g.name, "perimeter_samples": n_perim,
+                    "base": base_json, "range": range_json, "map": map_json,
                 }))
             }
             Job::Overtop { ring, storm, broken, pad, attempt } => {

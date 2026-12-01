@@ -894,6 +894,36 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**A volume against a chosen base.** An area's volume is taken against one of
+the current app's four bases: the perimeter TIN (the memo method, still the
+default and the golden number), a best-fit plane through its edge, its lowest
+rim point, or a level elevation typed in. The card names the base and restates
+its rows; the base chosen is kept for the visit. Ground below the base is the
+current app's "cut", so a level base above all the ground is all cut and none
+standing. *Range* asks once for the volume above each of the five bases the
+current app's range runs — three samplings of the TIN, the plane, the lowest
+rim: its low and high bracket the modelling choice, not survey error. The
+*Cut/fill map* is the ground less the base cell by cell, red below and blue
+above on a scale symmetric to the deeper end, read under the pointer in feet;
+it is on the view only while its card is open and its box ticked, on the layer
+an overtopping's rim band uses (the one asked for last holds it). Pile 1 and
+Lot 13 agree with the current app on every base and on the range to the last
+figure (`support/volume_ref.mjs` runs the current app's own functions).
+
+**Canopy stands.** Any area's card has *Stands*: every patch of canopy 6 ft
+or taller inside it, closed by a one-cell disc and larger than 500 sq ft,
+each kept as an area named "Stand N" (numbered on from the stands already
+kept) with its canopy area, ring area, mean and tallest canopy on its card and
+in the exports — all of them one edit, so one undo takes them back. The canopy
+height model is the pack's `a/canopy` chunk (the steps of `data/chm.png` in a
+design surface's format, 5.1 MB), fetched the first time the job asks and
+never in the boot bundle; `--verify` reads it back node for node. It covers
+the mine-area window only, and an area off it is refused in those words. The
+window, the settings and the rounding are the current app's `runStands`;
+`tests/pack.rs` holds the job to it ring for ring over three areas
+(`support/stands_ref.mjs`), to the bit. A session opened again keeps what was
+found of each feature (it used to drop it).
+
 **The TEM behind a fence.** Where the pack has the TEM model a section's
 drawer has *TEM*: the gridded model (the worker's `temgrid`, asked once for
 each way of gridding) is read down the fence's own ground and painted behind
