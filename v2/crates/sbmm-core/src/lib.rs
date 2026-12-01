@@ -1,0 +1,34 @@
+//! sbmm-core — everything in the engine that is not a GPU call.
+//!
+//! This crate has no browser, no GPU and no I/O in it. It is plain arithmetic over
+//! plain data, so every rule in it is tested natively with `cargo test` in
+//! milliseconds — the level-of-detail selection, the camera, the data formats and
+//! (as they are moved over) the compute kernels.
+//!
+//! Units: the world is NAD83(2011) California State Plane zone 2, US survey feet
+//! (EPSG:6418), x = easting, y = northing, z = elevation. World coordinates are
+//! `f64`; anything handed to a GPU is `f32` RELATIVE TO AN ORIGIN, because an
+//! easting of 6.37 million feet has half a foot of resolution in an `f32`.
+
+pub mod batch;
+pub mod camera;
+pub mod catalog;
+pub mod csvin;
+pub mod draft;
+pub mod dxfin;
+pub mod drape;
+pub mod labels;
+pub mod layer;
+pub mod pack;
+pub mod pages;
+pub mod rig;
+pub mod snap;
+pub mod solids;
+pub mod surface;
+pub mod survey;
+pub mod trees;
+pub mod terrain;
+pub mod vector;
+pub mod work;
+
+pub use glam;

@@ -1,0 +1,10 @@
+target/
+app/node_modules/
+app/dist/
+pkg/
+pack/
+app/src/pkg/
+app/src/pkg-compute/
+app/test/shots/
+app/test/run*.log
+!app/package-lock.json

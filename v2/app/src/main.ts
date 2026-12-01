@@ -1,0 +1,268 @@
+// SBMM Site Explorer V2 — the page.
+//
+// The engine (Rust, in `pkg/`) owns the view: the camera, the ground, what to
+// draw and what data it wants. This file starts it, feeds it, passes it the
+// hand, and draws a frame only when something changed.
+
+import init, { Engine } from "./pkg/sbmm_web.js";
+import { gate } from "./gate.ts";
+import { attachHud, type Hud } from "./hud.ts";
+import { attachInput } from "./input.ts";
+import { nameLayers } from "./labels.ts";
+import { attachGround } from "./ground.ts";
+import { attachSun } from "./sun.ts";
+import { attachLocate } from "./locate.ts";
+import { attachKeys } from "./keys.ts";
+import { attachViews } from "./views.ts";
+import { attachLock } from "./lock.ts";
+import { siteIs, type Box } from "./goto.ts";
+import { attachOffline } from "./offline.ts";
+import { attachDrainLive } from "./drainlive.ts";
+import { attachSection, type Section } from "./section.ts";
+import { attachLogSheet } from "./logsheet.ts";
+import { attachSheets, type Sheets } from "./sheets.ts";
+import { attachPhotos } from "./photo.ts";
+import { attachEarth } from "./earth.ts";
+import { attachStorm } from "./storm.ts";
+import { attachLayers } from "./layers.ts";
+import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
+import { Stream } from "./stream.ts";
+import { attachTools } from "./tools.ts";
+import { Compute } from "./compute.ts";
+import { settleLists } from "./typing.ts";
+
+const q = new URLSearchParams(location.search);
+const T: Record<string, number> = {};
+const t00 = performance.now();
+let tLast = t00;
+const mark = (k: string) => { const n = performance.now(); T[k] = +(n - tLast).toFixed(1); tLast = n; };
+
+/** Milliseconds a frame may spend uploading what has arrived. */
+const FEED_BUDGET_MS = 3;
+
+function fatal(what: string, detail: unknown): void {
+  const el = document.getElementById("fatal")!;
+  el.hidden = false;
+  el.innerHTML = `<div><h1>${what}</h1><p>The view needs WebGL2 or WebGPU. Any browser from 2018 on has one; a locked-down or very old one may not.</p><code></code></div>`;
+  el.querySelector("code")!.textContent = String(detail instanceof Error ? detail.message : detail);
+}
+
+/** The browser took the graphics away (a tab that ran out of memory, a driver that restarted): the view is black and
+ *  will stay so. Said, with the one way on — what was made is kept as it is made, so a reload has it. */
+function lost(): void {
+  const el = document.getElementById("fatal")!;
+  if (!el.hidden) return;
+  el.hidden = false;
+  el.classList.add("lost");
+  el.innerHTML = `<div><h1>The browser took the graphics away</h1><p>It does that when a tab runs short of memory, or a graphics driver restarts. What you have made is kept.</p><button type="button">Reload</button></div>`;
+  el.querySelector("button")!.onclick = () => location.reload();
+}
+
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+
+/** WebGPU does not hand the engine its adapter's name; the page can ask. */
+async function softwareGpu(): Promise<boolean> {
+  type Info = { vendor?: string; architecture?: string; device?: string; description?: string; isFallbackAdapter?: boolean };
+  type Gpu = { requestAdapter(): Promise<{ info?: Info; isFallbackAdapter?: boolean } | null> };
+  try {
+    const a = await (navigator as unknown as { gpu?: Gpu }).gpu?.requestAdapter();
+    const i = a?.info;
+    return !!(a?.isFallbackAdapter || i?.isFallbackAdapter) || SOFTWARE.test(`${i?.vendor} ${i?.architecture} ${i?.device} ${i?.description}`);
+  } catch {
+    return false;
+  }
+}
+
+/** True when the canvas shows anything at all: a backend that starts and then draws nothing is no backend. */
+function drew(canvas: HTMLCanvasElement): boolean {
+  const c = document.createElement("canvas");
+  c.width = c.height = 8;
+  const g = c.getContext("2d", { willReadFrequently: true })!;
+  g.drawImage(canvas, 0, 0, 8, 8);
+  return g.getImageData(0, 0, 8, 8).data.some((v, i) => i % 4 !== 3 && v > 0);
+}
+
+async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Uint8Array, forceGl: boolean, dpr: number, kick: () => void) {
+  const engine = await Engine.create(canvas, canvas.clientWidth, canvas.clientHeight, dpr, forceGl);
+  const entries = Engine.bundle_entries(boot) as (string | Uint8Array)[];
+  const manifest = new TextDecoder().decode(entries[1] as Uint8Array);
+  engine.set_manifest(manifest);
+  const { layers, extent = null } = JSON.parse(manifest) as { layers: Record<string, { kind: string }>; extent?: number[] };
+  const heights = new Set(Object.keys(layers).filter(k => layers[k]!.kind === "height"));
+  const software = SOFTWARE.test(engine.backend()) || (/WebGpu/.test(engine.backend()) && (await softwareGpu()));
+  engine.set_options(Number(q.get("px")) || (software ? 3 : 2), Number(q.get("z")) || 1, q.has("tint"), !q.has("noimg"));
+  engine.set_debug(Number(q.get("debug")) || 0);
+  engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
+  // a renderer that counts triangles is given the trees' finer shapes over less ground
+  engine.set_tree_detail(Number(q.get("trees")) || (software ? 0.45 : 1));
+  const stream = new Stream(engine, transport, heights, kick);
+  // the catalog first: a layer's geometry means nothing until the layer is declared
+  const taking: Promise<void>[] = [];
+  for (let i = 2; i < entries.length; i += 2) if (entries[i] === "catalog") taking.push(stream.take("catalog", entries[i + 1] as Uint8Array));
+  for (let i = 2; i < entries.length; i += 2) if (entries[i] !== "catalog") taking.push(stream.take(entries[i] as string, entries[i + 1] as Uint8Array));
+  await Promise.all(taking);
+  stream.feed(Infinity);
+  engine.frame(performance.now());
+  return { engine, stream, compute: new Compute(transport, manifest), software, extent };
+}
+
+async function start(): Promise<void> {
+  // the gate goes up first; the app starts underneath it while the password is typed
+  const g = gate();
+  let canvas = document.getElementById("view") as HTMLCanvasElement;
+  const dpr = Math.min(Number(q.get("dpr")) || devicePixelRatio || 1, 2);
+  const size = () => { canvas.width = Math.round(canvas.clientWidth * dpr); canvas.height = Math.round(canvas.clientHeight * dpr); };
+  size();
+
+  if (__PORTABLE__) await init({ module_or_path: fromBase64((globalThis as unknown as { __sbwasm: string }).__sbwasm) });
+  else await init();
+  mark("wasm");
+
+  const transport = __PORTABLE__ ? scriptTransport("./pack/") : httpTransport(q.get("pack") ?? "./pack/");
+  const boot = await transport.boot();
+  mark("boot");
+  g.status(`Loading the site · ${(boot.length / 1e6).toFixed(1)} MB`);
+
+  // a frame is drawn when something asks for one, and never otherwise
+  let scheduled = false;
+  let tick: (t: number) => void = () => {};
+  // `tick` is looked up when the frame comes, not when it is asked for: a kick before the loop exists must still reach it
+  const kick = () => { paced = false; if (!scheduled) { scheduled = true; requestAnimationFrame(t => tick(t)); } };
+  // moving water asks for its own frames, every other one the screen offers: the view is at rest between them
+  // (`paced`: the frame on its way was asked for by nothing else)
+  let paced = false;
+  let beating = 0;
+  const beat = () => {
+    if (beating) return;
+    beating = window.setTimeout(() => {
+      beating = 0;
+      if (!scheduled) { scheduled = true; paced = true; requestAnimationFrame(t => tick(t)); }
+    }, 14);
+  };
+
+  let up = await bringUp(canvas, transport, boot, q.has("gl"), dpr, kick);
+  if (!q.has("gl") && !drew(canvas)) {
+    // WebGPU answered and drew nothing: start again on WebGL2, on a fresh canvas
+    const fresh = canvas.cloneNode() as HTMLCanvasElement;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    size();
+    up = await bringUp(canvas, transport, boot, true, dpr, kick);
+    T["fallback"] = 1;
+  }
+  const { engine, stream, compute, software, extent } = up;
+  // a WebGL context the browser takes away does not come back by itself: the engine's own buffers went with it
+  // (and it is not asked back: a context restored is an empty one, which the engine would go on drawing into with what it made in the old)
+  canvas.addEventListener("webglcontextlost", () => lost());
+  mark("first frame");
+  T["total"] = +(performance.now() - t00).toFixed(1);
+  T["bootBytes"] = boot.length;
+
+  const backend = engine.backend();
+  attachInput(canvas, engine, kick);
+  const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
+  // what the user makes: its names are drawn again and its list shown again whenever it changes
+  let panel: ReturnType<typeof attachLayers> | undefined;
+  let section: Section | null = null;
+  let sheets: Sheets | null = null;
+  settleLists();
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
+  section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
+  const storm = attachStorm(stream, compute);
+  const locate = attachLocate(engine, kick, tools.say);
+  const keys = attachKeys();
+  const offline = attachOffline(engine, keys.panel);
+  const lock = attachLock(g, keys.panel);
+  const logsheet = attachLogSheet(engine, stream, kick);
+  sheets = attachSheets(engine, stream, kick, tools);
+  const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
+  document.getElementById("photoBtn")!.onclick = () => photos.pick();
+  const earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep });
+  const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
+  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
+  const sun = attachSun(engine, kick);
+  // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
+  // drawn anything; a coordinate typed in the find box is held to the same surveyed box
+  siteIs(extent && extent.length === 4 ? (extent as Box) : null);
+  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, redraw: () => engine.redraw() });
+
+  // the page's panels, as the engine needs to know them: no name is placed under one
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  let chromeWas = "";
+  const obstacles = () => {
+    const view = canvas.getBoundingClientRect();
+    const r = chrome.filter(e => !e.hidden && e.offsetParent !== null).flatMap(e => { const b = e.getBoundingClientRect(); return [b.left - view.left, b.top - view.top, b.width, b.height].map(Math.round); });
+    if (r.join() === chromeWas) return;
+    chromeWas = r.join();
+    engine.set_obstacles(new Float32Array(r));
+    kick();
+  };
+  const watch = new ResizeObserver(obstacles);
+  const hid = new MutationObserver(obstacles);
+  for (const e of chrome) { watch.observe(e); hid.observe(e, { attributes: true, attributeFilter: ["hidden", "class", "style"] }); }
+  obstacles();
+
+  let frames = 0;
+  let lastDrawn = 0;
+  let stats: number[] = Array.from(engine.frame(performance.now()));
+  tick = t => {
+    scheduled = false;
+    paced = false;
+    const fed = stream.feed(FEED_BUDGET_MS);
+    if (fed) nameLayers(engine, dpr, kick);
+    stats = Array.from(engine.frame(t));
+    if (stats[11]) {
+      frames++;
+      hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
+      ground.frame();
+      views.frame();
+      lastDrawn = t;
+      stream.request();
+    } else {
+      lastDrawn = 0;
+      hud.idle();
+    }
+    if (stats[10] || fed || stream.waiting) kick();
+    else if (engine.flowing()) beat();
+  };
+
+  new ResizeObserver(() => {
+    size();
+    engine.resize(canvas.clientWidth, canvas.clientHeight, dpr);
+    kick();
+  }).observe(canvas);
+  stream.request();
+  kick();
+
+  g.status("Ready");
+
+  // for the harness and the console
+  (globalThis as Record<string, unknown>)["SBV2"] = {
+    gate: g,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    kick,
+    get tem() { return panel?.tem; },
+    /** The report sheet of what has been made, as the document its button prints. */
+    report: () => panel?.report() ?? "",
+    get frames() { return frames; },
+    get stats() { return stats; },
+    /** Resolves once the view is still: nothing moving, nothing wanted, nothing on its way. */
+    async settled(maxMs = 60000): Promise<boolean> {
+      const t0 = performance.now();
+      let calm = 0;
+      while (performance.now() - t0 < maxMs) {
+        await new Promise(r => setTimeout(r, 60));
+        const quiet = (!scheduled || paced) && !stats[10] && !stats[8] && !stream.inFlight && !stream.waiting;
+        calm = quiet ? calm + 1 : 0;
+        if (calm >= 3) return true;
+      }
+      return false;
+    },
+  };
+}
+
+// an engine fault is a trap inside WebAssembly: it reaches the page as an error event, not as a rejected promise
+let started = false;
+addEventListener("error", e => { if (!started) fatal("The view could not start", e.error ?? e.message); });
+start().then(() => { started = true; }, e => { console.error(e); fatal("The view could not start", e); });

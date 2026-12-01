@@ -1,0 +1,1903 @@
+//! sbmm-web — the engine as the browser sees it.
+//!
+//! One `Engine` owns one canvas (an `HTMLCanvasElement` or an `OffscreenCanvas`,
+//! so it can live in a worker) and draws the scene with wgpu: WebGPU where the
+//! browser has it, WebGL2 where it does not. The same shaders run on both.
+
+mod analysis;
+mod layers;
+mod solids;
+mod strip;
+mod trees;
+mod work;
+
+use bytemuck::{Pod, Zeroable};
+use sbmm_core::camera::Camera;
+use sbmm_core::catalog::Catalog;
+use sbmm_core::glam::{DVec2, DVec3, Vec3};
+use sbmm_core::rig::{Pose, Rig, Surface};
+use sbmm_core::terrain::Scaled;
+use sbmm_core::pack::{self, HeightTile, Manifest, NODES};
+use sbmm_core::pages::ImagePager;
+use sbmm_core::terrain::{Ground, LodConfig, Patch, TileId, TileIndex, PATCH_QUADS};
+use std::collections::HashMap;
+use wasm_bindgen::prelude::*;
+
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const GROUND_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// Layers of the two array textures: how many tiles are resident at once.
+const HEIGHT_LAYERS: u32 = 224;
+const IMAGE_LAYERS: u32 = 256;
+/// The boot bundle carries every tile at or above this level; they are never evicted.
+const PIN_Z: i32 = 4;
+/// The same three numbers for the country around the survey.
+const AROUND_HEIGHT_LAYERS: u32 = 96;
+const AROUND_IMAGE_LAYERS: u32 = 160;
+const AROUND_PIN_Z: i32 = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    view_proj: [f32; 16],
+    eye: [f32; 4],
+    hq: [f32; 4],
+    sun: [f32; 4],
+    sun0: [f32; 4],
+    misc: [f32; 4],
+    img: [f32; 4],
+    cam_r: [f32; 4],
+    cam_u: [f32; 4],
+    cam_f: [f32; 4],
+    fog: [f32; 4],
+    solid: [f32; 4],
+    wear: [f32; 4],
+    cut: [f32; 4],
+    cut2: [f32; 4],
+    vol: [f32; 4],
+    turn: [f32; 4],
+}
+
+/// The ground cut open: a rectangle of it lowered by a depth, or to an elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cut {
+    /// Feet, x0, y0, x1, y1, in the cut's own frame: counted from `pivot`, x along `axis`.
+    rect: [f64; 4],
+    /// World feet: the point the rectangle is counted from.
+    pivot: [f64; 2],
+    /// A unit vector: the rectangle's x. `[1, 0]` for a cut that lies with the grid; a fence's own run for a cut along one.
+    axis: [f64; 2],
+    /// Lowered TO an elevation (`value`), not BY a depth.
+    level: bool,
+    value: f64,
+}
+
+/// The model under the ground, as a block of colour on the GPU: where it lies and how deep it reaches.
+struct Volume {
+    rect: [f64; 4],
+    deep: f64,
+    size: [u32; 3],
+}
+
+/// What the ground can wear: the photograph, or a reading of the lidar itself
+/// worked out in the shader from the same heights that are drawn.
+const WEARS: [&str; 5] = ["photo", "relief", "slope", "aspect", "elevation"];
+
+/// Before any ground has arrived.
+struct NoGround;
+impl Surface for NoGround {
+    fn height(&self, _: f64, _: f64) -> Option<f64> {
+        None
+    }
+}
+
+/// What the shader is told about one ground (`Source` in terrain.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SourceUniform {
+    hq: [f32; 4],
+    img: [f32; 4],
+    org: [f32; 4],
+    cov: [f32; 4],
+}
+
+/// One streamed ground and its picture: the survey, or the country around it.
+struct Source {
+    /// The pack's names for its heights and its imagery (`"h"`, `"ortho"`).
+    heights_name: String,
+    images_name: String,
+    /// True for the country around the survey: it sits under the survey and has open water.
+    around: bool,
+    water: f32,
+    ground: Ground,
+    pager: ImagePager,
+    heights: wgpu::Texture,
+    images: wgpu::Texture,
+    table: wgpu::Texture,
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    instances: wgpu::Buffer,
+    instance_cap: u64,
+    /// Patches to draw this frame, and the levels they are of (bit `z`).
+    count: u64,
+    levels: u32,
+}
+
+/// Everything streamed. The survey is always `sources[0]`.
+struct World {
+    origin: DVec3,
+    sources: Vec<Source>,
+    /// Where the survey has ground, for the country to tuck under.
+    cover: wgpu::Texture,
+    cover_at: Option<([f64; 2], [f64; 2])>,
+    cover_map: Option<sbmm_core::terrain::Coverage>,
+    /// chunk key -> file name
+    names: HashMap<String, String>,
+    /// what the last frame asked for, most wanted first: `"<key> <name>"`
+    wanted: Vec<String>,
+    /// World feet to WGS84, if the pack says how.
+    lonlat: Option<pack::LonLat>,
+    /// The box that holds every surveyed node, world feet.
+    extent: Option<[f64; 4]>,
+}
+
+/// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
+const COVER_Z: i32 = 4;
+/// Cells over which the country sinks under the survey's edge.
+const COVER_RAMP: u32 = 5;
+
+/// Every resident ground as the rig sees it: the survey where it has ground, the country elsewhere.
+struct Lands<'a>(&'a [Source], f32);
+impl Surface for Lands<'_> {
+    fn height(&self, x: f64, y: f64) -> Option<f64> {
+        self.0.iter().find_map(|s| Scaled(&s.ground, self.1).height(x, y))
+    }
+}
+
+#[wasm_bindgen]
+pub struct Engine {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    depth: wgpu::TextureView,
+    /// Feet along the view to the ground at each pixel (`GROUND_DEPTH`), for the layers to read.
+    reach: wgpu::TextureView,
+    layers: layers::Layers,
+    /// What the user has made, and the tool in hand.
+    work: sbmm_core::work::Store,
+    tool: Option<work::Tool>,
+    marker: Option<[f64; 2]>,
+    /// Where the device says it is (world feet), and how far off that may be, feet.
+    here: Option<([f64; 2], f64)>,
+    /// A feature whose shape is being changed; whether aiming snaps to vertices; the vertex snapped to, and whose.
+    editing: Option<work::Editing>,
+    /// The water of an analysis at the level being looked at (`set_stage`).
+    stage: Option<work::Stage>,
+    /// What analyses found, shown where it is, by whose it is (`set_notes`).
+    notes: std::collections::BTreeMap<String, work::Notes>,
+    /// What a card is about, marked on the view: its lines and its places.
+    subject: Option<(Vec<Vec<[f64; 2]>>, Vec<[f64; 2]>)>,
+    /// Whether water moves on the view (`set_flow`).
+    flow: bool,
+    /// The place the view was last asked to frame (`fly_to_layer`), until the
+    /// hand moves the view: it is framed again when a sheet comes over it or goes.
+    framed: Option<(String, i32)>,
+    /// The feature whose card is open (`keep_in_sight`), until the hand moves
+    /// the view: if a sheet comes over it, the view moves it clear.
+    sighted: Option<(String, i32)>,
+    snap: bool,
+    snapped: Option<[f64; 2]>,
+    snap_name: Option<String>,
+    /// What kind of place was snapped to (it says something only while `snapped` does).
+    snap_kind: sbmm_core::snap::Kind,
+    /// Whether the pointer is held to a bearing from the last point placed (`set_ortho`).
+    ortho: bool,
+    /// Counts every change to the resident heights: what a draped layer was draped on.
+    backend: String,
+    adapter_name: String,
+    srgb_target: bool,
+
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sky: wgpu::RenderPipeline,
+    sky_bind: wgpu::BindGroup,
+    /// The model under the ground (a 1 x 1 x 1 block of nothing until one is handed over), and the cut that shows it.
+    volume_layout: wgpu::BindGroupLayout,
+    volume_bind: wgpu::BindGroup,
+    volume: Option<Volume>,
+    cut: Option<Cut>,
+    globals: wgpu::Buffer,
+    grid_vb: wgpu::Buffer,
+    grid_ib: wgpu::Buffer,
+    grid_indices: u32,
+    sampler: wgpu::Sampler,
+
+    world: Option<World>,
+    rig: Rig,
+    /// Where "the whole site" is: the middle of the survey and the range that fits it.
+    home: Option<(DVec3, f64)>,
+    moving: bool,
+    /// When the movement in hand began, ms (`frame`'s clock).
+    moving_since: f64,
+    /// Drawing-buffer pixels per pointer pixel.
+    scale: f64,
+    /// When the last frame was drawn, milliseconds on the caller's clock.
+    last: f64,
+    /// Something changed that a frame has not shown yet.
+    dirty: bool,
+    cfg: LodConfig,
+    lod_tint: bool,
+    imagery: bool,
+    /// The trees, standing on the ground.
+    forest: trees::Forest,
+    /// The buildings.
+    built: solids::Built,
+    /// A section standing in the ground, when one does; and its trench: the cut
+    /// beside it, with how long it runs and how far it reaches, feet. The trench
+    /// is not the TEM's cut (`cut`): each is set and cleared by its own owner,
+    /// and while a section stands its trench is the one the ground shows.
+    strip: strip::Strip,
+    trench: Option<(Cut, [f64; 2])>,
+    /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
+    wear: u32,
+    contours: bool,
+    /// Lowest and highest surveyed ground, feet: what the elevation colours run between.
+    elev: [f32; 2],
+    /// Switches for finding faults: bit 0 = the country is not tucked under the survey.
+    debug: u32,
+    /// Longest-to-shortest footprint the photograph is filtered over: 1 = off.
+    aniso: f32,
+    /// towards the sun now, and in the photograph
+    sun: Vec3,
+    sun0: Vec3,
+    stats: [f64; 18],
+}
+
+fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
+    JsValue::from_str(&e.to_string())
+}
+
+/// Unit vector towards a sun at a compass azimuth and an elevation, degrees.
+impl Engine {
+    /// How much of the trees is drawn, 0 to 1: none in a plan view (the
+    /// photograph shows every tree from above already), all of them once the
+    /// view is tilted a quarter of the way over.
+    fn tree_fade(&self) -> f32 {
+        let el = self.rig.cam.elevation.to_degrees();
+        let t = ((87.0 - el) / 14.0).clamp(0.0, 1.0) as f32;
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The contour interval for this view, feet.
+    fn interval(&self) -> f64 {
+        sbmm_core::terrain::contour_interval(self.rig.cam.ft_per_px() * self.scale)
+    }
+
+    /// The elevations the colours run between: the survey's own range, out to round numbers.
+    fn elev_range(&self) -> [f32; 2] {
+        if self.elev[0] > self.elev[1] {
+            return [1300.0, 2300.0];
+        }
+        [(self.elev[0] / 20.0).floor() * 20.0, (self.elev[1] / 20.0).ceil() * 20.0]
+    }
+}
+
+fn sun_dir(az: f32, el: f32) -> Vec3 {
+    let (a, e) = (az.to_radians(), el.to_radians());
+    Vec3::new(a.sin() * e.cos(), a.cos() * e.cos(), e.sin())
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// Create an engine on a canvas of `css_w` x `css_h` pointer pixels drawn at
+    /// `scale` buffer pixels each. `force_gl` skips WebGPU even where it exists.
+    pub async fn create(canvas: JsValue, css_w: f64, css_h: f64, scale: f64, force_gl: bool) -> Result<Engine, JsValue> {
+        console_error_panic_hook::set_once();
+        let (width, height) = ((css_w * scale).round() as u32, (css_h * scale).round() as u32);
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = if force_gl { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL };
+        let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
+
+        let target = if let Some(c) = canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+            wgpu::SurfaceTarget::OffscreenCanvas(c.clone())
+        } else if let Some(c) = canvas.dyn_ref::<web_sys::HtmlCanvasElement>() {
+            wgpu::SurfaceTarget::Canvas(c.clone())
+        } else {
+            return Err(JsValue::from_str("not a canvas"));
+        };
+        let surface = instance.create_surface(target).map_err(js_err)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(js_err)?;
+        let info = adapter.get_info();
+        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor { label: Some("sbmm"), required_features: wgpu::Features::empty(), required_limits: limits, ..Default::default() })
+            .await
+            .map_err(js_err)?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: Default::default(),
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+        let depth = make_depth(&device, config.width, config.height);
+        let reach = make_reach(&device, config.width, config.height);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("terrain.wgsl")).into()) });
+        let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                tex(1, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                tex(2, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                tex(4, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                tex(6, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            ],
+        });
+        // the model under the ground: a block of colour, in a group of its own so that one arriving re-binds nothing else
+        let volume_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("volume"),
+            entries: &[
+                tex(0, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D3, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let volume_bind = volume_group(&device, &queue, &volume_layout, [1, 1, 1], &[0, 0, 0, 0]);
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&volume_layout)], immediate_size: 0 });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Patch>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Uint32x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual), // reverse-Z
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: GROUND_DEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("sky.wgsl")).into()) });
+        let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky"), bind_group_layouts: &[Some(&sky_layout)], immediate_size: 0 });
+        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&sky_pl),
+            vertex: wgpu::VertexState { module: &sky_shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            // drawn after the ground, only where the depth is still the far plane
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: GROUND_DEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sky_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky"),
+            layout: &sky_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
+        });
+        let (grid_vb, grid_ib, grid_indices) = make_grid(&device, &queue, PATCH_QUADS);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pages"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+
+        let layers = layers::Layers::new(&device, &queue, format);
+        let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals);
+        let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals);
+        let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
+        Ok(Engine {
+            reach,
+            layers,
+            forest,
+            built,
+            strip,
+            trench: None,
+            work: Default::default(),
+            tool: None,
+            marker: None,
+            here: None,
+            editing: None,
+            stage: None,
+            notes: Default::default(),
+            subject: None,
+            flow: false,
+            framed: None,
+            sighted: None,
+            snap: true,
+            snapped: None,
+            snap_name: None,
+            snap_kind: sbmm_core::snap::Kind::End,
+            ortho: false,
+            surface,
+            device,
+            queue,
+            srgb_target: format.is_srgb(),
+            config,
+            depth,
+            backend: format!("{:?}", info.backend),
+            adapter_name: info.name.clone(),
+            pipeline,
+            layout,
+            sky,
+            sky_bind,
+            volume_layout,
+            volume_bind,
+            volume: None,
+            cut: None,
+            globals,
+            grid_vb,
+            grid_ib,
+            grid_indices,
+            sampler,
+            world: None,
+            rig: {
+                let cam = Camera { target: DVec3::ZERO, azimuth: 0.0, elevation: std::f64::consts::FRAC_PI_2, range: 9000.0, aspect: css_w / css_h.max(1.0), viewport_h: css_h * scale };
+                Rig::new(cam, DVec2::new(css_w, css_h))
+            },
+            home: None,
+            moving: false,
+            moving_since: 0.0,
+            scale,
+            last: -1.0,
+            dirty: true,
+            cfg: LodConfig::default(),
+            lod_tint: false,
+            wear: 0,
+            contours: false,
+            elev: [f32::MAX, f32::MIN],
+            imagery: true,
+            debug: 0,
+            aniso: 1.0,
+            // the photograph was taken at a late-January midday: sun due south, 33 degrees up
+            sun: sun_dir(180.0, 33.0),
+            sun0: sun_dir(180.0, 33.0),
+            stats: [0.0; 18],
+        })
+    }
+
+    pub fn backend(&self) -> String {
+        format!("{} · {}", self.backend, self.adapter_name)
+    }
+
+    /// The chunks of a bundle, as `[key, bytes, key, bytes, ...]`.
+    pub fn bundle_entries(bytes: &[u8]) -> Result<js_sys::Array, JsValue> {
+        let out = js_sys::Array::new();
+        for (k, v) in pack::read_bundle(bytes).map_err(js_err)? {
+            out.push(&JsValue::from_str(k));
+            out.push(&js_sys::Uint8Array::from(v));
+        }
+        Ok(out)
+    }
+
+    /// The pack's manifest: what exists. Creates the GPU side of the world.
+    pub fn set_manifest(&mut self, json: &str) -> Result<(), JsValue> {
+        let m = Manifest::from_json(json).map_err(js_err)?;
+        let mut names = HashMap::new();
+        for (name, layer) in &m.layers {
+            for (&z, lv) in &layer.levels {
+                for t in &lv.tiles {
+                    names.insert(pack::tile_key(name, z, t.0, t.1), t.3.clone());
+                }
+            }
+        }
+        for (key, (_, name)) in &m.chunks {
+            names.insert(key.clone(), name.clone());
+        }
+        let origin = DVec3::new(m.origin[0], m.origin[1], 0.0);
+
+        // the coverage map: one byte per 16-ft node over the survey's tiles of that level
+        let hi = TileIndex::from_manifest(&m, "h").ok_or_else(|| JsValue::from_str("the pack has no height layer"))?;
+        let cz: Vec<TileId> = hi.tiles_at(COVER_Z).collect();
+        let span = |f: fn(&TileId) -> u32| (cz.iter().map(f).max().unwrap_or(0) - cz.iter().map(f).min().unwrap_or(0) + 1) * pack::TILE + 1;
+        let cover = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("coverage"),
+            size: wgpu::Extent3d { width: span(|t| t.x), height: span(|t| t.y), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+
+        let mut sources = Vec::new();
+        for (heights_name, images_name, around, hl, il, pin) in [("h", "ortho", false, HEIGHT_LAYERS, IMAGE_LAYERS, PIN_Z), ("w", "world", true, AROUND_HEIGHT_LAYERS, AROUND_IMAGE_LAYERS, AROUND_PIN_Z)] {
+            let (Some(hi), Some(ii)) = (TileIndex::from_manifest(&m, heights_name), TileIndex::from_manifest(&m, images_name)) else {
+                if around {
+                    continue; // a pack without the country around the survey is still a pack
+                }
+                return Err(JsValue::from_str("the pack has no survey layers"));
+            };
+            let water = m.layers[heights_name].water.unwrap_or(-1.0e9);
+            sources.push(self.make_source(heights_name, images_name, around, water, hi, ii, hl, il, pin, &cover));
+        }
+
+        // open on the whole survey, in plan; the camera may go as far as the ground does
+        if let Some(e) = m.extent {
+            let fit = ((e[3] - e[1]) / 2.0).max((e[2] - e[0]) / 2.0 / self.rig.cam.aspect) / (sbmm_core::camera::FOV_OPEN * 0.5).tan();
+            self.rig.cam.target = DVec3::new((e[0] + e[2]) * 0.5, (e[1] + e[3]) * 0.5, 0.0);
+            self.rig.cam.range = fit * 1.04;
+            self.home = Some((self.rig.cam.target, self.rig.cam.range));
+            self.rig.bounds = e;
+        }
+        if let Some(a) = sources.iter().find(|s| s.around) {
+            let (o, top) = (a.ground.index.origin, a.ground.index.z_hi);
+            let side = (2.0f64).powi(top) * pack::TILE as f64;
+            let n = |f: fn(&TileId) -> u32| a.ground.index.tiles_at(top).map(|t| f(&t)).max().unwrap_or(0) as f64 + 1.0;
+            self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
+        }
+        self.dirty = true;
+        self.world = Some(World { origin, sources, cover, cover_at: None, cover_map: None, names, wanted: Vec::new(), lonlat: m.lonlat, extent: m.extent });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_source(&self, heights_name: &str, images_name: &str, around: bool, water: f32, hi: TileIndex, ii: TileIndex, height_layers: u32, image_layers: u32, pin: i32, cover: &wgpu::Texture) -> Source {
+        let array = |label, format, side, layers, usage| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let max = self.device.limits().max_texture_array_layers;
+        let (height_layers, image_layers) = (array_layers(height_layers, max), array_layers(image_layers, max));
+        let heights = array("heights", wgpu::TextureFormat::R16Uint, NODES, height_layers, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let images = array(
+            "images",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            pack::TILE,
+            image_layers,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let pager = ImagePager::new(ii, image_layers, pin);
+        let side = pager.table_side();
+        let levels = (pager.index.z_hi - pager.index.z_lo + 1) as u32;
+        let table = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("page table"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("source"),
+            size: std::mem::size_of::<SourceUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view = |t: &wgpu::Texture, d| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d), ..Default::default() });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view(&heights, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(&images, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view(&table, wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 5, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view(cover, wgpu::TextureViewDimension::D2)) },
+            ],
+        });
+        let instance_cap = 1024u64;
+        let instances = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("patches"),
+            size: instance_cap * std::mem::size_of::<Patch>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Source {
+            heights_name: heights_name.into(),
+            images_name: images_name.into(),
+            around,
+            water,
+            ground: Ground::new(hi, height_layers, pin),
+            pager,
+            heights,
+            images,
+            table,
+            uniform,
+            bind,
+            instances,
+            instance_cap,
+            count: 0,
+            levels: 0,
+        }
+    }
+
+    /// A height chunk of layer `name` has arrived. False when there is no room for it this frame.
+    pub fn put_height(&mut self, name: &str, bytes: &[u8]) -> Result<bool, JsValue> {
+        let Some(s) = self.world.as_mut().and_then(|w| w.sources.iter_mut().find(|s| s.heights_name == name)) else { return Ok(false) };
+        let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
+        let Some(layer) = s.ground.insert(&t) else { return Ok(false) };
+        self.dirty = true;
+        // the survey's range of ground, from its coarsest level (which is all in at the start)
+        if !s.around && t.z == s.ground.index.z_hi {
+            for v in t.data.iter().filter(|v| **v != 0) {
+                let z = t.zmin + (*v as f32 - 1.0) * t.step;
+                self.elev = [self.elev[0].min(z), self.elev[1].max(z)];
+            }
+        }
+        // what is laid on the ground there is laid again when next in view (a cell's apron either side)
+        let span = sbmm_core::pack::TILE as f64 * (2.0f64).powi(t.z);
+        let o = s.ground.index.origin;
+        let apron = span / 64.0;
+        self.layers.ground_changed([o[0] + t.x as f64 * span - apron, o[1] + t.y as f64 * span - apron, o[0] + (t.x + 1) as f64 * span + apron, o[1] + (t.y + 1) as f64 * span + apron]);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &s.heights, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&t.data),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(NODES * 2), rows_per_image: Some(NODES) },
+            wgpu::Extent3d { width: NODES, height: NODES, depth_or_array_layers: 1 },
+        );
+        Ok(true)
+    }
+
+    /// An image chunk of layer `name` has arrived, already decoded by the browser.
+    pub fn put_image(&mut self, name: &str, z: i32, x: u32, y: u32, source: web_sys::ImageBitmap) -> bool {
+        let Some(s) = self.world.as_mut().and_then(|w| w.sources.iter_mut().find(|s| s.images_name == name)) else { return false };
+        let Some(layer) = s.pager.insert(TileId { z, x, y }) else { return false };
+        self.dirty = true;
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo { source: wgpu::ExternalImageSource::ImageBitmap(source), origin: wgpu::Origin2d::ZERO, flip_y: false },
+            wgpu::CopyExternalImageDestInfo {
+                texture: &s.images,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                aspect: wgpu::TextureAspect::All,
+                color_space: wgpu::PredefinedColorSpace::Srgb,
+                premultiplied_alpha: false,
+            },
+            wgpu::Extent3d { width: pack::TILE, height: pack::TILE, depth_or_array_layers: 1 },
+        );
+        true
+    }
+
+    /// A chunk that is not a tile has arrived: the catalog, or a layer's geometry.
+    pub fn put_chunk(&mut self, key: &str, bytes: &[u8]) -> Result<bool, JsValue> {
+        let Some(w) = self.world.as_ref() else { return Ok(false) };
+        self.dirty = true;
+        if key == "catalog" {
+            let c = Catalog::from_json(std::str::from_utf8(bytes).map_err(js_err)?).map_err(js_err)?;
+            self.layers.set_catalog(&self.device, &self.queue, &self.globals, &self.reach, c, [w.origin.x, w.origin.y]);
+            self.sync_work();
+            return Ok(true);
+        }
+        if self.layers.solids().is_some_and(|t| t.1 == key) {
+            self.built.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            return Ok(true);
+        }
+        if self.layers.trees().is_some_and(|t| t.1 == key) {
+            self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            return Ok(true);
+        }
+        if key.starts_with("r/") {
+            return self.layers.put_values(&self.device, &self.queue, &self.globals, &self.reach, key, bytes).map_err(js_err);
+        }
+        self.layers.put(&self.device, key, bytes).map_err(js_err)
+    }
+
+    /// Hand a layer a grid that was worked out on the page — an analysis's
+    /// answer — to be drawn and read like any layer of values. `values` is
+    /// the grid's declaration (`catalog::Values` as JSON: its rectangle, size,
+    /// scale and colours; its `chunk` is empty). `grid` is the cells as they
+    /// travel in a pack (`Values::encode`: steps of the scale). False if no
+    /// layer of that name can take one.
+    pub fn put_grid(&mut self, id: &str, values: &str, grid: &[u8]) -> Result<bool, JsValue> {
+        let v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        let (size, steps) = sbmm_core::catalog::Values::decode(grid).map_err(js_err)?;
+        if size != v.size {
+            return Err(js_err(format!("{id}: {} x {} cells, declared {} x {}", size[0], size[1], v.size[0], v.size[1])));
+        }
+        self.dirty = true;
+        self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, None).map_err(js_err)
+    }
+
+    /// The same, with the cells as numbers (the north row first; NaN where
+    /// there is none): they are painted as steps of the scale, and the
+    /// numbers themselves are what the pointer reads.
+    pub fn put_grid_exact(&mut self, id: &str, values: &str, cells: &[f32]) -> Result<bool, JsValue> {
+        let v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        let steps = cells.iter().map(|c| v.step_of(*c as f64)).collect();
+        self.dirty = true;
+        self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, Some(cells.to_vec())).map_err(js_err)
+    }
+
+    /// Hand the engine a model of what is under the ground, to show where the
+    /// ground is cut open: a block of values on a scale. `values` declares it in
+    /// plan, as a layer's grid is declared (its rectangle, its size, its scale
+    /// and colours); `steps` is `layers` slices of that grid from the ground
+    /// down, evenly, to `deep_ft` below it — each a step of the scale a cell,
+    /// the north row first, 0 where the model does not reach.
+    pub fn put_volume(&mut self, values: &str, layers: u32, deep_ft: f64, steps: &[u8]) -> Result<(), JsValue> {
+        let mut v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
+        v.check().map_err(js_err)?;
+        let (w, h) = (v.size[0] as usize, v.size[1] as usize);
+        let max = self.device.limits().max_texture_dimension_3d as usize;
+        if layers == 0 || !(deep_ft > 0.0) || steps.len() != w * h * layers as usize || w.max(h).max(layers as usize) > max {
+            return Err(js_err(format!("a model of {w} x {h} x {layers} cells in {} values, to {deep_ft} ft", steps.len())));
+        }
+        // in the cut the model is the ground's own colour, not a wash over a photograph: it is painted solid
+        for s in &mut v.stops {
+            if s.color.len() == 9 {
+                s.color.replace_range(7.., "FF");
+            }
+        }
+        let mut rgba = Vec::with_capacity(steps.len() * 4);
+        for slice in steps.chunks_exact(w * h) {
+            rgba.extend_from_slice(&v.paint(slice));
+        }
+        self.volume_bind = volume_group(&self.device, &self.queue, &self.volume_layout, [v.size[0], v.size[1], layers], &rgba);
+        self.volume = Some(Volume { rect: v.rect, deep: deep_ft, size: [v.size[0], v.size[1], layers] });
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Cut the ground open over a rectangle (world feet): lowered BY `value`
+    /// feet, or — `level` — TO the elevation `value`. What is under it is the
+    /// model handed over by `put_volume`, and soil where there is none. A
+    /// rectangle with no area, or a depth that is not above zero, is refused.
+    pub fn set_cut(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, level: bool, value: f64) -> bool {
+        if !(x1 > x0 && y1 > y0) || !value.is_finite() || (!level && !(value > 0.0)) {
+            return false;
+        }
+        let cut = Cut { rect: [0.0, 0.0, x1 - x0, y1 - y0], pivot: [x0, y0], axis: [1.0, 0.0], level, value };
+        if self.cut != Some(cut) {
+            self.cut = Some(cut);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Stand a section in the ground: a wall along `line` (world feet, x y
+    /// pairs) from the ground down to the elevation `z_bot`, with `picture` on
+    /// it — the picture's `u` is `u0` at the line's start and `u1` at its end,
+    /// its `v` is `v_top` at the elevation `z_top` and `v_bot` at `z_bot` —
+    /// and the ground beside it, on the side the eye is, cut open down to
+    /// `z_bot` for `reach` feet so that the wall is seen. (The trench is a
+    /// rectangle along the line's first point to its last: a line with bends
+    /// stands a little inside or outside it.) It takes the place of any other
+    /// cut. False for a line of no length, or scales that say nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_strip(&mut self, picture: web_sys::ImageBitmap, line: &[f64], u0: f32, u1: f32, z_top: f64, v_top: f32, z_bot: f64, v_bot: f32, reach: f64) -> bool {
+        let Some(w) = self.world.as_ref() else { return false };
+        let pts: Vec<[f64; 2]> = line.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        let (Some(a), Some(b)) = (pts.first().copied(), pts.last().copied()) else { return false };
+        let run = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if pts.len() < 2 || !(run > 1.0) || !(z_top > z_bot) || !(reach > 0.0) || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        // the ground along the line every ten feet, as the view has it now
+        let lands = Lands(&w.sources, 1.0);
+        let mut along: Vec<[f64; 3]> = Vec::new();
+        for s in pts.windows(2) {
+            let len = (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
+            let n = (len / 10.0).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let t = k as f64 / n as f64;
+                let (x, y) = (s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t);
+                along.push([x, y, lands.height(x, y).unwrap_or(f64::NAN)]);
+            }
+        }
+        along.push([b[0], b[1], lands.height(b[0], b[1]).unwrap_or(f64::NAN)]);
+        let corners = strip::corners(&along, [w.origin.x, w.origin.y], strip::Scale { u: [u0, u1], z: [z_top, z_bot], v: [v_top, v_bot] });
+        if !self.strip.put(&self.device, &self.queue, &self.globals, &corners, picture) {
+            return false;
+        }
+        self.trench = Some((Cut { rect: [0.0; 4], pivot: a, axis: [(b[0] - a[0]) / run, (b[1] - a[1]) / run], level: true, value: z_bot }, [run, reach]));
+        self.face_trench();
+        self.dirty = true;
+        true
+    }
+
+    /// The trench beside a standing section is on the eye's side of its line —
+    /// whichever that now is: the wall is seen from where it is looked at. It
+    /// reaches a few feet past the line on the other side too, so that the
+    /// ragged edge the ground's own mesh gives a cut that lies across it is
+    /// behind the wall, not in front.
+    fn face_trench(&mut self) {
+        let eye = self.rig.cam.eye();
+        let Some((c, [run, reach])) = self.trench.as_mut().map(|t| (&mut t.0, t.1)) else { return };
+        let left = c.axis[0] * (eye.y - c.pivot[1]) - c.axis[1] * (eye.x - c.pivot[0]) >= 0.0;
+        let (back, pad) = (6.0, 15.0);
+        c.rect = if left { [-pad, -back, run + pad, reach] } else { [-pad, -reach, run + pad, back] };
+    }
+
+    /// Take the standing section away and close its trench. False if none stood.
+    pub fn clear_strip(&mut self) -> bool {
+        let stood = self.strip.clear();
+        if stood || self.trench.is_some() {
+            self.trench = None;
+            self.dirty = true;
+        }
+        stood
+    }
+
+    /// The standing section: how many corners its wall has, 0 when none stands.
+    pub fn strip(&self) -> u32 {
+        self.strip.count().unwrap_or(0)
+    }
+
+    /// Close the ground again. False if it was not cut.
+    pub fn clear_cut(&mut self) -> bool {
+        self.dirty |= self.cut.is_some();
+        self.cut.take().is_some()
+    }
+
+    /// The cut and the model under it: `{"cut": {"rect", "level", "value"} | null,
+    /// "volume": {"rect", "size", "deep_ft"} | null}`.
+    pub fn cut(&self) -> String {
+        serde_json::json!({
+            "cut": self.cut.map(|c| serde_json::json!({ "rect": [c.pivot[0] + c.rect[0], c.pivot[1] + c.rect[1], c.pivot[0] + c.rect[2], c.pivot[1] + c.rect[3]], "level": c.level, "value": c.value })),
+            // a standing section's trench: its rectangle in its own frame (x along `axis` from `pivot`)
+            "trench": self.trench.map(|(c, _)| serde_json::json!({ "rect": c.rect, "level": c.level, "value": c.value, "axis": c.axis, "pivot": c.pivot })),
+            "volume": self.volume.as_ref().map(|v| serde_json::json!({ "rect": v.rect, "size": v.size, "deep_ft": v.deep })),
+        })
+        .to_string()
+    }
+
+    /// Take a layer's worked-out grid away. False if it had none.
+    pub fn clear_grid(&mut self, id: &str) -> bool {
+        self.dirty = true;
+        self.layers.clear_grid(id)
+    }
+
+    /// What the layers of values that are on say at a point of the ground
+    /// (world feet): `[{"layer": id, "label", "value": number, "unit", "along":
+    /// how far along the layer's scale, 0 to 1, "name": what kind of thing,
+    /// for a layer of kinds, "exact": whether the value is the number itself}]`, or nothing at all where none says
+    /// anything. A value is its step's — good to a 254th of the layer's scale, and at either end of it "this or
+    /// beyond" — unless the layer was handed numbers (an analysis's answer): then it is read between them.
+    pub fn values_at(&self, x: f64, y: f64) -> String {
+        let found = self.layers.values_at(x, y);
+        if found.is_empty() {
+            return String::new();
+        }
+        let one = |(i, v, exact): (usize, f64, bool)| {
+            let d = &self.layers.list[i].decl;
+            let s = d.values.as_ref().expect("found by its values");
+            serde_json::json!({ "layer": d.id, "label": d.label, "value": v, "unit": s.unit, "along": s.along(v), "exact": exact, "name": s.name_of(v as u8).filter(|_| s.kinds()) })
+        };
+        serde_json::Value::Array(found.into_iter().map(one).collect()).to_string()
+    }
+
+    /// How far the trees' levels of detail reach, as a share of what a GPU is
+    /// given (1): less on a renderer that counts triangles.
+    pub fn set_tree_detail(&mut self, detail: f64) {
+        self.forest.detail = detail.clamp(0.1, 4.0);
+        self.dirty = true;
+    }
+
+    /// Whether water moves: a raindrop's run carries beads of light downhill,
+    /// and its legs through the pipes march. Off, each is the line it is.
+    pub fn set_flow(&mut self, on: bool) {
+        self.flow = on;
+        self.dirty = true;
+    }
+
+    /// Have the next frame drawn though nothing has changed. A picture of the
+    /// view is read off the canvas in the breath after a frame, and an idle
+    /// view draws none.
+    pub fn redraw(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Whether the view goes on changing by itself: water moves and some of it
+    /// is drawn. The page then asks for a frame at the animation's own pace;
+    /// with nothing to move, a view at rest draws nothing.
+    pub fn flowing(&self) -> bool {
+        self.flow && self.layers.flows()
+    }
+
+    /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
+    /// the browser: an array of ImageBitmaps, the picture and each smaller copy
+    /// of it, largest first. False if no layer wanted it.
+    pub fn put_picture(&mut self, key: &str, levels: js_sys::Array) -> bool {
+        let levels: Vec<web_sys::ImageBitmap> = levels.iter().filter_map(|v| v.dyn_into().ok()).collect();
+        self.dirty = true;
+        self.layers.put_picture(&self.device, &self.queue, &self.globals, &self.reach, key, levels)
+    }
+
+    /// The names of a layer's features as a JSON array, in feature order; `[]`
+    /// until its geometry has arrived.
+    pub fn feature_names(&self, id: &str) -> String {
+        let names = self.layers.find(id).and_then(|i| self.layers.feature_names(i)).unwrap_or_default();
+        serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Where a layer's point features are: `[x, y]` a feature, flat, in feature
+    /// order (NaN for one that is not a point); empty until its geometry has arrived.
+    pub fn feature_points(&self, id: &str) -> Vec<f64> {
+        self.layers.find(id).and_then(|i| self.layers.feature_points(i)).unwrap_or_default()
+    }
+
+    /// The layers whose names want drawing: loaded, named, and with no picture
+    /// of their names yet (the engine's own unlisted layers among them).
+    pub fn unnamed(&self) -> Vec<String> {
+        (0..self.layers.list.len()).filter(|&i| self.layers.label_texts(i).is_some()).map(|i| self.layers.list[i].decl.id.clone()).collect()
+    }
+
+    /// The names a layer wants drawn and has no picture of yet, as a JSON array
+    /// of `[name, style]` (empty when there is nothing to do; the styles are
+    /// `catalog::Naming`'s). The page draws them and answers with
+    /// `put_label_atlas`.
+    pub fn label_texts(&self, id: &str) -> String {
+        let texts = self.layers.find(id).and_then(|i| self.layers.label_texts(i)).unwrap_or(&[]);
+        serde_json::to_string(texts).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Where the page's own panels are over the view: `[x, y, width, height]`
+    /// each, CSS pixels. No name is placed under one.
+    pub fn set_obstacles(&mut self, rects: &[f32]) {
+        let was = sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked);
+        self.layers.blocked = rects.chunks_exact(4).map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]).collect();
+        self.dirty = true;
+        // a sheet has come over the place being looked at, or gone: the place is framed in what can be seen
+        if sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked) != was {
+            if let Some((id, feature)) = self.framed.clone() {
+                self.frame_place(&id, feature);
+            } else if let Some((id, feature)) = self.sighted.clone() {
+                self.bring_in_sight(&id, feature);
+            }
+        }
+    }
+
+    /// The names on the last drawn frame: `[{layer, name, box}]`, the box as
+    /// `[centre x, centre y, width, height]` in CSS pixels.
+    pub fn labels(&self) -> String {
+        self.layers.labels_json()
+    }
+
+    /// The picture of a layer's names: `rects` is `[x, y, w, h]` per name, in
+    /// the picture's pixels and in the order `label_texts` gave the names;
+    /// `scale` is how many of those pixels make a CSS pixel.
+    pub fn put_label_atlas(&mut self, id: &str, picture: web_sys::ImageBitmap, rects: &[f32], scale: f32) {
+        if let Some(i) = self.layers.find(id) {
+            self.layers.put_label_atlas(&self.device, &self.queue, &self.globals, i, picture, rects, scale);
+            self.dirty = true;
+        }
+    }
+
+    /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
+    /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}],
+    /// picture, trees}]}`. `picture` is whether a layer's picture has arrived (null
+    /// for a layer with none); `values` a layer of values' scale (`lo`, `hi`, `log`,
+    /// `unit`, `stops`) and whether its grid has `arrived`; `trees` how many trees a layer of trees has (-1
+    /// until their table has arrived; null for any other layer); `solids` the same
+    /// for a layer that is a mesh of buildings, in triangles; `logs` the key
+    /// prefix under which a layer's features have their boring logs; `metals`
+    /// the key of the table its features' laboratory results are in.
+    pub fn layers(&self) -> String {
+        let layers: Vec<serde_json::Value> = self
+            .layers
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !layers::unlisted(&l.decl.id))
+            .map(|(i, l)| {
+                serde_json::json!({
+                    "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
+                    "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
+                    "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "model": l.decl.model, "worked": l.decl.worked, "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops, "names": v.names })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
+                    "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
+                    "logs": l.decl.logs,
+                    "metals": l.decl.metals,
+                    "classes": l.decl.classes,
+                    "away": (0..l.decl.classes.len().min(16)).filter(|c| l.away >> c & 1 == 1).collect::<Vec<_>>(),
+                    "tints": l.tints,
+                })
+            })
+            .collect();
+        serde_json::json!({ "groups": self.layers.groups, "layers": layers }).to_string()
+    }
+
+    /// Switch a layer on or off and set its opacity (0..1). False if there is no such layer.
+    pub fn set_layer(&mut self, id: &str, on: bool, opacity: f32) -> bool {
+        let Some(i) = self.layers.find(id) else { return false };
+        self.layers.set(&self.queue, i, on, opacity.clamp(0.0, 1.0));
+        // the runs' pipes and ponds go with the runs
+        if let Some(w) = self.layers.find(layers::WATER).filter(|_| id == layers::WORK) {
+            self.layers.set(&self.queue, w, on, opacity.clamp(0.0, 1.0));
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A layer of the pack worked out again (the drainage map, for storm
+    /// drains in another state) takes the pack's place: `decl` is the layer's
+    /// declaration as the catalog has one, `geom` its geometry as a `v/…`
+    /// chunk. `own` says it was worked out here (the pack's chunk of that key,
+    /// should it arrive later, is then not taken); false puts the pack's own back.
+    /// False if there is no layer of that name.
+    pub fn replace_layer(&mut self, decl: &str, geom: &[u8], own: bool) -> Result<bool, JsValue> {
+        let decl: sbmm_core::catalog::LayerDecl = serde_json::from_str(decl).map_err(js_err)?;
+        let done = self.layers.replace(&self.device, &self.queue, decl, geom, own).map_err(js_err)?;
+        self.dirty |= done;
+        Ok(done)
+    }
+
+    /// Put one class of a layer away (`on` false: it is not drawn, named or
+    /// picked) or bring it back, and draw it in another colour (`"#rrggbb"`) or
+    /// its own (`""`). False if there is no such layer or class.
+    pub fn set_class(&mut self, id: &str, class: u32, on: bool, colour: &str) -> bool {
+        let Some(i) = self.layers.find(id) else { return false };
+        let done = self.layers.set_class(&self.queue, i, class as usize, on, (!colour.is_empty()).then_some(colour));
+        self.dirty |= done;
+        done
+    }
+
+    /// What is under a pixel, in the layers that are on: JSON `[{layer, label,
+    /// feature, name, px, inside, props}]`, nearest linework first, then what the
+    /// point is only inside. Empty over the sky.
+    pub fn pick_features(&self, x: f64, y: f64) -> String {
+        let Some(w) = self.world.as_ref() else { return "[]".into() };
+        let cam = &self.rig.cam;
+        let (o, d) = cam.ray(DVec2::new(x, y), self.rig.size());
+        let ground = Lands(&w.sources, self.cfg.z_scale).raycast(o, d);
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        if let Some(p) = ground {
+            // feet across one pointer pixel where the ray lands
+            let depth = (p - o).dot(cam.basis()[2]);
+            let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+            let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
+            out.extend(found.iter().map(|f| {
+                let l = &self.layers.list[f.layer].decl;
+                // `px` is how far the pointer is from the feature's linework, or null when it is only inside it
+                let px = f.distance.is_finite().then(|| f.distance / ft_px);
+                serde_json::json!({ "layer": l.id, "label": l.label, "feature": f.feature, "name": f.label, "px": px, "inside": f.inside, "props": l.props })
+            }));
+        }
+        // what STANDS in front of that ground, while it is shown: a building, a tree — the nearer
+        // first. After everything on the ground, and only ever "inside": where trees stand they
+        // are under every pointer, and a hover names none of them.
+        let far = ground.map_or(f64::INFINITY, |p| (p - o).length());
+        let (dn, zs) = (d.normalize(), self.cfg.z_scale as f64);
+        let (ro, rd) = ([o.x, o.y, o.z], [dn.x, dn.y, dn.z]);
+        let mut standing: Vec<(f64, serde_json::Value)> = Vec::new();
+        if let Some((layer, _, true)) = self.layers.solids() {
+            if let Some((i, at, t)) = self.built.pick(ro, rd, zs, far) {
+                let l = &self.layers.list[layer].decl;
+                standing.push((at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": t.label, "px": null, "inside": true, "props": null,
+                    "building": { "x": t.at[0], "y": t.at[1], "ground_ft": t.ground_ft, "height_ft": t.height_ft, "eave_ft": t.eave_ft, "area_ft2": t.area_ft2 },
+                })));
+            }
+        }
+        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0) {
+            if let Some((i, at, t)) = self.forest.pick(ro, rd, zs, far) {
+                let l = &self.layers.list[layer].decl;
+                let form = sbmm_core::trees::form_name(t.form);
+                standing.push((at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": format!("{form} · {} ft", (t.h as f64).round()), "px": null, "inside": true, "props": null,
+                    "tree": { "x": t.x, "y": t.y, "ground_ft": t.z, "height_ft": t.h, "crown_ft": t.r * 2.0, "form": form },
+                })));
+            }
+        }
+        standing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.extend(standing.into_iter().map(|s| s.1));
+        serde_json::Value::Array(out).to_string()
+    }
+
+    /// Is this a moment for heavy work — a layer's geometry going in, linework
+    /// reduced to a new level? The view is at rest, or has been moving so long
+    /// that waiting for it is the worse choice. A late frame is only seen when
+    /// something is moving, so that is when none may be late.
+    pub fn calm(&self) -> bool {
+        !self.moving || self.last - self.moving_since > PATIENCE_MS
+    }
+
+    /// The file a chunk is kept under, for the page to fetch one the engine does not ask for (attributes).
+    pub fn chunk_name(&self, key: &str) -> Option<String> {
+        self.world.as_ref().and_then(|w| w.names.get(key).cloned())
+    }
+
+    /// Every file the pack is kept in, once each: what an offline copy has to hold.
+    pub fn chunk_files(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.world.iter().flat_map(|w| w.names.values().cloned()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// For each ground: `[patches, height tiles, image tiles, levels drawn as a bit mask]`.
+    pub fn sources(&self) -> Vec<f64> {
+        let mut out = Vec::new();
+        for s in self.world.iter().flat_map(|w| w.sources.iter()) {
+            out.extend_from_slice(&[s.count as f64, s.ground.resident() as f64, s.pager.resident() as f64, s.levels as f64]);
+        }
+        out
+    }
+
+    /// What the last frame asked for, most wanted first: `"<key> <file name>"`.
+    pub fn wanted(&self) -> Vec<String> {
+        self.world.as_ref().map(|w| w.wanted.clone()).unwrap_or_default()
+    }
+
+    // ---- the camera -------------------------------------------------------
+
+    fn with_ground<R>(&mut self, f: impl FnOnce(&mut Rig, &dyn Surface) -> R) -> R {
+        self.dirty = true;
+        match self.world.as_ref() {
+            Some(w) => f(&mut self.rig, &Lands(&w.sources, self.cfg.z_scale)),
+            None => f(&mut self.rig, &NoGround),
+        }
+    }
+
+    /// A pointer gesture, in pointer pixels and milliseconds on the event's own clock.
+    /// `kind`: 0 grab the ground, 1 drag it, 2 let go, 3 begin an orbit, 4 orbit.
+    pub fn pointer(&mut self, kind: u32, x: f64, y: f64, t_ms: f64) {
+        let (p, t) = (DVec2::new(x, y), t_ms / 1000.0);
+        self.framed = None;
+        self.sighted = None;
+        self.with_ground(|rig, s| match kind {
+            0 => rig.grab(p, t, s),
+            1 => rig.drag(p, t),
+            2 => rig.release(t),
+            3 => rig.orbit_begin(p, t, s),
+            4 => rig.orbit_drag(p, t),
+            _ => {}
+        });
+    }
+
+    /// Zoom about a pixel: the range is multiplied by `exp(amount)`, eased.
+    pub fn zoom(&mut self, x: f64, y: f64, amount: f64) {
+        self.framed = None;
+        self.sighted = None;
+        self.with_ground(|rig, s| rig.zoom(DVec2::new(x, y), amount, s));
+    }
+
+    /// Two fingers: `begin` when they land, then their midpoint, spread and angle as they move.
+    pub fn pinch(&mut self, begin: bool, x: f64, y: f64, spread: f64, angle: f64) {
+        self.framed = None;
+        self.sighted = None;
+        self.with_ground(|rig, s| if begin { rig.pinch_begin(DVec2::new(x, y), spread, angle, s) } else { rig.pinch_move(DVec2::new(x, y), spread, angle) });
+    }
+
+    /// Fly to a pose. Any part given as NaN stays as it is; angles in degrees;
+    /// `seconds` NaN lets the rig choose, 0 is at once.
+    pub fn fly(&mut self, x: f64, y: f64, azimuth: f64, elevation: f64, range: f64, seconds: f64) {
+        let some = |v: f64| (!v.is_nan()).then_some(v);
+        self.framed = None;
+        self.sighted = None;
+        let target = (!x.is_nan() && !y.is_nan()).then(|| DVec3::new(x, y, self.rig.cam.target.z));
+        let pose = Pose { target, azimuth: some(azimuth).map(f64::to_radians), elevation: some(elevation).map(f64::to_radians), range: some(range) };
+        self.rig.fly_to(pose, some(seconds));
+        self.dirty = true;
+    }
+
+    /// A diagnostic: the photograph under a point of the ground, per source —
+    /// for each level of its pyramid, whether the pack has a tile there (`1`),
+    /// and whether it is in memory (`2`), finest level first.
+    pub fn image_at(&self, x: f64, y: f64) -> String {
+        let mut out = Vec::new();
+        for s in self.world.iter().flat_map(|w| &w.sources) {
+            let ix = &s.pager.index;
+            let mut levels = Vec::new();
+            for z in ix.z_lo..=ix.z_hi {
+                let t = 256.0 * (2.0f64).powi(z);
+                let (dx, dy) = (x - ix.origin[0], y - ix.origin[1]);
+                let state = if dx < 0.0 || dy < 0.0 {
+                    0
+                } else {
+                    let id = sbmm_core::terrain::TileId { z, x: (dx / t) as u32, y: (dy / t) as u32 };
+                    ix.has(id) as u32 + 2 * s.pager.is_resident(id) as u32
+                };
+                levels.push(format!("{z}:{state}"));
+            }
+            out.push(format!("{} [{}]", s.heights_name, levels.join(" ")));
+        }
+        out.join(" | ")
+    }
+
+    /// Fly to where a layer is, or one of its features (`feature` < 0: the whole
+    /// layer), keeping the view's direction. False if the layer's geometry has
+    /// not arrived.
+    pub fn fly_to_layer(&mut self, id: &str, feature: i32) -> bool {
+        let found = self.frame_place(id, feature);
+        self.framed = found.then(|| (id.to_string(), feature));
+        found
+    }
+
+    /// A feature is being looked at (its card is open): keep it in sight. If a
+    /// sheet across the view is over it — the card itself, on a phone — or
+    /// comes over it, the view moves, at the scale it has, to put it in the
+    /// middle of what the sheet leaves. A feature already in sight is left
+    /// where it is. Until the hand moves the view.
+    pub fn keep_in_sight(&mut self, id: &str, feature: i32) -> bool {
+        self.sighted = Some((id.to_string(), feature));
+        self.bring_in_sight(id, feature)
+    }
+
+    /// True if the view was moved.
+    fn bring_in_sight(&mut self, id: &str, feature: i32) -> bool {
+        // a place the view is flying to frame is on its way into sight already
+        if self.framed.is_some() {
+            return false;
+        }
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
+        let size = self.rig.size();
+        let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
+        let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let Some(z) = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(at.x, at.y)) else { return false };
+        let (on, front) = self.rig.cam.project(DVec3::new(at.x, at.y, z), size);
+        // nothing lies across the view, or the thing's middle is not on the view at all (a lake, a boundary,
+        // a contour clicked at its edge): no sheet has covered it, and the view is left alone
+        if (band[0] <= 0.0 && band[1] >= size.y) || !front || on.x < 0.0 || on.x > size.x || on.y < 0.0 || on.y > size.y {
+            return false;
+        }
+        // in sight: within the band, a finger's width clear of its edges
+        if on.y >= band[0] + 24.0 && on.y <= band[1] - 24.0 {
+            return false;
+        }
+        // up or down only: it stays as far across the view as it was
+        let ft_px = self.rig.cam.ft_per_px() * self.scale;
+        let az = self.rig.cam.azimuth;
+        let across = DVec2::new(az.cos(), -az.sin()) * ((on.x - size.x * 0.5) * ft_px);
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, az, self.rig.cam.elevation) - across;
+        let zl = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, zl)), azimuth: None, elevation: None, range: None }, None);
+        self.dirty = true;
+        true
+    }
+
+    /// The flight of `fly_to_layer`: the place in the middle of what can be
+    /// seen of the view — where a sheet lies across the view (a card on a
+    /// phone), the part clear of it.
+    fn frame_place(&mut self, id: &str, feature: i32) -> bool {
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
+        let size = self.rig.size();
+        let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
+        let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
+        // tilted, the box is seen from some side: give its diagonal room both ways
+        if !self.rig.is_plan() {
+            w = w.hypot(h);
+            h = w;
+        }
+        // the box in the middle three fifths of what can be seen; a single point at a working scale
+        let ft_px = (w / (size.x * 0.6)).max(h / ((band[1] - band[0]) * 0.6)).max(0.35);
+        let range = self.rig.cam.range * ft_px / (self.rig.cam.ft_per_px() * self.scale);
+        let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation);
+        let z = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, z)), azimuth: None, elevation: None, range: Some(range) }, None);
+        self.dirty = true;
+        true
+    }
+
+    /// Fly to the whole site, in plan, north up.
+    pub fn home(&mut self) {
+        self.framed = None;
+        self.sighted = None;
+        if let Some((t, r)) = self.home {
+            self.rig.fly_to(Pose { target: Some(t), azimuth: Some(0.0), elevation: Some(std::f64::consts::FRAC_PI_2), range: Some(r) }, None);
+            self.dirty = true;
+        }
+    }
+
+    /// Straight down with north up, or back to a tilted view.
+    pub fn set_plan(&mut self, plan: bool) {
+        self.framed = None;
+        self.sighted = None;
+        self.rig.set_plan(plan);
+        self.dirty = true;
+    }
+
+    /// `[x, y, z, azimuth deg, elevation deg, range, feet per pointer pixel at the target]`.
+    pub fn camera(&self) -> Vec<f64> {
+        let c = &self.rig.cam;
+        vec![c.target.x, c.target.y, c.target.z / self.cfg.z_scale as f64, c.azimuth.to_degrees().rem_euclid(360.0), c.elevation.to_degrees(), c.range, c.ft_per_px() * self.scale]
+    }
+
+    /// The ground under a pixel: `[x, y, elevation, 1 if it is the survey's own
+    /// ground, slope, facing]`, or empty over the sky. The slope is degrees from
+    /// level and the facing the compass bearing the ground falls towards, both
+    /// NaN where the ground has no neighbours to read them from.
+    pub fn pick(&self, x: f64, y: f64) -> Vec<f64> {
+        let Some(w) = self.world.as_ref() else { return Vec::new() };
+        let (o, d) = self.rig.cam.ray(DVec2::new(x, y), self.rig.size());
+        match Lands(&w.sources, self.cfg.z_scale).raycast(o, d) {
+            Some(p) => {
+                let own = w.sources[0].ground.height_at(p.x, p.y).is_some();
+                // over the survey's own nodes, two feet either side; over the country's, its own spacing
+                let s = w.sources.iter().find(|s| s.ground.height_at(p.x, p.y).is_some());
+                let read = s.and_then(|s| sbmm_core::terrain::slope_facing(|x, y| s.ground.height_at(x, y).map(f64::from), p.x, p.y, if own { 2.0 } else { 32.0 }));
+                let (slope, facing) = read.unwrap_or((f64::NAN, f64::NAN));
+                vec![p.x, p.y, p.z / self.cfg.z_scale as f64, own as u32 as f64, slope, facing]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    pub fn set_options(&mut self, pixel_error: f32, z_scale: f32, lod_tint: bool, imagery: bool) {
+        self.cfg.pixel_error = pixel_error;
+        self.cfg.z_scale = z_scale;
+        self.lod_tint = lod_tint;
+        self.imagery = imagery;
+        self.dirty = true;
+    }
+
+    /// What the ground wears — `"photo"`, `"relief"`, `"slope"`, `"aspect"` or
+    /// `"elevation"` — and whether contours are drawn on it. False for a name
+    /// that is none of them.
+    pub fn set_ground(&mut self, wear: &str, contours: bool) -> bool {
+        let Some(i) = WEARS.iter().position(|w| *w == wear) else { return false };
+        self.wear = i as u32;
+        self.contours = contours;
+        self.dirty = true;
+        true
+    }
+
+    /// The ground as it is drawn now, JSON: `{wear, contours, interval, lo, hi}`
+    /// — the contour interval in feet for this view, and the elevations the
+    /// elevation colours run between.
+    pub fn ground(&self) -> String {
+        let [lo, hi] = self.elev_range();
+        serde_json::json!({ "wear": WEARS[self.wear as usize], "contours": self.contours, "interval": self.interval(), "lo": lo, "hi": hi }).to_string()
+    }
+
+    pub fn set_debug(&mut self, bits: u32) {
+        self.debug = bits;
+        self.dirty = true;
+    }
+
+    /// Anisotropic filtering of the photograph, 1 (off) to 8. Nearly free on a
+    /// GPU; on a software renderer it costs more than the rest of the frame.
+    pub fn set_anisotropy(&mut self, ratio: f32) {
+        self.aniso = ratio.clamp(1.0, 8.0);
+        self.dirty = true;
+    }
+
+    /// Where the sun is, compass azimuth and elevation in degrees.
+    pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
+        self.sun = sun_dir(azimuth, elevation.clamp(4.0, 90.0));
+        self.dirty = true;
+    }
+
+    /// Where the sun is: `[azimuth, elevation]` in degrees, then 1 when that is
+    /// where it was when the photograph was taken.
+    pub fn sun(&self) -> Vec<f32> {
+        let az = self.sun.x.atan2(self.sun.y).to_degrees().rem_euclid(360.0);
+        vec![az, self.sun.z.clamp(-1.0, 1.0).asin().to_degrees(), ((self.sun - self.sun0).length() < 1e-4) as u32 as f32]
+    }
+
+    pub fn resize(&mut self, css_w: f64, css_h: f64, scale: f64) {
+        self.scale = scale;
+        self.config.width = ((css_w * scale).round() as u32).max(1);
+        self.config.height = ((css_h * scale).round() as u32).max(1);
+        self.surface.configure(&self.device, &self.config);
+        self.depth = make_depth(&self.device, self.config.width, self.config.height);
+        self.reach = make_reach(&self.device, self.config.width, self.config.height);
+        self.layers.rebind(&self.device, &self.globals, &self.reach);
+        self.rig.resize(DVec2::new(css_w, css_h), scale);
+        self.dirty = true;
+    }
+
+    /// Advance to `t_ms` and draw if anything changed. Returns `[patches,
+    /// triangles, select ms, frame cpu ms, visited, culled, height tiles
+    /// resident, image tiles resident, wanted, range0, moving, drew]`. An idle
+    /// engine (`moving` 0, nothing new) draws nothing and costs nothing.
+    pub fn frame(&mut self, t_ms: f64) -> Result<Vec<f64>, JsValue> {
+        let t0 = now();
+        // a frame after a rest is the first of a movement, not one that took the whole rest
+        let dt = if self.last < 0.0 { 0.0 } else if self.moving { (t_ms - self.last) / 1000.0 } else { ((t_ms - self.last) / 1000.0).min(1.0 / 60.0) };
+        self.last = t_ms;
+        let moving = match self.world.as_ref() {
+            Some(w) => self.rig.update(dt, &Lands(&w.sources, self.cfg.z_scale)),
+            None => self.rig.update(dt, &NoGround),
+        };
+        if moving && !self.moving {
+            self.moving_since = t_ms;
+        }
+        self.moving = moving;
+        self.face_trench();
+        self.stats[10] = moving as u32 as f64;
+        self.stats[11] = 0.0;
+        let flowing = self.flowing();
+        if !moving && !self.dirty && !flowing {
+            return Ok(self.stats.to_vec());
+        }
+        self.dirty = false;
+
+        let origin = self.world.as_ref().map(|w| w.origin).unwrap_or(self.rig.cam.target);
+        let view = self.rig.cam.view(origin);
+        // the cut the ground shows: a standing section's trench while one stands, else the TEM's
+        let shown = self.trench.map(|t| t.0).or(self.cut);
+        let g = Globals {
+            view_proj: view.view_proj.to_cols_array(),
+            eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, 0.0],
+            hq: [0.0, 0.02, self.cfg.morph_start, self.cfg.z_scale],
+            sun: [self.sun.x, self.sun.y, self.sun.z, 0.38],
+            sun0: [self.sun0.x, self.sun0.y, self.sun0.z, 1.0],
+            misc: [self.scale as f32, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
+            img: [0.0, 1.0, 1.0, self.aniso],
+            cam_r: (view.basis[0] * (view.tan_half * self.rig.cam.aspect)).as_vec3().extend(0.0).to_array(),
+            cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
+            cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
+            fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
+            solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
+            wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
+            cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
+            cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
+            vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
+            turn: shown.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
+        };
+
+        let stride = std::mem::size_of::<Patch>() as u64;
+        let mut t1 = t0;
+        let (mut n, mut wanted_h, mut wanted_i) = (0u64, Vec::new(), Vec::new());
+        self.stats[4..10].fill(0.0);
+        if let Some(w) = self.world.as_mut() {
+            // the coverage map, as soon as the survey's tiles for it are in
+            if w.cover_at.is_none() {
+                if let Some(c) = w.sources[0].ground.coverage(COVER_Z, COVER_RAMP) {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo { texture: &w.cover, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        &c.data,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(c.w), rows_per_image: Some(c.h) },
+                        wgpu::Extent3d { width: c.w, height: c.h, depth_or_array_layers: 1 },
+                    );
+                    // texel centres sit on the nodes: the map spans half a cell beyond them
+                    let size = [c.w as f64 * c.cell, c.h as f64 * c.cell];
+                    w.cover_at = Some(([c.origin[0] - 0.5 * c.cell, c.origin[1] - 0.5 * c.cell], size));
+                    w.cover_map = Some(c);
+                }
+            }
+            for s in w.sources.iter_mut() {
+                // the country is the backdrop: twice as coarse on screen, and not drawn where the survey hides it
+                let sel = if s.around {
+                    let cfg = LodConfig { pixel_error: self.cfg.pixel_error * 2.0, ..self.cfg.clone() };
+                    s.ground.select_under(&view, &cfg, w.cover_map.as_ref().filter(|_| self.debug & 1 == 0))
+                } else {
+                    s.ground.select(&view, &self.cfg)
+                };
+                let images = s.pager.want(&sel, view.px_per_rad, self.aniso);
+                wanted_h.push((s.heights_name.clone(), sel.wanted.clone()));
+                wanted_i.push((s.images_name.clone(), images));
+                if s.pager.dirty {
+                    s.pager.dirty = false;
+                    let side = s.pager.table_side();
+                    for (k, level) in s.pager.table().iter().enumerate() {
+                        let px = side >> k;
+                        self.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo { texture: &s.table, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                            bytemuck::cast_slice(level),
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
+                            wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
+                        );
+                    }
+                }
+                s.count = sel.patches.len() as u64;
+                s.levels = sel.patches.iter().fold(0, |m, p| m | 1 << p.level);
+                if s.count > s.instance_cap {
+                    s.instance_cap = s.count.next_power_of_two();
+                    s.instances = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("patches"),
+                        size: s.instance_cap * stride,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                }
+                self.queue.write_buffer(&s.instances, 0, bytemuck::cast_slice::<Patch, u8>(&sel.patches));
+
+                let (gi, pi) = (&s.ground.index, &s.pager.index);
+                let rel = |p: [f64; 2]| [(p[0] - w.origin.x) as f32, (p[1] - w.origin.y) as f32];
+                let org = rel(gi.origin);
+                // the survey itself is never tucked under anything: a zero-sized map covers nothing
+                let cov = match (s.around && self.debug & 1 == 0, w.cover_at) {
+                    (true, Some((at, size))) => { let a = rel(at); [a[0], a[1], (1.0 / size[0]) as f32, (1.0 / size[1]) as f32] }
+                    _ => [0.0; 4],
+                };
+                let u = SourceUniform {
+                    hq: [gi.zmin, gi.step, gi.z_hi as f32, s.around as u32 as f32],
+                    img: [pi.z_lo as f32, (pi.z_hi - pi.z_lo + 1) as f32, s.pager.table_side() as f32, sel.range0],
+                    org: [org[0], org[1], s.water, 0.0],
+                    cov,
+                };
+                self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
+
+                n += s.count;
+                self.stats[4] += sel.visited as f64;
+                self.stats[5] += sel.culled as f64;
+                self.stats[6] += s.ground.resident() as f64;
+                self.stats[7] += s.pager.resident() as f64;
+                self.stats[9] = sel.range0 as f64;
+            }
+            // heights before pictures, the survey before the country
+            w.wanted.clear();
+            for key in self.layers.wanted() {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
+            // the buildings' mesh, once their layer is on
+            if let Some((_, key, true)) = self.layers.solids().filter(|_| self.built.count().is_none()) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
+            // the trees' table, once their layer is on
+            if let Some((_, key, true)) = self.layers.trees().filter(|_| self.forest.count().is_none()) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
+            for (name, list) in wanted_h.iter().chain(wanted_i.iter()) {
+                for id in list {
+                    let key = pack::tile_key(name, id.z, id.x, id.y);
+                    if let Some(file) = w.names.get(&key) {
+                        w.wanted.push(format!("{key} {file}"));
+                    }
+                }
+            }
+            self.stats[8] = w.wanted.len() as f64;
+            t1 = now();
+        }
+        // what each layer draws this frame: the cells in view, laid on the ground where they need it,
+        // for a few milliseconds a frame (what is left is owed a frame)
+        let ft_px = self.rig.cam.ft_per_px() * self.scale;
+        // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
+        // tilted view the ground nearest the eye is about twice as fine as the target's
+        let detail = ft_px * if self.rig.cam.elevation < 1.45 { 0.375 } else { 0.75 };
+        let mut owed = false;
+        if let Some(w) = self.world.as_ref() {
+            let t = now();
+            // the trees in view, each cell of them at the level of detail its distance calls for
+            let fade = self.tree_fade();
+            let shown = fade > 0.0 && self.layers.trees().is_some_and(|t| t.2);
+            let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
+            self.built.shown = fade > 0.0 && self.layers.solids().is_some_and(|t| t.2);
+            self.stats[16] = stood as f64;
+            self.stats[17] = faces as f64;
+            let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
+            self.stats[13] = drawn as f64;
+            self.stats[14] = now() - t;
+            self.stats[15] = laid as f64;
+            owed = more;
+        }
+        if owed {
+            // not everything in view was ready: the page is told the view is not at rest
+            self.dirty = true;
+            self.stats[10] = 1.0;
+        }
+        // this frame's names
+        self.stats[12] = match self.world.as_ref() {
+            Some(w) => self.layers.place_labels(&self.device, &self.queue, &self.rig.cam, self.rig.size(), self.rig.cam.ft_per_px() * self.scale, self.cfg.z_scale, &Lands(&w.sources, self.cfg.z_scale)) as f64,
+            None => 0.0,
+        };
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            _ => {
+                self.surface.configure(&self.device, &self.config);
+                self.dirty = true;
+                return Ok(self.stats.to_vec());
+            }
+        };
+        let color = frame.texture.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                }), Some(wgpu::RenderPassColorAttachment {
+                    view: &self.reach,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(w) = self.world.as_ref() {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(1, &self.volume_bind, &[]);
+                pass.set_vertex_buffer(0, self.grid_vb.slice(..));
+                pass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint16);
+                let order: Vec<&Source> = if self.debug & 4 != 0 { w.sources.iter().rev().collect() } else { w.sources.iter().collect() };
+                for s in order.into_iter().filter(|s| s.count > 0 && (self.debug & 2 == 0 || s.around)) {
+                    pass.set_bind_group(0, &s.bind, &[]);
+                    pass.set_vertex_buffer(1, s.instances.slice(..s.count * stride));
+                    pass.draw_indexed(0..self.grid_indices, 0, 0..s.count as u32);
+                }
+            }
+            // what stands on the ground, against the ground's own depth
+            self.forest.draw(&mut pass);
+            self.built.draw(&mut pass);
+            self.strip.draw(&mut pass);
+            pass.set_pipeline(&self.sky);
+            pass.set_bind_group(0, &self.sky_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            // the layers, over the picture and reading the depth the ground left
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("layers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.layers.draw(&mut pass, ft_px);
+            self.layers.draw_labels(&mut pass);
+        }
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+
+        self.stats[0] = n as f64;
+        self.stats[1] = n as f64 * self.grid_indices as f64 / 3.0;
+        self.stats[2] = t1 - t0;
+        self.stats[3] = now() - t0;
+        self.stats[11] = 1.0;
+        Ok(self.stats.to_vec())
+    }
+
+    /// Resolves when the GPU has finished the work submitted so far.
+    pub fn gpu_idle(&self) -> js_sys::Promise {
+        let queue = self.queue.clone();
+        js_sys::Promise::new(&mut move |resolve, _reject| {
+            queue.on_submitted_work_done(move || {
+                let _ = resolve.call0(&JsValue::NULL);
+            });
+        })
+    }
+}
+
+fn make_reach(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("ground depth"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: GROUND_DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// How many layers to give a square array texture. NEVER a multiple of six:
+/// the WebGL backend takes a square array of 6n layers for a cube-map array,
+/// which WebGL2 does not have, and every use of the texture then fails with
+/// nothing but a console warning (the ground simply is not drawn).
+fn array_layers(want: u32, max: u32) -> u32 {
+    let n = want.min(max).max(1);
+    if n % 6 == 0 {
+        n - 1
+    } else {
+        n
+    }
+}
+
+fn make_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// The one mesh: `q * q` quads with vertices at integer grid positions, and a
+/// skirt — every edge vertex again, flagged, to be hung below the edge.
+fn make_grid(device: &wgpu::Device, queue: &wgpu::Queue, q: u32) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+    let n = q + 1;
+    let mut v: Vec<f32> = Vec::with_capacity(((n * n + 4 * n) * 3) as usize);
+    for j in 0..n {
+        for i in 0..n {
+            v.extend_from_slice(&[i as f32, j as f32, 0.0]);
+        }
+    }
+    let mut ix: Vec<u16> = Vec::with_capacity((q * q * 6 + 4 * q * 6) as usize);
+    for j in 0..q {
+        for i in 0..q {
+            let a = (j * n + i) as u16;
+            let b = a + 1;
+            let c = a + n as u16;
+            let d = c + 1;
+            // split along the diagonal that keeps the morph symmetric
+            if (i + j) % 2 == 0 {
+                ix.extend_from_slice(&[a, b, d, a, d, c]);
+            } else {
+                ix.extend_from_slice(&[a, b, c, b, d, c]);
+            }
+        }
+    }
+    // the four edges: south, north, west, east
+    let edges: [Box<dyn Fn(u32) -> (u32, u32)>; 4] = [Box::new(|k| (k, 0)), Box::new(move |k| (k, q)), Box::new(|k| (0, k)), Box::new(move |k| (q, k))];
+    for edge in edges.iter() {
+        let base = (v.len() / 3) as u16;
+        for k in 0..n {
+            let (i, j) = edge(k);
+            v.extend_from_slice(&[i as f32, j as f32, 1.0]);
+        }
+        for k in 0..q {
+            let (i0, j0) = edge(k);
+            let (i1, j1) = edge(k + 1);
+            let (a, b) = ((j0 * n + i0) as u16, (j1 * n + i1) as u16);
+            let (sa, sb) = (base + k as u16, base + k as u16 + 1);
+            ix.extend_from_slice(&[a, b, sb, a, sb, sa]);
+        }
+    }
+    let vb = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid vb"),
+        size: (v.len() * 4) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&vb, 0, bytemuck::cast_slice(&v));
+    let ib = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid ib"),
+        size: (ix.len() * 2) as u64,
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&ib, 0, bytemuck::cast_slice(&ix));
+    (vb, ib, ix.len() as u32)
+}
+
+/// Milliseconds a frame may spend laying layer instances on the ground.
+const LAY_MS: f64 = 4.0;
+/// A view that has been moving this long without a rest is given its heavy
+/// work anyway: a layer must not wait for ever on a hand that never stops.
+const PATIENCE_MS: f64 = 1500.0;
+
+fn now() -> f64 {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
+        .ok()
+        .and_then(|p| p.dyn_into::<web_sys::Performance>().ok())
+        .map(|p| p.now())
+        .unwrap_or(0.0)
+}
+
+/// A block of colour as the ground's shader takes it: `size` cells across, up and down, premultiplied RGBA.
+fn volume_group(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, size: [u32; 3], rgba: &[u8]) -> wgpu::BindGroup {
+    let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("volume"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) },
+        extent,
+    );
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("volume"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("volume"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D3), ..Default::default() })) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ],
+    })
+}

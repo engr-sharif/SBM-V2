@@ -1,0 +1,21 @@
+[package]
+name = "sbmm-web"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sbmm-core = { path = "../sbmm-core" }
+sbmm-kernels = { path = "../sbmm-kernels" }
+glam.workspace = true
+bytemuck.workspace = true
+serde_json.workspace = true
+wgpu = { version = "30", default-features = false, features = ["std", "webgpu", "webgl", "wgsl"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = ["Window", "Performance", "HtmlCanvasElement", "OffscreenCanvas", "ImageBitmap", "console", "WorkerGlobalScope"] }

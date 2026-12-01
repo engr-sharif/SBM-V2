@@ -1,0 +1,12 @@
+[package]
+name = "sbmm-core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+bytemuck.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true

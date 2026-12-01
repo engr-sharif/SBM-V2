@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1013">
+<title>SBMM Site Explorer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1013'/%3E%3Cpath d='M5 22l7-9 5 6 3-4 7 7' fill='none' stroke='%235cc8c2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="The site"></canvas>
+<div id="progress" aria-hidden="true"></div>
+<header id="brand"><b>SBMM</b><span>Site Explorer</span><em>V2 preview</em></header>
+<button id="layersBtn" class="glass" title="Layers (L)" aria-pressed="true" hidden>
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4 3 9l9 5 9-5-9-5ZM3 14l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
+  Layers <b>0</b>
+</button>
+<aside id="layers" class="glass" aria-label="Layers">
+  <header><span>Layers</span><button class="close" aria-label="Close">×</button></header>
+  <div class="body"></div>
+</aside>
+<nav id="tools" class="glass" aria-label="Measure">
+  <button data-tool="distance" title="Distance (D)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 18 18 4M4 18v-4M4 18h4M18 4v4M18 4h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Distance</span>
+  </button>
+  <button data-tool="area" title="Area (A)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 8 13 4l6 6-3 9-10-2Z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Area</span>
+  </button>
+  <button data-tool="point" title="Point — the ground at a place (P)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="currentColor"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Point</span>
+  </button>
+  <button data-tool="raindrop" title="Raindrop — where water set down here goes (R)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3.5c3.2 4.2 5.5 7.3 5.5 10.2a5.5 5.5 0 0 1-11 0c0-2.9 2.3-6 5.500-10.2Z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Raindrop</span>
+  </button>
+  <button data-tool="fence" title="Fence — a section through the borings along a line (F)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 9c4-3 7 2 10 0s5-2 8 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6 8v11M12 9.5v9.5M18 8v11" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg><span>Fence</span>
+  </button>
+  <button data-tool="boundary" title="Trace — a pile's edge, a contour or a toe, read off the ground at a click (B)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 15c0-5 3-9 8-9s7 3 6 7-5 6-9 6-5-1-5-4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="2.600 2.200" stroke-linecap="round"/><circle cx="12" cy="12.500" r="1.800" fill="currentColor"/></svg><span>Trace</span>
+  </button>
+  <i class="sep"></i>
+  <button data-tool="dimension" title="Dimension — two points, then where its line stands (M)" aria-label="Dimension" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 9h16M4 5v13M20 5v13M4 9l3-2.2M4 9l3 2.200M20 9l-3-2.200M20 9l-3 2.200" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <button data-tool="text" title="Text — words at a place (T)" aria-label="Text" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 7V5h14v2M12 5v14M9 19h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <button data-tool="redline" title="Redline — draw on the view with the pointer held down" aria-label="Redline" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 19c3-1 3-6 6-6s2 4 5 3 3-7 5-9" fill="none" stroke="#ff6b5c" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <button id="photoBtn" title="Photograph — keep a picture where it was taken (its own GPS tag, else this device, else the view)" aria-label="Photograph">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 8h3l1.500-2h7L17 8h3v11H4Z" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/><circle cx="12" cy="13.300" r="3.300" fill="none" stroke="currentColor" stroke-width="1.600"/></svg>
+  </button>
+  <i class="sep"></i>
+  <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M8 7 4 11l4 4M4 11h10a5 5 0 0 1 0 10h-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="m16 7 4 4-4 4M20 11H10a5 5 0 0 0 0 10h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+</nav>
+<div id="mode" class="glass" role="status" hidden><b></b><span class="v"></span><span class="d"></span><em></em><input id="typed" type="text" autocomplete="off" spellcheck="false" hidden></div>
+<div id="toast" class="glass" role="status" hidden></div>
+<div id="tip" hidden></div>
+<aside id="card" class="glass" hidden></aside>
+<nav id="nav" aria-label="View">
+  <button id="compass" title="North up (N)" aria-label="North up">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><g id="needle"><path d="M16 4 L20.5 16 L16 14.2 L11.5 16 Z" fill="#ff6b5c"/><path d="M16 28 L20.5 16 L16 17.8 L11.5 16 Z" fill="#c9d6da" opacity=".55"/></g></svg>
+  </button>
+  <button id="tilt" title="Plan or 3D (3)" aria-label="Plan or 3D">3D</button>
+  <span class="sep"></span>
+  <button id="zin" title="Zoom in (+)" aria-label="Zoom in">+</button>
+  <button id="zout" title="Zoom out (−)" aria-label="Zoom out">−</button>
+  <button id="home" title="The whole site (Home)" aria-label="The whole site">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6.5 10v9h11v-9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+</nav>
+<footer id="status">
+  <span id="scale"><i></i><b>—</b></span>
+  <span id="coords">—</span>
+</footer>
+<aside id="perf" hidden></aside>
+<div id="fatal" hidden></div>
+<div id="gate" hidden>
+  <form class="glass" autocomplete="off">
+    <header><b>SBMM</b><span>Site Explorer</span></header>
+    <p>Sulphur Bank Mercury Mine · OU1</p>
+    <label for="gatePw">Password</label>
+    <div class="field"><input id="gatePw" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="gateNote"><button type="submit" aria-label="Unlock">→</button></div>
+    <div id="gateNote" class="note" role="alert"></div>
+    <div class="state">Loading the site…</div>
+  </form>
+</div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
