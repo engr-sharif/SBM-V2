@@ -66,6 +66,11 @@ pub enum Note {
     Pad { z: f64, ratio: f64, #[serde(default)] grade_pct: f64, #[serde(default)] grade_dir: f64 },
     /// For a line: cross-sections along it — how far apart, how wide.
     Sections { interval: f64, width: f64 },
+    /// For a point: a photograph taken there — the picture (a data URL, made
+    /// small enough to keep), when it says it was taken, and how it was
+    /// placed: `exif` (its own GPS tag), `device` (where the device was) or
+    /// `tap` (where the view was looking).
+    Photo { img: String, #[serde(default, skip_serializing_if = "Option::is_none")] taken: Option<String>, source: String },
 }
 
 /// The height words are given in a drawing when nothing says otherwise, feet.
@@ -416,6 +421,7 @@ impl Store {
             Note::Dim { off } if pts.len() >= 2 && off.is_finite() => (Kind::Line, pts[..2].to_vec(), "Dim"),
             Note::Text { text, size_ft } if !pts.is_empty() && !text.trim().is_empty() && size_ft.is_finite() => (Kind::Point, pts[..1].to_vec(), ""),
             Note::Ink if pts.len() >= 2 => (Kind::Line, pts.to_vec(), "Redline"),
+            Note::Photo { img, .. } if !pts.is_empty() && img.starts_with("data:image/") => (Kind::Point, pts[..1].to_vec(), "Photo"),
             _ => return None,
         };
         if kind == Kind::Line && pts.windows(2).all(|w| w[0] == w[1]) {
@@ -465,7 +471,7 @@ impl Store {
             (Some(Note::Sections { interval, width }), Kind::Line) => interval.is_finite() && width.is_finite() && *interval > 0.0 && *width > 0.0,
             _ => false,
         };
-        let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink));
+        let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink | Note::Photo { .. }));
         if !fits || !plain || f.note.as_deref() == plan.as_ref() {
             return false;
         }
@@ -618,9 +624,9 @@ impl Store {
     /// are lines, an area and a volume are areas, a spot is a point, and a
     /// raindrop's run is kept as it was traced, a fence is a fence, a dimension
     /// a dimension, words are words, a redline is a stroke, a design pad is
-    /// its footprint with the pad planned on it, and sections are their line
-    /// with their spacing; what this app does not keep yet — photographs —
-    /// is left, and counted.
+    /// its footprint with the pad planned on it, sections are their line with
+    /// their spacing, and a photograph is its place with its picture; what
+    /// this app does not keep is left, and counted.
     pub fn open(&mut self, json: &str) -> Result<Opened, String> {
         let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a session file: {e}"))?;
         let list = match &v {
@@ -647,6 +653,17 @@ impl Store {
                     "spot" => Some((Kind::Point, name, pts, None, None, None)),
                     "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))), None, None)),
                     "fence" => Some((Kind::Line, name, pts, None, Some(Box::new(fence_of_v1(&f["props"]))), None)),
+                    // a photograph: where it was taken, with the picture it carries (the full one, else its thumbnail)
+                    "photo" if !pts.is_empty() => {
+                        let p = &f["props"];
+                        match p["img"].as_str().or(p["thumb"].as_str()).filter(|i| i.starts_with("data:image/")) {
+                            Some(img) => Some((Kind::Point, name, pts, None, None, Some(Box::new(Note::Photo { img: img.to_string(), taken: p["taken"].as_str().filter(|t| !t.is_empty()).map(String::from), source: p["source"].as_str().unwrap_or("tap").to_string() })))),
+                            None => {
+                                leave(&mut out, "photo without its picture");
+                                None
+                            }
+                        }
+                    }
                     // a pad: its footprint, with what was graded on it (a copy of the ground is only its outline)
                     "surface" if pts.len() >= 3 => {
                         let p = &f["props"];
@@ -690,6 +707,7 @@ impl Store {
                 match note.as_deref() {
                     Some(Note::Dim { .. }) => self.numbered("Dim"),
                     Some(Note::Ink) => self.numbered("Redline"),
+                    Some(Note::Photo { .. }) => self.numbered("Photo"),
                     _ => self.name_for(kind),
                 }
             };
@@ -824,7 +842,7 @@ impl Store {
 
     /// The features as a layer to draw and to pick: classes 0 line, 1 area,
     /// 2 point, 3 a raindrop's run over the ground, 4 a fence's line, 5 a
-    /// dimension, 6 words, 7 a stroke drawn by hand; a feature's place in the
+    /// dimension, 6 words, 7 a stroke drawn by hand, 8 a photograph; a feature's place in the
     /// layer is its place in the store. `label` gives what is written beside each.
     pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
@@ -846,6 +864,10 @@ impl Store {
                 }
                 Some(Note::Text { .. }) => {
                     l.push_point(6, &text, f.pts[0]);
+                    continue;
+                }
+                Some(Note::Photo { .. }) => {
+                    l.push_point(8, &text, f.pts[0]);
                     continue;
                 }
                 Some(Note::Ink) if f.kind == Kind::Line => {
@@ -1140,6 +1162,12 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
                             p.insert("text".into(), json!(text));
                             p.insert("size_ft".into(), json!(size_ft));
                         }
+                        // a photograph leaves as where and when: the picture stays in the session
+                        Some(Note::Photo { taken, source, .. }) => {
+                            p.insert("tool".into(), json!("photo"));
+                            p.insert("placed".into(), json!(source));
+                            p.extend(taken.as_ref().map(|t| ("taken".to_string(), json!(t))));
+                        }
                         _ => {
                             p.insert("tool".into(), json!("point"));
                         }
@@ -1358,6 +1386,7 @@ pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
         let name = if f.name.contains([',', '"', '\n']) { format!("\"{}\"", f.name.replace('"', "\"\"")) } else { f.name.clone() };
         let (kind, len, area) = match f.kind {
             Kind::Point if matches!(f.note.as_deref(), Some(Note::Text { .. })) => ("text", None, None),
+            Kind::Point if matches!(f.note.as_deref(), Some(Note::Photo { .. })) => ("photo", None, None),
             Kind::Point => ("point", None, None),
             Kind::Line if f.fence.is_some() => ("fence", Some(m.length), None),
             Kind::Line if matches!(f.note.as_deref(), Some(Note::Dim { .. })) => ("dimension", Some(m.length), None),
@@ -1609,7 +1638,7 @@ mod tests {
             y1 = O[1] + 10.0
         );
         let o = s.open(&v1).unwrap();
-        assert_eq!((o.took, o.left.clone()), (4, vec![("photo".to_string(), 1), ("surface".to_string(), 2), ("without points".to_string(), 1)]));
+        assert_eq!((o.took, o.left.clone()), (4, vec![("photo without its picture".to_string(), 1), ("surface".to_string(), 2), ("without points".to_string(), 1)]));
         let f = s.features();
         assert_eq!(f.iter().map(|f| (f.kind, f.name.as_str())).collect::<Vec<_>>(), [(Kind::Point, "Here already"), (Kind::Line, "Line 1"), (Kind::Area, "Pile"), (Kind::Point, "Point 1"), (Kind::Line, "Raindrop 4")]);
         let flow = f[4].flow.as_ref().unwrap();
@@ -1912,10 +1941,27 @@ mod tests {
             { "type": "surface", "name": "Bench", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0], [6371100.0, 2129100.0]], "props": { "kind": "plane", "padZ": 1382.5, "ratio": 2, "gradePct": 2, "gradeDirDeg": 90 } },
             { "type": "surface", "name": "As it is", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0], [6371100.0, 2129100.0]], "props": { "kind": "existing" } },
             { "type": "photo", "name": "IMG_1", "pts": [[6371000.0, 2129000.0]] },
+            { "type": "photo", "name": "", "pts": [[6371020.0, 2129010.0]], "props": { "thumb": "data:image/jpeg;base64,/9j/AA==", "taken": "2026-08-14 09:41:07", "source": "exif", "note": "" } },
+            { "type": "gizmo", "name": "?", "pts": [[6371000.0, 2129000.0]] },
         ] });
         let mut s = Store::default();
         let got = s.open(&file.to_string()).unwrap();
-        assert_eq!((got.took, got.left.clone()), (7, vec![("photo".to_string(), 1)]));
+        assert_eq!((got.took, got.left.clone()), (8, vec![("photo without its picture".to_string(), 1), ("gizmo".to_string(), 1)]));
+        {
+            let ph = &s.features()[7];
+            assert_eq!((ph.kind, ph.name.as_str()), (Kind::Point, "Photo 1"));
+            assert_eq!(ph.note.as_deref(), Some(&Note::Photo { img: "data:image/jpeg;base64,/9j/AA==".into(), taken: Some("2026-08-14 09:41:07".into()), source: "exif".into() }));
+            // it leaves as where and when, without its picture; and is a point in a drawing
+            let g: serde_json::Value = serde_json::from_str(&geojson(&s.features()[7..], &Ramp, None)).unwrap();
+            let p = &g["features"][0]["properties"];
+            assert_eq!((p["tool"].as_str(), p["placed"].as_str(), p["taken"].as_str(), p.get("img")), (Some("photo"), Some("exif"), Some("2026-08-14 09:41:07"), None));
+            assert!(csv(&s.features()[7..], &Ramp).lines().nth(1).unwrap().starts_with("Photo 1,photo,"));
+            assert!(s.layer(|f| f.name.clone()).features[7].class == 8);
+        }
+        // a photograph is added at a place with its picture, and not without one
+        assert!(s.add_note("", &[at(1.0, 1.0)], Note::Photo { img: "data:image/jpeg;base64,AAAA".into(), taken: None, source: "tap".into() }).is_some());
+        assert!(s.add_note("", &[at(1.0, 1.0)], Note::Photo { img: "http://elsewhere/x.jpg".into(), taken: None, source: "tap".into() }).is_none());
+        assert_eq!(s.undo().as_deref(), Some("add Photo 2"));
         {
             let f = s.features();
             assert_eq!((f[4].kind, f[4].note.as_deref()), (Kind::Line, Some(&Note::Sections { interval: 25.0, width: 200.0 })));

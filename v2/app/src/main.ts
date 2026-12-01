@@ -15,6 +15,7 @@ import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachSection, type Section } from "./section.ts";
 import { attachLogSheet } from "./logsheet.ts";
+import { attachPhotos } from "./photo.ts";
 import { attachEarth } from "./earth.ts";
 import { attachStorm } from "./storm.ts";
 import { attachLayers } from "./layers.ts";
@@ -148,6 +149,8 @@ async function start(): Promise<void> {
   const locate = attachLocate(engine, kick, tools.say);
   attachKeys();
   const logsheet = attachLogSheet(engine, stream, kick);
+  const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
+  document.getElementById("photoBtn")!.onclick = () => photos.pick();
   const earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep });
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
@@ -205,9 +208,11 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, storm, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, storm, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
+    /** The report sheet of what has been made, as the document its button prints. */
+    report: () => panel?.report() ?? "",
     get frames() { return frames; },
     get stats() { return stats; },
     /** Resolves once the view is still: nothing moving, nothing wanted, nothing on its way. */

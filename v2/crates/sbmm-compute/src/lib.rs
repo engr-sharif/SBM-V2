@@ -97,6 +97,11 @@ enum Job {
     Pad { ask: earth::PadAsk, solved: Option<(f64, u32)> },
     /// Cross-sections along a line.
     Sections { align: Vec<[f64; 2]>, interval: f64, width: f64 },
+    /// What each storm conduit can carry flowing full, or what is not yet
+    /// surveyed that would say; `broken` names conduits taken not to work.
+    Pipes { broken: Vec<String> },
+    /// The whole gridded TEM model, for a file that carries all of it.
+    TemGrid { how: tem::How },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -329,6 +334,8 @@ pub struct Host {
     got: HashMap<String, Vec<u8>>,
     /// The storm network, once a job has needed it; `Some(None)`: the pack has none.
     network: Option<Option<Network>>,
+    /// What each conduit of the network is made of, by link.
+    materials: Vec<Option<String>>,
     /// What the August-2026 survey measured at the impoundment, which travels with the network.
     facts: Option<SurveyFacts>,
     /// The TEM soundings, once a job has needed them (`Some(None)`: the pack has none),
@@ -359,7 +366,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -443,6 +450,8 @@ impl Host {
             }
             Some("boundary") => Job::Boundary { how: j["how"].as_str().and_then(shape::How::of).ok_or("a boundary is a pile's, a contour or a toe")?, x: num("x")?, y: num("y")? },
             Some("catchment") => Job::Catchment { x: num("x")?, y: num("y")? },
+            Some("pipes") => Job::Pipes { broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default() },
+            Some("temgrid") => Job::TemGrid { how: tem::How::from_json(&j)? },
             Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
             Some("sections") => {
                 let align: Vec<[f64; 2]> = j["align"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
@@ -576,6 +585,7 @@ impl Host {
                 let text = std::str::from_utf8(&bytes).map_err(|e| Step::Fail(format!("the storm network: {e}")))?;
                 let net = storm::from_json(text).map_err(|e| Step::Fail(format!("the storm network: {e}")))?;
                 self.facts = storm::facts_in(text);
+                self.materials = storm::materials_in(text);
                 self.network = Some(Some(net));
                 Ok(())
             }
@@ -663,6 +673,22 @@ impl Host {
             Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
             Job::Catchment { x, y } => self.catchment_of(*x, *y),
             Job::Pad { ask, solved } => self.pad(ask, solved),
+            Job::Pipes { broken } => {
+                if let Err(step) = self.network() {
+                    return step;
+                }
+                match self.network.as_ref().and_then(|n| n.as_ref()) {
+                    Some(net) => Step::Done(shape::pipes_json(net, &self.materials, broken)),
+                    None => Step::Fail("This pack has no storm network.".into()),
+                }
+            }
+            Job::TemGrid { how } => {
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                Step::Done(tem::grid_json(s, r))
+            }
             Job::Sections { align, interval, width } => self.sections(align, *interval, *width),
             Job::Volume { ring } => {
                 let (mut b0, mut b1) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);

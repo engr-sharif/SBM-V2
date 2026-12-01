@@ -822,7 +822,45 @@ pages). Two more ports wait for their place on the page: the EXIF reader a
 photograph is placed by (`exif.ts`) and the TEM model as a VTK file
 (`temvtk.ts`, byte for byte).
 
-About 340 native tests cover the rules. Known and not yet done: the photograph is
+**A photograph kept where it was taken.** The camera button takes pictures
+(the camera itself, on a phone) and keeps each as a point with its picture:
+placed by the picture's own GPS tag through the site's affine, else where the
+device is (if it is being followed), else where the view is looking — and its
+card says which of the three, because they are not equally sure, with when
+the picture says it was taken. The picture is kept upright and no larger than
+1,600 pixels on its long side, in the session (which grows with it); it
+leaves in GeoJSON as where and when, without the picture. The current app's
+photographs open with theirs. The EXIF reader is the current app's, value
+for value over 97 hand-made files and 4,000 spoiled ones.
+
+**A sheet of the work.** *Report*, beside the exports, prints what has been
+made: the view as it stands (drawn then, with whose it is in its corner), and
+a section a feature with its card's rows — a photograph with its picture —
+on Letter pages, the planning-level caveat once at the foot. The numbers are
+the cards' own; nothing is worked out for the sheet.
+
+**A fence through borings named.** With the fence tool in hand, the holes are
+typed in its line — `9 sb10 SB-11` — and the fence runs hole to hole in that
+order, taking those holes and no others (the current app's `FENCE SB-9 SB-10
+SB-11`). A name that is not on the view is said, not skipped.
+
+**What a storm pipe can carry.** A conduit's card says what it carries
+flowing full — Manning's equation — where its size, its material and a slope
+of one kind are known, and where one is not, which: of the 27 conduits two
+have all three today (the impoundment's two mains, 29 cfs each, lidar ground
+at both ends and so provisional), and every other says what is not yet
+surveyed. A surveyed invert against lidar ground is no slope. The job is the
+current app's (`js/pipes.js` `jobFor` and the `hydraulics` kernel); the pack
+now carries each conduit's material beside its size. No design flow is put
+through the pipes here, so there is no grade line.
+
+**The TEM model as a file.** *VTK*, beside the slice's grid, writes the whole
+gridded model as a legacy-ASCII VTK structured grid — a point a node and
+layer at the layer's mid-depth under the model's own ground, double
+precision because an easting is 6.37 million feet — byte for byte the
+current app's file.
+
+About 345 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

@@ -739,7 +739,9 @@ fn run() -> R<()> {
                 Some(f) => println!("survey facts: water {:?} ft, pipe inverts {:?} ft, sandbag crest {:?} ft", f.water_level, f.pipe_invert, f.wall_crest),
                 None => println!("no data/datasets/ds_survey_2026.json with a water-level shot: the overtopping analysis is the lidar's alone"),
             }
-            let b = sbmm_compute::storm::to_json_with(&net, facts.as_ref()).into_bytes();
+            let made_of = sbmm_compute::storm::materials_of(&d);
+            println!("pipe materials recorded: {} of {} conduits", made_of.iter().filter(|m| m.is_some()).count(), made_of.len());
+            let b = sbmm_compute::storm::to_json_full(&net, facts.as_ref(), &made_of).into_bytes();
             vchunks.push((sbmm_compute::storm::CHUNK.to_string(), chunk_name(&b), b));
         }
         Err(_) => println!("no data/storm_network.json: the storm network is not packed"),

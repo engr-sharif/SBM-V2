@@ -702,3 +702,48 @@ fn sections_along_a_line_are_the_current_apps() {
     assert!(b["rows"][2][0].as_str().unwrap().starts_with("Cut to the residential excavation bottom"), "{}", b["rows"][2][0]);
     assert!(h.start(r#"{"kind":"sections","align":[[0,0],[100000,0]],"interval":5}"#).is_err());
 }
+
+/// What the storm conduits can carry is the current app's (`secHydraulics`, the site network):
+/// two of the 27 have a size, a material and a slope of one kind — the impoundment's two mains,
+/// lidar ground to lidar ground, so provisional — and every other says what is not yet surveyed.
+#[test]
+fn what_the_storm_pipes_can_carry_is_the_current_apps() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (p, _) = run(&mut h, &pack, r#"{"kind":"pipes"}"#);
+    let c = p["conduits"].as_array().unwrap();
+    assert_eq!((c.len(), p["known"].as_u64(), p["total"].as_u64()), (27, Some(2), Some(27)));
+    let of = |id: &str| c.iter().find(|x| x["id"] == id).unwrap_or_else(|| panic!("no conduit {id}"));
+    let (n, s) = (of("herman_main_n"), of("herman_main_s"));
+    assert!((n["capacity_cfs"].as_f64().unwrap() - 29.16).abs() < 0.01 && (s["capacity_cfs"].as_f64().unwrap() - 29.25).abs() < 0.01, "{} {}", n["capacity_cfs"], s["capacity_cfs"]);
+    assert!(n["provisional"] == true && n["rows"][0][1] == "24 in HDPE" && n["rows"][2][1].as_str().unwrap().ends_with("provisional"), "{}", n["rows"]);
+    // a surveyed invert against lidar ground is no slope; a size with no material has no roughness
+    assert_eq!(of("herman_pipe_s")["unknown"], "slope");
+    assert!(of("herman_pipe_s")["rows"][1][1].as_str().unwrap().starts_with("none: a surveyed invert at one end"));
+    assert_eq!(of("storm_main_upper")["unknown"], "roughness");
+    assert_eq!(of("storm_main_upper")["rows"][0][1], "30 in · material not recorded");
+    assert!(of("green_outlet")["rows"][2][1].as_str().unwrap().starts_with("unknown — survey pending: diameter, roughness"));
+    assert_eq!(p["inlets"].as_array().unwrap().len(), 11);
+    assert!(p["inlets"].as_array().unwrap().iter().all(|i| i["said"] == "unknown — grate size not surveyed"));
+    assert_eq!(p["said"], "2 of 27 conduits have a full-flow capacity, provisional; the rest await survey");
+}
+
+/// The whole gridded model leaves the worker as it stands: the grid of the slice job, a value a
+/// node and layer.
+#[test]
+fn the_whole_tem_model_is_handed_over_for_a_file() {
+    use base64::Engine as _;
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (g, _) = run(&mut h, &pack, r#"{"kind":"temgrid"}"#);
+    let (nx, ny, nl) = (g["nx"].as_u64().unwrap() as usize, g["ny"].as_u64().unwrap() as usize, g["nl"].as_u64().unwrap() as usize);
+    assert_eq!((nx, ny, nl, g["method"].as_str()), (69, 79, 20, Some("krig")));
+    let bytes = |k: &str| base64::engine::general_purpose::STANDARD.decode(g[k].as_str().unwrap()).unwrap();
+    assert_eq!((bytes("mask").len(), bytes("surf").len(), bytes("log").len()), (nx * ny, nx * ny * 4, nx * ny * nl * 4));
+    assert_eq!(bytes("mask").iter().filter(|m| **m != 0).count(), 3305);
+    assert_eq!((g["top_ft"].as_array().unwrap().len(), g["bot_ft"].as_array().unwrap().len()), (nl, nl));
+    // a slice asked after it is read off the same grid: the soundings are gridded once
+    let before = h.gridded();
+    let _ = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":20}}"#);
+    assert_eq!(h.gridded(), before);
+}

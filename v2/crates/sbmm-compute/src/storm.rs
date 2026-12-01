@@ -66,6 +66,9 @@ struct Packed {
     links: Vec<PLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     survey: Option<PFacts>,
+    /// What each conduit is made of, by its place in `links` (none: not recorded).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    materials: Vec<Option<String>>,
 }
 
 /// The survey's facts from its dataset (`data/datasets/ds_survey_2026.json`),
@@ -135,9 +138,27 @@ pub fn to_json(n: &Network) -> String {
     to_json_with(n, None)
 }
 
+/// What each conduit of `data/storm_network.json` is made of, in the order
+/// `from_source` reads them: the pipe's material as the drawing or the survey
+/// records it, none where neither does.
+pub fn materials_of(d: &Value) -> Vec<Option<String>> {
+    d["conduits"].as_array().map(|a| a.iter().map(|c| c["material"].as_str().filter(|m| !m.is_empty()).map(String::from)).collect()).unwrap_or_default()
+}
+
+/// The same, read back out of the packed network.
+pub fn materials_in(s: &str) -> Vec<Option<String>> {
+    serde_json::from_str::<Packed>(s).map(|p| p.materials).unwrap_or_default()
+}
+
 /// The network, and with it what the survey measured at the impoundment.
 pub fn to_json_with(n: &Network, facts: Option<&SurveyFacts>) -> String {
+    to_json_full(n, facts, &[])
+}
+
+/// The network, the survey's facts, and what each conduit is made of.
+pub fn to_json_full(n: &Network, facts: Option<&SurveyFacts>, materials: &[Option<String>]) -> String {
     let p = Packed {
+        materials: if materials.iter().any(|m| m.is_some()) { materials.to_vec() } else { Vec::new() },
         survey: facts.map(|f| PFacts { water_level: f.water_level, water_xy: f.water_xy, pipe_invert: f.pipe_invert, wall_crest: f.wall_crest }),
         capture_ft: n.capture_ft,
         nodes: n

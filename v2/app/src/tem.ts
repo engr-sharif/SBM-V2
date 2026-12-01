@@ -14,6 +14,7 @@
 
 import type { Compute } from "./compute.ts";
 import { gridZip, type Lies } from "./gridout.ts";
+import { modelVtk, METHOD_NAME } from "./temvtk.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 
 /** The layer a slice is drawn on, and the one a derived map is. */
@@ -408,7 +409,30 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   const sliceGrid = () => { const a = S.current(); return a ? gridOf(S.set.datum === "elev" && S.set.elev !== null ? `tem_slice_elev_${Math.round(S.set.elev)}ft` : `tem_slice_${String(S.set.depth).replace(".", "p")}ft`, a, [`Resistivity: ${a.said}.`, a.rows[2]?.[1] ?? ""]) : null; };
   const out = saver("Grid", "This slice as a grid for a GIS: an ESRI ASCII grid, its projection and what it is, in one zip", sliceGrid);
   out.classList.add("out");
-  box.append(seg, range, said, opts, cuts, out, note);
+  // the whole model, layer under layer, as a file a 3D viewer opens
+  const vtk = el("button", "here out", "VTK");
+  vtk.title = "The whole gridded model as a VTK file (a structured grid, a point a node and layer, State Plane feet): what a 3D viewer such as ParaView opens";
+  vtk.onclick = async () => {
+    vtk.disabled = true;
+    try {
+      type Packed = { nx: number; ny: number; x0: number; y0: number; dx: number; nl: number; top_ft: number[]; bot_ft: number[]; method: string; surf: string; mask: string; log: string };
+      const g = await compute.run<Packed>({ kind: "temgrid", method: S.set.method });
+      const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const f32 = (b64: string) => new Float32Array(bytes(b64).buffer);
+      const text = modelVtk({ nx: g.nx, ny: g.ny, x0: g.x0, y0: g.y0, dx: g.dx, nl: g.nl, top_ft: g.top_ft, bot_ft: g.bot_ft, surf: f32(g.surf), mask: bytes(g.mask), log: f32(g.log) }, METHOD_NAME[g.method] ?? g.method);
+      const a = el("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      a.download = `tem_model_${g.method}.vtk`;
+      a.dataset["bytes"] = String(text.length);
+      vtk.dataset["last"] = `${g.nx}x${g.ny}x${g.nl}:${text.length}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    } catch (e) {
+      vtk.title = e instanceof Error ? e.message : String(e);
+    }
+    vtk.disabled = false;
+  };
+  box.append(seg, range, said, opts, cuts, out, vtk, note);
 
   /** The controls say what is set; the slider's ends come from the model once one has been answered. */
   const paint = () => {

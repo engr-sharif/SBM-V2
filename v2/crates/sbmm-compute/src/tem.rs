@@ -308,6 +308,20 @@ pub const BLOCK_LAYERS: usize = 128;
 /// (each at the middle of its share of the record), every cell a step of the
 /// slice's own scale — so a cell of the block is the colour the slice has
 /// there — the north row first, 0 where the model does not reach.
+/// The whole gridded model, for a file that carries all of it: the grid, the
+/// layers' depths, and — as base64 of little-endian bytes — the model's
+/// ground (`surf`, f32), where it reaches (`mask`, u8) and log10 of the
+/// resistivity layer by layer (`log`, f32; NaN where there is none).
+pub fn grid_json(s: &Soundings, r: &TemResult) -> Value {
+    let b64 = |b: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(b);
+    let f32s = |v: &[f32]| b64(v.iter().flat_map(|x| x.to_le_bytes()).collect());
+    json!({
+        "nx": r.nx, "ny": r.ny, "x0": r.x0, "y0": r.y0, "dx": r.dx, "nl": r.nl, "top_ft": s.top_ft, "bot_ft": s.bot_ft,
+        "method": match r.method { TemMethod::Krig => "krig", TemMethod::Mc => "mc", TemMethod::Idw => "idw", TemMethod::Nn => "nn" },
+        "surf": f32s(&r.surf), "mask": b64(r.mask.clone()), "log": f32s(&r.log),
+    })
+}
+
 pub fn volume_json(s: &Soundings, r: &TemResult, blend: bool, layers: usize) -> Value {
     let v = values(r, s.range());
     let deep = s.deepest();

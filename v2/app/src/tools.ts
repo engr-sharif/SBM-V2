@@ -50,6 +50,8 @@ export type Tools = {
   setBroken(id: string, broken: boolean): void;
   /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0. */
   dropAt(x: number, y: number): Promise<number>;
+  /** A fence through the borings named ("SB-9 SB-10 SB-11", or "9 10 11"), in that order: its id, or 0. */
+  fenceThrough(names: string): number;
   /** Keep a shape worked out elsewhere as the user's own (an area, or a line), named and numbered: its id, or 0. */
   keep(name: string, pts: [number, number][], closed: boolean): number;
   /** What the user has made was changed from outside the tools: it is saved and shown again. */
@@ -82,7 +84,15 @@ const HINT: Record<string, string> = {
 /** The tools that are not sketches: nothing for Enter or a double-click to finish. */
 const NO_FINISH = new Set(["dimension", "text", "redline", "move", "copy", "rotate", "mirror", "offset"]);
 /** What is typed for a tool in the line at the foot of the view, and how it is asked for. */
-const TYPED: Record<string, string> = { text: "the words", rotate: "angle, degrees", offset: "distance, ft" };
+const TYPED: Record<string, string> = { text: "the words", rotate: "angle, degrees", offset: "distance, ft", fence: "or holes: SB-9 SB-10 SB-11" };
+
+/** A boring as it is typed, as it is named: 9, sb9, SB-9 and sb-6a are SB-9, SB-9, SB-9 and SB-6A. */
+export function holeName(typed: string): string {
+  const t = typed.trim().toUpperCase().replace(/\s+/g, "");
+  if (/^\d+[A-Z]?$/.test(t)) return `SB-${t}`;
+  const m = /^SB-?(\d+[A-Z]?)$/.exec(t);
+  return m ? `SB-${m[1]}` : t;
+}
 /** The raindrop is the page's own tool: a click is a job for the worker, not a point of a sketch. */
 const RAINDROP = "raindrop";
 /** So is the trace: a click asks the worker for a shape read off the ground there. */
@@ -159,8 +169,28 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     say();
     kick();
   };
+  /** A fence through the borings named, in the order named: each is found on the layers that have logs. */
+  const fenceThrough = (names: string): number => {
+    const want = names.split(/[\s,;]+/).filter(Boolean).map(holeName);
+    if (want.length < 2) { toast("A fence runs through two borings or more."); return 0; }
+    type L = { id: string; logs?: string | null };
+    const found = new Map<string, [number, number]>();
+    for (const l of (JSON.parse(engine.layers()) as { layers: L[] }).layers.filter(l => l.logs)) {
+      const ids = JSON.parse(engine.feature_names(l.id) || "[]") as string[], at = engine.feature_points(l.id);
+      ids.forEach((id, i) => { const [x, y] = [at[i * 2], at[i * 2 + 1]]; if (x !== undefined && y !== undefined && Number.isFinite(x) && Number.isFinite(y) && !found.has(id.toUpperCase())) found.set(id.toUpperCase(), [x, y]); });
+    }
+    const lost = want.filter(w => !found.has(w));
+    if (lost.length) { toast(`No boring called ${lost.join(", ")} on the view: is its layer switched on?`, 5000); return 0; }
+    const id = engine.work_add_fence(new Float64Array(want.flatMap(w => found.get(w)!)), want, "");
+    if (!id) { toast("Those borings do not make a line."); return 0; }
+    tool = ""; engine.tool("");
+    after();
+    api.onMade(id);
+    return id;
+  };
   typed.onkeydown = e => {
-    if (e.key === "Enter") { typed.blur(); e.preventDefault(); }
+    if (e.key === "Enter" && tool === "fence" && typed.value.trim()) { fenceThrough(typed.value); typed.blur(); e.preventDefault(); }
+    else if (e.key === "Enter") { typed.blur(); e.preventDefault(); }
     else if (e.key === "Escape") { typed.blur(); take(tool); e.preventDefault(); }
     e.stopPropagation();
   };
@@ -442,6 +472,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     catchmentAt: (x, y) => read({ kind: "catchment", x, y }, true),
     keep(name, pts, closed) { const id = engine.work_add(closed ? "area" : "distance", new Float64Array(pts.flat()), name); if (id) after(); return id; },
     touched: () => after(),
+    fenceThrough,
     open,
   };
   return api;

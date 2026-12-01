@@ -502,3 +502,6 @@ body.sectioned #card { max-height: calc(54% - 28px); }
 #card .pad button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #card .pad button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
 #card .pad button:disabled { opacity: 0.6; cursor: default; }
+/* A photograph on its card. */
+#card img.photo { display: block; width: calc(100% - 24px); max-height: 260px; object-fit: contain; margin: 2px 12px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); }
+#card dd.pending { color: var(--dim); }

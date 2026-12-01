@@ -136,6 +136,7 @@ fn label(f: &Feature, m: &Measure) -> String {
     match f.note.as_deref() {
         Some(Note::Text { text, .. }) => return text.clone(),
         Some(Note::Ink) => return String::new(),
+        Some(Note::Photo { .. }) => return f.name.clone(),
         _ => {}
     }
     match f.kind {
@@ -1013,6 +1014,13 @@ impl Engine {
                     (None, None, Some(Note::Dim { off })) => ("dimension", vec![fact("Length", length_text(m.length)), fact("Stands off", if *off == 0.0 { "on its points".into() } else { format!("{} to the {}", length_text(off.abs()), if *off > 0.0 { "right" } else { "left" }) })]),
                     (None, None, Some(Note::Text { text, .. })) => ("text", vec![fact("Text", text.clone()), fact("Easting", coord_text(f.pts[0][0])), fact("Northing", coord_text(f.pts[0][1]))]),
                     (None, None, Some(Note::Ink)) => ("redline", vec![fact("Length", length_text(m.length))]),
+                    (None, None, Some(Note::Photo { taken, source, .. })) => ("photo", vec![
+                        fact("Placed", match source.as_str() { "exif" => "from the photograph's own GPS tag", "device" => "where the device was", _ => "where the view was looking" }.into()),
+                        fact("Taken", taken.clone().unwrap_or_else(|| "not recorded".into())),
+                        fact("Ground", m.z0.map_or("no ground here".into(), elev_text)),
+                        fact("Easting", coord_text(f.pts[0][0])),
+                        fact("Northing", coord_text(f.pts[0][1])),
+                    ]),
                     (None, None, _) => (word(f.kind), rows(f.kind, &f.pts, &m)),
                 };
                 // what a table said of it follows what the ground says
@@ -1020,7 +1028,7 @@ impl Engine {
                 rows.extend(f.attrs.iter().map(|(k, v)| [k.clone(), v.clone()]));
                 let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows, "at": f.pts[0] });
                 // what can be done to it: the page offers these and no others
-                let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink));
+                let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink | Note::Photo { .. }));
                 let mut can: Vec<&str> = vec!["copy", "mirror"];
                 if f.flow.is_none() {
                     can.extend(["move", "rotate"]);
@@ -1082,6 +1090,37 @@ impl Engine {
             }
             None => 0.0,
         }
+    }
+
+    /// Keep a photograph at a place: its picture as a data URL, when it says
+    /// it was taken (empty: it does not say), and how it was placed (`exif`,
+    /// `device` or `tap`). Answers its id, 0 if it is not one.
+    pub fn work_add_photo(&mut self, x: f64, y: f64, img: &str, taken: &str, source: &str) -> f64 {
+        if !(x.is_finite() && y.is_finite()) {
+            return 0.0;
+        }
+        let note = Note::Photo { img: img.to_string(), taken: Some(taken.trim().to_string()).filter(|t| !t.is_empty()), source: source.to_string() };
+        match self.work.add_note("", &[[x, y]], note) {
+            Some(id) => {
+                self.sync_work();
+                id as f64
+            }
+            None => 0.0,
+        }
+    }
+
+    /// A photograph's picture (a data URL); empty for anything else.
+    pub fn work_photo(&self, id: f64) -> String {
+        match self.work.get(id as u64).and_then(|f| f.note.as_deref()) {
+            Some(Note::Photo { img, .. }) => img.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// A longitude and latitude (WGS84) as world feet, through the site's
+    /// affine; nothing if the pack does not say how.
+    pub fn to_plane(&self, lon: f64, lat: f64) -> Vec<f64> {
+        self.world.as_ref().and_then(|w| w.lonlat.as_ref()).and_then(|l| l.back(lon, lat)).map_or(Vec::new(), |p| p.to_vec())
     }
 
     /// Keep a raindrop's run: `{"pts": [[x, y]…], "flow": {…}}` as the trace

@@ -1360,6 +1360,94 @@ for (const mode of modes) {
       return { ok, said, took: after.length - before, kinds, undid, end: SBV2.tools.made().length === before, bad, badSaid: document.getElementById("toast").textContent };
     });
     check(mode, "a DXF drawing is opened into what is here as one edit; one that is not in State Plane feet is refused in words", dxfIn.ok && dxfIn.took > 5 && new RegExp(`^Opened ${dxfIn.took} from mine\\.dxf`).test(dxfIn.said) && dxfIn.kinds.includes("area") && dxfIn.kinds.includes("distance") && dxfIn.kinds.includes("text") && dxfIn.kinds.includes("redline") && dxfIn.undid === `open ${dxfIn.took} features` && dxfIn.end && !dxfIn.bad && /^local\.dxf: /.test(dxfIn.badSaid), JSON.stringify(dxfIn));
+    // ---- a table of points is opened the same way: a row a point of the user's own, with its columns
+    const csvIn = await S(() => {
+      const E = SBV2.engine, before = SBV2.tools.made().length;
+      const ok = SBV2.tools.open("Location,Easting,Northing,Hg (mg/kg)\nT-1,6371500,2129300,12.5\nT-2,6371520,2129310,\n,,,4\n", "pits.csv");
+      const said = document.getElementById("toast").textContent, m = SBV2.tools.made().slice(before);
+      const undid = E.work_undo();
+      const bad = SBV2.tools.open("a,b\n1,2\n", "odd.csv");
+      return { ok, said, names: m.map(x => x.name), kinds: m.map(x => x.kind), hg: m[0]?.rows.find(r => r[0] === "Hg (mg/kg)")?.[1], undid, bad, badSaid: document.getElementById("toast").textContent, end: SBV2.tools.made().length === before };
+    });
+    check(mode, "a CSV of points is opened into what is here as one edit: a row a point, named by its id and carrying its columns; a table whose columns do not say where is refused", csvIn.ok && csvIn.names.join() === "T-1,T-2" && csvIn.kinds.join() === "point,point" && csvIn.hg === "12.5" && /Opened 2 from pits\.csv · left: 1 rows without coordinates/.test(csvIn.said) && csvIn.undid === "open 2 features" && !csvIn.bad && /^odd\.csv: its columns do not say/.test(csvIn.badSaid) && csvIn.end, JSON.stringify(csvIn));
+
+    // ---- a photograph is kept where its own GPS tag says, with its picture; it travels in the session
+    const jpg = fs.readFileSync(path.resolve(HERE, "../../../test/fixtures/photo_exif.jpg")).toString("base64");
+    const shot = await S(async b64 => {
+      const E = SBV2.engine, bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const want = Array.from(E.to_plane(-122.66888086111112, 39.00603338888889));
+      const id = await SBV2.photos.take(bytes, "image/jpeg");
+      for (let k = 0; k < 100 && !document.querySelector("#card img.photo")?.naturalWidth; k++) await new Promise(r => setTimeout(r, 50));
+      const m = SBV2.tools.made().find(x => x.id === id), pic = document.querySelector("#card img.photo");
+      const kept = JSON.parse(SBV2.tools.session()).features.at(-1);
+      const notOne = await SBV2.photos.take(new TextEncoder().encode("not a picture"), "image/jpeg");
+      const out = { id, kind: m?.kind, name: m?.name, off: m ? Math.hypot(m.at[0] - want[0], m.at[1] - want[1]) : null, placed: m?.rows[0]?.[1], taken: m?.rows[1]?.[1], pic: pic ? [pic.naturalWidth, pic.naturalHeight] : null, kept: kept?.note?.is, keptPic: /^data:image\/jpeg;base64,/.test(kept?.note?.img ?? ""), notOne, said: document.getElementById("toast").textContent, report: SBV2.report() };
+      document.getElementById("card").hidden = true;
+      return { ...out, report: { sections: (out.report.match(/<section>/g) ?? []).length, made: SBV2.tools.made().length, figure: /<figure><img src="data:image\/jpeg;base64,[A-Za-z0-9+/]{2000,}/.test(out.report), photo: (out.report.match(/<section>.*?<\/section>/gs) ?? []).some(x => x.includes("Photograph") && x.includes('<img src="data:image/jpeg')), foot: /planning-level, 2 significant figures/.test(out.report) } };
+    }, jpg);
+    check(mode, "a photograph is kept where its own GPS tag says, with when it was taken and its picture on its card and in the session; what is not a picture makes nothing", shot.id > 0 && shot.kind === "photo" && shot.name === "Photo 1" && shot.off !== null && shot.off < 2 && /GPS tag/.test(shot.placed ?? "") && shot.taken === "2026-08-14 09:41:07" && shot.pic?.[0] > 8 && shot.kept === "photo" && shot.keptPic && shot.notOne === 0 && /not a picture/.test(shot.said), JSON.stringify({ ...shot, report: undefined }));
+    check(mode, "the report sheet is the view as it stands and a section a feature made, a photograph with its picture, the planning-level caveat at its foot", shot.report.sections === shot.report.made && shot.report.sections > 3 && shot.report.figure && shot.report.photo && shot.report.foot, JSON.stringify(shot.report));
+
+    // ---- a fence through borings named: typed in the fence tool's line, found on the layer that has their logs
+    const thru = await S(async () => {
+      const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025"));
+      const was = row().on;
+      E.set_layer(row().id, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !row().loaded; k++) await wait(50);
+      const lost = SBV2.tools.fenceThrough("SB-9 SB-999"), lostSaid = document.getElementById("toast").textContent;
+      return { was, id: row().id, lost, lostSaid };
+    });
+    await page.keyboard.press("f");
+    await page.fill("#typed", "9 sb10 SB-11"); await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !document.getElementById("section").hidden, null, { timeout: 30000 }).catch(() => {});
+    const thruMade = await S(async t => {
+      const m = SBV2.tools.made().find(x => x.kind === "fence" && x.fence?.through?.length === 3);
+      const out = { through: m?.fence.through, len: parseFloat((m?.text ?? "").split("·").pop().replace(/,/g, "")), drawer: !document.getElementById("section").hidden, tool: document.querySelector('[data-tool="fence"]').getAttribute("aria-pressed") };
+      document.querySelector("#section .close")?.click();
+      document.getElementById("card").hidden = true;
+      SBV2.engine.set_layer(t.id, t.was, 1); SBV2.kick();
+      return out;
+    }, thru);
+    check(mode, "a fence through borings typed by name runs hole to hole in the order named (9, sb10, SB-11: 869 ft) and opens its section; a name that is not on the view is said", thru.lost === 0 && /No boring called SB-999/.test(thru.lostSaid) && thruMade.through?.join() === "SB-9,SB-10,SB-11" && Math.abs(thruMade.len - 869.2) < 1.5 && thruMade.drawer && thruMade.tool === "false", JSON.stringify({ thru, thruMade }));
+
+    // ---- what a storm pipe can carry: on its card, from the worker; and where it cannot be said, what is not yet surveyed
+    const pipe = await S(async () => {
+      const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), ID = "framework/storm_cad";
+      const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID), was = row().on;
+      E.set_layer(ID, true, 1); SBV2.kick();
+      for (let k = 0; k < 400 && !row().loaded; k++) await wait(50);
+      const all = await SBV2.compute.run({ kind: "pipes" });
+      const r = SBV2.canvas.getBoundingClientRect();
+      return { was, known: all.known, total: all.total, said: all.said, main: all.conduits.find(c => c.id === "herman_main_n")?.rows, upper: all.conduits.find(c => c.id === "storm_main_upper")?.rows[2][1], x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    // the card of a conduit, by a click on it: the impoundment's north main, where it leaves the wall
+    const onPipe = await S(async () => {
+      const E = SBV2.engine, ID = "framework/storm_cad", W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
+      const names = JSON.parse(E.feature_names(ID) || "[]"), k = names.findIndex(n => /herman main/i.test(n));
+      E.fly_to_layer(ID, k < 0 ? 0 : k); SBV2.kick();
+      await SBV2.settled(60000);
+      // a place on the view where a storm conduit is under the pointer: the nearest to one that is found
+      let best = null;
+      for (let j = 0.15; j < 0.9; j += 0.025) for (let i = 0.22; i < 0.85; i += 0.0125) {
+        const f = JSON.parse(E.pick_features(i * W, j * H))[0];
+        if (f && f.layer === ID && f.px !== null && (!best || f.px < best.px)) best = { i, j, px: f.px, name: f.name };
+      }
+      if (!best) return { names: names.slice(0, 6), k };
+      const r = SBV2.canvas.getBoundingClientRect();
+      return { x: r.left + best.i * W, y: r.top + best.j * H, name: best.name, px: best.px };
+    });
+    if (onPipe?.x) await page.mouse.click(onPipe.x, onPipe.y);
+    await page.waitForFunction(() => [...document.querySelectorAll("#card dt")].some(d => d.textContent === "Flows full at"), null, { timeout: 30000 }).catch(() => {});
+    const pipeCard = await S(t => {
+      const rows = Object.fromEntries([...document.querySelectorAll("#card dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+      const out = { title: document.querySelector("#card header b")?.textContent, pipe: rows["Pipe"], slope: rows["Slope"], full: rows["Flows full at"], note: [...document.querySelectorAll("#card .note")].map(n => n.textContent).join(" | ") };
+      document.getElementById("card").hidden = true;
+      SBV2.engine.set_layer("framework/storm_cad", t.was, 1); SBV2.kick();
+      return out;
+    }, pipe);
+    check(mode, "what a storm pipe can carry flowing full is on its card — Manning where its size, material and a slope are known, and where one is not, which: 2 of the 27 today, both provisional", pipe.known === 2 && pipe.total === 27 && pipe.main?.[0][1] === "24 in HDPE" && /^29\.2 cfs at .* · provisional$/.test(pipe.main?.[2][1] ?? "") && /^unknown — survey pending: roughness/.test(pipe.upper ?? "") && !!onPipe?.x && !!pipeCard.pipe && !!pipeCard.slope && /cfs|unknown — survey pending/.test(pipeCard.full ?? "") && /Manning, flowing full/.test(pipeCard.note), JSON.stringify({ pipe: { ...pipe, main: pipe.main }, onPipe, pipeCard }));
+
     await S(async was => {
       const E = SBV2.engine;
       E.tool(""); document.getElementById("card").hidden = true;

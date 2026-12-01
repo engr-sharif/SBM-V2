@@ -8,6 +8,7 @@ import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
+import { reportHtml, printDoc } from "./report.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
@@ -100,7 +101,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth): { render(): void; table: Table; tem: Tem } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth): { render(): void; table: Table; tem: Tem; report(): string } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -324,6 +325,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 };
                 out.append(b);
               }
+              const rep = el("button", "", "Report");
+              rep.title = "A sheet to print of what has been made: the view as it stands, and each feature with what it measures";
+              rep.onclick = () => printDoc(reportDoc());
+              out.append(rep);
               sec.append(out);
             }
             // the work as a file: kept, and opened again here or from the current app (.sbmm.json)
@@ -487,6 +492,40 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     };
     acts.append(b);
   };
+
+  /** The sheet of what has been made: the view as it stands, and each feature with its card's rows. */
+  const reportDoc = (): string => {
+    // the view as a picture: drawn now, read in the same breath, with whose it is written in its corner
+    let figure = "";
+    try {
+      engine.frame(performance.now());
+      const c = el("canvas");
+      const k = Math.min(1, 1600 / canvas.width);
+      c.width = Math.round(canvas.width * k);
+      c.height = Math.round(canvas.height * k);
+      const g = c.getContext("2d")!;
+      g.drawImage(canvas, 0, 0, c.width, c.height);
+      g.font = "600 13px system-ui, sans-serif";
+      g.textAlign = "right";
+      g.fillStyle = "rgba(0,0,0,0.55)";
+      g.fillText("Mo Sharif - Jacobs 2026", c.width - 9, c.height - 9);
+      g.fillStyle = "rgba(255,255,255,0.8)";
+      g.fillText("Mo Sharif - Jacobs 2026", c.width - 10, c.height - 10);
+      figure = c.toDataURL("image/jpeg", 0.88);
+    } catch { /* a view that cannot be read is left off the sheet */ }
+    const cam = engine.camera();
+    const items = tools.made().map(m => ({ name: m.name, kind: m.kind, rows: m.rows, ...(m.kind === "photo" ? { img: engine.work_photo(m.id) } : {}) }));
+    return reportHtml({
+      title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
+      caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,
+      items,
+    });
+  };
+
+  /** What every storm conduit can carry flowing full: asked of the worker once. */
+  type Pipes = { conduits: { id: string; label: string; capacity_cfs: number | null; unknown: string | null; provisional: boolean; rows: [string, string][] }[]; known: number; total: number; said: string; note: string };
+  let piped: Promise<Pipes | null> | null = null;
+  const pipes = () => (piped ??= compute.run<Pipes>({ kind: "pipes", broken: [] }).catch(() => null));
 
   /** The button that grades a pad on an area; on one of the user's own, the pad is kept with it. */
   const padOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number, m?: Made) => {
@@ -729,6 +768,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       for (const [k, v] of m.rows) table.append(el("dt", "", k), el("dd", "", v));
       const chart = m.kind === "distance" ? profileChart(engine, m.id, kick) : null;
       if (chart) card.insertBefore(chart, table);
+      // a photograph's card is its picture first
+      if (m.kind === "photo") {
+        const pic = el("img", "photo");
+        pic.alt = m.name;
+        pic.src = engine.work_photo(m.id);
+        card.insertBefore(pic, table);
+      }
       const acts = el("div", "acts");
       const ren = el("button", "", "Rename");
       ren.onclick = () => { const name = prompt("Name", m.name); if (name) { tools.rename(m.id, name); card.hidden = true; } };
@@ -870,6 +916,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       b.onclick = () => { tools.setBroken(id, !tools.water().broken.includes(id)); paint(); };
       paint();
       table.append(el("dt", "", "For a raindrop"), said);
+      // what it can carry flowing full, or what is not yet surveyed that would say
+      void pipes().then(all => {
+        const c = all?.conduits.find(c => c.id === id);
+        if (!c || turn !== showing) return;
+        for (const [k, v] of c.rows) table.append(el("dt", "", k), el("dd", c.unknown && k === "Flows full at" ? "pending" : "", v));
+        const note = el("p", "note", all!.note);
+        table.after(note);
+      });
       acts.append(b);
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
     }
@@ -903,5 +957,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render, table, tem };
+  return { render, table, tem, report: reportDoc };
 }

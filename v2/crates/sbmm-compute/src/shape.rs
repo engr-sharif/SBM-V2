@@ -154,3 +154,50 @@ impl Host {
         }
     }
 }
+
+/// What each conduit of the storm network can carry flowing full: Manning's
+/// equation where its size, its material and a slope are all known — and
+/// where one is not, which. The job is the current app's (`js/pipes.js`
+/// `jobFor`): a slope needs two elevations of the same kind, so a surveyed
+/// invert against lidar ground is no slope; a slope between two lidar grounds
+/// is provisional and said to be. Nothing is invented: a conduit with no size
+/// has no capacity. No design flow is put through them here, so there is no
+/// grade line; this is what the pipes could carry, not what they do.
+pub fn pipes_json(net: &Network, materials: &[Option<String>], broken: &[String]) -> Value {
+    use sbmm_kernels::hydraulics::{hydraulics, pipe_job, PipeHost};
+    let none: Vec<Option<f64>> = vec![None; net.nodes.len()];
+    let is_broken = |k: usize| net.links.get(k).is_some_and(|l| broken.contains(&l.id));
+    let r = hydraulics(&pipe_job(net, &PipeHost { materials, node_size_in: &none, flows: None, broken: &is_broken }));
+    let conduits: Vec<Value> = r
+        .conduits
+        .iter()
+        .zip(&net.links)
+        .map(|(c, l)| {
+            let size = match (c.diameter_in, c.material.as_deref()) {
+                (Some(d), Some(m)) => format!("{d:.0} in {m}"),
+                (Some(d), None) => format!("{d:.0} in · material not recorded"),
+                (None, _) => "not surveyed".to_string(),
+            };
+            let slope = match (c.slope, c.slope_source.as_deref()) {
+                (Some(s), Some("invert")) => format!("{:.2} % · surveyed inverts", s * 100.0),
+                (Some(s), _) => format!("{:.2} % · lidar ground at both ends, provisional", s * 100.0),
+                (None, Some(src)) if src.starts_with("mixed") => "none: a surveyed invert at one end, lidar ground at the other".to_string(),
+                (None, _) => "none".to_string(),
+            };
+            let full = match (c.capacity_cfs, c.v_full_fps, &c.unknown) {
+                (Some(q), Some(v), _) => format!("{q:.1} cfs at {v:.1} ft/s{}", if c.provisional { " · provisional" } else { "" }),
+                (_, _, Some(what)) => format!("unknown — survey pending: {what}"),
+                _ => "unknown — survey pending".to_string(),
+            };
+            json!({ "id": c.id, "label": l.label, "capacity_cfs": c.capacity_cfs, "unknown": c.unknown, "provisional": c.provisional,
+                    "rows": [["Pipe", size], ["Slope", slope], ["Flows full at", full]] })
+        })
+        .collect();
+    let inlets: Vec<Value> = r.inlets.iter().map(|i| json!({ "id": i.id, "said": i.unknown.clone().map_or_else(|| i.capacity_cfs.map_or("unknown".into(), |q| format!("{q:.1} cfs")), |u| format!("unknown — {u}")) })).collect();
+    let known = r.total_conduits - r.unknown_conduits;
+    json!({
+        "conduits": conduits, "inlets": inlets, "known": known, "total": r.total_conduits,
+        "said": format!("{known} of {} conduits have a full-flow capacity{}; the rest await survey", r.total_conduits, if r.conduits.iter().any(|c| c.capacity_cfs.is_some() && c.provisional) { ", provisional" } else { "" }),
+        "note": "Manning, flowing full · no design flow routed, no grade line · planning-level",
+    })
+}
