@@ -772,3 +772,256 @@ fn a_drop_from_the_rim_does_not_fall_back_into_its_water() {
     // (here the spill cell already faces away from the water: the unblocked drop takes the same way)
     assert!(!inside(&free).1);
 }
+
+// ---------------------------------------------------------------- the drainage map
+
+/// The four layers of a drainage job, each as `(id, decl, geometry bytes, attribute text)`.
+fn drain_layers(r: &serde_json::Value) -> Vec<(String, serde_json::Value, Vec<u8>, String)> {
+    use base64::Engine as _;
+    r["layers"]
+        .as_array()
+        .expect("the job hands back its layers")
+        .iter()
+        .map(|l| {
+            let geom = base64::engine::general_purpose::STANDARD.decode(l["geom"].as_str().unwrap()).unwrap();
+            (l["decl"]["id"].as_str().unwrap().to_string(), l["decl"].clone(), geom, l["props"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// One layer's attribute rows.
+fn rows_of(layers: &[(String, serde_json::Value, Vec<u8>, String)], id: &str) -> Vec<serde_json::Value> {
+    let l = layers.iter().find(|l| l.0 == id).unwrap_or_else(|| panic!("no layer {id}"));
+    serde_json::from_str(&l.3).unwrap()
+}
+
+/// The site's area read the way the pack's own check reads it: each class of
+/// "where the water goes" once (its rows all carry the class's whole acres),
+/// summed — every surveyed cell has exactly one class. And the outlets' rows
+/// summed, which leave out only an outlet too small to have an outline.
+fn site_acres(layers: &[(String, serde_json::Value, Vec<u8>, String)]) -> (f64, f64) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut classes = 0.0;
+    for r in rows_of(layers, "framework/water_goes") {
+        let c = r["class"].as_str().unwrap().to_string();
+        if !seen.contains(&c) {
+            classes += r["acres"].as_f64().unwrap();
+            seen.push(c);
+        }
+    }
+    let outlets: f64 = rows_of(layers, "framework/drainage_outlets").iter().map(|r| r["acres"].as_f64().unwrap()).sum();
+    (classes, outlets)
+}
+
+/// An outlet's acres by its id.
+fn outlet_ac(layers: &[(String, serde_json::Value, Vec<u8>, String)], id: &str) -> Option<f64> {
+    rows_of(layers, "framework/drainage_outlets").iter().find(|r| r["id"] == id).and_then(|r| r["acres"].as_f64())
+}
+
+const DRAIN_IDS: [&str; 4] = ["framework/drainage_outlets", "framework/drainage_capture", "framework/drainage_paths", "framework/water_goes"];
+
+/// THE IDENTITY THAT PROVES THE MOVE: with every drain working, the worker's
+/// map is the pack's, chunk for chunk — the same kernel over the same grid read
+/// from the tiles, the same network read from its chunk, and the same code
+/// building the layers.
+#[test]
+fn the_drainage_map_with_every_drain_working_is_the_pack_s_own() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let boot = std::fs::read(pack.join("boot.bin")).unwrap();
+    let entries = sbmm_core::pack::read_bundle(&boot).unwrap();
+    let man = sbmm_core::pack::Manifest::from_json(std::str::from_utf8(&entries.iter().find(|e| e.0 == "manifest").unwrap().1).unwrap()).unwrap();
+    let chunk = |key: &str| std::fs::read(pack.join(format!("{}.bin", man.chunks.get(key).unwrap_or_else(|| panic!("no chunk {key}")).1))).unwrap();
+    let catalog: serde_json::Value = serde_json::from_slice(&chunk("catalog")).unwrap();
+    let t = std::time::Instant::now();
+    let (r, files) = run(&mut h, &pack, r#"{"kind":"drainage","storm":true,"broken":[]}"#);
+    println!("the drainage map, every drain working, 2 ft: {:.1} s, {files} files of the pack", t.elapsed().as_secs_f64());
+    assert_eq!((r["cell_ft"].as_f64(), r["storm"].as_bool(), r["broken"].as_array().map(|a| a.len())), (Some(2.0), Some(true), Some(0)));
+    let layers = drain_layers(&r);
+    assert_eq!(layers.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), DRAIN_IDS);
+    for (id, decl, geom, props) in &layers {
+        let packed = catalog["layers"].as_array().unwrap().iter().find(|l| l["id"] == *id).unwrap_or_else(|| panic!("{id} is not in the catalog"));
+        assert_eq!(decl, packed, "{id}: the declaration is the catalog's");
+        let v = chunk(decl["chunk"].as_str().unwrap());
+        assert!(geom == &v, "{id}: the geometry is the pack's v/ chunk byte for byte ({} bytes against {})", geom.len(), v.len());
+        let p = chunk(decl["props"].as_str().unwrap());
+        assert!(props.as_bytes() == &p[..], "{id}: the attributes are the pack's p/ chunk byte for byte ({} bytes against {})", props.len(), p.len());
+    }
+    let (classes, outlets) = site_acres(&layers);
+    println!("site {classes:.3} ac by class, {outlets:.3} ac by drawn outlet");
+    assert!((classes - 978.49).abs() < 0.005, "{classes}");
+}
+
+/// The same map for the drains in another state: switched off, two conduits
+/// broken, and on every other node of the grid as a phone asks for it.
+#[test]
+fn the_drainage_map_for_the_drains_in_another_state() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let timed = |h: &mut Host, job: &str| {
+        let t = std::time::Instant::now();
+        let (r, _) = run(h, &pack, job);
+        println!("{job}: {:.1} s", t.elapsed().as_secs_f64());
+        r
+    };
+    let working = drain_layers(&timed(&mut h, r#"{"kind":"drainage"}"#));
+    let geoms = |l: &[(String, serde_json::Value, Vec<u8>, String)]| l.iter().map(|x| x.2.clone()).collect::<Vec<_>>();
+
+    // ---- the drains switched off: no conduit is handed over, so no outlet is a storm outfall
+    let r = timed(&mut h, r#"{"kind":"drainage","storm":false}"#);
+    assert_eq!(r["storm"].as_bool(), Some(false));
+    let off = drain_layers(&r);
+    assert_eq!(off.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), DRAIN_IDS);
+    let kinds: Vec<String> = rows_of(&off, "framework/drainage_outlets").iter().map(|r| r["kind"].as_str().unwrap().to_string()).collect();
+    assert!(!kinds.iter().any(|k| k == "outfall"), "no outlet at a storm outfall: {kinds:?}");
+    assert!(rows_of(&off, "framework/drainage_capture").iter().all(|r| r["kind"] == "pond" && r["via"].is_null()), "nothing is captured by an inlet, and no pond leaves through a conduit");
+    let (classes, outlets) = site_acres(&off);
+    println!("drains off: {} outlets drawn, site {classes:.3} ac by class, {outlets:.3} by drawn outlet", kinds.len());
+    assert!((classes - 978.49).abs() < 0.005 && (outlets - 978.49).abs() < 0.01, "the same site: {classes} by class, {outlets} by outlet");
+    assert_ne!(geoms(&off), geoms(&working));
+
+    // ---- the two barrels out of the Herman impoundment broken
+    let r = timed(&mut h, r#"{"kind":"drainage","broken":["herman_pipe_s","herman_pipe_n"]}"#);
+    let mut marked: Vec<&str> = r["broken"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    marked.sort();
+    assert_eq!((r["storm"].as_bool(), marked), (Some(true), vec!["herman_pipe_n", "herman_pipe_s"]));
+    let broken = drain_layers(&r);
+    assert_ne!(geoms(&broken), geoms(&working), "the map moves with the barrels broken");
+    let cap = rows_of(&broken, "framework/drainage_capture");
+    assert!(!cap.iter().any(|r| r["via"] == "herman_pipe_s" || r["via"] == "herman_pipe_n"), "no pond leaves through a broken barrel");
+    let (classes, outlets) = site_acres(&broken);
+    println!("barrels broken: site {classes:.3} ac by class, {outlets:.3} by drawn outlet; outfall {:?} ac (working {:?})", outlet_ac(&broken, "outfall:storm_main_lower"), outlet_ac(&working, "outfall:storm_main_lower"));
+    assert!((classes - 978.49).abs() < 0.005 && (outlets - 978.49).abs() < 0.01, "the same site: {classes} by class, {outlets} by outlet");
+
+    // ---- every other node: the big outlets within 2 % of the 2-ft map's
+    let r = timed(&mut h, r#"{"kind":"drainage","cell":4}"#);
+    assert_eq!(r["cell_ft"].as_f64(), Some(4.0));
+    let coarse = drain_layers(&r);
+    for id in ["lake", "off", "outfall:storm_main_lower"] {
+        let (a, b) = (outlet_ac(&working, id).unwrap(), outlet_ac(&coarse, id).unwrap_or(f64::NAN));
+        println!("{id}: {a:.2} ac at 2 ft, {b:.2} at 4 ft ({:+.2} %)", 100.0 * (b - a) / a);
+        assert!((b - a).abs() <= 0.02 * a, "{id}: {b} at 4 ft against {a} at 2 ft");
+    }
+    assert!(h.start(r#"{"kind":"drainage","cell":3}"#).is_err(), "a cell of 3 ft is refused");
+}
+
+
+// ---------------------------------------------------------------- the design storm, any storm
+
+/// A keyed chunk of the pack, read straight off the disk.
+fn chunk(pack: &PathBuf, key: &str) -> Vec<u8> {
+    let boot = std::fs::read(pack.join("boot.bin")).unwrap();
+    let entries = sbmm_core::pack::read_bundle(&boot).unwrap();
+    let manifest = entries.iter().find(|e| e.0 == "manifest").unwrap().1;
+    let m = sbmm_core::pack::Manifest::from_json(std::str::from_utf8(manifest).unwrap()).unwrap();
+    let (_, file) = m.chunks.get(key).unwrap_or_else(|| panic!("the pack has no {key}"));
+    std::fs::read(pack.join(format!("{file}.bin"))).unwrap()
+}
+
+/// Step a job to its end and answer how it ended (a refusal included).
+fn ends(h: &mut Host, pack: &PathBuf, job: &str) -> Step {
+    let id = h.start(job).unwrap();
+    for _ in 0..1000 {
+        match h.step(id) {
+            Step::Need(names) => {
+                for n in names {
+                    h.put(&n, &std::fs::read(pack.join(format!("{n}.bin"))).unwrap()).unwrap();
+                }
+            }
+            Step::More => {}
+            other => {
+                h.end(id);
+                return other;
+            }
+        }
+    }
+    panic!("{job}: never finished");
+}
+
+fn site_volume(s: &serde_json::Value) -> f64 {
+    s["site"]["volume_acft"].as_f64().unwrap()
+}
+
+/// The identity that proves the move: each storm the pack bakes, asked of the
+/// worker, comes back as the pack's own entry in `a/runoff`, to the byte.
+#[test]
+fn every_storm_the_pack_bakes_is_the_storm_job_s_answer() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let doc: serde_json::Value = serde_json::from_slice(&chunk(&pack, "a/runoff")).unwrap();
+    let storms = doc["storms"].as_array().unwrap();
+    assert_eq!(storms.len(), 5);
+    let mut files = 0;
+    for (k, s) in storms.iter().enumerate() {
+        let job = serde_json::json!({ "kind": "storm", "depth_in": s["p_in"], "duration_h": s["hours"], "ari": s["ari"], "id": s["id"], "label": s["name"] });
+        let t = std::time::Instant::now();
+        let (r, f) = run(&mut h, &pack, &job.to_string());
+        eprintln!("{}: {:.2} s, {f} files", s["name"], t.elapsed().as_secs_f64());
+        files += f;
+        assert_eq!(&r, s, "{}", s["name"]);
+        assert_eq!(serde_json::to_string(&r).unwrap(), serde_json::to_string(s).unwrap(), "{}", s["name"]);
+        // the setup is fetched for the first storm and kept
+        assert_eq!(f, (k == 0) as usize);
+    }
+    assert_eq!(files, 1);
+}
+
+/// A storm the pack does not offer runs, and lands where it should among those it does.
+#[test]
+fn a_storm_the_pack_does_not_offer_runs_and_its_ponds_balance() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let doc: serde_json::Value = serde_json::from_slice(&chunk(&pack, "a/runoff")).unwrap();
+    let baked = |id: &str| doc["storms"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
+    let (s, _) = run(&mut h, &pack, r#"{"kind":"storm","depth_in":3.0,"duration_h":6}"#);
+    assert_eq!((s["id"].as_str(), s["ari"].is_null(), s["p_in"].as_f64(), s["hours"].as_f64()), (Some("custom"), true, Some(3.0), Some(6.0)));
+    assert_eq!(s["name"], "custom 3.00 in in 6.00 h");
+    // the curve number's runoff turns on the depth alone: 3.0 in lies between the 1-hour 1.05 in and the 2-year 3.3 in
+    let (lo, v, hi) = (site_volume(&baked("25:1")), site_volume(&s), site_volume(&baked("2:24")));
+    assert!(lo < v && v < hi, "{lo} < {v} < {hi} ac-ft");
+    // and six hours is a sharper storm than twenty-four: a higher peak off less rain than the 2-year's
+    assert!(s["site"]["peak_cfs"].as_f64().unwrap() > baked("2:24")["site"]["peak_cfs"].as_f64().unwrap());
+    let cats: f64 = s["catchments"].as_array().unwrap().iter().map(site_volume_of).sum();
+    assert!((cats - v).abs() <= 0.05, "the catchments' {cats} against the site's {v}");
+    let ponds = s["ponds"].as_array().unwrap();
+    assert_eq!(ponds.len(), baked("2:24")["ponds"].as_array().unwrap().len(), "the same ponds are routed whatever the storm");
+    for p in ponds.iter().chain(baked("25:24")["ponds"].as_array().unwrap()) {
+        assert!(p["balance_pct"].as_f64().unwrap().abs() <= 0.001, "{}: balance {} %", p["name"], p["balance_pct"]);
+    }
+    // the dialog's assumptions move it: D everywhere is more runoff than the ruling; a longer sheet flow a longer Tc
+    let (d, _) = run(&mut h, &pack, r#"{"kind":"storm","depth_in":3.0,"duration_h":6,"soil":"D"}"#);
+    assert!(site_volume(&d) > v && d["site"]["cn"].as_f64() > s["site"]["cn"].as_f64());
+    let (i, _) = run(&mut h, &pack, r#"{"kind":"storm","depth_in":3.0,"duration_h":6,"dist":"uniform","sheet_max_ft":300,"channel_start_ac":50}"#);
+    assert!((site_volume(&i) - v).abs() < 1e-9, "the distribution and the Tc rules do not change the volume");
+    assert!(i["site"]["peak_cfs"].as_f64().unwrap() < s["site"]["peak_cfs"].as_f64().unwrap(), "a uniform storm peaks lower than Type IA");
+    let tc = |x: &serde_json::Value| x["catchments"][0]["tc_min"].as_f64().unwrap();
+    assert!(tc(&i) > tc(&s), "{} against {}", tc(&i), tc(&s));
+}
+
+fn site_volume_of(c: &serde_json::Value) -> f64 {
+    c["volume_acft"].as_f64().unwrap()
+}
+
+/// What makes no storm is refused in words.
+#[test]
+fn a_storm_that_is_not_one_is_refused_in_words() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    for (job, said) in [
+        (r#"{"kind":"storm","depth_in":0}"#, "more than nothing"),
+        (r#"{"kind":"storm"}"#, "needs a depth"),
+        (r#"{"kind":"storm","depth_in":-2}"#, "more than nothing"),
+        (r#"{"kind":"storm","depth_in":3,"duration_h":0}"#, "a tenth of an hour to three days"),
+        (r#"{"kind":"storm","depth_in":3,"duration_h":1000}"#, "a tenth of an hour to three days"),
+        (r#"{"kind":"storm","depth_in":3,"duration_h":"long"}"#, "not a number"),
+        (r#"{"kind":"storm","depth_in":3,"dist":"II"}"#, "no rainfall distribution"),
+        (r#"{"kind":"storm","depth_in":3,"soil":"B"}"#, "soil group"),
+        (r#"{"kind":"storm","depth_in":3,"ari":7}"#, "no 7-year storm"),
+        (r#"{"kind":"storm","depth_in":3,"sheet_max_ft":0}"#, "sheet flow"),
+    ] {
+        match ends(&mut h, &pack, job) {
+            Step::Fail(why) => assert!(why.contains(said), "{job}: {why}"),
+            other => panic!("{job}: {other:?}"),
+        }
+    }
+}

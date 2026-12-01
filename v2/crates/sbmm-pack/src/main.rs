@@ -746,6 +746,14 @@ fn run() -> R<()> {
         }
         Err(_) => println!("no data/storm_network.json: the storm network is not packed"),
     }
+    // ---- what the worker's drainage map reads beyond the site grid and the network: EA's
+    // water layer, for Clear Lake and the names of the ponds (the job of sbmm-compute that
+    // works the map out again for the drains in another state)
+    if let Some(gis) = layers::read(&repo, "data/design_gis.json")? {
+        let b = serde_json::to_string(&sbmm_compute::drainmap::setup_of(&gis)).map_err(|e| e.to_string())?.into_bytes();
+        println!("drainage setup: EA's water layer, {} features, {} bytes", sbmm_compute::drainmap::setup_of(&gis).get("features").arr().len(), b.len());
+        vchunks.push((sbmm_compute::drainmap::SETUP.to_string(), chunk_name(&b), b));
+    }
     {
         let kb: Vec<(String, Vec<u8>)> = vchunks.iter().map(|c| (c.0.clone(), c.2.clone())).collect();
         layers::guard_cultural(&repo, &kb, origin)?;

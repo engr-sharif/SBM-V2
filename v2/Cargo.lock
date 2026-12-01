@@ -715,6 +715,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "console_error_panic_hook",
+ "miniz_oxide 0.8.9",
  "png",
  "sbmm-core",
  "sbmm-kernels",

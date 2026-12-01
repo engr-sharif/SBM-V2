@@ -13,7 +13,10 @@
 //!   time of concentration and its segments, the Rational peak under its area
 //!   limit, the unit-hydrograph peak and the hydrograph), each named pond
 //!   routed through its own stage table, and the volume split over "where the
-//!   water goes".
+//!   water goes";
+//! * `a/runoff_setup` — what those storms were run over, so the worker can run
+//!   a storm the pack did not bake (`sbmm_compute::rainfall`, where the runs
+//!   themselves live: the pack and the worker run one piece of code).
 //!
 //! The jobs are the app's own, built the way `js/runoff.js` builds them: the
 //! drainage map's label rasters as it decimates them, its areas (full
@@ -32,14 +35,13 @@ use crate::drainage::{Names, Run};
 use crate::layers::{class, col, Layer, J};
 use crate::R;
 use sbmm_core::catalog::{Catalog, Stop, Values};
-use sbmm_kernels::accum::LabelRaster;
 use sbmm_kernels::drainage::SinkKind;
+use sbmm_compute::rainfall::{self, n, Ask, Ran};
 use sbmm_kernels::network::Network;
 use sbmm_kernels::overtop::{self, AnalyseOptions, Seed, SurveyFacts};
-use sbmm_kernels::runoff::{self, AccumRaster, CatchmentRunoff, CoverClass, CoverRaster, Distribution, RouteSpec, RunoffCatchment, RunoffJob, RunoffResult, StageRow, Storm};
-use sbmm_kernels::{elev_of, js_to_fixed, point_in_poly};
+use sbmm_kernels::runoff::{Distribution, RunoffCatchment, StageRow};
+use sbmm_kernels::{elev_of, point_in_poly};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -56,12 +58,11 @@ const ARI_24H: [u32; 4] = [2, 10, 25, 100];
 const ARI_1H: u32 = 25;
 /// js/runoff.js `defaults`: the storm the dialog opens on, and the distribution.
 const DEFAULT_STORM: &str = "25:24";
-const DIST: &str = "IA";
+const DIST: &str = rainfall::DIST;
 /// js/runoff.js `routeAll`: a pond is routed when EA names its water and it holds this much, the six biggest catchments first.
 const ROUTE_MIN_FT2: f64 = 20000.0;
 const ROUTE_MOST: usize = 6;
-/// A series is shipped as at most this many points, each the greatest of the steps it stands for (so a peak is kept).
-const SERIES_POINTS: usize = 360;
+use rainfall::SERIES_POINTS;
 const COVER_OPACITY: f32 = 0.6;
 
 // ------------------------------------------------------------ the cover
@@ -258,20 +259,9 @@ pub fn facts(repo: &Path) -> Option<SurveyFacts> {
 pub struct Rain {
     pub provisional: bool,
     pub source: String,
-    /// `(hours, depths by return period)`, in the table's own order of durations.
-    table: Vec<(f64, Vec<(u32, f64)>)>,
-    dist: Option<Distribution>,
+    /// The depths and the distributions, as a storm reads them.
+    pub r: rainfall::Rainfall,
     dist_name: String,
-}
-
-/// One storm the dialog offers.
-#[derive(Clone)]
-pub struct Offered {
-    pub id: String,
-    pub name: String,
-    pub ari: u32,
-    pub hours: f64,
-    pub p_in: f64,
 }
 
 impl Rain {
@@ -284,29 +274,27 @@ impl Rain {
             let Some(hours) = row.get("hours").f() else { continue };
             table.push((hours, row.get("depths").entries().iter().filter_map(|(a, v)| Some((a.parse().ok()?, v.f()?))).collect()));
         }
+        // every distribution the dialog offers (a storm the pack bakes is run on IA; the worker's on any of them)
+        let mut dists = Vec::new();
+        for (key, dd) in d.get("distributions").entries() {
+            let nums = |k: &str| -> Vec<f64> { dd.get(k).arr().iter().filter_map(|v| v.f()).collect() };
+            if let Some(x) = Some(Distribution { t_h: nums("t_h"), f: nums("f") }).filter(|x| x.t_h.len() >= 2 && x.t_h.len() == x.f.len()) {
+                dists.push((key.clone(), x));
+            }
+        }
         let dd = d.get("distributions").get(DIST);
-        let nums = |k: &str| -> Vec<f64> { dd.get(k).arr().iter().filter_map(|v| v.f()).collect() };
-        let dist = Some(Distribution { t_h: nums("t_h"), f: nums("f") }).filter(|x| x.t_h.len() >= 2 && x.t_h.len() == x.f.len());
-        Ok(Some(Rain { provisional: d.get("provisional").truthy(), source: d.get("source").s().unwrap_or("").into(), table, dist, dist_name: dd.get("name").s().unwrap_or(DIST).into() }))
+        Ok(Some(Rain { provisional: d.get("provisional").truthy(), source: d.get("source").s().unwrap_or("").into(), r: rainfall::Rainfall { table, dists }, dist_name: dd.get("name").s().unwrap_or(DIST).into() }))
     }
 
-    /// js/runoff.js `idfFor`: the return period's own depth-duration curve.
-    fn idf(&self, ari: u32) -> Vec<[f64; 2]> {
-        let mut out: Vec<[f64; 2]> = self.table.iter().filter_map(|(h, d)| Some([*h, d.iter().find(|x| x.0 == ari)?.1])).collect();
-        out.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        out
-    }
-
-    /// js/runoff.js `depthFor`, where the table has the duration itself (every storm offered does: a depth is never made up between two rows here).
     fn depth(&self, ari: u32, hours: f64) -> Option<f64> {
-        self.idf(ari).iter().find(|p| (p[0] - hours).abs() < 1e-9).map(|p| p[1])
+        self.r.depth(ari, hours)
     }
 
-    /// js/runoff.js `storms`.
-    pub fn storms(&self) -> Vec<Offered> {
-        let mut out: Vec<Offered> = ARI_24H.iter().filter_map(|&ari| Some(Offered { id: format!("{ari}:24"), name: format!("{ari}-year, 24-hour"), ari, hours: 24.0, p_in: self.depth(ari, 24.0)? })).collect();
+    /// js/runoff.js `storms`: each under the dialog's defaults.
+    pub fn storms(&self) -> Vec<Ask> {
+        let mut out: Vec<Ask> = ARI_24H.iter().filter_map(|&ari| Some(Ask::offered(format!("{ari}:24"), format!("{ari}-year, 24-hour"), ari, 24.0, self.depth(ari, 24.0)?))).collect();
         if let Some(p) = self.depth(ARI_1H, 1.0) {
-            out.push(Offered { id: format!("{ARI_1H}:1"), name: format!("{ARI_1H}-year, 1-hour (the pipes)"), ari: ARI_1H, hours: 1.0, p_in: p });
+            out.push(Ask::offered(format!("{ARI_1H}:1"), format!("{ARI_1H}-year, 1-hour (the pipes)"), ARI_1H, 1.0, p));
         }
         out
     }
@@ -433,21 +421,16 @@ fn accum_for_storm(f: &Flow, m: &Run) -> (Vec<f32>, usize, usize, f64) {
 
 // ------------------------------------------------------------ the runs
 
-/// Everything that does not change from storm to storm.
+/// What the storms are run over (`rainfall::Setup`), and what the builder
+/// keeps beside it for its log and its checks.
 struct Setup {
     cover: Cover,
     rain: Rain,
-    outlets: Vec<RunoffCatchment>,
-    firsts: Vec<First>,
-    acc: (Vec<f32>, usize, usize, f64),
-    /// The ponds that are routed: which first-capture catchment each is, EA's name for its water, and its stage table.
-    routed: Vec<Routed>,
-    /// Which class of "where the water goes" each outlet of the merged map is split over: `(label, [(class, share)])`.
-    goes: Vec<(i64, Vec<(usize, f64)>)>,
-    goes_ac: Vec<f64>,
+    set: rainfall::Setup,
     secs_tables: f64,
 }
 
+/// A pond to route, before it is a `rainfall::Routed`: which first-capture catchment it is, and its conduit.
 struct Routed {
     first: usize,
     name: String,
@@ -455,26 +438,7 @@ struct Routed {
     rim: f64,
     weir_len: f64,
     conduit: Option<(f64, String)>,
-    /// The routed pond its conduit discharges into, as a place in `routed`.
     down: Option<usize>,
-}
-
-fn job<'a>(labels: LabelRaster<'a>, cats: Vec<RunoffCatchment>, set: &'a Setup, st: &Offered) -> RunoffJob<'a> {
-    let c = &set.cover;
-    let mut j = RunoffJob::new(labels);
-    j.cover = Some(CoverRaster { data: &c.data, w: c.w, h: c.h, cell: c.cell, x0: c.x0, y0: c.y0 });
-    j.accum = Some(AccumRaster { data: &set.acc.0, w: set.acc.1, h: set.acc.2, cell: set.acc.3, x0: c.x0, y0: c.y0 });
-    j.classes = c
-        .classes
-        .iter()
-        .map(|k| CoverClass { id: k.id, key: k.key.clone(), cn: Some(BTreeMap::from([("C".to_string(), k.cn_c), ("D".to_string(), k.cn_d)])), hsg: k.hsg.clone(), c: k.c, n_sheet: k.n_sheet, paved: k.paved })
-        .collect();
-    j.catchments = cats;
-    j.storm = Storm { name: Some(st.name.clone()), p_in: st.p_in, duration_h: st.hours, dt_min: 6.0, dist: set.rain.dist.clone(), dist_name: Some(DIST.into()) };
-    j.idf = set.rain.idf(st.ari);
-    j.p2_24_in = set.rain.depth(2, 24.0).unwrap_or(f64::NAN);
-    j.default_class = c.classes.iter().find(|k| k.key == "grass").map_or(-1, |k| k.id as i64);
-    j
 }
 
 /// js/runoff.js `waterRingFor`: EA's named water polygon whose middle is on the pond, else the one round the pond's entry.
@@ -558,141 +522,51 @@ fn setup(repo: &Path, site: &Site) -> R<Option<Setup>> {
         })
         .collect();
     let goes_ac = cells.iter().map(|c| c * s.cell * s.cell / SQFT_PER_AC).collect();
-    Ok(Some(Setup { outlets: outlets(site), acc: accum_for_storm(site.flow, m), cover, rain, firsts, routed, goes, goes_ac, secs_tables: t.elapsed().as_secs_f64() }))
-}
-
-/// One storm, run: the outlets, the first captures, the ponds.
-struct Ran {
-    st: Offered,
-    a: RunoffResult,
-    ponds: Vec<(usize, runoff::RouteResult, f64, f64)>,
-}
-
-fn run(site: &Site, set: &Setup, st: &Offered) -> Ran {
-    let m = site.m;
-    let r = &m.r;
-    let at = |data| LabelRaster { data, w: r.dw, h: r.dh, cell: m.d_cell(), x0: r.x0, y0: r.y0 };
-    let a = runoff::runoff(&job(at(&r.labels), set.outlets.clone(), set, st));
-    let b = runoff::runoff(&job(at(&r.first), set.firsts.iter().map(|f| f.cat.clone()).collect(), set, st));
-    let of = |k: usize| -> Option<&CatchmentRunoff> { b.catchments.iter().find(|c| c.label == set.firsts[k].cat.label) };
-    // head ponds first, each down its chain (js/runoff.js `routeAll`)
-    let mut order: Vec<usize> = Vec::new();
-    let downs: Vec<usize> = set.routed.iter().filter_map(|p| p.down).collect();
-    let visit = |k: usize, order: &mut Vec<usize>| {
-        let mut k = Some(k);
-        while let Some(q) = k.filter(|q| !order.contains(q)) {
-            order.push(q);
-            k = set.routed[q].down;
-        }
-    };
-    for k in 0..set.routed.len() {
-        if !downs.contains(&k) {
-            visit(k, &mut order);
-        }
-    }
-    for k in 0..set.routed.len() {
-        visit(k, &mut order);
-    }
-    let mut extra: Vec<Option<Vec<f64>>> = vec![None; set.routed.len()];
-    let mut ponds = Vec::new();
-    for k in order {
-        let p = &set.routed[k];
-        let Some(c) = of(p.first) else { continue };
-        let mut inflow = c.hydro.q.clone();
-        if let Some(add) = &extra[k] {
-            for (i, v) in inflow.iter_mut().enumerate() {
-                *v += add.get(i).copied().unwrap_or(0.0);
-            }
-        }
-        if inflow.is_empty() {
-            continue;
-        }
-        let spec = RouteSpec { name: p.name.clone(), stage: &p.stage, rim_level: Some(p.rim), weir_len: p.weir_len, conduit_level: p.conduit.as_ref().map(|c| c.0), conduit_id: p.conduit.as_ref().map(|c| c.1.clone()), inflow: &inflow, dt_min: c.hydro.dt_min };
-        let Some(rr) = runoff::route_one(&spec) else { continue };
-        if let Some(d) = p.down {
-            // what leaves this pond arrives at the next one down: the routed outflow, from the stage series
-            extra[d] = Some(
-                rr.series
-                    .iter()
-                    .enumerate()
-                    .map(|(i, lv)| {
-                        let over = if *lv > p.rim { runoff::WEIR_C * p.weir_len.max(1.0) * sbmm_kernels::geom::js_pow(lv - p.rim, 1.5) } else { 0.0 };
-                        over + if p.conduit.as_ref().is_some_and(|c| *lv >= c.0) { inflow.get(i + 1).copied().unwrap_or(0.0) } else { 0.0 }
-                    })
-                    .collect(),
-            );
-        }
-        ponds.push((k, rr, c.area_ac, c.volume_acft));
-    }
-    Ran { st: st.clone(), a, ponds }
-}
-
-// ------------------------------------------------------------ what is shipped
-
-fn n(v: f64, d: usize) -> Value {
-    if v.is_finite() { json!(js_to_fixed(v, d)) } else { Value::Null }
-}
-
-/// A series at no more than `SERIES_POINTS` points: `(hours a point, the greatest of each point's steps)`.
-fn thin(q: &[f64], dt_min: f64, places: usize) -> (f64, Vec<Value>) {
-    let k = q.len().div_ceil(SERIES_POINTS).max(1);
-    (dt_min * k as f64 / 60.0, q.chunks(k).map(|c| n(c.iter().cloned().fold(f64::NEG_INFINITY, f64::max), places)).collect())
-}
-
-fn catchment(c: &CatchmentRunoff, id: &str) -> Value {
-    let (step_h, q) = thin(&c.hydro.q, c.hydro.dt_min, 1);
-    json!({
-        "id": id, "name": c.name, "kind": c.kind,
-        "area_ac": n(c.area_ac, 2), "cn": n(c.cn, 1), "c": n(c.rational_c, 2), "q_in": n(c.q_in, 2), "volume_acft": n(c.volume_acft, 2),
-        "tc_min": n(c.tc_min, 1), "path_ft": n(c.path_len_ft, 0),
-        "tc": c.tc_segments.iter().map(|s| json!({ "kind": s.kind.as_str(), "length_ft": n(s.length_ft, 0), "slope_pct": n(s.slope_pct, 2), "t_min": n(s.t_min, 1), "cover": s.cover })).collect::<Vec<_>>(),
-        "rational_cfs": c.q_rational_cfs.map(|v| n(v, 1)), "i_inhr": c.i_inhr.map(|v| n(v, 2)),
-        "peak_cfs": n(c.q_peak_cfs, 1), "t_peak_h": n(c.t_peak_h, 2),
-        "step_h": step_h, "q": q,
-    })
-}
-
-fn storm_json(site: &Site, set: &Setup, ran: &Ran) -> Value {
-    let (m, a) = (site.m, &ran.a);
-    let id_of = |label: i64| m.r.sinks.iter().find(|s| s.label as i64 == label).map(|s| crate::drainage::sink_id(m, site.net, s)).unwrap_or_default();
-    let site_q = a.totals.hydro.as_ref().map(|h| thin(&h.q, h.dt_min, 1));
-    // the volume by where the water goes: each outlet's own runoff, split by area where an outlet is two classes
-    let mut vol = [0.0f64; 4];
-    for c in &a.catchments {
-        if let Some((_, parts)) = set.goes.iter().find(|g| g.0 == c.label) {
-            for (k, share) in parts {
-                vol[*k] += c.volume_acft * share;
-            }
-        }
-    }
-    json!({
-        "id": ran.st.id, "name": ran.st.name, "ari": ran.st.ari, "hours": ran.st.hours, "p_in": ran.st.p_in,
-        "site": {
-            "area_ac": n(a.totals.area_ac, 2), "cn": n(a.totals.cn, 1), "volume_acft": n(a.totals.volume_acft, 2), "peak_cfs": n(a.totals.q_peak_cfs, 1), "t_peak_h": n(a.totals.t_peak_h, 2),
-            "step_h": site_q.as_ref().map(|s| s.0), "q": site_q.map(|s| s.1),
+    // the conduit a pond leaves through, as the network labels it
+    let routed = routed
+        .into_iter()
+        .map(|p| rainfall::Routed {
+            conduit_label: p.conduit.as_ref().map(|c| site.net.and_then(|net| net.links.iter().find(|l| l.id == c.1)).map_or(c.1.clone(), |l| l.label.clone())),
+            first: p.first,
+            name: p.name,
+            stage: p.stage,
+            rim: p.rim,
+            weir_len: p.weir_len,
+            conduit: p.conduit,
+            down: p.down,
+        })
+        .collect();
+    let (acc, aw, ah, acell) = accum_for_storm(site.flow, m);
+    let set = rainfall::Setup {
+        labels: rainfall::Labels { x0: m.r.x0, y0: m.r.y0, cell: m.d_cell(), w: m.r.dw, h: m.r.dh, labels: m.r.labels.clone(), first: m.r.first.clone() },
+        cover: rainfall::CoverGrid {
+            x0: cover.x0,
+            y0: cover.y0,
+            cell: cover.cell,
+            w: cover.w,
+            h: cover.h,
+            data: cover.data.clone(),
+            kinds: cover.classes.iter().map(|k| rainfall::CoverKind { id: k.id, key: k.key.clone(), cn_c: k.cn_c, cn_d: k.cn_d, hsg: k.hsg.clone(), c: k.c, n_sheet: k.n_sheet, paved: k.paved }).collect(),
         },
-        "catchments": a.catchments.iter().map(|c| catchment(c, &id_of(c.label))).collect::<Vec<_>>(),
-        "ponds": ran.ponds.iter().map(|(k, r, area_ac, vol_acft)| {
-            let p = &set.routed[*k];
-            let (step_h, level) = thin(&r.series, r.dt_min, 2);
-            json!({
-                "name": p.name, "catchment_ac": n(*area_ac, 2), "inflow_acft": n(*vol_acft, 2), "inflow_peak_cfs": n(r.inflow_peak_cfs, 1),
-                "start_ft": n(r.stage0, 2), "peak_ft": n(r.peak_level, 2), "peak_t_h": n(r.peak_t_h, 2), "rise_ft": n(r.peak_level - r.stage0, 2),
-                "rim_ft": n(p.rim, 2), "conduit_ft": p.conduit.as_ref().map(|c| n(c.0, 2)),
-                "conduit": p.conduit.as_ref().map(|c| site.net.and_then(|net| net.links.iter().find(|l| l.id == c.1)).map_or(c.1.clone(), |l| l.label.clone())),
-                "overtops": r.overtops, "through_conduit": r.through_conduit, "peak_out_cfs": n(r.peak_out_cfs, 1), "balance_pct": n(r.balance_pct, 3),
-                "into": p.down.map(|d| set.routed[d].name.clone()),
-                "step_h": step_h, "level": level,
-            })
-        }).collect::<Vec<_>>(),
-        "goes": crate::drainage::CLASSES.iter().enumerate().map(|(k, c)| json!({ "class": c.0, "name": c.1, "acres": n(set.goes_ac[k], 2), "volume_acft": n(vol[k], 2) })).collect::<Vec<_>>(),
-    })
+        acc: rainfall::Accum { data: acc, w: aw, h: ah, cell: acell },
+        rain: rain.r.clone(),
+        outlets: outlets(site),
+        firsts: firsts.into_iter().map(|f| f.cat).collect(),
+        routed,
+        goes,
+        goes_ac,
+        goes_classes: crate::drainage::CLASSES.iter().map(|c| (c.0.to_string(), c.1.to_string())).collect(),
+        ids: m.r.sinks.iter().map(|x| (x.label as i64, crate::drainage::sink_id(m, site.net, x))).collect(),
+    };
+    Ok(Some(Setup { cover, rain, set, secs_tables: t.elapsed().as_secs_f64() }))
 }
 
 /// What was built: the cover's layer (carrying the storms' chunk), and the runs it came from.
 pub struct Built {
     pub layer: Layer,
     pub bytes: Vec<u8>,
+    /// The setup's chunk.
+    pub setup_bytes: Vec<u8>,
     setup: Setup,
     ran: Vec<Ran>,
     pub secs: f64,
@@ -701,7 +575,7 @@ pub struct Built {
 pub fn build(repo: &Path, site: &Site) -> R<Option<Built>> {
     let t = Instant::now();
     let Some(set) = setup(repo, site)? else { return Ok(None) };
-    let ran: Vec<Ran> = set.rain.storms().iter().map(|st| run(site, &set, st)).collect();
+    let ran: Vec<Ran> = set.rain.storms().iter().map(|st| rainfall::run(&set.set, st)).collect();
     let acres = set.cover.acres();
     let a0 = ran.first().map(|r| &r.a.assumptions);
     let doc = json!({
@@ -717,12 +591,14 @@ pub fn build(repo: &Path, site: &Site) -> R<Option<Built>> {
             "min_tc_min": a0.map(|a| a.min_tc_min), "rational_max_ac": a0.map(|a| a.rational_max_ac), "upstream_area": a0.map(|a| a.upstream_area.as_str()),
         },
         "cover": set.cover.kinds().iter().zip(&acres).map(|(c, ac)| json!({ "key": c.key, "name": c.name, "acres": n(*ac, 2), "cn": c.cn(), "hsg": c.hsg, "c": c.c })).collect::<Vec<_>>(),
-        "storms": ran.iter().map(|r| storm_json(site, &set, r)).collect::<Vec<_>>(),
+        "storms": ran.iter().map(|r| rainfall::storm_json(&set.set, r)).collect::<Vec<_>>(),
     });
     let bytes = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+    let setup_bytes = set.set.encode();
     let mut layer = cover_layer(&set.cover);
     layer.more.push((CHUNK.into(), bytes.clone()));
-    Ok(Some(Built { layer, bytes, setup: set, ran, secs: t.elapsed().as_secs_f64() }))
+    layer.more.push((rainfall::SETUP.into(), setup_bytes.clone()));
+    Ok(Some(Built { layer, bytes, setup_bytes, setup: set, ran, secs: t.elapsed().as_secs_f64() }))
 }
 
 impl Built {
@@ -731,12 +607,12 @@ impl Built {
         let d = self.ran.iter().find(|r| r.st.id == DEFAULT_STORM).or(self.ran.first());
         let Some(d) = d else { return "no storm in the rainfall table".into() };
         let t = &d.a.totals;
-        let ponds: Vec<String> = d.ponds.iter().map(|(k, r, ..)| format!("{} {:.2} to {:.2} ft{}", self.setup.routed[*k].name, r.stage0, r.peak_level, if r.overtops { " OVER THE RIM" } else if r.through_conduit { " (out through its conduit)" } else { "" })).collect();
+        let ponds: Vec<String> = d.ponds.iter().map(|(k, r, ..)| format!("{} {:.2} to {:.2} ft{}", self.setup.set.routed[*k].name, r.stage0, r.peak_level, if r.overtops { " OVER THE RIM" } else if r.through_conduit { " (out through its conduit)" } else { "" })).collect();
         format!(
-            "{} storms run over {} outlets and {} first captures; {}: {} in, {:.2} ac at CN {:.1}, {:.2} ac-ft, peak {:.1} cfs; ponds routed: {}; cover {} x {} kinds at {} ft, {} bytes; {:.1} s ({:.1} s of it the ponds' stage tables)",
-            self.ran.len(), self.setup.outlets.len(), self.setup.firsts.len(), d.st.name, d.st.p_in, t.area_ac, t.cn, t.volume_acft, t.q_peak_cfs,
+            "{} storms run over {} outlets and {} first captures; {}: {} in, {:.2} ac at CN {:.1}, {:.2} ac-ft, peak {:.1} cfs; ponds routed: {}; cover {} x {} kinds at {} ft, {} bytes; the setup {} bytes; {:.1} s ({:.1} s of it the ponds' stage tables)",
+            self.ran.len(), self.setup.set.outlets.len(), self.setup.set.firsts.len(), d.st.name, d.st.p_in, t.area_ac, t.cn, t.volume_acft, t.q_peak_cfs,
             if ponds.is_empty() { "none".into() } else { ponds.join("; ") },
-            self.layer.decl.values.as_ref().map_or(0, |v| v.size[0]), self.layer.decl.values.as_ref().map_or(0, |v| v.size[1]), self.setup.cover.cell * 2.0, self.layer.picture.as_ref().map_or(0, |b| b.len()), self.secs, self.setup.secs_tables,
+            self.layer.decl.values.as_ref().map_or(0, |v| v.size[0]), self.layer.decl.values.as_ref().map_or(0, |v| v.size[1]), self.setup.cover.cell * 2.0, self.layer.picture.as_ref().map_or(0, |b| b.len()), self.setup_bytes.len(), self.secs, self.setup.secs_tables,
         )
     }
 
@@ -809,6 +685,17 @@ impl Built {
         // ---- the storms
         let bytes = file(CHUNK)?;
         line(format!("{CHUNK} is the storms run again, byte for byte ({} bytes)", bytes.len()), bytes == self.bytes);
+        // the setup the worker runs any storm over: the storms run again from it are these storms
+        let sb = file(rainfall::SETUP)?;
+        let back = rainfall::Setup::decode(&sb);
+        let again = back.as_ref().is_ok_and(|b| {
+            self.ran.iter().all(|r| {
+                let mine = serde_json::to_vec(&rainfall::storm_json(&self.setup.set, r)).ok();
+                let theirs = serde_json::to_vec(&rainfall::storm_json(b, &rainfall::run(b, &r.st))).ok();
+                mine.is_some() && mine == theirs
+            })
+        });
+        line(format!("{}: the storms run again from it are {CHUNK}, byte for byte ({} bytes{})", rainfall::SETUP, sb.len(), back.as_ref().err().map_or(String::new(), |e| format!("; {e}"))), sb == self.setup_bytes && again);
         let doc: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{CHUNK}: {e}"))?;
         let f = |v: &Value| v.as_f64().unwrap_or(f64::NAN);
         let storms = doc["storms"].as_array().cloned().unwrap_or_default();
@@ -857,21 +744,6 @@ impl Built {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_series_is_thinned_by_its_greatest_so_a_peak_is_kept() {
-        let q: Vec<f64> = (0..1000).map(|k| if k == 437 { 99.94 } else { (k % 7) as f64 }).collect();
-        let (step_h, out) = thin(&q, 0.6, 1);
-        // 1000 steps into 360 at most: 3 steps a point
-        assert_eq!(out.len(), 334);
-        assert!((step_h - 0.03).abs() < 1e-12);
-        assert_eq!(out[437 / 3], json!(99.9));
-        // a short series is itself
-        let (h, same) = thin(&[1.0, 2.26, 3.0], 6.0, 1);
-        assert_eq!((h, same), (0.1, vec![json!(1.0), json!(2.3), json!(3.0)]));
-        // something that is not a number is nothing, not a number that is wrong
-        assert_eq!(n(f64::NAN, 2), Value::Null);
-    }
 
     #[test]
     fn a_first_capture_gets_a_straight_path_of_the_maps_own_length_with_the_real_fall() {

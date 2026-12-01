@@ -18,6 +18,7 @@ pub mod draft;
 pub mod dxfin;
 pub mod drape;
 pub mod labels;
+pub mod layer;
 pub mod pack;
 pub mod pages;
 pub mod rig;

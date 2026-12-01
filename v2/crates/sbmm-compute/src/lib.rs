@@ -11,10 +11,14 @@
 //! [`Host`] is plain Rust and is tested natively against the real pack. The
 //! wasm face at the bottom is a few lines over it.
 
+pub mod drainmap;
 pub mod earth;
 pub mod shape;
 pub mod storm;
 pub mod tem;
+
+// ---- the design storm, any storm (rainfall.rs): its module, its job and its step
+pub mod rainfall;
 
 use sbmm_core::pack::Manifest;
 use sbmm_core::surface::{Listed, Surface, INDEX};
@@ -104,6 +108,17 @@ enum Job {
     Pipes { broken: Vec<String> },
     /// The whole gridded TEM model, for a file that carries all of it.
     TemGrid { how: tem::How },
+    /// The drainage map again, for the storm network in another state than the
+    /// pack's (every drain working): the drains switched off (`storm` false),
+    /// or the conduits `broken` names taken not to work. The whole site grid,
+    /// at `cell` feet (2, or 4: every other node, as a phone asks for it); the
+    /// kernel run twice, as the pack runs it (outfalls merged, then not), and
+    /// the step gives way after the grid and after the first run.
+    Drainage { storm: bool, broken: Vec<String>, cell: u32, grid: Option<Box<Grid>>, merged: Option<Box<drainmap::Run>> },
+    /// The design storm: any depth and duration, under the dialog's assumptions,
+    /// over the setup the pack ships. The request is kept as asked and read
+    /// once the rainfall table is here, so what makes no storm is a `Fail`.
+    Storm { ask: Value },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -352,6 +367,13 @@ pub struct Host {
     /// empty list), and the heights of those a job has compared.
     surfaces: Option<Vec<Listed>>,
     heights: HashMap<String, Surface>,
+    /// What the drainage map reads beyond the grid and the network (EA's water
+    /// layer), once a job has needed it; `Some(None)`: the pack has none.
+    drain_setup: Option<Option<sbmm_core::layer::J>>,
+    /// The pack's origin: what a layer's geometry is written relative to.
+    origin: [f64; 2],
+    /// The design storm's setup, once a storm has needed it.
+    rain: Option<Box<rainfall::Setup>>,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -368,7 +390,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -455,6 +477,20 @@ impl Host {
             Some("catchment") => Job::Catchment { x: num("x")?, y: num("y")? },
             Some("pipes") => Job::Pipes { broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default() },
             Some("temgrid") => Job::TemGrid { how: tem::How::from_json(&j)? },
+            Some("drainage") => {
+                let cell = j["cell"].as_u64().unwrap_or(2);
+                if cell != 2 && cell != 4 {
+                    return Err("the drainage map is worked out on the 2-ft site grid, or on every other node of it (4)".into());
+                }
+                Job::Drainage {
+                    storm: j["storm"].as_bool().unwrap_or(true),
+                    broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+                    cell: cell as u32,
+                    grid: None,
+                    merged: None,
+                }
+            }
+            Some("storm") => Job::Storm { ask: j.clone() },
             Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
             Some("sections") => {
                 let align: Vec<[f64; 2]> = j["align"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
@@ -596,6 +632,69 @@ impl Host {
         }
     }
 
+    /// What the drainage map reads beyond the grid and the network, from its
+    /// chunk: `Err` with the file to fetch first.
+    fn drain_setup(&mut self) -> Result<(), Step> {
+        if self.drain_setup.is_some() {
+            return Ok(());
+        }
+        if !self.chunks.contains_key(drainmap::SETUP) {
+            self.drain_setup = Some(None);
+            return Ok(());
+        }
+        match self.got.remove(drainmap::SETUP) {
+            Some(bytes) => {
+                self.drain_setup = Some(Some(serde_json::from_slice(&bytes).map_err(|e| Step::Fail(format!("the drainage map's water bodies: {e}")))?));
+                Ok(())
+            }
+            None => Err(Step::Need(self.ask(drainmap::SETUP).into_iter().collect())),
+        }
+    }
+
+    /// The drainage map for the storm network in the state a job asks.
+    fn drainage(&mut self, storm: bool, broken: &[String], cell: u32, grid: &mut Option<Box<Grid>>, merged: &mut Option<Box<drainmap::Run>>) -> Step {
+        if storm {
+            if let Err(step) = self.network() {
+                return step;
+            }
+        }
+        if let Err(step) = self.drain_setup() {
+            return step;
+        }
+        // the whole site grid, as the pack's builder reads it from the raster (its verify
+        // says the tiles give it node for node); then, for a phone, every other node of it
+        if grid.is_none() {
+            let Some(k) = self.survey.grids.iter().position(|g| g.name == "dem_site") else { return Step::Fail("this pack has no site grid (dem_site)".into()) };
+            let g = &self.survey.grids[k];
+            let all = [g.x0, g.y0, g.x0 + (g.w as f64 - 1.0) * g.cell, g.y0 + (g.h as f64 - 1.0) * g.cell];
+            let whole = match self.survey.window(k, all, 0) {
+                Ok(Some(w)) => grid_of(w),
+                Ok(None) => return Step::Fail("this pack has no site grid (dem_site)".into()),
+                Err(files) => return Step::Need(files),
+            };
+            *grid = Some(Box::new(if cell == 4 { drainmap::sub_grid(&whole, 2) } else { whole }));
+            return Step::More;
+        }
+        let site = grid.as_deref().expect("read above");
+        let (net, marked) = match self.network.as_ref().and_then(|n| n.as_ref()).filter(|_| storm) {
+            Some(n) => {
+                let (n, m) = drainmap::with_broken(n, broken);
+                (Some(n), m)
+            }
+            None => (None, Vec::new()),
+        };
+        let setup = self.drain_setup.as_ref().and_then(|s| s.as_ref());
+        let lake = drainmap::lake_ring(setup);
+        let Some(m) = merged.as_deref() else {
+            *merged = Some(Box::new(drainmap::Run::new(site, net.as_ref(), lake.as_ref(), true, true)));
+            return Step::More;
+        };
+        let s = drainmap::Run::new(site, net.as_ref(), lake.as_ref(), false, false);
+        let names = drainmap::Names::new(net.as_ref(), setup);
+        let layers = drainmap::build_layers(m, &s, &names);
+        Step::Done(json!({ "cell_ft": site.cell, "storm": net.is_some(), "broken": marked, "layers": drainmap::layers_json(&layers, self.origin) }))
+    }
+
     /// The TEM soundings, from their chunk: `Err` with the file to fetch first.
     fn soundings(&mut self) -> Result<(), Step> {
         if self.soundings.is_some() {
@@ -693,6 +792,11 @@ impl Host {
                 Step::Done(tem::grid_json(s, r))
             }
             Job::Sections { align, interval, width } => self.sections(align, *interval, *width),
+            Job::Drainage { storm, broken, cell, grid, merged } => {
+                let (storm, broken, cell) = (*storm, broken.clone(), *cell);
+                self.drainage(storm, &broken, cell, grid, merged)
+            }
+            Job::Storm { ask } => self.storm(ask),
             Job::Volume { ring } => {
                 let (mut b0, mut b1) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
                 for p in ring.iter() {
@@ -904,6 +1008,32 @@ impl Host {
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- the design storm
+
+impl Host {
+    /// A storm run over the pack's setup (`rainfall::SETUP`): fetched once, kept.
+    fn storm(&mut self, ask: &Value) -> Step {
+        if self.rain.is_none() {
+            if !self.chunks.contains_key(rainfall::SETUP) {
+                return Step::Fail("This pack has no design storm.".into());
+            }
+            match self.got.remove(rainfall::SETUP) {
+                Some(bytes) => match rainfall::Setup::decode(&bytes) {
+                    Ok(set) => self.rain = Some(Box::new(set)),
+                    Err(why) => return Step::Fail(why),
+                },
+                None => return Step::Need(self.ask(rainfall::SETUP).into_iter().collect()),
+            }
+        }
+        let set = self.rain.as_ref().expect("read above");
+        let st = match rainfall::Ask::from_json(ask, &set.rain) {
+            Ok(st) => st,
+            Err(why) => return Step::Fail(why),
+        };
+        Step::Done(rainfall::storm_json(set, &rainfall::run(set, &st)))
     }
 }
 
