@@ -14,9 +14,10 @@ struct Globals {
     fog: vec4<f32>,   // x = 1 / (feet over which haze builds beyond the target), 0 = none
     solid: vec4<f32>, // x = how much of the trees is let through: 0 in plan, 1 once the view is tilted; y = the clock moving water runs by, seconds (under 0: nothing animates)
     wear: vec4<f32>,  // x = what the ground wears (0 photograph, 1 relief, 2 slope, 3 aspect, 4 elevation); y = contour interval, feet (0 = none); zw = the elevations the colours run between
-    cut: vec4<f32>,   // the ground cut open: the rectangle of it that is lowered, x0 y0 x1 y1 relative to the pack origin
+    cut: vec4<f32>,   // the ground cut open: the rectangle of it that is lowered, x0 y0 x1 y1 in the cut's own frame (`turn`)
     cut2: vec4<f32>,  // x = how far it is lowered, feet (y = 1), or the elevation it is lowered to (y = 2); y = 0: no cut; z = the depth the model under it reaches, feet
     vol: vec4<f32>,   // the rectangle the model under the ground covers, x0 y0 x1 y1 relative to the pack origin
+    turn: vec4<f32>,  // the cut's own frame: xy = its x axis (a unit vector; 1, 0 when it lies with the grid), zw = the point its rectangle is counted from, relative to the pack origin
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -24,8 +25,11 @@ struct Globals {
 const DEEP: vec3<f32> = vec3<f32>(0.030, 0.043, 0.058);
 
 // Is a point of the plan inside the cut? What stands there (a tree, a roof) is taken away with the ground.
+// (The rectangle is in the cut's own frame: a cut along a fence lies along the fence, not the grid.)
 fn in_cut(xy: vec2<f32>) -> bool {
-    return G.cut2.y > 0.5 && xy.x > G.cut.x && xy.y > G.cut.y && xy.x < G.cut.z && xy.y < G.cut.w;
+    let d = xy - G.turn.zw;
+    let l = vec2<f32>(dot(d, G.turn.xy), dot(d, vec2<f32>(-G.turn.y, G.turn.x)));
+    return G.cut2.y > 0.5 && l.x > G.cut.x && l.y > G.cut.y && l.x < G.cut.z && l.y < G.cut.w;
 }
 
 // the colour of the air at the horizon: what distance fades into

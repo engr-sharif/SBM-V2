@@ -1468,6 +1468,49 @@ for (const mode of modes) {
       await SBV2.settled(60000);
     }, draftWas);
 
+    // ---- a fence standing in the ground: the section on a wall along its line, from the ground down to its datum,
+    // the ground beside it cut open on the side it is looked at from; lying down again, the ground is whole
+    {
+      const st = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const row = () => JSON.parse(E.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025"));
+        const was = { on: row().on, cam: Array.from(E.camera()), n: SBV2.tools.made().length };
+        E.set_layer(row().id, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !row().loaded; k++) await wait(50);
+        const id = SBV2.tools.fenceThrough("SB-9 SB-10 SB-11");
+        await SBV2.section.open(id);
+        for (let k = 0; k < 300 && !SBV2.section.said(); k++) await wait(100);
+        await SBV2.settled(60000);
+        const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
+        const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return +(n / (a.length / 4)).toFixed(3); };
+        const btn = document.querySelector("#section .stand");
+        btn.click();
+        for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
+        await SBV2.settled(60000);
+        const up = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).cut, pressed: btn.getAttribute("aria-pressed"), drawer: getComputedStyle(document.querySelector("#section .draw")).display, cam: Array.from(E.camera()), px: shot() };
+        // from the other side the trench is on the other side: the wall is seen from where it is looked at
+        E.fly(NaN, NaN, up.cam[3] + 180, NaN, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        const round = JSON.parse(E.cut()).cut.rect;
+        E.fly(NaN, NaN, up.cam[3], NaN, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        btn.click();
+        await wait(200); await SBV2.settled(60000);
+        const down = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).cut, drawer: getComputedStyle(document.querySelector("#section .draw")).display, px: shot() };
+        // and it goes with its drawer
+        btn.click();
+        for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
+        SBV2.section.close();
+        const closed = { corners: E.strip(), cut: JSON.parse(E.cut()).cut };
+        const said = SBV2.section.said();
+        for (let k = 0; k < 3 && SBV2.tools.made().length > was.n; k++) E.work_undo();
+        E.set_layer(row().id, was.on, 1);
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        return { id, up: { ...up, px: undefined }, round, down: { ...down, px: undefined }, closed, stood: differ(up.px, down.px), left: SBV2.tools.made().length - was.n, said };
+      });
+      const c = st.up.cut, len = c ? c.rect[2] - c.rect[0] : 0, wide = c ? Math.max(Math.abs(c.rect[1]), Math.abs(c.rect[3])) : 0;
+      check(mode, "a fence stands in the ground: its section on a wall along its line, the ground beside it cut open down to the section's datum on the side it is looked at from", st.id > 0 && st.up.standing && st.up.corners > 100 && st.up.pressed === "true" && st.up.drawer === "none" && !!c && c.level && Math.abs(Math.hypot(c.axis[0], c.axis[1]) - 1) < 1e-9 && len > 840 && len < 900 && wide >= 80 && Math.min(Math.abs(c.rect[1]), Math.abs(c.rect[3])) === 6 && Math.abs(st.up.cam[4] - 28) < 0.5 && st.stood > 0.03 && Math.sign(st.round[1] + st.round[3]) === -Math.sign(c.rect[1] + c.rect[3]), `${st.up.corners} corners; cut ${JSON.stringify(c)}; from the other side ${JSON.stringify(st.round)}; the view changed ${st.stood}`);
+      check(mode, "lying down again, or its drawer closed, the wall is gone and the ground is whole", !st.down.standing && st.down.corners === 0 && st.down.cut === null && st.down.drawer !== "none" && st.closed.corners === 0 && st.closed.cut === null && st.left === 0, JSON.stringify({ down: st.down, closed: st.closed, left: st.left }));
+    }
+
     // ---- a layer's classes, one at a time: a layer of the CAD is found by one of EA's own layer names, and that class
     // is put away, shown alone, given another colour and brought back from the legend; what is put away is not picked
     {

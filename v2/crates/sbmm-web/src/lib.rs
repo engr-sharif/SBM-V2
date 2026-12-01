@@ -7,6 +7,7 @@
 mod analysis;
 mod layers;
 mod solids;
+mod strip;
 mod trees;
 mod work;
 
@@ -53,13 +54,18 @@ struct Globals {
     cut: [f32; 4],
     cut2: [f32; 4],
     vol: [f32; 4],
+    turn: [f32; 4],
 }
 
 /// The ground cut open: a rectangle of it lowered by a depth, or to an elevation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cut {
-    /// World feet: x0, y0, x1, y1.
+    /// Feet, x0, y0, x1, y1, in the cut's own frame: counted from `pivot`, x along `axis`.
     rect: [f64; 4],
+    /// World feet: the point the rectangle is counted from.
+    pivot: [f64; 2],
+    /// A unit vector: the rectangle's x. `[1, 0]` for a cut that lies with the grid; a fence's own run for a cut along one.
+    axis: [f64; 2],
     /// Lowered TO an elevation (`value`), not BY a depth.
     level: bool,
     value: f64,
@@ -222,6 +228,9 @@ pub struct Engine {
     forest: trees::Forest,
     /// The buildings.
     built: solids::Built,
+    /// A section standing in the ground, when one does; and its trench: how long it runs and how far it reaches, feet.
+    strip: strip::Strip,
+    trench: Option<[f64; 2]>,
     /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
     wear: u32,
     contours: bool,
@@ -455,11 +464,14 @@ impl Engine {
         let layers = layers::Layers::new(&device, &queue, format);
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals);
+        let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         Ok(Engine {
             reach,
             layers,
             forest,
             built,
+            strip,
+            trench: None,
             work: Default::default(),
             tool: None,
             marker: None,
@@ -815,17 +827,93 @@ impl Engine {
         if !(x1 > x0 && y1 > y0) || !value.is_finite() || (!level && !(value > 0.0)) {
             return false;
         }
-        let cut = Cut { rect: [x0, y0, x1, y1], level, value };
+        let cut = Cut { rect: [0.0, 0.0, x1 - x0, y1 - y0], pivot: [x0, y0], axis: [1.0, 0.0], level, value };
         if self.cut != Some(cut) {
             self.cut = Some(cut);
             self.dirty = true;
         }
+        // a cut of this kind is not the trench of a section standing in the ground: that goes
+        self.dirty |= self.strip.clear();
+        self.trench = None;
         true
+    }
+
+    /// Stand a section in the ground: a wall along `line` (world feet, x y
+    /// pairs) from the ground down to the elevation `z_bot`, with `picture` on
+    /// it — the picture's `u` is `u0` at the line's start and `u1` at its end,
+    /// its `v` is `v_top` at the elevation `z_top` and `v_bot` at `z_bot` —
+    /// and the ground beside it, on the side the eye is, cut open down to
+    /// `z_bot` for `reach` feet so that the wall is seen. (The trench is a
+    /// rectangle along the line's first point to its last: a line with bends
+    /// stands a little inside or outside it.) It takes the place of any other
+    /// cut. False for a line of no length, or scales that say nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_strip(&mut self, picture: web_sys::ImageBitmap, line: &[f64], u0: f32, u1: f32, z_top: f64, v_top: f32, z_bot: f64, v_bot: f32, reach: f64) -> bool {
+        let Some(w) = self.world.as_ref() else { return false };
+        let pts: Vec<[f64; 2]> = line.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        let (Some(a), Some(b)) = (pts.first().copied(), pts.last().copied()) else { return false };
+        let run = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if pts.len() < 2 || !(run > 1.0) || !(z_top > z_bot) || !(reach > 0.0) || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        // the ground along the line every ten feet, as the view has it now
+        let lands = Lands(&w.sources, 1.0);
+        let mut along: Vec<[f64; 3]> = Vec::new();
+        for s in pts.windows(2) {
+            let len = (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
+            let n = (len / 10.0).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let t = k as f64 / n as f64;
+                let (x, y) = (s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t);
+                along.push([x, y, lands.height(x, y).unwrap_or(f64::NAN)]);
+            }
+        }
+        along.push([b[0], b[1], lands.height(b[0], b[1]).unwrap_or(f64::NAN)]);
+        let corners = strip::corners(&along, [w.origin.x, w.origin.y], strip::Scale { u: [u0, u1], z: [z_top, z_bot], v: [v_top, v_bot] });
+        if !self.strip.put(&self.device, &self.queue, &self.globals, &corners, picture) {
+            return false;
+        }
+        self.cut = Some(Cut { rect: [0.0; 4], pivot: a, axis: [(b[0] - a[0]) / run, (b[1] - a[1]) / run], level: true, value: z_bot });
+        self.trench = Some([run, reach]);
+        self.face_trench();
+        self.dirty = true;
+        true
+    }
+
+    /// The trench beside a standing section is on the eye's side of its line —
+    /// whichever that now is: the wall is seen from where it is looked at. It
+    /// reaches a few feet past the line on the other side too, so that the
+    /// ragged edge the ground's own mesh gives a cut that lies across it is
+    /// behind the wall, not in front.
+    fn face_trench(&mut self) {
+        let (Some([run, reach]), Some(c)) = (self.trench, self.cut.as_mut()) else { return };
+        let eye = self.rig.cam.eye();
+        let left = c.axis[0] * (eye.y - c.pivot[1]) - c.axis[1] * (eye.x - c.pivot[0]) >= 0.0;
+        let (back, pad) = (6.0, 15.0);
+        c.rect = if left { [-pad, -back, run + pad, reach] } else { [-pad, -reach, run + pad, back] };
+    }
+
+    /// Take the standing section away and close its trench. False if none stood.
+    pub fn clear_strip(&mut self) -> bool {
+        let stood = self.strip.clear();
+        if stood {
+            self.cut = None;
+            self.trench = None;
+            self.dirty = true;
+        }
+        stood
+    }
+
+    /// The standing section: how many corners its wall has, 0 when none stands.
+    pub fn strip(&self) -> u32 {
+        self.strip.count().unwrap_or(0)
     }
 
     /// Close the ground again. False if it was not cut.
     pub fn clear_cut(&mut self) -> bool {
         self.dirty |= self.cut.is_some();
+        self.strip.clear();
+        self.trench = None;
         self.cut.take().is_some()
     }
 
@@ -833,7 +921,8 @@ impl Engine {
     /// "volume": {"rect", "size", "deep_ft"} | null}`.
     pub fn cut(&self) -> String {
         serde_json::json!({
-            "cut": self.cut.map(|c| serde_json::json!({ "rect": c.rect, "level": c.level, "value": c.value })),
+            // (world feet for a cut that lies with the grid; for one along a fence, its own frame, with `axis` and `pivot`)
+            "cut": self.cut.map(|c| serde_json::json!({ "rect": if c.axis == [1.0, 0.0] { [c.pivot[0] + c.rect[0], c.pivot[1] + c.rect[1], c.pivot[0] + c.rect[2], c.pivot[1] + c.rect[3]] } else { c.rect }, "level": c.level, "value": c.value, "axis": c.axis, "pivot": c.pivot })),
             "volume": self.volume.as_ref().map(|v| serde_json::json!({ "rect": v.rect, "size": v.size, "deep_ft": v.deep })),
         })
         .to_string()
@@ -1372,6 +1461,7 @@ impl Engine {
             self.moving_since = t_ms;
         }
         self.moving = moving;
+        self.face_trench();
         self.stats[10] = moving as u32 as f64;
         self.stats[11] = 0.0;
         let flowing = self.flowing();
@@ -1396,9 +1486,10 @@ impl Engine {
             fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
             solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
-            cut: self.cut.map_or([0.0; 4], |c| [(c.rect[0] - origin.x) as f32, (c.rect[1] - origin.y) as f32, (c.rect[2] - origin.x) as f32, (c.rect[3] - origin.y) as f32]),
+            cut: self.cut.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
             cut2: self.cut.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
             vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
+            turn: self.cut.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;
@@ -1593,6 +1684,7 @@ impl Engine {
             // what stands on the ground, against the ground's own depth
             self.forest.draw(&mut pass);
             self.built.draw(&mut pass);
+            self.strip.draw(&mut pass);
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);

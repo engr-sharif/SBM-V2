@@ -906,6 +906,19 @@ and shows that layer's classes, the ones typed lit, though it is off. What is
 chosen is remembered by the class's name, so it holds across a pack built
 again. This is the current app's layer manager, without a dialog of its own.
 
+**A fence standing in the ground.** *3D*, on a section's drawer, stands the
+section where it was cut: a wall along the fence's line from the ground down
+to the section's datum, with the section's own drawing on it — the page draws
+it for the wall and hands the engine the picture with where a station and an
+elevation are on it, so each boring's column stands at its hole — and the
+ground beside it cut open down to the datum so that it is seen. The cut is
+the one the TEM model is seen through, given a frame of its own: a rectangle
+along the fence, not the grid (one more row of the frame's globals, which
+trees and roofs read too). The trench is on whichever side the eye is, each
+frame, and reaches a few feet past the line on the other so the ragged edge a
+cut across the ground's mesh has is behind the wall. The drawer steps aside
+while it stands; lying down again, or the drawer closed, the ground is whole.
+
 About 350 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 

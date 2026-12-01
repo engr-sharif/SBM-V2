@@ -39,6 +39,8 @@ export type Section = {
   refresh(): void;
   /** For the harness: what the section shown found. */
   said(): { id: number; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number } | null;
+  /** Whether the section stands in the ground along its line. */
+  standing(): boolean;
 };
 
 const save = (text: string, name: string, type: string) => {
@@ -60,6 +62,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     `<header><b></b><span class="what"></span>` +
     `<label>Swath <select class="sw" title="A boring within this many feet of the line, either side, is on the fence"></select></label>` +
     `<label>Heights <select class="ve" title="How many times larger heights are drawn than distances"></select></label>` +
+    `<button class="stand" aria-pressed="false" title="Stand the section in the ground along its line, the ground beside it cut open to show it">3D</button>` +
     `<button class="csv" title="The holes, their horizons and the class bands, as a table">CSV</button>` +
     `<button class="dxf" title="The section as a drawing: X is the station, Y the elevation, feet">DXF</button>` +
     `<button class="close" aria-label="Close">×</button></header><div class="draw"></div>`;
@@ -114,6 +117,52 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     return fence;
   };
 
+  // ---- the section standing in the ground along its line: the same drawing on a wall from the ground down to the
+  // section's datum, the ground beside it cut open on the side it is looked at from (the engine's; `set_strip`)
+  const standBtn = el.querySelector<HTMLButtonElement>(".stand")!;
+  let standing = false;
+  /** The drawing as a picture: an SVG is decoded as an image and drawn at `scale` times its size. */
+  const picture = async (svg: string, w: number, h: number, scale: number): Promise<ImageBitmap> => {
+    const img = new Image();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = Math.round(w * scale);
+    c.height = Math.round(h * scale);
+    c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+    return createImageBitmap(c);
+  };
+  const stand = async (f: Fence, pts: XY[], face: boolean): Promise<boolean> => {
+    // drawn for the wall, not the drawer: wide enough for its length, and with a plate behind it (a wall is not see-through)
+    const d = drawFence(f, { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), bg: "#12181C" });
+    const bmp = await picture(d.svg, d.w, d.h, Math.min(2, 4096 / Math.max(d.w, d.h)));
+    if (!standing) { bmp.close(); return false; }
+    const [a, b] = [pts[0]!, pts[pts.length - 1]!];
+    if (face) {
+      // the drawer steps aside (the drawing is on the view now), and the view looks at the wall's face:
+      // square to the line, from the side nearer to where it already looks, the whole run in sight
+      el.classList.add("standing");
+      document.body.classList.add("stood");
+      const bearing = (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180) / Math.PI, az = engine.camera()[3]!;
+      const off = (v: number) => Math.abs(((v - az + 540) % 360) - 180);
+      engine.fly((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, off(bearing + 90) <= off(bearing - 90) ? bearing + 90 : bearing - 90, 28, Math.max(260, f.total * 0.8), 0);
+    }
+    // (the trench reaches far enough from the wall that its foot is in sight from where the view looks down at it)
+    const ok = engine.set_strip(bmp, new Float64Array(pts.flat()), d.xOf(0) / d.w, d.xOf(f.total) / d.w, f.zTop, d.yOf(f.zTop) / d.h, f.zBot, d.yOf(f.zBot) / d.h, Math.max(80, Math.min(600, (f.zTop - f.zBot) * 2.2)));
+    kick();
+    return ok;
+  };
+  const lie = () => {
+    const was = standing;
+    standing = false;
+    standBtn.setAttribute("aria-pressed", "false");
+    el.classList.remove("standing");
+    document.body.classList.remove("stood");
+    if (engine.clear_strip()) kick();
+    // the drawing comes back at the width the drawer has
+    if (was && shown !== null) void paint();
+  };
+
   /** The width a drawing has in the drawer: its box less its padding (the scroll bar's gutter is always kept). */
   const room = () => { const c = getComputedStyle(draw); return Math.floor(draw.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight)); };
   let shown: number | null = null;
@@ -142,6 +191,17 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     const n = f.holes.length;
     what.textContent = `${n} ${n === 1 ? "boring" : "borings"} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
     last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h };
+    // standing, it follows its line and its cut like the drawing does (another cut of the ground may have taken its place)
+    if (standing && !(await stand(f, k.pts, false)) && standing) lie();
+  };
+  standBtn.onclick = async () => {
+    if (standing) { lie(); return; }
+    const m = shown === null ? undefined : made(shown);
+    const f = m && (await work(m));
+    if (!m || !f) return;
+    standing = true;
+    standBtn.setAttribute("aria-pressed", "true");
+    if (!(await stand(f, m.fence!.pts, true))) lie();
   };
   // the ground along the line is the view's own: once the view has flown to the fence and its ground has
   // arrived at that scale, the section is worked out once more on it
@@ -161,6 +221,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     shown = null;
     last = null;
     turn++;
+    lie();
     el.hidden = true;
     draw.replaceChildren();
     document.body.classList.remove("sectioned");
@@ -206,5 +267,6 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     rows: async id => { const m = made(id); return m ? fenceRows(await work(m)) : []; },
     refresh: () => { if (shown !== null) void paint(); },
     said: () => last,
+    standing: () => standing && engine.strip() > 0,
   };
 }
