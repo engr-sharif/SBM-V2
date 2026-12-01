@@ -609,8 +609,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const [sl, mp, ws, sp] = [tem.shown(), tem.map.shown(), tem.waste.shown(), tem.seep.shown()];
     if (on.has(SLICE) && sl) says.push({ name: "Resistivity slice", kind: "tem", rows: [["Cut", sl.said], ...sl.rows, ["Note", sl.note]] });
     if (on.has(MAP) && mp) says.push({ name: mp.title, kind: "tem", rows: [["Says", mp.said], ...mp.rows, ["Note", mp.note]] });
-    if (on.has(WASTE) && ws) says.push({ name: "Base of waste", kind: "tem", rows: [["Finding", ws.finding], ["Says", ws.said], ...ws.rows, ["Note", ws.note]] });
-    if (on.has(SEEP) && sp) says.push({ name: "Conductive zones", kind: "tem", rows: [["Finding", sp.finding], ["Says", sp.said], ...sp.rows, ["Note", sp.note]] });
+    if (on.has(WASTE) && ws) says.push({ name: "Base of waste", kind: "tem", rows: [["Says", ws.said], ...ws.rows, ["Note", ws.note]] });
+    if (on.has(SEEP) && sp) says.push({ name: "Conductive zones", kind: "tem", rows: [["Says", sp.said], ...sp.rows, ["Note", sp.note]] });
     return reportHtml({
       title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
       caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,

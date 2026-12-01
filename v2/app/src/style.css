@@ -349,7 +349,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 /* standing in the ground, the section is on the view: the drawer is only its header, and gives the view back */
 #section.standing .draw { display: none; }
 body.stood #layers, body.stood #card { max-height: none; }
-#section > header button.stand[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+#section > header button.stand[aria-pressed="true"], #section > header button.tem[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
 #section > header .close, #xsec > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
 #section .draw, #xsec .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
 #section .draw svg, #xsec .draw svg { display: block; margin: 0 auto; max-width: none; }

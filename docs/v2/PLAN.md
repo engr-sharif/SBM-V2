@@ -882,9 +882,23 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**The TEM behind a fence.** Where the pack has the TEM model a section's
+drawer has *TEM*: the gridded model (the worker's `temgrid`, asked once for
+each way of gridding) is read down the fence's own ground and painted behind
+the columns in the drawing's station and elevation frame, on the slice's
+scale — the current app's `gridValue` and section painter ported and held to
+them value for value and pixel for pixel (`temsection.ts`). Standing, the wall
+carries it: the resistivity section in its trench with each boring's column
+at its hole. Which fences have it is remembered for the visit.
+
+**What has been made as a table.** *Table*, beside the exports: a row a
+feature with what it measures and what it carries — a CSV's own columns among
+the columns — sorted, narrowed and saved like any layer's table; a row goes
+to its feature, and the table follows what is made.
+
 The report sheet also carries what the TEM's layers on the view say — the
 slice as it is cut, a map derived from it, the base of waste and the
-conductive zones with their findings — ahead of what was made.
+conductive zones, each with what it found — ahead of what was made.
 
 **The offline copy.** The hosted app can be kept on the device: *Keep an
 offline copy*, at the foot of the "?" panel, has a service worker

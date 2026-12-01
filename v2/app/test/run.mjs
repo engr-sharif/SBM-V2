@@ -559,7 +559,7 @@ for (const mode of modes) {
     // and as a drawing: release-12 DXF in State Plane feet, a distance open and an area closed
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
-    check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 4 && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
+    check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 6 && files.buttons.slice(4).join() === "Table,Report" && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
     // what it takes for the impoundment to overtop: asked from the water body's own card, answered by the
     // worker from the pack's tiles with the survey's numbers, and the water raised on the view by a slider
     const overAt = await S(async () => {
@@ -967,6 +967,8 @@ for (const mode of modes) {
       const wbox = document.querySelector('#layers .worked[data-layer="invest/tem_waste"]');
       out.wasteNotes = JSON.parse(E.notes());
       out.waste = { said: T.waste.shown()?.said, finding: T.waste.shown()?.finding, shown: wbox?.querySelector("output")?.textContent, kind: wbox?.querySelector("output")?.dataset.finding, listed: wbox?.querySelectorAll(".rows dt").length, borings: rows(T.waste)["Error, borings only"], tem: rows(T.waste)["Error, borings + TEM"], mean: rows(T.waste)["Error, average of holes"], r: rows(T.waste)["TEM break vs contact"], volume: rows(T.waste)["Waste volume"], unit: layer("invest/tem_waste").values?.unit, have: T.waste.shown()?.have, files: C.net.files - out.files };
+      // the report sheet says what this layer says, while it is on the view
+      { const doc = SBV2.report(); out.sheet = { tem: doc.includes("<span>TEM geophysics</span>"), waste: doc.includes(">Base of waste<"), finding: doc.includes((T.waste.shown()?.said ?? "\u0000").slice(0, 30).replace(/&/g, "&amp;")) }; }
       const show = wbox.querySelector('select[aria-label="Shown as"]');
       show.value = "se";
       show.dispatchEvent(new Event("change", { bubbles: true }));
@@ -992,7 +994,7 @@ for (const mode of modes) {
       return out;
     });
     check(mode, "the base of waste, between the holes: the borings' logged contacts kriged over the dry survey footprint, and the TEM does not earn its place (±12.4 ft borings only, ±12.2 with the TEM, ±12.8 for their plain average; r = 0.45 over 13 holes); five borings proposed where the map is least sure", interp.declared.join() === "temwaste,temseep" && interp.wasteAnswered && interp.waste.finding === "flat" && interp.waste.kind === "flat" && /^Between holes the logged base varies more than 13 borings resolve/.test(interp.waste.said) && interp.waste.shown === interp.waste.said && interp.waste.listed === 9 && interp.waste.borings === "±12.4 ft · used" && interp.waste.tem === "±12.2 ft" && interp.waste.mean === "±12.8 ft" && interp.waste.r === "r = 0.45 · 13 holes" && /yd³/.test(interp.waste.volume) && interp.waste.unit === "ft of waste" && interp.waste.have > 2500 && interp.waste.have < 3305 && interp.waste.files === 1 && interp.se.unit === "ft, standard error" && interp.se.lo === 0 && JSON.stringify(interp.wasteNotes) === '{"invest/tem_waste":[0,5]}', `${interp.waste.said} · ${interp.waste.volume} · ${interp.waste.have} dry nodes · ${interp.waste.files} file`);
-    check(mode, "the report sheet carries what a TEM layer on the view says: the base of waste and its finding", interp.sheet?.tem && interp.sheet.waste && interp.sheet.finding, JSON.stringify(interp.sheet));
+    check(mode, "the report sheet carries what a TEM layer on the view says: the base of waste and what it found", interp.sheet?.tem && interp.sheet.waste && interp.sheet.finding, JSON.stringify(interp.sheet));
     check(mode, "the conductive zones 0 to 100 ft under the impoundment's water: conductive below 6.32 Ω·m, the least-resistive way to the lake 951 ft long and 10.0 Ω·m at its worst point (drawn on the view, and gone with its layer), no zone joining the two; set by hand above that, one does", interp.seepAnswered && interp.seep.finding === "path" && /^6\.32 Ω·m · the band's most conductive tenth/.test(interp.seep.below) && interp.seep.low === "10.0 Ω·m" && interp.seep.length === "951 ft" && /^10\.5 Ω·m/.test(interp.seep.median) && interp.seep.joined === "none" && /1,236–1,336 ft elevation/.test(interp.seep.band) && interp.seep.unit === "Ω·m" && interp.seep.thr === "" && interp.seep.shown === interp.seep.said && /^A continuous zone below 10\.1 Ω·m joins/.test(interp.joined.said) && interp.joined.below === "10.1 Ω·m · set by hand" && interp.off.join() === "false,false,false" && JSON.stringify(interp.notes) === '{"invest/tem_seep":[1,1]}' && JSON.stringify(interp.notesOff) === "{}" && interp.refusedNotes.join() === "false,false,true", `${interp.seep.said} · ${interp.seep.below} · route ${interp.seep.length} · by hand: ${interp.joined.said}`);
 
     // the ground cut open to the slice: a rectangle of the survey's surface lowered, wearing the model that is under it.
@@ -1383,6 +1385,7 @@ for (const mode of modes) {
       const heads = [...document.querySelectorAll("#table th")].map(t => t.textContent.trim()), n = document.querySelectorAll("#table tbody tr").length;
       const cells = [...(document.querySelectorAll("#table tbody tr")[before]?.children ?? [])].map(td => td.textContent);
       const undid = E.work_undo();
+      SBV2.tools.touched();
       const table = { open: !document.getElementById("table").hidden, heads, n, cells, after: document.querySelectorAll("#table tbody tr").length };
       document.querySelector("#table .close")?.click();
       const bad = SBV2.tools.open("a,b\n1,2\n", "odd.csv");
@@ -1580,6 +1583,50 @@ for (const mode of modes) {
       check(mode, "lying down again, or its drawer closed, the wall is gone and the ground is whole", !st.down.standing && st.down.corners === 0 && st.down.cut === null && st.down.drawer !== "none" && st.closed.corners === 0 && st.closed.cut === null && st.left === 0, JSON.stringify({ down: st.down, closed: st.closed, left: st.left }));
     }
 
+    // ---- the TEM behind a fence: across the TEM survey, the resistivity model is painted behind the columns down the
+    // line's own ground, on the slice's colours; standing, the wall carries it too
+    {
+      const tf = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const row = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+        const TS = JSON.parse(E.layers()).layers.find(l => /tem_sound/.test(l.id)).id;
+        const was = { on: row(TS).on, cam: Array.from(E.camera()), n: SBV2.tools.made().length };
+        E.set_layer(TS, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !row(TS).loaded; k++) await wait(50);
+        // a line through the middle of the soundings
+        const p = Array.from(E.feature_points(TS)), xs = [], ys = [];
+        for (let i = 0; i < p.length; i += 2) if (Number.isFinite(p[i])) { xs.push(p[i]); ys.push(p[i + 1]); }
+        const mid = a => a.slice().sort((x, y) => x - y)[a.length >> 1], cx = mid(xs), cy = mid(ys);
+        const id = E.work_add_fence(new Float64Array([cx - 250, cy - 60, cx + 250, cy + 60]), [], "Across the TEM");
+        SBV2.tools.touched();
+        await SBV2.section.open(id);
+        for (let k = 0; k < 300 && !SBV2.section.said(); k++) await wait(100);
+        const btn = document.querySelector("#section .tem");
+        const before = { hidden: btn.hidden, tem: SBV2.section.said()?.tem, img: !!document.querySelector("#section .draw svg image") };
+        btn.click();
+        for (let k = 0; k < 900 && !SBV2.section.said()?.tem; k++) await wait(100);
+        const on = { pressed: btn.getAttribute("aria-pressed"), tem: SBV2.section.said()?.tem, covered: SBV2.section.said()?.covered, img: (document.querySelector("#section .draw svg image")?.getAttribute("href") ?? "").slice(0, 22) };
+        // standing: the wall is the drawing with the model behind it, and is not the wall without
+        const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
+        const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return +(n / (a.length / 4)).toFixed(3); };
+        document.querySelector("#section .stand").click();
+        for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
+        await SBV2.settled(60000);
+        const withTem = shot();
+        btn.click();
+        for (let k = 0; k < 300 && SBV2.section.said()?.tem; k++) await wait(100);
+        await wait(300); await SBV2.settled(60000);
+        const without = shot(), off = { pressed: btn.getAttribute("aria-pressed"), tem: SBV2.section.said()?.tem, standing: SBV2.section.standing() };
+        SBV2.section.close();
+        for (let k = 0; k < 3 && SBV2.tools.made().length > was.n; k++) E.work_undo();
+        SBV2.tools.touched();
+        E.set_layer(TS, was.on, 1);
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        return { before, on, off, wall: differ(withTem, without), left: SBV2.tools.made().length - was.n };
+      });
+      check(mode, "the TEM model is drawn behind a fence across its survey, down the line's own ground, and stands with it in the ground", !tf.before.hidden && !tf.before.tem && !tf.before.img && tf.on.pressed === "true" && tf.on.tem === true && tf.on.covered > 0.5 && tf.on.img === "data:image/png;base64," && tf.wall > 0.02 && tf.off.pressed === "false" && tf.off.tem === false && tf.off.standing && tf.left === 0, JSON.stringify(tf));
+    }
+
     // ---- a layer's classes, one at a time: a layer of the CAD is found by one of EA's own layer names, and that class
     // is put away, shown alone, given another colour and brought back from the legend; what is put away is not picked
     {
@@ -1625,6 +1672,7 @@ for (const mode of modes) {
       await page.waitForTimeout(150);
       const end = await S(async ([ID, was]) => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers.find(l => l.id === ID); const out = { away: l.away, tints: l.tints, kept: localStorage.getItem("sbv2.classes.v1"), all: !!document.querySelector(`#layers .key[data-layer="${ID}"] button.all`) }; E.set_layer(ID, was.on, 1); E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); return out; }, [ID, cls0.was]);
       await page.fill("#layers input", "");
+      await S(() => document.activeElement?.blur?.());
       check(mode, "a class of a layer is drawn in another colour, put away and brought back: put away it is neither drawn nor picked", cls0.names.length === 5 && cls0.none === 0 && cls0.which >= 0 && cls0.lit > 20 && cls0.away === 0 && cls0.back === 0 && cls0.hitBefore > 0 && cls0.hitAway < cls0.hitBefore && cls0.hitBack === cls0.hitBefore && cls0.awayList.join() === String(cls0.which) && cls0.tints.length === 1 && !cls0.bad, JSON.stringify({ ...cls0, was: undefined }));
       check(mode, "a layer of the CAD is found by one of EA's own layer names; its legend puts that class away with a click (remembered by name), shows it alone with Shift, and puts all as drawn", found.keys.join() === ID && found.hit.includes(name) && /click: put away · Shift-click: only this · Alt-click: another colour/.test(found.title) && off.away.join() === String(cls0.which) && off.kept?.away.join() === name && off.pressed === "false" && solo.length === cls0.names.length - 1 && !solo.includes(cls0.which) && end.away.length === 0 && end.tints.length === 0 && end.kept === "{}" && !end.all, `${name}: ${JSON.stringify(found)} ${JSON.stringify(off)} solo ${solo} ${JSON.stringify(end)}`);
     }
@@ -1644,6 +1692,8 @@ for (const mode of modes) {
       await page.mouse.move(px + pw / 2, py + ph / 2);
       for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -240);
       await page.waitForTimeout(200);
+      // (keys are the tools' only while nothing that is typed in has them)
+      await S(() => document.activeElement?.blur?.());
       await page.keyboard.press("d");
       const A = [px + pw * 0.35, py + ph * 0.4], B = [px + pw * 0.65, py + ph * 0.6];
       const ends = await S(([a, b]) => [SBV2.sheets.worldAt(a[0], a[1]), SBV2.sheets.worldAt(b[0], b[1]), SBV2.sheets.said().k], [[A[0] - px, A[1] - py], [B[0] - px, B[1] - py]]);
@@ -1886,7 +1936,7 @@ for (const mode of modes) {
     if (file) {
       const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
       check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
-    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 40e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
+    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 60e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
     const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };

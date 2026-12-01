@@ -10,13 +10,23 @@
 //
 // The drawer is a sheet across the view, so the engine frames the fence in the
 // part of the view above it (`free_band`).
+//
+// Where the pack has the TEM model, the drawer's TEM button puts the
+// resistivity model behind the columns (temsection.ts, held to the current
+// app's own painter): the whole gridded model is asked of the worker once per
+// way of gridding and kept, and read down the fence's own ground on the
+// slice's scale. Whether a fence has it is remembered for the visit only — the
+// work store keeps no such flag on a fence.
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import type { Tools } from "./tools.ts";
 import type { Hole } from "./borelog.ts";
+import type { Compute } from "./compute.ts";
+import { jobOf, SLICE, type Setting, type Slice, type Tem } from "./tem.ts";
+import { backdropOf, decodeGrid, type GridAnswer, type Model } from "./temsection.ts";
 import { DRAWER } from "./table.ts";
-import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Fence, type FenceRow, type XY } from "./fence.ts";
+import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Backdrop, type Fence, type FenceRow, type XY } from "./fence.ts";
 
 const WORK = "mywork/features";
 const SWATHS = [25, 50, 100, 150, 250, 400];
@@ -38,7 +48,7 @@ export type Section = {
   /** Something the user has made changed: the section shown follows it, or goes with its fence. */
   refresh(): void;
   /** For the harness: what the section shown found. */
-  said(): { id: number; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number } | null;
+  said(): { id: number; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number; /** Whether the TEM model is behind the drawing now, and the share of its stations the model reaches. */ tem: boolean; covered: number } | null;
   /** Whether the section stands in the ground along its line. */
   standing(): boolean;
 };
@@ -52,7 +62,11 @@ const save = (text: string, name: string, type: string) => {
 };
 const fileName = (s: string) => s.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "fence";
 
-export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick: () => void): Section {
+/** A fence drawn with the TEM model behind it, when there is a backdrop: the drawing reads the wish off the fence's props. */
+const withTem = (f: Fence, bd: Backdrop | null): Fence => (bd ? { ...f, props: { ...f.props, tem: true } } : f);
+const drawOpts = (bd: Backdrop | null) => (bd ? { backdrop: bd } : {});
+
+export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick: () => void, compute: Compute, tem: () => Tem | undefined): Section {
   const el = document.createElement("aside");
   el.id = "section";
   el.className = "glass";
@@ -63,6 +77,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     `<label>Swath <select class="sw" title="A boring within this many feet of the line, either side, is on the fence"></select></label>` +
     `<label>Heights <select class="ve" title="How many times larger heights are drawn than distances"></select></label>` +
     `<button class="stand" aria-pressed="false" title="Stand the section in the ground along its line, the ground beside it cut open to show it">3D</button>` +
+    `<button class="tem" aria-pressed="false" hidden title="The TEM resistivity model behind the columns, read down the line's own ground on the slice's colours">TEM</button>` +
     `<button class="csv" title="The holes, their horizons and the class bands, as a table">CSV</button>` +
     `<button class="dxf" title="The section as a drawing: X is the station, Y the elevation, feet">DXF</button>` +
     `<button class="close" aria-label="Close">×</button></header><div class="draw"></div>`;
@@ -117,6 +132,58 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     return fence;
   };
 
+  // ---- the TEM model behind the drawing
+  const temBtn = el.querySelector<HTMLButtonElement>(".tem")!;
+  /** The fences that have it, by id, for this visit. */
+  const temOn = new Set<number>();
+  /** The pack has the model when it declares the slice's layer. */
+  const hasTem = (): boolean => (JSON.parse(engine.layers()) as { layers: { id: string }[] }).layers.some(l => l.id === SLICE);
+  /** The gridded model, by way of gridding: asked once each, and kept. */
+  const models = new Map<string, Promise<Model | null>>();
+  const modelOf = (method: Setting["method"]): Promise<Model | null> => {
+    let p = models.get(method);
+    if (!p) {
+      p = compute.run<GridAnswer>({ kind: "temgrid", method }).then(decodeGrid, (e: unknown) => {
+        models.delete(method);
+        temBtn.title = `No TEM model: ${e instanceof Error ? e.message : String(e)}`;
+        return null;
+      });
+      models.set(method, p);
+    }
+    return p;
+  };
+  /** The slice's range comes from the soundings alone, whichever way they are gridded: the slice's own when it is on the view, else asked once. */
+  let range: Promise<[number, number] | null> | null = null;
+  const rangeOf = (s: Setting): Promise<[number, number] | null> => {
+    const now = tem()?.shown();
+    if (now) return Promise.resolve(now.range);
+    range ??= compute.run<Slice>(jobOf({ ...s, datum: "depth" })).then(a => a.range, () => { range = null; return null; });
+    return range;
+  };
+  /** How much of the last picture the model reached. */
+  let covered = 0;
+  /** The slice's grid the drawing was last read off: a change of the slice's way of gridding or its blend draws it again. */
+  let usedSet = "";
+  /** The backdrop a fence is drawn with: none unless it has asked for one and the model is here. */
+  const backdropFor = async (id: number): Promise<Backdrop | null> => {
+    const s = tem()?.setting();
+    if (!temOn.has(id) || !s || !hasTem()) return null;
+    const [m, r] = await Promise.all([modelOf(s.method), rangeOf(s)]);
+    if (!m || !r) return null;
+    usedSet = `${s.method}|${s.blend}`;
+    return backdropOf(m, { blend: s.blend, range: r }, c => { covered = c; });
+  };
+  let heard: HTMLElement | null = null;
+  const listen = () => {
+    const t = tem();
+    if (!t || heard) return;
+    heard = t.controls();
+    heard.addEventListener("change", () => setTimeout(() => {
+      const s = tem()?.setting();
+      if (s && shown !== null && temOn.has(shown) && `${s.method}|${s.blend}` !== usedSet) void paint();
+    }));
+  };
+
   // ---- the section standing in the ground along its line: the same drawing on a wall from the ground down to the
   // section's datum, the ground beside it cut open on the side it is looked at from (the engine's; `set_strip`)
   const standBtn = el.querySelector<HTMLButtonElement>(".stand")!;
@@ -132,9 +199,9 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
     return createImageBitmap(c);
   };
-  const stand = async (f: Fence, pts: XY[], face: boolean): Promise<boolean> => {
+  const stand = async (f: Fence, pts: XY[], face: boolean, bd: Backdrop | null): Promise<boolean> => {
     // drawn for the wall, not the drawer: wide enough for its length, and with a plate behind it (a wall is not see-through)
-    const d = drawFence(f, { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), bg: "#12181C" });
+    const d = drawFence(withTem(f, bd), { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), bg: "#12181C", ...drawOpts(bd) });
     const bmp = await picture(d.svg, d.w, d.h, Math.min(2, 4096 / Math.max(d.w, d.h)));
     if (!standing) { bmp.close(); return false; }
     const [a, b] = [pts[0]!, pts[pts.length - 1]!];
@@ -182,17 +249,23 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     sw.disabled = k.through.length > 0;
     if (![...ve.options].some(o => Number(o.value) === k.ve)) ve.append(new Option(`${k.ve}×`, String(k.ve)));
     ve.value = String(k.ve);
+    const has = hasTem();
+    temBtn.hidden = !has;
+    temBtn.setAttribute("aria-pressed", String(has && temOn.has(id)));
+    if (has) listen();
     const f = await work(m);
     if (mine !== turn || shown !== id) return;
     if (!f) { what.textContent = ""; draw.textContent = "No section: the line has no length."; last = null; return; }
+    const bd = await backdropFor(id);
+    if (mine !== turn || shown !== id) return;
     const w = Math.max(NARROWEST, room());
-    const d = drawFence(f, { w });
+    const d = drawFence(withTem(f, bd), { w, ...drawOpts(bd) });
     draw.innerHTML = d.svg;
     const n = f.holes.length;
     what.textContent = `${n} ${n === 1 ? "boring" : "borings"} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
-    last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h };
+    last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h, tem: !!bd && covered > 0, covered: bd ? covered : 0 };
     // standing, it follows its line and its cut like the drawing does (another cut of the ground may have taken its place)
-    if (standing && !(await stand(f, k.pts, false)) && standing) lie();
+    if (standing && !(await stand(f, k.pts, false, bd)) && standing) lie();
   };
   standBtn.onclick = async () => {
     if (standing) { lie(); return; }
@@ -201,7 +274,13 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     if (!m || !f) return;
     standing = true;
     standBtn.setAttribute("aria-pressed", "true");
-    if (!(await stand(f, m.fence!.pts, true))) lie();
+    if (!(await stand(f, m.fence!.pts, true, await backdropFor(m.id)))) lie();
+  };
+  temBtn.onclick = () => {
+    if (shown === null) return;
+    if (temOn.has(shown)) temOn.delete(shown); else temOn.add(shown);
+    temBtn.setAttribute("aria-pressed", String(temOn.has(shown)));
+    void paint();
   };
   // the ground along the line is the view's own: once the view has flown to the fence and its ground has
   // arrived at that scale, the section is worked out once more on it

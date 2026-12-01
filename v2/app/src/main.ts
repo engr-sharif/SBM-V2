@@ -148,7 +148,7 @@ async function start(): Promise<void> {
   let section: Section | null = null;
   let sheets: Sheets | null = null;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
-  section = attachSection(engine, stream, tools, kick);
+  section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
   const storm = attachStorm(stream, compute);
   const locate = attachLocate(engine, kick, tools.say);
   const offline = attachOffline(engine, attachKeys().panel);
