@@ -11,15 +11,81 @@
 
 use super::*;
 use sbmm_core::vector::VectorLayer;
-use sbmm_core::work::{area_text, coord_text, csv, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Kind, Measure};
+use sbmm_core::draft;
+use sbmm_core::work::{area_text, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Kind, Measure, Note, TEXT_FT};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
     kind: Kind,
-    /// The line being drawn is a fence's.
-    fence: bool,
+    /// What the points are for.
+    job: Job,
     pts: Vec<[f64; 2]>,
     hover: Option<[f64; 2]>,
+}
+
+/// What a tool's points are for.
+#[derive(Clone, PartialEq)]
+enum Job {
+    /// A measurement: a point, a distance, an area.
+    Make,
+    /// A line kept as a section through the borings along it.
+    Fence,
+    /// Two points and where its line stands: a dimension.
+    Dim,
+    /// These words, at the point clicked.
+    Text(String),
+    /// A stroke drawn with the pointer held down.
+    Ink,
+    /// Something done to a feature already made: which, to which, and a
+    /// number typed for it (a distance, an angle; NaN: by pointing).
+    Op(Op, u64, f64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Move,
+    Copy,
+    Rotate,
+    Mirror,
+    Offset,
+}
+
+impl Op {
+    fn of(s: &str) -> Option<Op> {
+        Some(match s {
+            "move" => Op::Move,
+            "copy" => Op::Copy,
+            "rotate" => Op::Rotate,
+            "mirror" => Op::Mirror,
+            "offset" => Op::Offset,
+            _ => return None,
+        })
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Op::Move => "move",
+            Op::Copy => "copy",
+            Op::Rotate => "rotate",
+            Op::Mirror => "mirror",
+            Op::Offset => "offset",
+        }
+    }
+}
+
+/// A dimension's stand-off from where the pointer is: how far the pointer is
+/// from the line through its two points, to the right of the way they run.
+fn dim_off(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return 0.0;
+    }
+    ((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) / len
+}
+
+/// An angle as it is written: degrees to the tenth, counter-clockwise from east.
+fn angle_text(rad: f64) -> String {
+    format!("{:.1}°", rad.to_degrees())
 }
 
 /// A feature whose shape is being changed: its points as they are being moved,
@@ -66,6 +132,11 @@ fn label(f: &Feature, m: &Measure) -> String {
     }
     if f.fence.is_some() {
         return format!("{} · {}", f.name, length_text(m.length));
+    }
+    match f.note.as_deref() {
+        Some(Note::Text { text, .. }) => return text.clone(),
+        Some(Note::Ink) => return String::new(),
+        _ => {}
     }
     match f.kind {
         Kind::Line => length_text(m.length),
@@ -239,13 +310,43 @@ impl Engine {
         if let Some(t) = &self.tool {
             let mut path = t.pts.clone();
             path.extend(t.hover.filter(|h| t.kind != Kind::Point && t.pts.last().is_none_or(|p| (p[0] - h[0]).hypot(p[1] - h[1]) > SAME)));
-            match (t.kind, path.len()) {
-                (Kind::Area, 3..) => v.push_polygon(1, "", &[(&path, false)]),
-                (Kind::Line | Kind::Area, 2..) => v.push_line(0, "", &[&path]),
-                _ => {}
+            match &t.job {
+                // a stroke as it is being drawn, in its own colour and with no handles
+                Job::Ink => {
+                    if t.pts.len() >= 2 {
+                        v.push_line(8, "", &[&t.pts]);
+                    }
+                }
+                // a dimension with both its points down: as it would stand with its line where the pointer is
+                Job::Dim if t.pts.len() == 2 => {
+                    let off = t.hover.map_or(0.0, |h| dim_off(t.pts[0], t.pts[1], h));
+                    let parts = draft::dimension(t.pts[0], t.pts[1], off, dim_tick(t.pts[0], t.pts[1]));
+                    let runs: Vec<&[[f64; 2]]> = parts.iter().map(|p| &p[..]).collect();
+                    v.push_line(0, "", &runs);
+                }
+                // something done to a feature: the feature as it would be, and the line the pointer is drawing
+                Job::Op(..) => {
+                    if let Some((kind, ghost)) = self.op_ghost() {
+                        match kind {
+                            Kind::Area => v.push_polygon(1, "", &[(&ghost, false)]),
+                            Kind::Line => v.push_line(0, "", &[&ghost]),
+                            Kind::Point => v.push_point(2, "", ghost[0]),
+                        }
+                    }
+                    if path.len() >= 2 {
+                        v.push_line(0, "", &[&path]);
+                    }
+                }
+                _ => match (t.kind, path.len()) {
+                    (Kind::Area, 3..) => v.push_polygon(1, "", &[(&path, false)]),
+                    (Kind::Line | Kind::Area, 2..) => v.push_line(0, "", &[&path]),
+                    _ => {}
+                },
             }
-            for p in &t.pts {
-                v.push_point(2, "", *p);
+            if t.job != Job::Ink {
+                for p in &t.pts {
+                    v.push_point(2, "", *p);
+                }
             }
         }
         // a feature whose shape is being changed: as it would be, and a handle a point
@@ -290,6 +391,66 @@ impl Engine {
         let mut pts = t.pts.clone();
         pts.extend(t.hover.filter(|h| t.pts.last().is_none_or(|p| (p[0] - h[0]).hypot(p[1] - h[1]) > SAME)));
         Some((t.kind, pts))
+    }
+
+    /// What the operation in hand would leave, with the pointer where it is:
+    /// the feature's kind and its points as they would be. None while there is
+    /// not yet enough to say (no base point, an offset that leaves nothing).
+    fn op_ghost(&self) -> Option<(Kind, Vec<[f64; 2]>)> {
+        let t = self.tool.as_ref()?;
+        let Job::Op(op, id, value) = t.job else { return None };
+        let f = self.work.get(id)?;
+        let at = t.hover?;
+        let pts = match (op, t.pts.as_slice()) {
+            (Op::Move | Op::Copy, [base]) => f.pts.iter().map(|p| [p[0] + at[0] - base[0], p[1] + at[1] - base[1]]).collect(),
+            (Op::Rotate, [c]) => {
+                let rad = if value.is_finite() { value.to_radians() } else { (at[1] - c[1]).atan2(at[0] - c[0]) };
+                f.pts.iter().map(|p| draft::rotate(*p, *c, rad)).collect()
+            }
+            (Op::Rotate, []) if value.is_finite() => f.pts.iter().map(|p| draft::rotate(*p, at, value.to_radians())).collect(),
+            (Op::Mirror, [a]) if (a[0] - at[0]).hypot(a[1] - at[1]) > SAME => f.pts.iter().map(|p| draft::reflect(*p, *a, at)).collect(),
+            (Op::Offset, []) if f.kind != Kind::Point => {
+                let closed = f.kind == Kind::Area;
+                let d = if value.is_finite() { value.abs() } else { draft::distance_to(&f.pts, closed, at) };
+                draft::offset_path(&f.pts, closed, d * draft::side_of(&f.pts, closed, at)).filter(|o| !o.crosses)?.pts
+            }
+            _ => return None,
+        };
+        Some((f.kind, pts))
+    }
+
+    /// The operation in hand is done at this click, if it now has what it
+    /// needs: the id of the feature it changed or made, or None while it wants
+    /// another point (or the click would make nothing).
+    fn op_done(&mut self) -> Option<u64> {
+        let (op, id, value, at) = match self.tool.as_ref()? {
+            Tool { job: Job::Op(op, id, value), hover, .. } => (*op, *id, *value, (*hover)?),
+            _ => return None,
+        };
+        let (_, pts) = self.op_ghost()?;
+        let done = match op {
+            Op::Move | Op::Rotate => {
+                let from = self.work.get(id)?.pts.clone();
+                // the same rule, said as a rule for one point: each goes where its ghost is
+                self.work.transform(id, |p| from.iter().position(|q| *q == p).map_or(p, |i| pts[i])).then_some(id)
+            }
+            Op::Copy => self.work.copy_as(id, &pts, "copy"),
+            Op::Mirror => self.work.copy_as(id, &pts, "mirrored"),
+            Op::Offset => {
+                let f = self.work.get(id)?;
+                // how far, as it was asked for: the number typed, or the pointer's distance from the path
+                let d = if value.is_finite() { value.abs() } else { draft::distance_to(&f.pts, f.kind == Kind::Area, at) };
+                self.work.copy_as(id, &pts, &format!("offset {}", length_text(d)))
+            }
+        };
+        if done.is_some() {
+            self.tool = None;
+            self.snapped = None;
+            self.snap_name = None;
+            self.sync_sketch();
+            self.sync_work();
+        }
+        done
     }
 }
 
@@ -419,12 +580,21 @@ impl Engine {
         serde_json::Value::Object(self.notes.iter().map(|(k, n)| (k.clone(), serde_json::json!([n.lines.len(), n.marks.len()]))).collect()).to_string()
     }
 
-    /// Take up a tool — `"distance"`, `"area"`, `"point"` or `"fence"` (a line
-    /// that is kept as a section through the borings along it) — or put it
-    /// down (anything else). A sketch in hand is dropped. True if a tool is now in hand.
+    /// Take up a tool — `"distance"`, `"area"`, `"point"`, `"fence"` (a line
+    /// that is kept as a section through the borings along it), `"dimension"`
+    /// (two points, then where its line stands), `"text"` (the words given by
+    /// `tool_words`, at a click) or `"redline"` (a stroke: `ink_start`,
+    /// `ink_to`, `ink_end`) — or put it down (anything else). A sketch in hand
+    /// is dropped. True if a tool is now in hand.
     pub fn tool(&mut self, kind: &str) -> bool {
-        let fence = kind == "fence";
-        self.tool = kind_of(if fence { "line" } else { kind }).map(|kind| Tool { kind, fence, pts: Vec::new(), hover: None });
+        let made = match kind {
+            "fence" => Some((Kind::Line, Job::Fence)),
+            "dimension" => Some((Kind::Line, Job::Dim)),
+            "text" => Some((Kind::Point, Job::Text(String::new()))),
+            "redline" => Some((Kind::Line, Job::Ink)),
+            k => kind_of(k).map(|k| (k, Job::Make)),
+        };
+        self.tool = made.map(|(kind, job)| Tool { kind, job, pts: Vec::new(), hover: None });
         self.editing = None;
         self.snapped = None;
         self.snap_name = None;
@@ -455,6 +625,43 @@ impl Engine {
     pub fn tool_click(&mut self, x: f64, y: f64) -> f64 {
         let Some((at, _)) = self.aim(x, y) else { return -1.0 };
         let Some(t) = self.tool.as_mut() else { return -1.0 };
+        match &t.job {
+            Job::Ink => return -1.0,
+            Job::Text(words) => {
+                let id = self.work.add_note("", &[at], Note::Text { text: words.clone(), size_ft: TEXT_FT });
+                self.sync_work();
+                return id.map_or(-1.0, |i| i as f64);
+            }
+            // both its points are down: this click says where its line stands
+            Job::Dim if t.pts.len() == 2 => {
+                let (a, b) = (t.pts[0], t.pts[1]);
+                let id = self.work.add_note("", &[a, b], Note::Dim { off: dim_off(a, b, at) });
+                let t = self.tool.as_mut().unwrap();
+                t.pts.clear();
+                t.hover = None;
+                self.sync_sketch();
+                self.sync_work();
+                return id.map_or(-1.0, |i| i as f64);
+            }
+            Job::Op(..) => {
+                // the click is where the pointer is: done there if that is enough, else a point of the operation
+                t.hover = Some(at);
+                if let Some(id) = self.op_done() {
+                    return id as f64;
+                }
+                let t = self.tool.as_mut().unwrap();
+                let wants = match t.job {
+                    Job::Op(Op::Offset, ..) => 0,
+                    _ => 1,
+                };
+                if t.pts.len() < wants {
+                    t.pts.push(at);
+                }
+                self.sync_sketch();
+                return 0.0;
+            }
+            _ => {}
+        }
         if t.kind == Kind::Point {
             let id = self.work.add(Kind::Point, "", &[at]);
             self.sync_work();
@@ -466,6 +673,150 @@ impl Engine {
         t.hover = Some(at);
         self.sync_sketch();
         0.0
+    }
+
+    /// The words the text tool places at the next click.
+    pub fn tool_words(&mut self, words: &str) -> bool {
+        match self.tool.as_mut() {
+            Some(t) if matches!(t.job, Job::Text(_)) && !words.trim().is_empty() => {
+                t.job = Job::Text(words.trim().to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Do something to a feature already made: `"move"` and `"copy"` (a base
+    /// point, then where it goes), `"rotate"` (a centre, then a direction —
+    /// or `value` degrees, counter-clockwise, at the centre clicked),
+    /// `"mirror"` (two points of the mirror line; the feature is kept and its
+    /// mirror image added) and `"offset"` (a copy `value` feet to the side
+    /// clicked — or, with no value, through the point clicked). The points are
+    /// given with `tool_move` and `tool_click`, whose answer is the id of the
+    /// feature changed or made; the tool is then put down. A raindrop's run is
+    /// only copied; a point has no offset. True if the operation is in hand.
+    pub fn op(&mut self, what: &str, id: f64, value: f64) -> bool {
+        let able = Op::of(what).zip(self.work.get(id as u64)).filter(|(op, f)| match op {
+            Op::Move | Op::Rotate => f.flow.is_none(),
+            Op::Offset => f.kind != Kind::Point && f.flow.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. })),
+            _ => true,
+        });
+        self.tool = able.map(|(op, f)| Tool { kind: Kind::Line, job: Job::Op(op, f.id, value), pts: Vec::new(), hover: None });
+        self.editing = None;
+        self.snapped = None;
+        self.snap_name = None;
+        self.sync_sketch();
+        self.tool.is_some()
+    }
+
+    /// Take a line or an area apart into its edges. Answers how many (0: nothing to take apart).
+    pub fn work_explode(&mut self, id: f64) -> f64 {
+        let n = self.work.explode(id as u64);
+        if n > 0 {
+            self.editing = None;
+            self.sync_sketch();
+            self.sync_work();
+        }
+        n as f64
+    }
+
+    /// Join a line with the lines whose ends meet its ends (and theirs in
+    /// turn). Answers how many lines went into it: 1 when nothing met it, 0
+    /// when it is not a line to join.
+    pub fn work_join(&mut self, id: f64) -> f64 {
+        // ends that were snapped together are the same point; ends set down by eye are within a few pixels
+        let tol = (3.0 * self.rig.cam.ft_per_px() * self.scale).clamp(0.05, 2.0);
+        let n = self.work.join(id as u64, tol);
+        if n > 1 {
+            self.editing = None;
+            self.sync_sketch();
+            self.sync_work();
+        }
+        n as f64
+    }
+
+    /// Say what is planned on a feature, change it, or (an empty string) take
+    /// it away: `{"pad": {"z", "ratio", "grade_pct", "grade_dir"}}` on an
+    /// area, `{"sections": {"interval", "width"}}` on a line. One edit.
+    pub fn work_plan(&mut self, id: f64, plan: &str) -> bool {
+        let plan = if plan.trim().is_empty() {
+            None
+        } else {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(plan) else { return false };
+            let num = |o: &serde_json::Value, k: &str, d: f64| o[k].as_f64().unwrap_or(d);
+            match (v.get("pad"), v.get("sections")) {
+                (Some(p), None) => Some(Note::Pad { z: num(p, "z", f64::NAN), ratio: num(p, "ratio", 3.0), grade_pct: num(p, "grade_pct", 0.0), grade_dir: num(p, "grade_dir", 0.0) }),
+                (None, Some(x)) => Some(Note::Sections { interval: num(x, "interval", 50.0), width: num(x, "width", 200.0) }),
+                _ => return false,
+            }
+        };
+        let done = self.work.set_plan(id as u64, plan);
+        if done {
+            self.sync_work();
+        }
+        done
+    }
+
+    /// Change a dimension's stand-off (feet to the right of the way its points run).
+    pub fn work_set_dim(&mut self, id: f64, off: f64) -> bool {
+        let done = self.work.set_note(id as u64, Note::Dim { off });
+        if done {
+            self.sync_work();
+        }
+        done
+    }
+
+    /// Change the words of a text.
+    pub fn work_set_text(&mut self, id: f64, words: &str) -> bool {
+        let size_ft = match self.work.get(id as u64).and_then(|f| f.note.as_deref()) {
+            Some(Note::Text { size_ft, .. }) => *size_ft,
+            _ => return false,
+        };
+        let done = self.work.set_note(id as u64, Note::Text { text: words.trim().to_string(), size_ft });
+        if done {
+            self.sync_work();
+        }
+        done
+    }
+
+    /// The pointer went down with the redline tool in hand: a stroke begins.
+    pub fn ink_start(&mut self, x: f64, y: f64) -> bool {
+        let at = self.ground_under(x, y);
+        match (self.tool.as_mut(), at) {
+            (Some(t), Some(at)) if t.job == Job::Ink => {
+                t.pts = vec![at];
+                self.sync_sketch();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The pointer moved with a stroke begun: the stroke follows it.
+    pub fn ink_to(&mut self, x: f64, y: f64) {
+        let Some(at) = self.ground_under(x, y) else { return };
+        // a point a pixel and a half: finer than that is the hand's tremor, not the stroke
+        let least = 1.5 * self.rig.cam.ft_per_px() * self.scale;
+        if let Some(t) = self.tool.as_mut().filter(|t| t.job == Job::Ink && !t.pts.is_empty()) {
+            if t.pts.last().is_some_and(|p| (p[0] - at[0]).hypot(p[1] - at[1]) >= least) {
+                t.pts.push(at);
+                self.sync_sketch();
+            }
+        }
+    }
+
+    /// The pointer came up: the stroke is kept, with no more points than its
+    /// shape needs. Answers its id, or -1 if it was not long enough to be one.
+    pub fn ink_end(&mut self) -> f64 {
+        let tol = 0.75 * self.rig.cam.ft_per_px() * self.scale;
+        let Some(t) = self.tool.as_mut().filter(|t| t.job == Job::Ink) else { return -1.0 };
+        let pts = draft::simplify(&std::mem::take(&mut t.pts), tol);
+        let id = self.work.add_note("", &pts, Note::Ink);
+        self.sync_sketch();
+        if id.is_some() {
+            self.sync_work();
+        }
+        id.map_or(-1.0, |i| i as f64)
     }
 
     /// Take back the last point placed. False when there was none.
@@ -482,7 +833,10 @@ impl Engine {
     /// (a distance needs two points, an area three).
     pub fn tool_finish(&mut self) -> f64 {
         let Some(t) = self.tool.as_mut() else { return -1.0 };
-        let (kind, fence, pts) = (t.kind, t.fence, std::mem::take(&mut t.pts));
+        if !matches!(t.job, Job::Make | Job::Fence) {
+            return -1.0;
+        }
+        let (kind, fence, pts) = (t.kind, t.job == Job::Fence, std::mem::take(&mut t.pts));
         let id = if fence { self.work.add_fence("", &pts, Fence::default()) } else { self.work.add(kind, "", &pts) };
         if id.is_none() {
             // not enough yet: the points stay
@@ -511,6 +865,33 @@ impl Engine {
         }
         let Some((kind, pts)) = self.in_hand() else { return "null".into() };
         let placed = self.tool.as_ref().map_or(0, |t| t.pts.len());
+        // drafting and operations say what they are, what they read, and what they want next
+        if let Some(t) = self.tool.as_ref().filter(|t| !matches!(t.job, Job::Make | Job::Fence)) {
+            let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+            let (word, text, detail): (&str, String, String) = match &t.job {
+                Job::Dim => ("dimension", if pts.len() >= 2 { length_text(far(pts[0], pts[1])) } else { String::new() }, ["first point", "second point", "where its line stands"][placed.min(2)].into()),
+                Job::Text(w) => ("text", w.clone(), if w.is_empty() { "the words".into() } else { "where".into() }),
+                Job::Ink => ("redline", String::new(), String::new()),
+                Job::Op(op, id, value) => {
+                    let name = self.work.get(*id).map_or(String::new(), |f| f.name.clone());
+                    let (text, want) = match (op, placed, t.hover) {
+                        (Op::Move | Op::Copy, 0, _) => (String::new(), "base point"),
+                        (Op::Move | Op::Copy, _, Some(h)) => (length_text(far(t.pts[0], h)), "to"),
+                        (Op::Rotate, _, _) if value.is_finite() => (angle_text(value.to_radians()), "about"),
+                        (Op::Rotate, 0, _) => (String::new(), "about"),
+                        (Op::Rotate, _, Some(h)) => (angle_text((h[1] - t.pts[0][1]).atan2(h[0] - t.pts[0][0])), "direction"),
+                        (Op::Mirror, 0, _) => (String::new(), "first point of the mirror line"),
+                        (Op::Mirror, _, _) => (String::new(), "second point"),
+                        (Op::Offset, _, _) if value.is_finite() => (length_text(value.abs()), "which side"),
+                        (Op::Offset, _, Some(h)) => (self.work.get(*id).map_or(String::new(), |f| length_text(draft::distance_to(&f.pts, f.kind == Kind::Area, h))), "through"),
+                        _ => (String::new(), ""),
+                    };
+                    return serde_json::json!({ "kind": op.word(), "points": placed, "text": text, "detail": format!("{name} · {want}"), "snap": self.snap_name, "of": id }).to_string();
+                }
+                _ => unreachable!("measurements are below"),
+            };
+            return serde_json::json!({ "kind": word, "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string();
+        }
         let m = self.measured(kind, &pts);
         let (text, detail) = match kind {
             Kind::Point => (m.z0.map_or(String::new(), elev_text), pts.first().map_or(String::new(), |p| format!("E {}  N {}", coord_text(p[0]), coord_text(p[1])))),
@@ -526,7 +907,7 @@ impl Engine {
             Kind::Area if pts.len() == 2 => (length_text(m.length), String::new()),
             _ => (String::new(), String::new()),
         };
-        let kind = if self.tool.as_ref().is_some_and(|t| t.fence) { "fence" } else { word(kind) };
+        let kind = if self.tool.as_ref().is_some_and(|t| t.job == Job::Fence) { "fence" } else { word(kind) };
         serde_json::json!({ "kind": kind, "points": placed, "text": text, "detail": detail, "snap": self.snap_name }).to_string()
     }
 
@@ -624,13 +1005,45 @@ impl Engine {
             .iter()
             .map(|f| {
                 let m = self.measured(f.kind, &f.pts);
-                let (kind, rows) = match (&f.flow, &f.fence) {
-                    (Some(flow), _) => ("raindrop", run_rows(flow)),
+                let fact = |k: &str, v: String| [k.to_string(), v];
+                let (kind, rows) = match (&f.flow, &f.fence, f.note.as_deref()) {
+                    (Some(flow), ..) => ("raindrop", run_rows(flow)),
                     // a fence's card is the page's: it is made from the logs, which the engine does not hold
-                    (None, Some(_)) => ("fence", Vec::new()),
-                    (None, None) => (word(f.kind), rows(f.kind, &f.pts, &m)),
+                    (None, Some(_), _) => ("fence", Vec::new()),
+                    (None, None, Some(Note::Dim { off })) => ("dimension", vec![fact("Length", length_text(m.length)), fact("Stands off", if *off == 0.0 { "on its points".into() } else { format!("{} to the {}", length_text(off.abs()), if *off > 0.0 { "right" } else { "left" }) })]),
+                    (None, None, Some(Note::Text { text, .. })) => ("text", vec![fact("Text", text.clone()), fact("Easting", coord_text(f.pts[0][0])), fact("Northing", coord_text(f.pts[0][1]))]),
+                    (None, None, Some(Note::Ink)) => ("redline", vec![fact("Length", length_text(m.length))]),
+                    (None, None, _) => (word(f.kind), rows(f.kind, &f.pts, &m)),
                 };
-                let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows });
+                // what a table said of it follows what the ground says
+                let mut rows = rows;
+                rows.extend(f.attrs.iter().map(|(k, v)| [k.clone(), v.clone()]));
+                let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows, "at": f.pts[0] });
+                // what can be done to it: the page offers these and no others
+                let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink));
+                let mut can: Vec<&str> = vec!["copy", "mirror"];
+                if f.flow.is_none() {
+                    can.extend(["move", "rotate"]);
+                }
+                if f.kind != Kind::Point && f.flow.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. })) {
+                    can.push("offset");
+                }
+                if (f.kind == Kind::Area && plain) || (f.kind == Kind::Line && f.pts.len() > 2 && (plain || f.note.as_deref() == Some(&Note::Ink))) {
+                    can.push("explode");
+                }
+                if f.kind == Kind::Line && (plain || f.note.as_deref() == Some(&Note::Ink)) {
+                    can.push("join");
+                }
+                o["can"] = serde_json::json!(can);
+                // a line's own points, for what is worked along it; and what is planned on a feature
+                if f.kind == Kind::Line && f.flow.is_none() && f.fence.is_none() {
+                    o["pts"] = serde_json::json!(f.pts);
+                }
+                match f.note.as_deref() {
+                    Some(Note::Pad { z, ratio, grade_pct, grade_dir }) => o["pad"] = serde_json::json!({ "z": z, "ratio": ratio, "grade_pct": grade_pct, "grade_dir": grade_dir }),
+                    Some(Note::Sections { interval, width }) => o["sections"] = serde_json::json!({ "interval": interval, "width": width }),
+                    _ => {}
+                }
                 if let Some(x) = &f.fence {
                     o["fence"] = serde_json::json!({ "pts": f.pts, "swath_ft": x.swath_ft, "ve": x.ve, "through": x.through });
                 }
@@ -653,6 +1066,22 @@ impl Engine {
             self.sync_work();
         }
         ok
+    }
+
+    /// Keep a shape worked out elsewhere as the user's own: `kind` is `"area"`
+    /// or `"distance"`, `pts` flat (`[x, y, …]`), and it is named `word` and
+    /// the next number ("Pile boundary 2"). Answers its id, 0 if the points do
+    /// not make one.
+    pub fn work_add(&mut self, kind: &str, pts: &[f64], word: &str) -> f64 {
+        let pts: Vec<[f64; 2]> = pts.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+        let Some(kind) = kind_of(kind).filter(|_| !word.trim().is_empty() && pts.iter().flatten().all(|v| v.is_finite())) else { return 0.0 };
+        match self.work.add_as(kind, word, &pts) {
+            Some(id) => {
+                self.sync_work();
+                id as f64
+            }
+            None => 0.0,
+        }
     }
 
     /// Keep a raindrop's run: `{"pts": [[x, y]…], "flow": {…}}` as the trace
@@ -802,6 +1231,34 @@ impl Engine {
     /// `{"why": "…"}` when the file is not one.
     pub fn work_open(&mut self, json: &str) -> String {
         match self.work.open(json) {
+            Ok(o) => {
+                if o.took > 0 {
+                    self.sync_work();
+                }
+                serde_json::to_string(&o).unwrap_or_default()
+            }
+            Err(why) => serde_json::json!({ "why": why }).to_string(),
+        }
+    }
+
+    /// Open a drawing (an ASCII DXF, State Plane feet) into what is here, as
+    /// one edit. `{"took": n, "left": [[kind, n]…]}`, or `{"why": "…"}`.
+    pub fn work_open_dxf(&mut self, text: &str, file: &str) -> String {
+        match self.work.open_dxf(text, file) {
+            Ok(o) => {
+                if o.took > 0 {
+                    self.sync_work();
+                }
+                serde_json::to_string(&o).unwrap_or_default()
+            }
+            Err(why) => serde_json::json!({ "why": why }).to_string(),
+        }
+    }
+
+    /// Open a table of points (a CSV) into what is here, as one edit: a row a
+    /// point of the user's own, with the row's columns. `{"took", "left"}`, or `{"why"}`.
+    pub fn work_open_csv(&mut self, text: &str, file: &str) -> String {
+        match self.work.open_csv(text, file) {
             Ok(o) => {
                 if o.took > 0 {
                     self.sync_work();

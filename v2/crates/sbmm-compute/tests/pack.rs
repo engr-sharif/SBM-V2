@@ -606,3 +606,99 @@ fn the_tem_interpretations_answer_the_recorded_numbers() {
     assert_eq!((j["finding"].as_str(), row(&j, "Conductive below").as_str()), (Some("joined"), "10.1 Ω·m · set by hand"));
     assert!(h.start(r#"{"kind":"temseep","top":50,"bot":20}"#).is_err() && h.start(r#"{"kind":"temwaste","map":"guess"}"#).is_err());
 }
+
+/// The smart boundaries through the worker answer the current harness's numbers (`secSmart`): the
+/// same kernels, the same settings, the pack's tiles for the whole rasters.
+#[test]
+fn shapes_read_off_the_ground_are_the_current_apps() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let area = |v: &serde_json::Value| {
+        let p: Vec<[f64; 2]> = serde_json::from_value(v["pts"].clone()).unwrap();
+        (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a[0] * b[1] - b[0] * a[1] }).sum::<f64>().abs() / 2.0 / 43_560.0
+    };
+    let (pile, _) = run(&mut h, &pack, r#"{"kind":"boundary","how":"pile","x":6371744,"y":2128677}"#);
+    assert!((area(&pile) - 0.2248).abs() < 0.2248 * 0.02, "pile {}", area(&pile));
+    assert!((pile["pts"].as_array().unwrap().len() as f64 - 51.0).abs() <= 5.0 && pile["closed"] == true && pile["name"] == "Pile boundary");
+    assert!(pile["said"].as_str().unwrap().contains("sq ft · stands"), "{}", pile["said"]);
+    let (pond, _) = run(&mut h, &pack, r#"{"kind":"boundary","how":"contour","x":6372743,"y":2127834}"#);
+    assert!((area(&pond) - 20.363).abs() < 0.4, "contour {}", area(&pond));
+    assert!(pond["said"].as_str().unwrap().contains("1,336.8 ft contour") && pond["warn"].is_null(), "{}", pond["said"]);
+    let (toe, _) = run(&mut h, &pack, r#"{"kind":"boundary","how":"toe","x":6371744,"y":2128677}"#);
+    let p: Vec<[f64; 2]> = serde_json::from_value(toe["pts"].clone()).unwrap();
+    let len: f64 = p.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    assert!((len - 154.1).abs() < 154.1 * 0.03 && toe["closed"] == false, "toe {len}");
+    // a refusal is the kernel's own, as a sentence; and a job that names no way is refused at once
+    let id = h.start(r#"{"kind":"boundary","how":"pile","x":6368000,"y":2126000}"#).unwrap();
+    let mut said = None;
+    for _ in 0..200 {
+        match h.step(id) {
+            Step::Need(names) => for n in names { h.put(&n, &std::fs::read(pack.join(format!("{n}.bin"))).unwrap()).unwrap(); },
+            Step::Fail(why) => { said = Some(why); break; }
+            Step::Done(v) => panic!("a pile in the lake: {v}"),
+            Step::More => {}
+        }
+    }
+    let said = said.expect("refused");
+    assert!(said.chars().next().unwrap().is_uppercase(), "{said}");
+    assert!(h.start(r#"{"kind":"boundary","how":"fence","x":1,"y":2}"#).is_err());
+
+    // the swale of the water reference: what drains through its drop, to the cell
+    let dref = support::read_json("test/fixtures/drop_ref.json")["swale"].clone();
+    let d = [dref["drop"][0].as_f64().unwrap(), dref["drop"][1].as_f64().unwrap()];
+    let (c, _) = run(&mut h, &pack, &format!(r#"{{"kind":"catchment","x":{},"y":{}}}"#, d[0] - 0.5, d[1] - 0.5));
+    assert_eq!(c["area_ft2"].as_f64(), Some(3046.0), "the catchment of the swale's drop");
+    assert!(c["warn"].is_null() && c["pts"].as_array().unwrap().len() > 20 && c["name"] == "Catchment");
+}
+
+/// A pad and its balance through the worker are the current harness's (`secDesign`): the 200-ft pad
+/// on the bench north-west of the pit, at the mean of its rim and at the elevation that balances.
+#[test]
+fn a_pad_and_its_balance_are_the_current_apps() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (cx, cy, half) = (6371400.0, 2129100.0, 100.0);
+    let ring = format!("[[{},{}],[{},{}],[{},{}],[{},{}]]", cx - half, cy - half, cx + half, cy - half, cx + half, cy + half, cx - half, cy + half);
+    let (p, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"contours":1}}"#));
+    let f = |v: &serde_json::Value, k: &str| v[k].as_f64().unwrap();
+    assert!((f(&p, "z") - 1382.71).abs() <= 0.01, "pad at {}", p["z"]);
+    assert!((f(&p, "cut_yd3") - 2055.8).abs() < 20.6 && (f(&p, "fill_yd3") - 2341.6).abs() < 23.5, "cut {} fill {}", p["cut_yd3"], p["fill_yd3"]);
+    assert!(!p["daylight"].as_array().unwrap().is_empty() && !p["contours"].as_array().unwrap().is_empty() && p["balanced"] == false);
+    assert_eq!(p["rows"][1][1], "2,100 cu yd");
+    assert_eq!(p["rows"][3][1], "290 cu yd to bring in");
+    // the daylight line holds the pad: more ground is disturbed than the pad covers
+    assert!(f(&p, "disturbed_ft2") > 40_000.0);
+    let (b, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"balance":true}}"#));
+    assert!((f(&b, "z") - 1382.55).abs() <= 0.05 && b["balanced"] == true, "balanced at {}", b["z"]);
+    assert!(f(&b, "net_yd3").abs() <= 0.01 * f(&b, "cut_yd3").max(f(&b, "fill_yd3")), "net {}", b["net_yd3"]);
+    assert!(b["note"].as_str().unwrap().starts_with("cut and fill balanced in "));
+    // a pad given its elevation is that pad; one that falls is a plane
+    let (hi, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"z":1390}}"#));
+    assert!(f(&hi, "fill_yd3") > f(&p, "fill_yd3") * 2.0 && f(&hi, "cut_yd3") < f(&p, "cut_yd3"));
+    let (tilt, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"grade_pct":2,"grade_dir":90}}"#));
+    assert!(tilt["rows"][0][1].as_str().unwrap().contains("falling 2 % towards 90°"), "{}", tilt["rows"][0][1]);
+    assert!(h.start(&format!(r#"{{"kind":"pad","ring":{ring},"ratio":0.1}}"#)).is_err());
+}
+
+/// Cross-sections through the worker are the current harness's (`secSections`): seven stations of
+/// 101 offsets along 300 ft of bare ground; and over the Southern Residence the end areas against
+/// the excavation bottom, all cut, with their average-end-area volume.
+#[test]
+fn sections_along_a_line_are_the_current_apps() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (x1, y1) = (6371300.0 + 300.0 * 0.6f64.cos(), 2128700.0 + 300.0 * 0.6f64.sin());
+    let (a, _) = run(&mut h, &pack, &format!(r#"{{"kind":"sections","align":[[6371300,2128700],[{x1},{y1}]]}}"#));
+    assert_eq!((a["stations"].as_array().unwrap().len(), a["offsets"].as_u64(), a["against"].is_null()), (7, Some(101), true));
+    assert!((a["total"].as_f64().unwrap() - 300.0).abs() < 0.01);
+    assert!(a["stations"][3]["ground"].as_array().unwrap().iter().all(|z| z.as_f64().is_some_and(|z| z > 1300.0 && z < 1500.0)));
+    assert!(a["stations"][0].get("design").is_none() && a["cut_yd3"].is_null());
+    let (b, _) = run(&mut h, &pack, r#"{"kind":"sections","align":[[6370000,2126140],[6370300,2126140]]}"#);
+    assert_eq!(b["against"], "Residential excavation bottom");
+    let (cut, fill) = (b["cut_yd3"].as_f64().unwrap(), b["fill_yd3"].as_f64().unwrap());
+    assert!(cut > 50.0 && fill < cut * 0.0005, "cut {cut} fill {fill}");
+    let st = &b["stations"][2];
+    assert!(st["cut_ft2"].as_f64().unwrap() > 0.0 && st["design"].as_array().unwrap().iter().any(|z| !z.is_null()));
+    assert!(b["rows"][2][0].as_str().unwrap().starts_with("Cut to the residential excavation bottom"), "{}", b["rows"][2][0]);
+    assert!(h.start(r#"{"kind":"sections","align":[[0,0],[100000,0]],"interval":5}"#).is_err());
+}

@@ -38,7 +38,38 @@ pub struct Feature {
     /// For a line that is a fence: how the section along it is cut and drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fence: Option<Box<Fence>>,
+    /// For a feature that is drafting rather than a measurement: which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Box<Note>>,
+    /// What a table said of it: the columns of the row it came from, in the
+    /// table's order (a point opened from a CSV).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<(String, String)>,
 }
+
+/// Drafting on the view: a dimension, words, a stroke drawn by hand.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "lowercase")]
+pub enum Note {
+    /// A dimension between a line's two points, its line set `off` feet to
+    /// the right of the way they run (negative: to the left; 0: on them).
+    Dim { off: f64 },
+    /// Words at a point. `size_ft` is the height the current app draws them at
+    /// on the ground; it is kept for a drawing that leaves here.
+    Text { text: String, size_ft: f64 },
+    /// A stroke drawn freehand: a redline.
+    Ink,
+    /// For an area: a pad graded on it — its elevation at its middle, its
+    /// side slopes (horizontal to one vertical), and the fall across it (per
+    /// cent, towards a bearing in degrees clockwise from north; 0: level).
+    /// What it cuts and fills is worked out when it is looked at, not kept.
+    Pad { z: f64, ratio: f64, #[serde(default)] grade_pct: f64, #[serde(default)] grade_dir: f64 },
+    /// For a line: cross-sections along it — how far apart, how wide.
+    Sections { interval: f64, width: f64 },
+}
+
+/// The height words are given in a drawing when nothing says otherwise, feet.
+pub const TEXT_FT: f64 = 20.0;
 
 /// A fence: a section through the borings along the feature's line. This is
 /// all that is kept of one. Which holes are on it, the ground along it and the
@@ -213,6 +244,8 @@ enum Edit {
     Change(Feature, Feature),
     /// Several at once, as one: a file opened.
     Many(Vec<Edit>),
+    /// Several at once, as one, said in its own words ("explode Area 2").
+    Named(String, Vec<Edit>),
 }
 
 /// What opening a file took, and what it left: kinds of thing this app does
@@ -267,6 +300,13 @@ impl Store {
         format!("{word} {}", n + 1)
     }
 
+    /// Add a feature named for what it is, with the next number of its kind
+    /// ("Pile boundary 2"): a shape worked out for the user, kept as their own.
+    pub fn add_as(&mut self, kind: Kind, word: &str, pts: &[[f64; 2]]) -> Option<u64> {
+        let name = self.numbered(word.trim());
+        self.add(kind, &name, pts)
+    }
+
     /// Add a feature (named for its kind if `name` is empty). `None` if the
     /// points do not make one: a line needs two, an area three.
     pub fn add(&mut self, kind: Kind, name: &str, pts: &[[f64; 2]]) -> Option<u64> {
@@ -279,7 +319,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None, fence: None };
+        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None, fence: None, note: None, attrs: Vec::new() };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -291,7 +331,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)), fence: None };
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)), fence: None, note: None, attrs: Vec::new() };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -303,7 +343,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Fence") } else { name.to_string() }, pts: pts.to_vec(), flow: None, fence: Some(Box::new(fence.sane())) };
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Fence") } else { name.to_string() }, pts: pts.to_vec(), flow: None, fence: Some(Box::new(fence.sane())), note: None, attrs: Vec::new() };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -363,6 +403,166 @@ impl Store {
         true
     }
 
+    // ---- drafting
+
+    /// Add a piece of drafting: a dimension (a line of two points), words (a
+    /// point), or a stroke (a line). One edit. None when the points do not
+    /// make one, or the words are empty.
+    pub fn add_note(&mut self, name: &str, pts: &[[f64; 2]], note: Note) -> Option<u64> {
+        if pts.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let (kind, pts, word) = match &note {
+            Note::Dim { off } if pts.len() >= 2 && off.is_finite() => (Kind::Line, pts[..2].to_vec(), "Dim"),
+            Note::Text { text, size_ft } if !pts.is_empty() && !text.trim().is_empty() && size_ft.is_finite() => (Kind::Point, pts[..1].to_vec(), ""),
+            Note::Ink if pts.len() >= 2 => (Kind::Line, pts.to_vec(), "Redline"),
+            _ => return None,
+        };
+        if kind == Kind::Line && pts.windows(2).all(|w| w[0] == w[1]) {
+            return None;
+        }
+        self.next += 1;
+        let name = match (&note, name.is_empty()) {
+            (_, false) => name.to_string(),
+            (Note::Text { text, .. }, true) => text.trim().to_string(),
+            _ => self.numbered(word),
+        };
+        let f = Feature { id: self.next, kind, name, pts, flow: None, fence: None, note: Some(Box::new(note)), attrs: Vec::new() };
+        self.features.push(f.clone());
+        self.did(Edit::Add(f, self.features.len() - 1));
+        Some(self.next)
+    }
+
+    /// Change a piece of drafting: a dimension's stand-off, or the words.
+    pub fn set_note(&mut self, id: u64, note: Note) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        let same_kind = matches!((f.note.as_deref(), &note), (Some(Note::Dim { .. }), Note::Dim { off }) if off.is_finite()) || matches!((f.note.as_deref(), &note), (Some(Note::Text { .. }), Note::Text { text, size_ft }) if !text.trim().is_empty() && size_ft.is_finite());
+        if !same_kind || f.note.as_deref() == Some(&note) {
+            return false;
+        }
+        let before = f.clone();
+        // words are their feature's name while the name is still the words
+        if let (Some(Note::Text { text: was, .. }), Note::Text { text, .. }) = (f.note.as_deref(), &note) {
+            if f.name == was.trim() {
+                f.name = text.trim().to_string();
+            }
+        }
+        f.note = Some(Box::new(note));
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
+    }
+
+    /// Say what is planned on a plain feature — a pad on an area, sections
+    /// along a line — or change it, or (None) take it away. One edit. A
+    /// feature that is something else already (a fence, a run, drafting) has
+    /// no plan.
+    pub fn set_plan(&mut self, id: u64, plan: Option<Note>) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        let fits = match (&plan, f.kind) {
+            (None, _) => true,
+            (Some(Note::Pad { z, ratio, grade_pct, grade_dir }), Kind::Area) => [*z, *ratio, *grade_pct, *grade_dir].iter().all(|v| v.is_finite()) && *ratio > 0.0,
+            (Some(Note::Sections { interval, width }), Kind::Line) => interval.is_finite() && width.is_finite() && *interval > 0.0 && *width > 0.0,
+            _ => false,
+        };
+        let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink));
+        if !fits || !plain || f.note.as_deref() == plan.as_ref() {
+            return false;
+        }
+        let before = f.clone();
+        f.note = plan.map(Box::new);
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
+    }
+
+    /// Move every point of a feature by a rule (a shift, a turn). One edit.
+    /// A raindrop's run is where the water went: it is not moved.
+    pub fn transform(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) -> bool {
+        let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
+        let pts: Vec<[f64; 2]> = f.pts.iter().map(|p| to(*p)).collect();
+        if f.flow.is_some() || pts == f.pts || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let before = f.clone();
+        f.pts = pts;
+        let after = f.clone();
+        self.did(Edit::Change(before, after));
+        true
+    }
+
+    /// A copy of a feature with other points, named for what made it ("Area 2
+    /// · mirrored"). It is the same kind of thing — a fence's copy is a fence,
+    /// a dimension's a dimension — but for a raindrop's run, whose copy is a
+    /// plain line: nothing traced it. One edit.
+    pub fn copy_as(&mut self, id: u64, pts: &[[f64; 2]], how: &str) -> Option<u64> {
+        let from = self.get(id)?.clone();
+        if pts.len() < fewest(from.kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.next += 1;
+        let f = Feature { id: self.next, kind: from.kind, name: format!("{} · {how}", from.name), pts: pts.to_vec(), flow: None, fence: from.fence, note: from.note, attrs: from.attrs };
+        self.features.push(f.clone());
+        self.did(Edit::Add(f, self.features.len() - 1));
+        Some(self.next)
+    }
+
+    /// Is this a line as a hand drew it — not a run, a fence or a dimension?
+    fn plain_line(f: &Feature) -> bool {
+        f.kind == Kind::Line && f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. }))
+    }
+
+    /// Take a line or an area apart into its edges, each a line of its own
+    /// ("Area 2 · 3"), in its place. One edit; answers how many there are now
+    /// (0: it is not something with edges to take apart, or it has only one).
+    pub fn explode(&mut self, id: u64) -> usize {
+        let Some(i) = self.features.iter().position(|f| f.id == id) else { return 0 };
+        let f = self.features[i].clone();
+        if !(f.kind == Kind::Area || Self::plain_line(&f)) {
+            return 0;
+        }
+        let edges = crate::draft::explode(&f.pts, f.kind == Kind::Area);
+        if edges.len() < 2 {
+            return 0;
+        }
+        let mut edits = vec![Edit::Remove(self.features.remove(i), i)];
+        for (k, e) in edges.iter().enumerate() {
+            self.next += 1;
+            let part = Feature { id: self.next, kind: Kind::Line, name: format!("{} · {}", f.name, k + 1), pts: e.to_vec(), flow: None, fence: None, note: f.note.clone().filter(|n| **n == Note::Ink), attrs: Vec::new() };
+            self.features.insert(i + k, part.clone());
+            edits.push(Edit::Add(part, i + k));
+        }
+        self.did(Edit::Named(format!("explode {}", f.name), edits));
+        edges.len()
+    }
+
+    /// Join a line with the other lines whose ends meet its ends (within
+    /// `tol` feet), and theirs in turn, into one line: it keeps its name and
+    /// its place, and the others are gone. One edit; answers how many lines
+    /// went into it (1: nothing met it, and nothing changed).
+    pub fn join(&mut self, id: u64, tol: f64) -> usize {
+        let Some(me) = self.features.iter().position(|f| f.id == id).filter(|i| Self::plain_line(&self.features[*i])) else { return 0 };
+        // itself first, then every other plain line, in the store's order
+        let mut order = vec![me];
+        order.extend((0..self.features.len()).filter(|k| *k != me && Self::plain_line(&self.features[*k])));
+        let lines: Vec<Vec<[f64; 2]>> = order.iter().map(|k| self.features[*k].pts.clone()).collect();
+        let (pts, used) = crate::draft::join(&lines, tol);
+        if used.len() < 2 {
+            return 1;
+        }
+        let before = self.features[me].clone();
+        self.features[me].pts = pts;
+        let mut edits = vec![Edit::Change(before, self.features[me].clone())];
+        // the others, from the last so that each one's place is still its place
+        let mut gone: Vec<usize> = used[1..].iter().map(|u| order[*u]).collect();
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        for i in gone {
+            edits.push(Edit::Remove(self.features.remove(i), i));
+        }
+        self.did(Edit::Named(format!("join {} lines into {}", used.len(), self.features.iter().find(|f| f.id == id).map_or("", |f| f.name.as_str())), edits));
+        used.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -380,8 +580,8 @@ impl Store {
                     *f = to.clone();
                 }
             }
-            (Edit::Many(all), true) => all.iter().for_each(|e| self.apply(e, true)),
-            (Edit::Many(all), false) => all.iter().rev().for_each(|e| self.apply(e, false)),
+            (Edit::Many(all) | Edit::Named(_, all), true) => all.iter().for_each(|e| self.apply(e, true)),
+            (Edit::Many(all) | Edit::Named(_, all), false) => all.iter().rev().for_each(|e| self.apply(e, false)),
         }
     }
 
@@ -416,9 +616,11 @@ impl Store {
     /// takes them all back). The file is this app's session, or the current
     /// app's (`.sbmm.json`, any version): there a line, a profile and a redline
     /// are lines, an area and a volume are areas, a spot is a point, and a
-    /// raindrop's run is kept as it was traced; what this app does not keep yet
-    /// — dimensions, text, design surfaces, sections, fences, photographs — is
-    /// left, and counted.
+    /// raindrop's run is kept as it was traced, a fence is a fence, a dimension
+    /// a dimension, words are words, a redline is a stroke, a design pad is
+    /// its footprint with the pad planned on it, and sections are their line
+    /// with their spacing; what this app does not keep yet — photographs —
+    /// is left, and counted.
     pub fn open(&mut self, json: &str) -> Result<Opened, String> {
         let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a session file: {e}"))?;
         let list = match &v {
@@ -433,31 +635,163 @@ impl Store {
         };
         for f in list {
             // this app's own feature, or the current app's
-            let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>)> = if f.get("kind").is_some() {
-                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane()))))
+            let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>, Option<Box<Note>>)> = if f.get("kind").is_some() {
+                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note))
             } else {
                 let pts: Vec<[f64; 2]> = f["pts"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 let name = f["name"].as_str().unwrap_or("").to_string();
                 match f["type"].as_str().unwrap_or("") {
-                    "line" | "profile" | "ink" => Some((Kind::Line, name, pts, None, None)),
-                    "area" | "volume" => Some((Kind::Area, name, pts, None, None)),
-                    "spot" => Some((Kind::Point, name, pts, None, None)),
-                    "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))), None)),
-                    "fence" => Some((Kind::Line, name, pts, None, Some(Box::new(fence_of_v1(&f["props"]))))),
+                    "line" | "profile" => Some((Kind::Line, name, pts, None, None, None)),
+                    "ink" => Some((Kind::Line, name, pts, None, None, Some(Box::new(Note::Ink)))),
+                    "area" | "volume" => Some((Kind::Area, name, pts, None, None, None)),
+                    "spot" => Some((Kind::Point, name, pts, None, None, None)),
+                    "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))), None, None)),
+                    "fence" => Some((Kind::Line, name, pts, None, Some(Box::new(fence_of_v1(&f["props"]))), None)),
+                    // a pad: its footprint, with what was graded on it (a copy of the ground is only its outline)
+                    "surface" if pts.len() >= 3 => {
+                        let p = &f["props"];
+                        let num = |k: &str| p[k].as_f64().filter(|v| v.is_finite());
+                        let pad = num("padZ").filter(|_| p["kind"].as_str() != Some("existing")).map(|z| {
+                            let sloped = p["kind"].as_str() == Some("plane");
+                            Box::new(Note::Pad { z, ratio: num("ratio").filter(|r| *r > 0.0).unwrap_or(3.0), grade_pct: if sloped { num("gradePct").unwrap_or(0.0) } else { 0.0 }, grade_dir: if sloped { num("gradeDirDeg").unwrap_or(0.0) } else { 0.0 } })
+                        });
+                        Some((Kind::Area, name, pts, None, None, pad))
+                    }
+                    // sections: their alignment, how far apart and how wide
+                    "section" if pts.len() >= 2 => {
+                        let p = &f["props"];
+                        let num = |k: &str, d: f64| p[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
+                        Some((Kind::Line, name, pts, None, None, Some(Box::new(Note::Sections { interval: num("interval", 50.0), width: num("width", 200.0) }))))
+                    }
+                    // a dimension is its two points and how far off them it stands; words are a point
+                    "dim" if pts.len() >= 2 => Some((Kind::Line, name, pts[..2].to_vec(), None, None, Some(Box::new(Note::Dim { off: f["props"]["off"].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0) })))),
+                    "text" if !pts.is_empty() => {
+                        let text = f["props"]["text"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(if name.is_empty() { "text" } else { &name }).to_string();
+                        let size_ft = f["props"]["size_ft"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(TEXT_FT);
+                        Some((Kind::Point, if name.is_empty() { text.clone() } else { name }, pts, None, None, Some(Box::new(Note::Text { text, size_ft }))))
+                    }
                     other => {
                         leave(&mut out, if other.is_empty() { "unnamed kind" } else { other });
                         None
                     }
                 }
             };
-            let Some((kind, name, pts, flow, fence)) = read else { continue };
+            let Some((kind, name, pts, flow, fence, note)) = read else { continue };
             if pts.len() < fewest(kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
                 leave(&mut out, "without points");
                 continue;
             }
             self.next += 1;
-            let name = if !name.is_empty() { name } else if fence.is_some() { self.numbered("Fence") } else { self.name_for(kind) };
-            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence };
+            let name = if !name.is_empty() {
+                name
+            } else if fence.is_some() {
+                self.numbered("Fence")
+            } else {
+                match note.as_deref() {
+                    Some(Note::Dim { .. }) => self.numbered("Dim"),
+                    Some(Note::Ink) => self.numbered("Redline"),
+                    _ => self.name_for(kind),
+                }
+            };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs: Vec::new() };
+            self.features.push(f.clone());
+            edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        out.took = edits.len();
+        if !edits.is_empty() {
+            self.did(Edit::Many(edits));
+        }
+        Ok(out)
+    }
+
+    /// Take a drawing in: an ASCII DXF, read as the current app reads one
+    /// (`crate::dxfin`), its entities added to what is here as one edit — a
+    /// point as a point, a text as words, a closed polyline as an area, a
+    /// line, an arc or an open polyline as a line (one on the layer `REDLINE`
+    /// as a redline). `left` counts the kinds of entity the reader does not
+    /// read. `file` names what came in ("survey poly 3"). The reader's own
+    /// refusals come back in its words: a drawing not in State Plane feet is
+    /// refused, not placed wrongly.
+    pub fn open_dxf(&mut self, text: &str, file: &str) -> Result<Opened, String> {
+        use crate::dxfin::{features, read, FeatureKind};
+        let drawing = read(text)?;
+        let mut out = Opened { took: 0, left: drawing.skipped.clone() };
+        let mut edits = Vec::new();
+        let mut shapes = 0usize;
+        for it in features(&drawing, file) {
+            let (kind, note) = match it.kind {
+                FeatureKind::Spot => (Kind::Point, None),
+                FeatureKind::Text => match it.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    Some(t) => (Kind::Point, Some(Note::Text { text: t.to_string(), size_ft: it.size_ft.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(TEXT_FT) })),
+                    None => continue,
+                },
+                FeatureKind::Area => (Kind::Area, None),
+                FeatureKind::Line => (Kind::Line, it.group.ends_with("/REDLINE").then_some(Note::Ink)),
+            };
+            if it.pts.len() < fewest(kind) || it.pts.iter().flatten().any(|v| !v.is_finite()) {
+                continue;
+            }
+            self.next += 1;
+            // the reader names every shape of a file alike: they are told apart by a number
+            let name = match (&note, it.name.as_deref().map(str::trim).filter(|n| !n.is_empty())) {
+                (Some(Note::Text { text, .. }), _) => text.clone(),
+                (_, Some(n)) if kind != Kind::Point => {
+                    shapes += 1;
+                    format!("{n} {shapes}")
+                }
+                (_, Some(n)) => n.to_string(),
+                (Some(Note::Ink), None) => self.numbered("Redline"),
+                (_, None) => self.name_for(kind),
+            };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { it.pts[..1].to_vec() } else { it.pts }, flow: None, fence: None, note: note.map(Box::new), attrs: Vec::new() };
+            self.features.push(f.clone());
+            edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        out.took = edits.len();
+        if !edits.is_empty() {
+            self.did(Edit::Many(edits));
+        }
+        Ok(out)
+    }
+
+    /// Take a table of points in: a CSV, read as the current app reads one
+    /// (`crate::csvin`: the columns guessed by their names and their numbers,
+    /// State Plane feet or latitude and longitude told apart by size, the
+    /// site's own affine for the second). Each row with a place becomes a
+    /// point of the user's own, named by its id, carrying the row's other
+    /// columns; all of them one edit. `left` counts the rows that had no
+    /// place. A table none of whose points is on the site is refused: its
+    /// coordinates are something this does not read.
+    pub fn open_csv(&mut self, text: &str, file: &str) -> Result<Opened, String> {
+        use crate::csvin::{guess, import, parse, Affine, Attr, Crs, Mapping};
+        let table = parse(text)?;
+        // there is no dialog here to choose the columns in: a table whose columns cannot be told is not guessed at
+        let g = guess(&table);
+        if g.x.is_none() || g.y.is_none() {
+            return Err("its columns do not say which is the easting and which the northing (or the latitude and the longitude)".into());
+        }
+        let got = import(&table, &Mapping::from_guess(&g), &Affine::site())?;
+        if got.points.is_empty() {
+            return Err("no row of that table has a place".into());
+        }
+        if got.in_site == 0 {
+            return Err(format!("none of its {} points is on the site: its coordinates were read as {}", got.points.len(), if got.crs == Crs::LonLat { "latitude and longitude" } else { "State Plane feet (EPSG:6418)" }));
+        }
+        let stem = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        let stem = stem.rsplit_once('.').map_or(stem, |s| s.0).trim();
+        let mut out = Opened::default();
+        if !got.skipped.is_empty() {
+            out.left.push(("rows without coordinates".to_string(), got.skipped.len()));
+        }
+        let mut edits = Vec::new();
+        for (k, p) in got.points.into_iter().enumerate() {
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                continue;
+            }
+            self.next += 1;
+            let name = if p.id.trim().is_empty() { format!("{} {}", if stem.is_empty() { "Point" } else { stem }, k + 1) } else { p.id.trim().to_string() };
+            let attrs = p.attrs.into_iter().map(|(k, v)| (k, match v { Attr::Num(n) => format!("{n}"), Attr::Text(t) => t })).collect();
+            let f = Feature { id: self.next, kind: Kind::Point, name, pts: vec![[p.x, p.y]], flow: None, fence: None, note: None, attrs };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -489,7 +823,8 @@ impl Store {
     }
 
     /// The features as a layer to draw and to pick: classes 0 line, 1 area,
-    /// 2 point, 3 a raindrop's run over the ground, 4 a fence's line; a feature's place in the
+    /// 2 point, 3 a raindrop's run over the ground, 4 a fence's line, 5 a
+    /// dimension, 6 words, 7 a stroke drawn by hand; a feature's place in the
     /// layer is its place in the store. `label` gives what is written beside each.
     pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
@@ -498,6 +833,26 @@ impl Store {
             if f.fence.is_some() {
                 l.push_line(4, &text, &[&f.pts]);
                 continue;
+            }
+            match f.note.as_deref() {
+                // a dimension: its line stood off, its witness lines and its ticks, as one feature
+                Some(Note::Dim { off }) if f.pts.len() >= 2 => {
+                    let parts = crate::draft::dimension(f.pts[0], f.pts[1], *off, dim_tick(f.pts[0], f.pts[1]));
+                    if !parts.is_empty() {
+                        let runs: Vec<&[[f64; 2]]> = parts.iter().map(|p| &p[..]).collect();
+                        l.push_line(5, &text, &runs);
+                        continue;
+                    }
+                }
+                Some(Note::Text { .. }) => {
+                    l.push_point(6, &text, f.pts[0]);
+                    continue;
+                }
+                Some(Note::Ink) if f.kind == Kind::Line => {
+                    l.push_line(7, &text, &[&f.pts]);
+                    continue;
+                }
+                _ => {}
             }
             match (f.kind, &f.flow) {
                 (Kind::Point, _) => l.push_point(2, &text, f.pts[0]),
@@ -612,6 +967,7 @@ fn describe(e: &Edit) -> String {
         Edit::Change(a, b) if a.fence != b.fence => format!("recut {}", b.name),
         Edit::Change(_, b) => format!("edit {}", b.name),
         Edit::Many(all) => format!("open {} features", all.len()),
+        Edit::Named(what, _) => what.clone(),
     }
 }
 
@@ -635,6 +991,11 @@ pub struct Measure {
 /// Feet between samples of the ground along a path (more on a very long one).
 const WALK: f64 = 2.0;
 const MOST_SAMPLES: usize = 20_000;
+
+/// How long a dimension's ticks are, feet: a twenty-fifth of what it measures, between half a foot and six.
+pub fn dim_tick(a: [f64; 2], b: [f64; 2]) -> f64 {
+    ((a[0] - b[0]).hypot(a[1] - b[1]) / 25.0).clamp(0.5, 6.0)
+}
 
 pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
     let mut m = Measure::default();
@@ -750,7 +1111,8 @@ pub fn profile(pts: &[[f64; 2]], ground: &dyn Surface, most: usize) -> Vec<[f64;
 }
 
 /// The features as GeoJSON, in the shape the current app writes and reads:
-/// a `name`, a `tool` (`point`, `distance`, `area`) and what each measures, in
+/// a `name`, a `tool` (`point`, `distance`, `area`, `fence`, `dimension`,
+/// `text`, `redline`) and what each measures, in
 /// State Plane feet (`to_lonlat` absent: the file says so with a `crs`) or in
 /// WGS84 through the site's affine.
 pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dyn Fn(f64, f64) -> [f64; 2]>) -> String {
@@ -772,13 +1134,33 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
             p.insert("name".into(), json!(f.name));
             match f.kind {
                 Kind::Point => {
-                    p.insert("tool".into(), json!("point"));
+                    match f.note.as_deref() {
+                        Some(Note::Text { text, size_ft }) => {
+                            p.insert("tool".into(), json!("text"));
+                            p.insert("text".into(), json!(text));
+                            p.insert("size_ft".into(), json!(size_ft));
+                        }
+                        _ => {
+                            p.insert("tool".into(), json!("point"));
+                        }
+                    }
                     p.insert("easting_ft".into(), json!(r2(f.pts[0][0])));
                     p.insert("northing_ft".into(), json!(r2(f.pts[0][1])));
                     p.extend(m.z0.map(|z| ("ground_ft".to_string(), json!(r2(z)))));
                 }
                 Kind::Line => {
-                    p.insert("tool".into(), json!(if f.fence.is_some() { "fence" } else { "distance" }));
+                    p.insert(
+                        "tool".into(),
+                        json!(match f.note.as_deref() {
+                            _ if f.fence.is_some() => "fence",
+                            Some(Note::Dim { .. }) => "dimension",
+                            Some(Note::Ink) => "redline",
+                            _ => "distance",
+                        }),
+                    );
+                    if let Some(Note::Dim { off }) = f.note.as_deref() {
+                        p.insert("offset_ft".into(), json!(r2(*off)));
+                    }
                     if let Some(x) = &f.fence {
                         p.insert("swath_ft".into(), json!(x.swath_ft));
                         p.insert("vertical_exaggeration".into(), json!(x.ve));
@@ -796,6 +1178,12 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
                     p.insert("area_sqft".into(), json!(r2(m.area)));
                     p.insert("area_acres".into(), json!((m.area / 43_560.0 * 1e4).round() / 1e4));
                     p.insert("perimeter_ft".into(), json!(r2(m.length)));
+                }
+            }
+            // what a table said of it travels with it, under the table's own names (never over this app's)
+            for (k, v) in &f.attrs {
+                if !p.contains_key(k) {
+                    p.insert(k.clone(), json!(v));
                 }
             }
             p.extend(m.zmin.filter(|_| f.kind != Kind::Point).map(|z| ("ground_lowest_ft".to_string(), json!(r2(z)))));
@@ -819,14 +1207,19 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
 
 
 /// The layers of a drawing exchange file, and each one's colour (AutoCAD's index).
-const DXF_LAYERS: [(&str, u8); 8] = [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8), ("FENCE", 6), ("FENCE-SWATH", 8)];
+const DXF_LAYERS: [(&str, u8); 11] =
+    [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8), ("FENCE", 6), ("FENCE-SWATH", 8), ("SBMM-DIM", 3), ("SBMM-TEXT", 7), ("REDLINE", 1)];
 
 /// The features as a drawing: ASCII DXF, release 12 (the flavour everything
 /// reads), in raw State Plane feet — what a drafter opens beside the survey.
 /// A distance is an open polyline, an area a closed one, a point a point with
 /// its name; a raindrop's run is a polyline a stretch of ground on `SBMM-FLOW`,
-/// with its ponds closed on `WATER-PONDS` and its pipes on `WATER-PIPES`. Only
-/// the layers that are used are declared. Empty when there is nothing to write.
+/// with its ponds closed on `WATER-PONDS` and its pipes on `WATER-PIPES`. A
+/// dimension is its lines and its length written at its middle on `SBMM-DIM`,
+/// words are a text at their own height on `SBMM-TEXT`, and a stroke drawn by
+/// hand is a polyline on `REDLINE` (one layer, so the redlines can be frozen
+/// together). Only the layers that are used are declared. Empty when there is
+/// nothing to write.
 pub fn dxf(features: &[Feature]) -> String {
     if features.is_empty() {
         return String::new();
@@ -849,8 +1242,43 @@ pub fn dxf(features: &[Feature]) -> String {
         }
         ent.extend(["0", "SEQEND", "8", l].map(String::from));
     };
+    // a text: (layer, where, the words, how tall, at what angle)
+    let mut words: Vec<(usize, [f64; 2], String, f64, f64)> = Vec::new();
     let mut names: Vec<(usize, [f64; 2], String)> = Vec::new();
     for f in features {
+        match f.note.as_deref() {
+            Some(Note::Dim { off }) if f.pts.len() >= 2 => {
+                let (a, b) = (f.pts[0], f.pts[1]);
+                let tick = dim_tick(a, b);
+                for part in crate::draft::dimension(a, b, *off, tick) {
+                    poly(&mut ent, 8, &part, false);
+                }
+                // its length over the middle of its line, written along it and never upside down
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let len = dx.hypot(dy);
+                if len > 0.0 {
+                    let (nx, ny) = (dy / len, -dx / len);
+                    let mut ang = dy.atan2(dx).to_degrees();
+                    if !(-90.0..=90.0).contains(&ang) {
+                        ang += if ang > 0.0 { -180.0 } else { 180.0 };
+                    }
+                    let h = (tick * 1.6).max(1.0);
+                    let lift = if (-90.0..=90.0).contains(&dy.atan2(dx).to_degrees()) { -1.0 } else { 1.0 };
+                    let at = [(a[0] + b[0]) / 2.0 + nx * off + lift * nx * h * 0.4, (a[1] + b[1]) / 2.0 + ny * off + lift * ny * h * 0.4];
+                    words.push((8, at, length_text(len), h, ang));
+                }
+                continue;
+            }
+            Some(Note::Text { text, size_ft }) => {
+                words.push((9, f.pts[0], text.clone(), size_ft.max(0.1), 0.0));
+                continue;
+            }
+            Some(Note::Ink) => {
+                poly(&mut ent, 10, &f.pts, false);
+                continue;
+            }
+            _ => {}
+        }
         let layer = match (f.kind, &f.flow) {
             _ if f.fence.is_some() => 6,
             (_, Some(_)) => 3,
@@ -897,6 +1325,13 @@ pub fn dxf(features: &[Feature]) -> String {
         let text: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         ent.extend(["0".into(), "TEXT".into(), "8".into(), l.into(), "10".into(), n(at[0] + 3.0), "20".into(), n(at[1] + 3.0), "30".into(), "0.0".into(), "40".into(), n(6.0), "1".into(), text, "50".into(), n(0.0)]);
     }
+    for (layer, at, text, h, ang) in words {
+        used[layer] = true;
+        lo = [lo[0].min(at[0]), lo[1].min(at[1])];
+        hi = [hi[0].max(at[0]), hi[1].max(at[1])];
+        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        ent.extend(["0".into(), "TEXT".into(), "8".into(), DXF_LAYERS[layer].0.into(), "10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into(), "40".into(), n(h), "1".into(), text, "50".into(), n(ang)]);
+    }
     let mut o: Vec<String> = Vec::new();
     o.extend(["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009"].map(String::from));
     o.extend(["9".into(), "$EXTMIN".into(), "10".into(), n(lo[0]), "20".into(), n(lo[1]), "30".into(), n(0.0)]);
@@ -922,8 +1357,11 @@ pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
         let m = measure(f.kind, &f.pts, ground);
         let name = if f.name.contains([',', '"', '\n']) { format!("\"{}\"", f.name.replace('"', "\"\"")) } else { f.name.clone() };
         let (kind, len, area) = match f.kind {
+            Kind::Point if matches!(f.note.as_deref(), Some(Note::Text { .. })) => ("text", None, None),
             Kind::Point => ("point", None, None),
             Kind::Line if f.fence.is_some() => ("fence", Some(m.length), None),
+            Kind::Line if matches!(f.note.as_deref(), Some(Note::Dim { .. })) => ("dimension", Some(m.length), None),
+            Kind::Line if f.note.as_deref() == Some(&Note::Ink) => ("redline", Some(m.length), None),
             Kind::Line => ("distance", Some(m.length), None),
             Kind::Area => ("area", Some(m.length), Some(m.area)),
         };
@@ -1157,9 +1595,9 @@ mod tests {
             {{"name":"Line 1","type":"line","pts":[[{x},{y}],[{x1},{y}]],"props":{{}}}},
             {{"name":"Pile","type":"volume","pts":[[{x},{y}],[{x1},{y}],[{x1},{y1}]],"props":{{"fill":12}}}},
             {{"name":"","type":"spot","pts":[[{x},{y}]],"props":{{}}}},
-            {{"name":"D","type":"dim","pts":[[{x},{y}],[{x1},{y}]],"props":{{}}}},
-            {{"name":"T","type":"text","pts":[[{x},{y}]],"props":{{}}}},
-            {{"name":"T2","type":"text","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"D","type":"photo","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"T","type":"surface","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"T2","type":"surface","pts":[[{x},{y}]],"props":{{}}}},
             {{"name":"Broken","type":"area","pts":[[{x},{y}]],"props":{{}}}},
             {{"name":"Raindrop 4","type":"flow","pts":[[{x},{y}],[{x1},{y}],[{x1},{y1}]],"props":{{"length_ft":44.1,"pipe_ft":75,"fall_ft":2.5,"storm":true,"outfall":false,
               "end":{{"reason":"nodata"}},"grids":["1-ft mine","2-ft site"],
@@ -1171,7 +1609,7 @@ mod tests {
             y1 = O[1] + 10.0
         );
         let o = s.open(&v1).unwrap();
-        assert_eq!((o.took, o.left.clone()), (4, vec![("dim".to_string(), 1), ("text".to_string(), 2), ("without points".to_string(), 1)]));
+        assert_eq!((o.took, o.left.clone()), (4, vec![("photo".to_string(), 1), ("surface".to_string(), 2), ("without points".to_string(), 1)]));
         let f = s.features();
         assert_eq!(f.iter().map(|f| (f.kind, f.name.as_str())).collect::<Vec<_>>(), [(Kind::Point, "Here already"), (Kind::Line, "Line 1"), (Kind::Area, "Pile"), (Kind::Point, "Point 1"), (Kind::Line, "Raindrop 4")]);
         let flow = f[4].flow.as_ref().unwrap();
@@ -1355,5 +1793,204 @@ mod tests {
         assert_eq!(nearest_on_path(Kind::Line, &sq[..2], at(130.0, 0.0)).unwrap().1, at(100.0, 0.0));
         assert!(nearest_on_path(Kind::Point, &sq[..1], west).is_none());
         assert_eq!((fewest(Kind::Point), fewest(Kind::Line), fewest(Kind::Area)), (1, 2, 3));
+    }
+
+    #[test]
+    fn drafting_is_kept_drawn_and_written_as_what_it_is() {
+        let mut s = Store::default();
+        let d = s.add_note("", &[at(0.0, 0.0), at(100.0, 0.0)], Note::Dim { off: -12.0 }).unwrap();
+        let t = s.add_note("", &[at(50.0, 50.0)], Note::Text { text: " Haul road ".into(), size_ft: 8.0 }).unwrap();
+        let r = s.add_note("", &[at(0.0, 0.0), at(3.0, 4.0), at(9.0, 2.0)], Note::Ink).unwrap();
+        assert_eq!(s.features().iter().map(|f| (f.kind, f.name.as_str())).collect::<Vec<_>>(), [(Kind::Line, "Dim 1"), (Kind::Point, "Haul road"), (Kind::Line, "Redline 1")]);
+        // nothing is made of nothing
+        assert!(s.add_note("", &[at(0.0, 0.0)], Note::Dim { off: 0.0 }).is_none());
+        assert!(s.add_note("", &[at(0.0, 0.0), at(0.0, 0.0)], Note::Ink).is_none());
+        assert!(s.add_note("", &[at(0.0, 0.0)], Note::Text { text: "  ".into(), size_ft: 8.0 }).is_none());
+        assert!(s.add_note("", &[at(0.0, 0.0), at(1.0, f64::NAN)], Note::Ink).is_none());
+
+        // a place in the layer a feature; a dimension is five runs, words a point, a stroke one run
+        let l = s.layer(|f| f.name.clone());
+        assert_eq!(l.features.len(), 3);
+        assert_eq!(l.features.iter().map(|f| f.class).collect::<Vec<_>>(), [5, 6, 7]);
+        assert_eq!(l.features[0].parts, 5);
+
+        // the stand-off and the words change, each one edit; a dimension is not given words
+        assert!(s.set_note(d, Note::Dim { off: 20.0 }) && !s.set_note(d, Note::Dim { off: 20.0 }) && !s.set_note(d, Note::Ink));
+        assert!(!s.set_note(d, Note::Text { text: "x".into(), size_ft: 8.0 }));
+        assert!(s.set_note(t, Note::Text { text: "Haul road (gravel)".into(), size_ft: 8.0 }));
+        assert_eq!(s.get(t).unwrap().name, "Haul road (gravel)", "the name follows the words while it is the words");
+        assert!(s.rename(t, "Label") && s.set_note(t, Note::Text { text: "Gate".into(), size_ft: 8.0 }));
+        assert_eq!(s.get(t).unwrap().name, "Label", "and stops once it has been named");
+        assert_eq!(s.undo().as_deref(), Some("edit Label"));
+
+        // a session holds it and reads it back the same
+        let back = {
+            let mut b = Store::default();
+            b.load(&s.to_json()).unwrap();
+            b
+        };
+        assert_eq!(back.features(), s.features());
+        // a measurement's own JSON says nothing of notes
+        let mut plain = Store::default();
+        plain.add(Kind::Line, "", &[at(0.0, 0.0), at(1.0, 0.0)]).unwrap();
+        assert!(!plain.to_json().contains("note"));
+
+        // out of the app: each on a layer of its own, the dimension with its length, the words as words
+        let g: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, None)).unwrap();
+        let tools: Vec<&str> = g["features"].as_array().unwrap().iter().map(|f| f["properties"]["tool"].as_str().unwrap()).collect();
+        assert_eq!(tools, ["dimension", "text", "redline"]);
+        assert_eq!((g["features"][0]["properties"]["offset_ft"].as_f64(), g["features"][1]["properties"]["text"].as_str()), (Some(20.0), Some("Haul road (gravel)")));
+        let x = dxf(s.features());
+        for layer in ["SBMM-DIM", "SBMM-TEXT", "REDLINE"] {
+            assert!(x.contains(&format!("\r\n2\r\n{layer}\r\n")), "{layer} is declared");
+        }
+        assert!(x.contains("\r\n1\r\n100.0 ft\r\n") && x.contains("\r\n1\r\nHaul road (gravel)\r\n") && !x.contains("Redline 1"), "a length, the words, and no name on a stroke");
+        assert!(!x.contains("SBMM-DISTANCE") && !x.contains("SBMM-SPOT"));
+        let c = csv(s.features(), &Ramp);
+        assert_eq!(c.lines().skip(1).map(|l| l.split(',').nth(1).unwrap()).collect::<Vec<_>>(), ["dimension", "text", "redline"]);
+        let _ = r;
+    }
+
+    #[test]
+    fn a_feature_is_moved_copied_taken_apart_and_joined_as_one_edit_each() {
+        let mut s = Store::default();
+        let a = s.add(Kind::Area, "", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]).unwrap();
+        // moved: every point, one edit; a move by nothing is no edit
+        assert!(s.transform(a, |p| [p[0] + 5.0, p[1] - 2.0]) && !s.transform(a, |p| p) && !s.transform(a, |p| [p[0] / 0.0, p[1]]));
+        assert_eq!(s.get(a).unwrap().pts[2], at(15.0, 8.0));
+        assert_eq!(s.undo().as_deref(), Some("edit Area 1"));
+        assert_eq!(s.get(a).unwrap().pts[2], at(10.0, 10.0));
+        // a raindrop's run stays where the water went
+        let run = s.add_flow("", &[at(0.0, 0.0), at(5.0, 5.0)], Flow::default()).unwrap();
+        assert!(!s.transform(run, |p| [p[0] + 1.0, p[1]]));
+        // a copy is the same kind of thing, named for what made it; a run's copy is a line
+        let m = s.copy_as(a, &[at(0.0, 0.0), at(-10.0, 0.0), at(-10.0, 10.0), at(0.0, 10.0)], "mirrored").unwrap();
+        assert_eq!((s.get(m).unwrap().kind, s.get(m).unwrap().name.as_str()), (Kind::Area, "Area 1 · mirrored"));
+        let rc = s.copy_as(run, &[at(1.0, 0.0), at(6.0, 5.0)], "copy").unwrap();
+        assert!(s.get(rc).unwrap().flow.is_none());
+        assert!(s.copy_as(a, &[at(0.0, 0.0), at(1.0, 0.0)], "copy").is_none(), "too few points for an area");
+        assert!(s.remove(run) && s.remove(rc) && s.remove(m));
+
+        // taken apart: four edges in the area's place, and back in one step
+        let before = s.features().to_vec();
+        assert_eq!(s.explode(a), 4);
+        assert_eq!(s.features().iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Area 1 · 1", "Area 1 · 2", "Area 1 · 3", "Area 1 · 4"]);
+        assert!(s.features().iter().all(|f| f.kind == Kind::Line && f.pts.len() == 2));
+        assert_eq!(s.undo().as_deref(), Some("explode Area 1"));
+        assert_eq!(s.features(), &before[..]);
+        assert_eq!(s.redo().as_deref(), Some("explode Area 1"));
+        // a point, a single segment and a dimension have no edges to take apart
+        let p = s.add(Kind::Point, "", &[at(0.0, 0.0)]).unwrap();
+        let d = s.add_note("", &[at(0.0, -5.0), at(10.0, -5.0)], Note::Dim { off: 2.0 }).unwrap();
+        let first = s.features()[0].id;
+        assert_eq!((s.explode(p), s.explode(d), s.explode(first)), (0, 0, 0));
+
+        // joined: the four edges, from any one of them, are one line again; the dimension is left out
+        let third = s.features()[2].id;
+        let n_before = s.features().len();
+        assert_eq!(s.join(third, 0.01), 4);
+        assert_eq!(s.features().len(), n_before - 3);
+        let j = s.get(third).unwrap();
+        assert_eq!((j.name.as_str(), j.pts.len()), ("Area 1 · 3", 5));
+        assert_eq!(j.pts.first(), j.pts.last(), "the ring's edges close on themselves");
+        assert!(s.get(d).is_some() && s.get(p).is_some());
+        assert_eq!(s.join(third, 0.01), 1, "nothing left to meet it");
+        assert_eq!(s.undo().as_deref(), Some("join 4 lines into Area 1 · 3"));
+        assert_eq!(s.features().len(), n_before);
+        assert_eq!(s.features().iter().take(4).map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Area 1 · 1", "Area 1 · 2", "Area 1 · 3", "Area 1 · 4"]);
+        assert_eq!(s.join(d, 0.01), 0, "a dimension is not a line to join");
+    }
+
+    #[test]
+    fn the_current_apps_dimensions_words_and_redlines_open_as_themselves() {
+        let file = serde_json::json!({ "app": "SBMM Site Explorer", "version": 8, "features": [
+            { "type": "dim", "name": "Dim 4", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0]], "props": { "off": 15.0, "length_ft": 100.0 } },
+            { "type": "text", "name": "", "pts": [[6371050.0, 2129050.0]], "props": { "text": "Stockpile A", "size_ft": 12.0 } },
+            { "type": "ink", "name": "Redline 2", "pts": [[6371000.0, 2129000.0], [6371003.0, 2129004.0], [6371009.0, 2129002.0]], "props": { "w": [1, 2, 1] } },
+            { "type": "text", "name": "old", "pts": [[6371050.0, 2129060.0]], "props": {} },
+            { "type": "section", "name": "A-A", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0]], "props": { "interval": 25 } },
+            { "type": "surface", "name": "Bench", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0], [6371100.0, 2129100.0]], "props": { "kind": "plane", "padZ": 1382.5, "ratio": 2, "gradePct": 2, "gradeDirDeg": 90 } },
+            { "type": "surface", "name": "As it is", "pts": [[6371000.0, 2129000.0], [6371100.0, 2129000.0], [6371100.0, 2129100.0]], "props": { "kind": "existing" } },
+            { "type": "photo", "name": "IMG_1", "pts": [[6371000.0, 2129000.0]] },
+        ] });
+        let mut s = Store::default();
+        let got = s.open(&file.to_string()).unwrap();
+        assert_eq!((got.took, got.left.clone()), (7, vec![("photo".to_string(), 1)]));
+        {
+            let f = s.features();
+            assert_eq!((f[4].kind, f[4].note.as_deref()), (Kind::Line, Some(&Note::Sections { interval: 25.0, width: 200.0 })));
+            assert_eq!((f[5].kind, f[5].note.as_deref()), (Kind::Area, Some(&Note::Pad { z: 1382.5, ratio: 2.0, grade_pct: 2.0, grade_dir: 90.0 })));
+            assert_eq!((f[6].kind, f[6].note.as_deref()), (Kind::Area, None));
+        }
+        // a plan is set on a plain feature, changed, and taken away, each one edit; drafting has none
+        let (line, bench) = (s.features()[4].id, s.features()[5].id);
+        assert!(s.set_plan(bench, Some(Note::Pad { z: 1390.0, ratio: 3.0, grade_pct: 0.0, grade_dir: 0.0 })) && !s.set_plan(bench, Some(Note::Sections { interval: 50.0, width: 200.0 })));
+        assert!(!s.set_plan(bench, Some(Note::Pad { z: 1390.0, ratio: 0.0, grade_pct: 0.0, grade_dir: 0.0 })));
+        assert!(s.set_plan(line, None) && !s.set_plan(line, None) && !s.set_plan(s.features()[0].id, Some(Note::Sections { interval: 50.0, width: 200.0 })));
+        assert_eq!(s.undo().as_deref(), Some("edit A-A"));
+        let f = s.features();
+        assert_eq!(f[0].note.as_deref(), Some(&Note::Dim { off: 15.0 }));
+        assert_eq!((f[1].name.as_str(), f[1].note.as_deref()), ("Stockpile A", Some(&Note::Text { text: "Stockpile A".into(), size_ft: 12.0 })));
+        assert_eq!((f[2].kind, f[2].note.as_deref()), (Kind::Line, Some(&Note::Ink)));
+        assert_eq!(f[3].note.as_deref(), Some(&Note::Text { text: "old".into(), size_ft: TEXT_FT }));
+    }
+
+    #[test]
+    fn a_drawing_this_app_wrote_comes_back_as_what_it_was() {
+        let mut s = Store::default();
+        s.add(Kind::Line, "", &[at(0.0, 0.0), at(100.0, 0.0), at(100.0, 50.0)]).unwrap();
+        s.add(Kind::Area, "", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]).unwrap();
+        s.add(Kind::Point, "MW-1", &[at(5.0, 5.0)]).unwrap();
+        s.add_note("", &[at(50.0, 50.0)], Note::Text { text: "Haul road".into(), size_ft: 8.0 }).unwrap();
+        s.add_note("", &[at(0.0, 0.0), at(3.0, 4.0), at(9.0, 2.0)], Note::Ink).unwrap();
+        let file = dxf(s.features());
+        let mut back = Store::default();
+        let o = back.open_dxf(&file, "site.dxf").unwrap();
+        let f = back.features();
+        let got: Vec<(Kind, usize, Option<&Note>)> = f.iter().map(|f| (f.kind, f.pts.len(), f.note.as_deref())).collect();
+        // the line, the area and the stroke as themselves; the point; and every written name as words where it was written
+        assert!(got.contains(&(Kind::Line, 3, None)) && got.contains(&(Kind::Area, 4, None)) && got.contains(&(Kind::Line, 3, Some(&Note::Ink))), "{got:?}");
+        assert!(f.iter().any(|f| f.kind == Kind::Point && f.note.is_none() && f.pts[0] == at(5.0, 5.0)));
+        assert!(f.iter().any(|f| matches!(f.note.as_deref(), Some(Note::Text { text, size_ft }) if text == "Haul road" && *size_ft == 8.0)));
+        assert_eq!(o.took, f.len());
+        assert!(f.iter().filter(|f| f.kind != Kind::Point).all(|f| f.name.starts_with("site ")), "{:?}", f.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert_eq!(back.undo().as_deref(), Some(format!("open {} features", o.took).as_str()));
+        assert!(back.features().is_empty());
+        // a drawing in some other coordinates is refused in the reader's words, and nothing is taken
+        let local = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n10\n0\nENDSEC\n0\nEOF\n";
+        assert!(back.open_dxf(local, "local.dxf").is_err() && back.features().is_empty());
+        assert_eq!(back.open_dxf("", "empty.dxf").unwrap_err(), crate::dxfin::NOTHING_READ);
+    }
+
+    #[test]
+    fn a_table_of_points_is_opened_as_points_with_their_rows() {
+        let mut s = Store::default();
+        let csv = "Location,Easting,Northing,Hg (mg/kg),Note\nMW-1,6371000.004,2129000,12.5,\"by the gate, north\"\nMW-2,6371100,2129050,,\nbad,,,3,\n";
+        let o = s.open_csv(csv, "wells 2026.csv").unwrap();
+        assert_eq!((o.took, o.left.clone()), (2, vec![("rows without coordinates".to_string(), 1)]));
+        let f = s.features();
+        assert_eq!((f[0].kind, f[0].name.as_str(), f[0].pts[0]), (Kind::Point, "MW-1", [6371000.0, 2129000.0]));
+        assert_eq!(f[0].attrs, vec![("Hg (mg/kg)".to_string(), "12.5".to_string()), ("Note".to_string(), "by the gate, north".to_string())]);
+        assert!(f[1].attrs.is_empty(), "an empty cell is no attribute: {:?}", f[1].attrs);
+        // they travel: in the session, and in the GeoJSON under the table's own names
+        let mut back = Store::default();
+        back.load(&s.to_json()).unwrap();
+        assert_eq!(back.features(), s.features());
+        let g: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, None)).unwrap();
+        assert_eq!((g["features"][0]["properties"]["Hg (mg/kg)"].as_str(), g["features"][0]["properties"]["tool"].as_str()), (Some("12.5"), Some("point")));
+        assert_eq!(s.undo().as_deref(), Some("open 2 features"));
+        // latitude and longitude are told by their size and put on the site through its affine
+        let ll = "id,lat,lon\nA,39.0036,-122.6680\n";
+        let o = s.open_csv(ll, "gps.csv").unwrap();
+        let p = s.features()[0].pts[0];
+        assert!(o.took == 1 && p[0] > 6_360_000.0 && p[0] < 6_385_000.0 && p[1] > 2_120_000.0 && p[1] < 2_140_000.0, "{p:?}");
+        // a table that is somewhere else, or of no points, is refused in words and nothing is taken
+        let n = s.features().len();
+        assert!(s.open_csv("id,x,y\nA,100,200\n", "local.csv").unwrap_err().contains("none of its 1 points is on the site"));
+        assert!(s.open_csv("a;b;c\n1;2;3\n", "semi.csv").unwrap_err().starts_with("its columns do not say"));
+        assert_eq!(s.open_csv("", "empty.csv").unwrap_err(), crate::csvin::NO_ROWS);
+        assert_eq!(s.features().len(), n);
+        // a plain measurement's session says nothing of attributes
+        assert!(!{ let mut p = Store::default(); p.add(Kind::Point, "", &[at(0.0, 0.0)]); p.to_json() }.contains("attrs"));
     }
 }

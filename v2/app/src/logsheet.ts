@@ -17,6 +17,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { classColor, column, columnSvg, fmt, headingBand, lead, logCsv, type Hole } from "./borelog.ts";
+import { printHtml } from "./logprint.ts";
 
 /** Feet to an inch a sheet can be drawn at (96 px to the inch). */
 export const SCALES = [5, 10, 20] as const;
@@ -119,6 +120,8 @@ export type LogSheet = {
   close(): void;
   /** What is shown, for a test: the hole, the view, the scale and the holes compared. */
   said(): { open: boolean; hole: string; view: "log" | "compare"; ft_per_in: number; datum: "depth" | "elev"; compared: string[] };
+  /** The open hole's printed sheet, as the document the Print button prints ("" with none open). */
+  printed(): string;
 };
 
 export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void): LogSheet {
@@ -133,6 +136,7 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
     + `<label>Scale <select class="sc" title="Feet of hole to an inch of sheet"></select></label>`
     + `<label class="dt">By <select class="dm" title="Depth below ground, or elevation"><option value="depth">depth</option><option value="elev">elevation</option></select></label>`
     + `<button class="csv" title="The strata, the drives, the readings, the lab values, the notes and the water record of this hole, as one table">CSV</button>`
+    + `<button class="print" title="This hole's log as a printed sheet at one inch to five feet, on Letter pages (Print, or save as PDF)">Print</button>`
     + `<button class="close" aria-label="Close">×</button></header>`
     + `<p class="lead"></p><div class="pick"></div><div class="heads"></div><div class="body" tabindex="0"></div>`;
   document.body.append(el);
@@ -240,6 +244,7 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
       st = null;
       kick();
     },
+    printed: () => sheetDoc(),
     said: () => ({ open: !el.hidden, hole: st?.hole.id ?? "", view: st?.view ?? "log", ft_per_in: st?.ft ?? SCALES[0], datum: st?.datum ?? "depth", compared: st?.view === "compare" ? [...st.cmp] : [] }),
   };
 
@@ -254,6 +259,31 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
     a.download = `${st.hole.id}_log.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  /** The open hole's log as a document to print: the current app's sheet, page for page. */
+  const sheetDoc = (): string => {
+    if (!st) return "";
+    const lidar = (id: string) => { const z = id === st!.hole.id ? engine.ground_at(st!.hole.x, st!.hole.y) : NaN; return Number.isFinite(z) ? z : undefined; };
+    return printHtml([st.hole], { lidar });
+  };
+  q<HTMLButtonElement>(".print").onclick = () => {
+    const doc = sheetDoc();
+    if (!doc) return;
+    // printed from a frame of its own: no window to be blocked, and the page behind is not what prints
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+    frame.onload = () => {
+      const w = frame.contentWindow;
+      if (!w) return;
+      w.onafterprint = () => frame.remove();
+      w.focus();
+      w.print();
+      // a browser that tells nothing of the print being done: the frame goes with the next sheet, or the page
+      setTimeout(() => frame.remove(), 120_000);
+    };
+    frame.srcdoc = doc;
+    document.body.append(frame);
   };
   // the headings follow the log sideways; the sheet is drawn again when the window's width changes
   body.addEventListener("scroll", () => { heads.scrollLeft = body.scrollLeft; });

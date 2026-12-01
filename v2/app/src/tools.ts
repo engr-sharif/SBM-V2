@@ -9,7 +9,16 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
 
-export type Made = { id: number; kind: string; name: string; text: string; rows: [string, string][] };
+export type Made = {
+  id: number; kind: string; name: string; text: string; rows: [string, string][]; can?: string[]; at: [number, number];
+  /** A plain line's own points. */
+  pts?: [number, number][];
+  /** What is planned on it: a pad on an area, sections along a line. */
+  pad?: { z: number; ratio: number; grade_pct: number; grade_dir: number };
+  sections?: { interval: number; width: number };
+};
+/** A shape the worker read off the ground: what to keep, and what to say of it. */
+type Shape = { pts: [number, number][]; closed: boolean; name: string; said: string; warn: string | null };
 export type Tools = {
   /** Say a line to the user, for a moment (the one place such lines are said). */
   say(text: string, ms?: number): void;
@@ -29,6 +38,11 @@ export type Tools = {
   open(text: string, name: string): boolean;
   /** Change a feature's shape: its points become handles to drag. */
   edit(id: number): void;
+  /** Do something to a feature: move, copy, rotate, mirror or offset it (the points are clicked on the view), or explode or join it (at once). */
+  op(what: string, id: number): void;
+  /** Change a text's words, or a dimension's stand-off (feet). */
+  setText(id: number, words: string): void;
+  setDim(id: number, off: number): void;
   /** A feature's shape is being changed: a click on the view is not a pick. */
   editing(): boolean;
   /** What a raindrop takes the storm drains to be: all of them working or not, and the conduits taken as broken. */
@@ -36,6 +50,12 @@ export type Tools = {
   setBroken(id: string, broken: boolean): void;
   /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0. */
   dropAt(x: number, y: number): Promise<number>;
+  /** Keep a shape worked out elsewhere as the user's own (an area, or a line), named and numbered: its id, or 0. */
+  keep(name: string, pts: [number, number][], closed: boolean): number;
+  /** What the user has made was changed from outside the tools: it is saved and shown again. */
+  touched(): void;
+  /** Keep the ground that drains through a place (world feet) as an area: its id, or 0. */
+  catchmentAt(x: number, y: number): Promise<number>;
   /** Called when a tool has made a feature by itself (a raindrop's run has landed). */
   onMade: (id: number) => void;
 };
@@ -49,9 +69,26 @@ const HINT: Record<string, string> = {
   edit: "drag a point · double-click the line to add one, a point to remove it · Esc when done",
   raindrop: "click where the water sets down · Esc to stop",
   fence: "click along the borings (a click snaps to one) · double-click or Enter to cut the section · Esc to stop",
+  dimension: "click its two points, then where its line stands · Esc to stop",
+  text: "type the words · click where they go · Esc to stop",
+  redline: "draw with the pointer held down · Esc to stop",
+  move: "click a base point, then where it goes · Esc to stop",
+  copy: "click a base point, then where the copy goes · Esc to stop",
+  rotate: "click the centre, then a direction — or type the angle · Esc to stop",
+  mirror: "click two points of the mirror line · Esc to stop",
+  offset: "click the side — or type the distance first · Esc to stop",
+  boundary: "click on the ground · S for another kind of shape · Esc to stop",
 };
+/** The tools that are not sketches: nothing for Enter or a double-click to finish. */
+const NO_FINISH = new Set(["dimension", "text", "redline", "move", "copy", "rotate", "mirror", "offset"]);
+/** What is typed for a tool in the line at the foot of the view, and how it is asked for. */
+const TYPED: Record<string, string> = { text: "the words", rotate: "angle, degrees", offset: "distance, ft" };
 /** The raindrop is the page's own tool: a click is a job for the worker, not a point of a sketch. */
 const RAINDROP = "raindrop";
+/** So is the trace: a click asks the worker for a shape read off the ground there. */
+const BOUNDARY = "boundary";
+/** The shapes it reads, and what each is called in the tool's line. */
+const SHAPES: [string, string][] = [["pile", "a pile's edge"], ["contour", "the contour round a place"], ["toe", "a toe or crest"]];
 
 /** `changed` is called whenever what the user has made is different. */
 export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: Compute, kick: () => void, changed: () => void): Tools {
@@ -60,6 +97,11 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const toastEl = document.getElementById("toast")!;
   const [undoBtn, redoBtn] = [document.getElementById("undo") as HTMLButtonElement, document.getElementById("redo") as HTMLButtonElement];
   let tool = "";
+  /** The feature an operation in hand is being done to. */
+  let opOf = 0;
+  /** Which shape the trace reads (an index into SHAPES), and how many are being read. */
+  let shape = 0, reading = 0;
+  const typed = document.getElementById("typed") as HTMLInputElement;
   /** Raindrops being traced. */
   let tracing = 0;
   // what a raindrop assumes of the storm drains: remembered between visits
@@ -84,7 +126,9 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null };
     const s = tool === RAINDROP || tracing
       ? { kind: RAINDROP, points: 0, text: tracing ? "tracing…" : "", detail: `lidar ground · ${drains()}` } as Said
-      : JSON.parse(engine.tool_state()) as Said | null;
+      : tool === BOUNDARY || reading
+        ? { kind: BOUNDARY, points: 0, text: reading ? "reading the ground…" : "", detail: SHAPES[shape]![1] } as Said
+        : JSON.parse(engine.tool_state()) as Said | null;
     mode.hidden = !s;
     if (!s) return;
     const [b, v, d, hint] = mode.children as unknown as HTMLElement[];
@@ -94,9 +138,31 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     d!.textContent = s.snap ? `on ${s.snap}` : s.detail;
     d!.classList.toggle("snap", !!s.snap);
     // with the raindrop in hand, the line's own words are the switch for the drains
-    d!.classList.toggle("switch", s.kind === RAINDROP);
-    d!.title = s.kind === RAINDROP ? "Click to take the storm drains to work, or to leave them out (S)" : "";
+    d!.classList.toggle("switch", s.kind === RAINDROP || s.kind === BOUNDARY);
+    d!.title = s.kind === RAINDROP ? "Click to take the storm drains to work, or to leave them out (S)" : s.kind === BOUNDARY ? "Click for another kind of shape (S)" : "";
     hint!.textContent = HINT[s.kind] ?? "";
+    // a tool that takes something typed has a place to type it
+    const ask = TYPED[s.kind];
+    if (typed.hidden === !!ask) {
+      typed.hidden = !ask;
+      typed.value = "";
+      if (ask) { typed.placeholder = ask; if (s.kind === "text") typed.focus(); }
+    }
+  };
+  // what is typed goes to the tool as it is typed: the words of a text, an angle, a distance
+  typed.oninput = () => {
+    if (tool === "text") engine.tool_words(typed.value);
+    else if (opOf && (tool === "rotate" || tool === "offset")) {
+      const v = typed.value.trim() === "" ? NaN : Number(typed.value);
+      engine.op(tool, opOf, Number.isFinite(v) ? v : NaN);
+    }
+    say();
+    kick();
+  };
+  typed.onkeydown = e => {
+    if (e.key === "Enter") { typed.blur(); e.preventDefault(); }
+    else if (e.key === "Escape") { typed.blur(); take(tool); e.preventDefault(); }
+    e.stopPropagation();
   };
   const buttons = () => {
     for (const b of bar.querySelectorAll<HTMLButtonElement>("[data-tool]")) b.setAttribute("aria-pressed", String(b.dataset["tool"] === tool));
@@ -111,7 +177,10 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   // a file opened ADDS to what is here, as one edit; what this app does not keep yet is said, not dropped in silence
   const open = (text: string, name: string): boolean => {
     let r: { took?: number; left?: [string, number][]; why?: string };
-    try { r = JSON.parse(engine.work_open(text)) as typeof r; } catch { r = { why: "not a session file" }; }
+    // a drawing is read as a drawing; anything else as a session
+    const drawing = /\.dxf$/i.test(name) || /^\s*0\s*\r?\n\s*SECTION\b/.test(text);
+    const table = /\.(csv|txt)$/i.test(name);
+    try { r = JSON.parse(drawing ? engine.work_open_dxf(text, name) : table ? engine.work_open_csv(text, name) : engine.work_open(text)) as typeof r; } catch { r = { why: "not a session file" }; }
     const left = (r.left ?? []).map(([what, n]) => `${n} ${what}`).join(", ");
     if (r.why || !r.took) {
       toast(r.why ? `${name}: ${r.why}` : left ? `${name}: nothing this app keeps yet (${left})` : `${name}: no features in it`, 5000);
@@ -132,9 +201,10 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
 
   const take = (kind: string) => {
     // taking up a tool, or putting one down, also stops a shape being changed
-    if (kind === RAINDROP) {
+    opOf = 0;
+    if (kind === RAINDROP || kind === BOUNDARY) {
       engine.tool("");
-      tool = tool === RAINDROP ? "" : RAINDROP;
+      tool = tool === kind ? "" : kind;
     } else tool = engine.tool(kind === tool ? "" : kind) ? kind : "";
     buttons();
     say();
@@ -169,10 +239,34 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     if (landed && show) api.onMade(landed);
     return landed;
   };
+  /** Keep a shape the worker read off the ground as the user's own, and say what was found. */
+  const keep = (s: Shape): number => {
+    const id = engine.work_add(s.closed ? "area" : "distance", new Float64Array(s.pts.flat()), s.name);
+    if (id) toast(s.warn ? `${s.said} · ${s.warn}` : s.said, s.warn ? 7000 : 3200);
+    return id;
+  };
+  /** Ask the worker for a shape at a place on the ground; `show` opens its card when it lands. */
+  const read = async (job: Record<string, unknown>, show: boolean): Promise<number> => {
+    reading++;
+    say();
+    let id = 0;
+    try { id = keep(await compute.run<Shape>(job)); }
+    catch (e) { toast(e instanceof Error ? e.message : String(e), 6000); }
+    reading--;
+    after();
+    if (id && show) api.onMade(id);
+    return id;
+  };
+  const trace = (x: number, y: number) => {
+    const g = engine.pick(x, y);
+    if (!g.length) { toast("No ground there."); return; }
+    void read({ kind: "boundary", how: SHAPES[shape]![0], x: g[0], y: g[1] }, true);
+  };
+  const nextShape = () => { shape = (shape + 1) % SHAPES.length; say(); };
   const flipDrains = () => { water.storm = !water.storm; keepWater(); say(); toast(water.storm ? "Raindrops go through the storm drains." : "Raindrops run over the ground only."); };
-  (mode.children[2] as HTMLElement).onclick = () => { if (tool === RAINDROP) flipDrains(); };
+  (mode.children[2] as HTMLElement).onclick = () => { if (tool === RAINDROP) flipDrains(); else if (tool === BOUNDARY) nextShape(); };
   const finish = () => {
-    if (!tool || tool === RAINDROP) return;
+    if (!tool || tool === RAINDROP || tool === BOUNDARY || NO_FINISH.has(tool)) return;
     const id = engine.tool_finish();
     if (id < 0) { toast(tool === "area" ? "An area needs three points." : tool === "fence" ? "A fence needs two points." : "A distance needs two points."); return; }
     const fence = tool === "fence";
@@ -207,12 +301,16 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     else if (k === "p") take("point");
     else if (k === "r") take(RAINDROP);
     else if (k === "f") take("fence");
+    else if (k === "m") take("dimension");
+    else if (k === "t") { take("text"); e.preventDefault(); }
+    else if (k === "b") take(BOUNDARY);
     else if (k === "s" && tool === RAINDROP) flipDrains();
+    else if (k === "s" && tool === BOUNDARY) nextShape();
     else if (engine.editing() >= 0 && (k === "escape" || k === "enter")) { engine.edit(-1); buttons(); say(); kick(); e.stopPropagation(); }
     else if (!tool) return;
     else if (k === "escape") { take(tool); e.stopPropagation(); }
     else if (k === "enter") finish();
-    else if (k === "backspace" && tool !== RAINDROP) { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
+    else if (k === "backspace" && tool !== RAINDROP && tool !== BOUNDARY) { if (engine.tool_back()) { say(); kick(); } e.preventDefault(); }
   }, true);
 
   // Alt held: aim at the ground itself, not at the nearest vertex
@@ -252,6 +350,34 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     e.preventDefault();
   }, true);
 
+  // A redline is drawn with the pointer held down: with that tool in hand a press begins a
+  // stroke, ahead of the hand that moves the view, and letting go keeps it.
+  let inking = -1;
+  canvas.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || tool !== "redline" || !engine.ink_start(...local(e))) return;
+    inking = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    kick();
+    e.stopImmediatePropagation();
+  }, true);
+  canvas.addEventListener("pointermove", e => {
+    if (e.pointerId !== inking) return;
+    // every place the pointer was since the last frame, not only the last: a quick stroke is a curve
+    for (const c of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) engine.ink_to(...local(c));
+    kick();
+    e.stopImmediatePropagation();
+  }, true);
+  const inked = (e: PointerEvent) => {
+    if (e.pointerId !== inking) return;
+    inking = -1;
+    if (engine.ink_end() > 0) after(); else kick();
+    e.stopImmediatePropagation();
+  };
+  canvas.addEventListener("pointerup", inked, true);
+  canvas.addEventListener("pointercancel", inked, true);
+  // (the click that ends a stroke is not a pick, and not a point)
+  canvas.addEventListener("click", e => { if (tool === "redline") e.stopImmediatePropagation(); }, true);
+
   // what was made on an earlier visit
   try {
     const was = localStorage.getItem(STORE);
@@ -272,22 +398,50 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     onMade: () => {},
     active: () => tool !== "" || engine.editing() >= 0,
     editing: () => engine.editing() >= 0,
-    edit(id) { tool = ""; engine.edit(id); buttons(); say(); kick(); },
+    edit(id) { tool = ""; opOf = 0; engine.edit(id); buttons(); say(); kick(); },
+    op(what, id) {
+      if (what === "explode" || what === "join") {
+        const n = what === "explode" ? engine.work_explode(id) : engine.work_join(id);
+        if (what === "explode") toast(n ? `Taken apart into ${n} lines.` : "Nothing to take apart.");
+        else toast(n > 1 ? `${n} lines joined into one.` : n === 1 ? "No other line ends where this one does." : "Not a line to join.");
+        if (n > (what === "join" ? 1 : 0)) after();
+        return;
+      }
+      const ok = engine.op(what, id, NaN);
+      tool = ok ? what : "";
+      opOf = ok ? id : 0;
+      if (!ok) toast(`That cannot be ${what === "copy" ? "copied" : what === "offset" ? "offset" : what + "d"}.`);
+      buttons(); say(); kick();
+    },
+    setText(id, words) { if (engine.work_set_text(id, words)) after(); },
+    setDim(id, off) { if (engine.work_set_dim(id, off)) after(); },
     click(x, y) {
       if (engine.editing() >= 0) return;
       if (tool === RAINDROP) { void drop(x, y); return; }
+      if (tool === BOUNDARY) { trace(x, y); return; }
+      if (tool === "text" && !typed.value.trim()) { toast("Type the words first."); typed.focus(); return; }
+      const was = opOf;
       const r = engine.tool_click(x, y);
       if (r < 0) toast("No ground there.");
-      else if (r > 0) after();
+      else if (r > 0) {
+        // an operation is done once: its tool is put down, and what it left is shown
+        if (was) { tool = ""; opOf = 0; }
+        if (tool === "text") { typed.value = ""; engine.tool_words(""); typed.focus(); }
+        after();
+        if (was) api.onMade(r);
+      }
       else { say(); kick(); }
     },
-    move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP) return; engine.tool_move(x, y); say(); kick(); },
+    move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move(x, y); say(); kick(); },
     finish() { if (engine.editing() < 0) finish(); },
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
     dropAt: (x, y) => dropAt(x, y, false),
+    catchmentAt: (x, y) => read({ kind: "catchment", x, y }, true),
+    keep(name, pts, closed) { const id = engine.work_add(closed ? "area" : "distance", new Float64Array(pts.flat()), name); if (id) after(); return id; },
+    touched: () => after(),
     open,
   };
   return api;

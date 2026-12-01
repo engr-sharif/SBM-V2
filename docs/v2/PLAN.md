@@ -743,7 +743,86 @@ adapter and holds that it is on WebGPU, that nothing was refused, and that
 the ground is drawn closed and cut open. It was written after the cut's
 shader was refused exactly so, and it fails on that shader.
 
-About 277 native tests cover the rules. Known and not yet done: the photograph is
+**Drafting.** A dimension is its two points and how far its line stands off
+them (a third click says where; the length is written at its middle and is
+the engine's, like every number). Text is words at a point: typed in the
+tool's line, set down with a click, changed from its card. A redline is drawn
+with the pointer held down — with that tool in hand a press is a stroke, not
+the hand that moves the view — and is kept with no more points than its shape
+needs. What has been made can be moved, copied, turned (by pointing, or by an
+angle typed), mirrored across two points (the original is kept), offset (by
+a distance typed, to the side clicked, or through the point clicked; a ring
+pushed in past its middle is refused, not kept inside out), taken apart into
+its edges, and joined with the lines whose ends meet its ends. Each is one
+edit: one step to undo, said in its own words ("explode Area 2"). The
+operation in hand is drawn as it would be left before the click that makes
+it. A raindrop's run is where the water went and is only ever copied, as a
+plain line. The geometry is `sbmm_core::draft`, the current app's own rules
+(the mitre that is cut square past ten times the distance); the store keeps
+a dimension, words and a stroke as what they are (`Note`), the session and
+the current app's session files carry them both ways, and they leave on
+layers of their own — `SBMM-DIM`, `SBMM-TEXT`, and `REDLINE`, one layer so
+the redlines can be frozen together.
+
+**Shapes read off the ground.** With the Trace tool a click asks the worker
+for a shape there, and what comes back is the user's own, like anything they
+drew: a pile's edge (the memo's top-hat residual grown from the click, with
+the current app's 35-ft opening, 18-ft pre-smooth and 0.30 rim slope), the
+closed contour round a place (a quarter foot above the ground clicked), or
+the line where the slope breaks (S turns to the next kind). A raindrop's card
+has *Catchment*: the ground that drains through where the drop set down, as
+an area. Each is one kernel of the current app over one window of one grid;
+the worker's answers are held to the harness's recorded numbers
+(`tests/pack.rs`: 0.2248 ac for Pile 3 part 1, the impoundment's 20.36 ac at
+1,336.83 ft, 154.1 ft of toe, the swale's 3,046 cells).
+
+**A pad on an area.** Any area's card has *Pad*: a level pad graded on it at
+the mean of the ground round its edge, its 3:1 side slopes run out to where
+they meet the ground — what it cuts, what it fills, the net to haul off or
+bring in, and the ground disturbed inside the daylight line, which is drawn
+on the view with the graded surface's contours (every fifth one named). The
+elevation and the slopes are changed in the card; *Balance* finds the
+elevation at which cut is fill (the current app's bisection on a coarsened
+raster, confirmed on the fine one); *Keep daylight line* makes it an area.
+On one of the user's own areas the pad is kept with it (`Note::Pad`), in the
+session too, and the current app's design surfaces open as their footprint
+with the pad planned on it.
+
+**Sections along a line.** A distance's card has *Sections*: a drawer across
+the foot of the view with a drawing a station (0+00, 0+50, …), all at one
+vertical scale, the line each was cut on drawn and named on the view, the
+station under the pointer marked. Where a design surface of the pack lies
+under the swath — the residential excavation bottom — each drawing carries
+it under the ground with the cut shaded between them, the end areas written,
+and the volume by average end area in the drawer's head, less the two
+rasters' tolerance as the isopach has it. How far apart and how wide are
+changed in the drawer and kept with the line (`Note::Sections`); the current
+app's sections open as their line with their spacing. CSV: a row an offset.
+
+**Files in.** *Open…* (and a file dropped on the view) takes a session, a
+DXF drawing, or a CSV of points; each is one edit. A drawing is read as the
+current app reads one (`sbmm_core::dxfin`: releases 12 and 2000, lines,
+polylines, arcs and circles, points, text; a drawing not in State Plane feet
+is refused in the reader's own words, not placed wrongly). A table's columns
+are guessed as the current app guesses them (`sbmm_core::csvin`: by name,
+then by the size of the numbers; latitude and longitude go through the
+site's affine), each row with a place becomes a point named by its id and
+carrying the row's other columns onto its card, into the session and out
+with the GeoJSON; a table whose columns do not say, or none of whose points
+is on the site, is refused. Both readers are held to the JavaScript value by
+value (45 drawings, 96 tables). An imported table is points of the user's
+own, not a layer of its own with a switch: known, and the next step.
+
+**The log, printed.** The log sheet's *Print* prints the current app's sheet
+— Letter pages of 43 ft at one inch to five feet, the header block and the
+column headings again on every page, the drawing 7.5 in wide so the scale
+printed is the scale stated — from a frame of its own. `logprint.ts` is
+character for character the current app's document for all 44 holes (79
+pages). Two more ports wait for their place on the page: the EXIF reader a
+photograph is placed by (`exif.ts`) and the TEM model as a VTK file
+(`temvtk.ts`, byte for byte).
+
+About 340 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard
@@ -799,9 +878,18 @@ point, a raindrop's run as it was traced, a fence as a fence; what V2 does not
 keep yet (dimensions, text, design surfaces, sections, photographs) is counted
 and said, never dropped in silence.
 
-**4 — Kernels.** All 23 compute kinds in Rust (12 are today: volume, isopach,
-contours, flowpath, overtop, drainage, accum, runoff and the four TEM kinds;
-the display rasters are the shader's), each
+**4 — Kernels.** All 23 compute kinds in Rust, and all 23 are: volume,
+isopach, contours, flowpath, catchment, overtop, drainage, accum, runoff,
+hydraulics (with the host's job as `js/pipes.js` builds it), the four TEM
+kinds, the design pad and its balance, the cross-sections, the four smart
+boundaries (pile wand, contour snap, toe/crest, canopy stands), tree
+detection and the four analysis rasters. Each is held to the JavaScript two
+ways: the current harness's own numbers at its own tolerances, and an
+identity run against a reference the JavaScript writes
+(`tests/support/*_ref.mjs`), in which nothing differs in any of them — down
+to `Math.cos`, which is V8's own and is ported, because the platform's
+differs in the last bit for one argument in fifty and a sloped pad is made
+of them. Each
 proven natively against its golden; SIMD and threads where the browser allows;
 the shipped analyses baked at build time.
 

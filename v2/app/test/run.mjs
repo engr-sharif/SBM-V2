@@ -213,6 +213,9 @@ for (const mode of modes) {
       const sc = el.querySelector("select.sc"); sc.value = "10"; sc.dispatchEvent(new Event("change"));
       await wait(150);
       const at10 = { h: box().height, what: el.querySelector(".what").textContent };
+      // the sheet as it prints: the current app's pages, a Letter page to 43 ft of hole
+      const doc = L.printed(), nPages = (doc.match(/<svg /g) ?? []).length;
+      const print = { button: !!el.querySelector("button.print"), pages: nPages, last: doc.includes(`page ${nPages} of ${nPages}`), wide: (doc.match(/width="720"/g) ?? []).length, letter: /@page\s*\{[^}]*letter/i.test(doc), lidar: /lidar/i.test(doc) };
       const dm = el.querySelector("select.dm"); dm.value = "elev"; dm.dispatchEvent(new Event("change"));
       await wait(150);
       const byElev = heads();
@@ -225,9 +228,10 @@ for (const mode of modes) {
       const other = L.said();
       el.querySelector(".close").click();
       await wait(50);
-      return { at5, at10, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
+      return { at5, at10, print, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
     });
     check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(560, lsheet.at5.room - 18)) < 2 && lsheet.at5.heads.includes("DESCRIPTION") && lsheet.at5.heads[0] === "FT BGS" && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "ELEV ft" && lsheet.byElev.at(-1) === "FT BGS", JSON.stringify({ at5: lsheet.at5, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "the log prints as the current app's sheet: Letter pages of 43 ft at one inch to five feet, each drawing 7.5 in wide, the lidar's ground beside the surveyed", lsheet.print.button && lsheet.print.pages >= 1 && lsheet.print.last && lsheet.print.wide === lsheet.print.pages && lsheet.print.letter && lsheet.print.lidar, JSON.stringify(lsheet.print));
     check(mode, "Compare stands a hole beside its three nearest on one elevation datum, their horizons joined; a neighbour's name opens its log; closing brings the card back", lsheet.cmp.said.view === "compare" && lsheet.cmp.names.length === 4 && lsheet.cmp.names[0] === "SB-9" && lsheet.cmp.said.compared.join() === lsheet.cmp.names.join() && lsheet.cmp.links > 0 && lsheet.cmp.chips === 4 && lsheet.cmp.fits && lsheet.other.view === "log" && lsheet.other.hole === lsheet.cmp.names[1] && lsheet.closed, JSON.stringify({ cmp: lsheet.cmp, other: lsheet.other, closed: lsheet.closed }));
     await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
@@ -1195,6 +1199,7 @@ for (const mode of modes) {
         { name: "Old line", type: "line", pts: [s0, [s0[0] + 40, s0[1] + 10]], props: {} },
         { name: "Old pile", type: "volume", pts: [s0, [s0[0] + 30, s0[1]], [s0[0] + 30, s0[1] + 30]], props: {} },
         { name: "A note", type: "text", pts: [s0], props: {} },
+        { name: "A-A", type: "section", pts: [s0, [s0[0] + 40, s0[1]]], props: {} },
         { name: "Old drop", type: "flow", pts: [s0, [s0[0] + 20, s0[1] - 20], [s0[0] + 50, s0[1] - 30]], props: { length_ft: 61.9, pipe_ft: 0, fall_ft: 3.1, storm: true, end: { reason: "nodata" }, grids: ["1-ft"], legs: [], ponds: [] } }] });
       const ok = SBV2.tools.open(v1, "old.sbmm.json");
       const said = document.getElementById("toast").textContent;
@@ -1211,7 +1216,158 @@ for (const mode of modes) {
       SBV2.engine.work_undo();
       return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
     }, s0);
-    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,raindrop:Old drop" && /Opened 3 from old\.sbmm\.json · left: 1 text/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 3 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 3 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 3 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
+    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 section/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
+    // ---- drafting: a dimension, words, a redline; and what is made is moved, copied, turned, mirrored,
+    // offset, taken apart and joined — each one edit. (On a view of its own, and cleared away after.)
+    const draftWas = await S(async () => {
+      const E = SBV2.engine, cam = Array.from(E.camera());
+      E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      return { cam, ids: SBV2.tools.made().map(m => m.id), ftPx: Array.from(E.camera())[6] };
+    });
+    const mine = async () => (await made()).filter(m => !draftWas.ids.includes(m.id));
+    await page.keyboard.press("a");
+    for (const q of [[600, 380], [780, 380], [780, 520], [600, 520]]) await page.mouse.click(...q);
+    await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+    await page.keyboard.press("m");
+    await page.mouse.click(600, 380); await page.mouse.click(780, 380); await page.mouse.move(700, 350);
+    const dimLive = await S(() => JSON.parse(SBV2.engine.tool_state()));
+    await page.mouse.click(700, 350); await page.keyboard.press("Escape");
+    await page.keyboard.press("t");
+    const noWords = await (async () => { await page.mouse.click(690, 450); return S(() => document.getElementById("toast").textContent); })();
+    await page.keyboard.type("Stockpile A"); await page.keyboard.press("Enter");
+    await page.mouse.click(690, 450); await page.keyboard.press("Escape");
+    await page.click('[data-tool="redline"]');
+    const camInk = await S(() => Array.from(SBV2.engine.camera()));
+    await page.mouse.move(850, 380); await page.mouse.down();
+    for (let i = 1; i <= 40; i++) await page.mouse.move(850 + i * 4, 380 + Math.sin(i / 5) * 40);
+    await page.mouse.up(); await page.keyboard.press("Escape");
+    const drafted = await S(was => {
+      const E = SBV2.engine, g = JSON.parse(E.work_export("geojson-6418")).features;
+      const cam = Array.from(E.camera());
+      return { stroke: g.find(f => f.properties.tool === "redline")?.geometry.coordinates.length, held: Math.hypot(cam[0] - was[0], cam[1] - was[1]), pressed: [...document.querySelectorAll("#tools [aria-pressed=true]")].length, tools: g.map(f => f.properties.tool) };
+    }, camInk);
+    const d1 = await mine();
+    const dimFt = parseFloat((d1[1]?.rows[0]?.[1] ?? "").replace(/,/g, "")), dimWant = 180 * draftWas.ftPx;
+    check(mode, "a dimension is two points and where its line stands; words are typed, then set down; a redline is drawn with the pointer held, and the view stays still under it", d1.map(m => m.kind).join() === "area,dimension,text,redline" && Math.abs(dimFt - dimWant) < dimWant * 0.01 + 0.2 && dimLive.kind === "dimension" && dimLive.points === 2 && dimLive.detail === "where its line stands" && /to the left$/.test(d1[1].rows[1][1]) && /Type the words first/.test(noWords) && d1[2].name === "Stockpile A" && d1[2].text === "Stockpile A" && drafted.stroke >= 6 && drafted.stroke < 41 && drafted.held < 0.01 && drafted.pressed === 0, `${d1.map(m => m.kind + " " + m.text).join("; ")}; the dimension ${dimFt} ft for ${dimWant.toFixed(1)} ft, ${d1[1]?.rows[1]?.[1]}; a stroke of 41 places kept as ${drafted.stroke}`);
+    // from the area's card: offset 25 ft, typed, to the side clicked
+    await page.mouse.click(690, 500);
+    await page.waitForFunction(() => !!document.querySelector('#card [data-op="offset"]'), null, { timeout: 10000 }).catch(() => {});
+    const modRow = await S(() => [...document.querySelectorAll("#card .modify button")].map(b => b.textContent));
+    await page.click('#card [data-op="offset"]');
+    await page.fill("#typed", "25"); await page.keyboard.press("Enter");
+    await page.mouse.move(560, 450);
+    const offLive = await S(() => JSON.parse(SBV2.engine.tool_state()));
+    await page.mouse.click(560, 450);
+    await page.waitForFunction(() => !document.getElementById("card").hidden, null, { timeout: 10000 }).catch(() => {});
+    const offCard = await S(() => document.querySelector("#card header b")?.textContent);
+    const d2 = await mine();
+    const sqft = m => parseFloat((m?.rows[1]?.[1] ?? "").replace(/,/g, ""));
+    const side = Math.sqrt(sqft(d2[0]) / (180 * 140)) , offWant = (180 * side + 50) * (140 * side + 50);
+    // the rest by what the buttons call: mirror, move, rotate by a typed angle, explode, join; then undone to the start
+    const ops = await S(async ({ area, text, red }) => {
+      const E = SBV2.engine, T = SBV2.tools, R = SBV2.canvas.getBoundingClientRect();
+      const at = (x, y) => [x - R.left, y - R.top];
+      const pts = id => JSON.parse(E.work_export("geojson-6418")).features[SBV2.tools.made().findIndex(m => m.id === id)].geometry.coordinates;
+      const n0 = T.made().length, t0 = pts(text), a0 = pts(area)[0];
+      T.op("mirror", red); T.click(...at(1030, 300)); T.move(...at(1030, 600)); T.click(...at(1030, 600));
+      const mirrored = T.made().at(-1);
+      T.op("move", text); T.click(...at(690, 450)); T.move(...at(690, 480)); T.click(...at(690, 480));
+      const t1 = pts(text);
+      T.op("rotate", area); E.op("rotate", area, 90); T.click(...at(690, 450));
+      const a1 = pts(area)[0];
+      const refused = [E.op("offset", text, 5), E.op("move", -1, NaN)];
+      E.tool("");
+      const exploded = E.work_explode(area), afterEx = T.made().length;
+      const edge = T.made().find(m => / · 2$/.test(m.name));
+      const joined = E.work_join(edge.id), afterJoin = T.made().length, ring = pts(edge.id);
+      const said = [];
+      for (let k = 0; k < 5; k++) said.push(E.work_undo());
+      const back = { n: T.made().length, t: pts(text), a: pts(area)[0] };
+      for (let k = 0; k < 5; k++) E.work_redo();
+      const dxf = E.work_export("dxf"), file = T.session();
+      return { n0, mirrored: mirrored.kind + ":" + mirrored.name, moved: [t1[0] - t0[0], t1[1] - t0[1]], turned: [Math.hypot(a1[0][0] - a1[1][0], a1[0][1] - a1[1][1]), Math.hypot(a0[0][0] - a0[1][0], a0[0][1] - a0[1][1]), Math.abs(a1[1][0] - a1[0][0]), Math.abs(a0[1][1] - a0[0][1])], refused, exploded, afterEx, joined, afterJoin, closes: ring.length === 5 && ring[0][0] === ring[4][0] && ring[0][1] === ring[4][1], said, back: back.n === n0 && back.t[0] === t0[0] && back.a[0][0] === a0[0][0], layers: ["SBMM-DIM", "SBMM-TEXT", "REDLINE"].filter(l => dxf.includes(`\r\n2\r\n${l}\r\n`)), notes: JSON.parse(file).features.map(f => f.note?.is).filter(Boolean) };
+    }, { area: d2[0].id, text: d2[2].id, red: d2[3].id });
+    check(mode, "a feature's card offers what can be done to it; an offset by a typed distance is a copy that far to the side clicked, and its card opens", modRow.join() === "Move,Copy,Rotate,Mirror,Offset,Explode" && offLive.kind === "offset" && offLive.text === "25.0 ft" && /which side$/.test(offLive.detail) && d2.length === 5 && d2[4].name === `${d2[0].name} · offset 25.0 ft` && Math.abs(sqft(d2[4]) - offWant) < offWant * 0.01 && offCard === d2[4].name, `${modRow.join(" ")}; ${d2[4]?.name}: ${sqft(d2[4])} sq ft for ${offWant.toFixed(0)}`);
+    check(mode, "mirror, move, rotate, explode and join are each one edit, undone to where they began; the drafting goes out on layers of its own and into the session", ops.mirrored === `redline:${d2[3].name} · mirrored` && Math.abs(ops.moved[0]) < 0.01 && Math.abs(ops.moved[1] + 30 * draftWas.ftPx) < 0.5 && Math.abs(ops.turned[0] - ops.turned[1]) < 0.01 && ops.turned[2] < 0.5 && ops.turned[3] < 0.5 && ops.refused.join() === "false,false" && ops.exploded === 4 && ops.afterEx === ops.n0 + 1 + 3 && ops.joined === 4 && ops.afterJoin === ops.n0 + 1 && ops.closes && ops.said.join("|") === `join 4 lines into ${d2[0].name} · 2|explode ${d2[0].name}|edit ${d2[0].name}|edit Stockpile A|add ${d2[3].name} · mirrored` && ops.back && ops.layers.length === 3 && ops.notes.join() === "dim,text,ink,ink", JSON.stringify(ops));
+    await page.screenshot({ path: `${SHOTS}/drafting_${mode}.png` });
+
+    // ---- shapes read off the ground: with the Trace tool a click asks the worker for a pile's edge
+    // (or a contour, or a toe), and what comes back is an area of the user's own
+    await S(async () => { document.getElementById("card").hidden = true; SBV2.engine.fly(6371744, 2128677, 0, 90, 500, 0); SBV2.kick(); await SBV2.settled(60000); });
+    await page.keyboard.press("b");
+    const traceSaid = await S(() => ({ kind: document.querySelector("#mode b").textContent, how: document.querySelector("#mode .d").textContent, pressed: document.querySelector('[data-tool="boundary"]').getAttribute("aria-pressed") }));
+    const mid = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+    await page.mouse.click(mid[0], mid[1]);
+    await page.waitForFunction(() => SBV2.tools.made().some(m => /^Pile boundary/.test(m.name)), null, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => !document.getElementById("card").hidden, null, { timeout: 10000 }).catch(() => {});
+    const traced = await S(() => { const m = SBV2.tools.made().find(m => /^Pile boundary/.test(m.name)); return { name: m?.name, kind: m?.kind, ac: parseFloat(m?.rows[0]?.[1] ?? ""), card: document.querySelector("#card header b")?.textContent, toast: document.getElementById("toast").textContent }; });
+    await page.keyboard.press("s");
+    const nextHow = await S(() => document.querySelector("#mode .d").textContent);
+    await page.keyboard.press("Escape");
+    check(mode, "the Trace tool reads a pile's edge off the ground at a click and keeps it as an area: the current app's wand, to its recorded area; S turns to the next kind of shape", traceSaid.kind === "boundary" && traceSaid.how === "a pile's edge" && traceSaid.pressed === "true" && traced.name === "Pile boundary 1" && traced.kind === "area" && Math.abs(traced.ac - 0.2248) < 0.2248 * 0.03 && traced.card === "Pile boundary 1" && /stands .* above the ground round it/.test(traced.toast) && nextHow === "the contour round a place", JSON.stringify({ traceSaid, traced, nextHow }));
+
+    // ---- a pad graded on an area: asked from the area's card, worked by the kernels, drawn where its
+    // slopes meet the ground; Balance finds the elevation at which cut is fill; it is kept with the area
+    const bench = await S(async () => {
+      const id = SBV2.tools.keep("Bench", [[6371300, 2129000], [6371500, 2129000], [6371500, 2129200], [6371300, 2129200]], true);
+      document.getElementById("card").hidden = true;
+      SBV2.engine.fly(6371400, 2129100, 0, 90, 900, 0); SBV2.kick();
+      await SBV2.settled(60000);
+      const r = SBV2.canvas.getBoundingClientRect();
+      return { id, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.mouse.click(bench.x, bench.y);
+    await page.waitForFunction(() => [...document.querySelectorAll("#card .acts button")].some(b => b.textContent === "Pad"), null, { timeout: 10000 }).catch(() => {});
+    await S(() => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Pad")?.click());
+    await page.waitForFunction(() => [...document.querySelectorAll("#card dt")].some(d => d.textContent === "Pad at"), null, { timeout: 60000 }).catch(() => {});
+    const cardRow = k => S(k => { const dt = [...document.querySelectorAll("#card dt")].find(d => d.textContent === k); return dt?.nextElementSibling?.textContent ?? null; }, k);
+    const padA = { z: await S(() => document.querySelector("#card .pad .z")?.value), cut: await cardRow("Cut"), fill: await cardRow("Fill"), net: await cardRow("Net"), notes: await S(() => JSON.parse(SBV2.engine.notes()).pad ?? null), note: await S(() => document.querySelector("#card .pad + .note")?.textContent ?? ""), kept: await S(id => SBV2.tools.made().find(m => m.id === id)?.pad ?? null, bench.id) };
+    await S(() => document.querySelector("#card .pad .bal").click());
+    await page.waitForFunction(() => /balanced/.test(document.querySelector("#card .pad + .note")?.textContent ?? ""), null, { timeout: 90000 }).catch(() => {});
+    const padB = { z: await S(() => document.querySelector("#card .pad .z")?.value), net: await cardRow("Net"), cut: await cardRow("Cut"), fill: await cardRow("Fill"), rows: await S(() => [...document.querySelectorAll("#card dt")].filter(d => d.textContent === "Cut").length), kept: await S(id => SBV2.tools.made().find(m => m.id === id)?.pad ?? null, bench.id) };
+    await S(() => document.querySelector("#card .pad .dl").click());
+    const dayl = await S(() => { const m = SBV2.tools.made().find(m => /^Pad daylight/.test(m.name)); return m ? { name: m.name, sqft: parseFloat((m.rows[1]?.[1] ?? "").replace(/,/g, "")) } : null; });
+    await S(() => { document.getElementById("card").hidden = true; });
+    const padGone = await S(() => JSON.parse(SBV2.engine.notes()).pad ?? null);
+    check(mode, "a pad graded on an area is the current app's: at the mean of its rim it cuts 2,100 and fills 2,300 cu yd, and its daylight line and contours are drawn; Balance finds 1,382.55 ft; the pad is kept with the area and its drawing goes with the card", padA.z === "1382.71" && padA.cut === "2,100 cu yd" && padA.fill === "2,300 cu yd" && /to bring in$/.test(padA.net ?? "") && padA.notes?.[0] > 5 && /3:1 side slopes/.test(padA.note) && padA.kept?.z === 1382.71 && Math.abs(Number(padB.z) - 1382.55) <= 0.05 && padB.rows === 1 && padB.cut === padB.fill && Math.abs(padB.kept?.z - Number(padB.z)) < 0.005 && dayl?.name === "Pad daylight 1" && dayl.sqft > 40000 && padGone === null, JSON.stringify({ padA, padB, dayl, padGone }));
+
+    // ---- cross-sections along a line: a drawing a station across the foot of the view, at one scale;
+    // over the excavation, the design under the ground and the cut between them
+    const xs = await S(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms)), X = SBV2.earth, box = document.getElementById("xsec");
+      const line = [[6370000, 2126140], [6370300, 2126140]];
+      const id = SBV2.tools.keep("Section line", line, false);
+      const name = SBV2.tools.made().find(m => m.id === id).name;
+      await X.open(line, id, name);
+      const first = { said: X.said(), drawn: box.querySelectorAll("svg.xs").length, cut: box.querySelectorAll("svg.xs path.cut").length, design: box.querySelectorAll("svg.xs path.design").length, names: [...box.querySelectorAll("svg.xs text.sta")].map(t => t.textContent), what: box.querySelector(".what").textContent, on: JSON.parse(SBV2.engine.notes()).xsec ?? null, kept: SBV2.tools.made().find(m => m.id === id).sections ?? null };
+      const iv = box.querySelector("select.iv"); iv.value = "25"; iv.dispatchEvent(new Event("change"));
+      for (let k = 0; k < 400 && X.said().stations !== 13; k++) await wait(50);
+      const closer = { stations: X.said().stations, kept: SBV2.tools.made().find(m => m.id === id).sections ?? null };
+      box.querySelector(".close").click();
+      return { first, closer, closed: box.hidden && (JSON.parse(SBV2.engine.notes()).xsec ?? null) === null, card: [...document.querySelectorAll("#card .acts button")].map(b => b.textContent) };
+    });
+    check(mode, "sections along a line are drawn a station a drawing, named 0+00 on; over the excavation each shows the design and the cut to it, with the volume by average end area; their spacing is changed and kept with the line", xs.first.said.open && xs.first.said.stations === 7 && xs.first.drawn === 7 && xs.first.said.against === "Residential excavation bottom" && xs.first.cut >= 3 && xs.first.design === 7 && xs.first.names.join() === "0+00,0+50,1+00,1+50,2+00,2+50,3+00" && /by average end area/.test(xs.first.what) && xs.first.on?.[0] === 7 && xs.first.kept?.interval === 50 && xs.closer.stations === 13 && xs.closer.kept?.interval === 25 && xs.closed, JSON.stringify(xs));
+
+    // ---- a drawing is opened like a session: the DXF this app wrote comes back as lines, areas, points and words
+    const dxfIn = await S(() => {
+      const E = SBV2.engine, before = SBV2.tools.made().length;
+      const ok = SBV2.tools.open(E.work_export("dxf"), "mine.dxf");
+      const said = document.getElementById("toast").textContent, after = SBV2.tools.made();
+      const kinds = [...new Set(after.slice(before).map(m => m.kind))].sort();
+      const undid = E.work_undo();
+      const bad = SBV2.tools.open("0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n5\n21\n5\n0\nENDSEC\n0\nEOF\n", "local.dxf");
+      return { ok, said, took: after.length - before, kinds, undid, end: SBV2.tools.made().length === before, bad, badSaid: document.getElementById("toast").textContent };
+    });
+    check(mode, "a DXF drawing is opened into what is here as one edit; one that is not in State Plane feet is refused in words", dxfIn.ok && dxfIn.took > 5 && new RegExp(`^Opened ${dxfIn.took} from mine\\.dxf`).test(dxfIn.said) && dxfIn.kinds.includes("area") && dxfIn.kinds.includes("distance") && dxfIn.kinds.includes("text") && dxfIn.kinds.includes("redline") && dxfIn.undid === `open ${dxfIn.took} features` && dxfIn.end && !dxfIn.bad && /^local\.dxf: /.test(dxfIn.badSaid), JSON.stringify(dxfIn));
+    await S(async was => {
+      const E = SBV2.engine;
+      E.tool(""); document.getElementById("card").hidden = true;
+      for (const m of SBV2.tools.made()) if (!was.ids.includes(m.id)) SBV2.tools.remove(m.id);
+      E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
+      await SBV2.settled(60000);
+    }, draftWas);
+
     // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
     const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));
     const c1 = await coords();

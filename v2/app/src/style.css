@@ -327,18 +327,18 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card .lmmore summary:hover { color: var(--text); }
 
 /* a fence's section: a drawer across the foot of the view, clear of the scale bar */
-#section { position: absolute; left: 14px; right: 14px; bottom: 52px; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
-#section[hidden] { display: none; }
-#section > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-#section > header b { font-weight: 600; white-space: nowrap; }
-#section > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-#section > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
-#section select, #section > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
-#section select:disabled { opacity: 0.5; cursor: default; }
-#section > header button:hover { background: rgba(255, 255, 255, 0.12); }
-#section > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
-#section .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
-#section .draw svg { display: block; margin: 0 auto; max-width: none; }
+#section, #xsec { position: absolute; left: 14px; right: 14px; bottom: 52px; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
+#section[hidden], #xsec[hidden] { display: none; }
+#section > header, #xsec > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#section > header b, #xsec > header b { font-weight: 600; white-space: nowrap; }
+#section > header .what, #xsec > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+#section > header label, #xsec > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+#section select, #section > header button, #xsec select, #xsec > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#section select:disabled, #xsec select:disabled { opacity: 0.5; cursor: default; }
+#section > header button:hover, #xsec > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#section > header .close, #xsec > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
+#section .draw, #xsec .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
+#section .draw svg, #xsec .draw svg { display: block; margin: 0 auto; max-width: none; }
 /* a boring's log as a sheet at a scale: over the view between the layers and the view's own buttons */
 #logsheet { position: absolute; left: 304px; right: 68px; top: 64px; bottom: 52px; display: flex; flex-direction: column; overflow: hidden; z-index: 3; background: rgba(13, 18, 21, 0.95); }
 #logsheet[hidden] { display: none; }
@@ -443,7 +443,7 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #keys { right: 14px; width: auto; }
   #logsheet { left: 6px; right: 6px; top: 58px; bottom: 108px; }
   #logsheet > header { flex-wrap: wrap; row-gap: 5px; }
-  #section { bottom: 108px; max-height: 50%; }
+  #section, #xsec { bottom: 108px; max-height: 50%; }
   #table { bottom: 108px; height: 46%; max-height: 50%; }
   #storm { bottom: 108px; max-height: 50%; }
   #storm > header { flex-wrap: wrap; row-gap: 5px; }
@@ -452,8 +452,8 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #storm .right { position: static; order: -1; }
   #table > header { flex-wrap: wrap; row-gap: 5px; }
   #table > header input { flex: 1 1 120px; width: auto; }
-  #section > header { flex-wrap: wrap; row-gap: 5px; }
-  #section > header .what { flex-basis: 40%; }
+  #section > header, #xsec > header { flex-wrap: wrap; row-gap: 5px; }
+  #section > header .what, #xsec > header .what { flex-basis: 40%; }
   body.sectioned #card { display: none; }
   /* where the sun is sits beside the two switches instead of under them */
   #ground { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; }
@@ -475,3 +475,30 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #ground .dome { width: 58px; height: 58px; }
   #card footer button, #card .acts button { padding-top: 7px; padding-bottom: 7px; }
 }
+/* What a tool takes typed: the words of a text, an angle, a distance. */
+#mode #typed { pointer-events: auto; width: 150px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.35); color: #fff; font: 12.5px/1.2 var(--mono); outline: none; }
+#mode #typed:focus { border-color: var(--accent); }
+#mode #typed[hidden] { display: none; }
+#card .acts.modify { flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--line); }
+
+/* Cross-sections along a line: a small drawing a station, side by side, at one vertical scale. */
+#xsec .draw { display: flex; gap: 8px; align-items: flex-start; }
+#xsec .draw svg.xs { flex: 0 0 auto; margin: 0; background: rgba(255, 255, 255, 0.03); border-radius: 6px; }
+#xsec svg.xs .ground { fill: none; stroke: #e8eef0; stroke-width: 1.5; }
+#xsec svg.xs .design { fill: none; stroke: #ffd166; stroke-width: 1.2; stroke-dasharray: 4 3; }
+#xsec svg.xs .cut { fill: rgba(255, 107, 92, 0.32); }
+#xsec svg.xs .fill { fill: rgba(105, 201, 138, 0.32); }
+#xsec svg.xs .grid { stroke: rgba(255, 255, 255, 0.08); stroke-width: 1; }
+#xsec svg.xs .mid { stroke: rgba(255, 255, 255, 0.16); stroke-width: 1; stroke-dasharray: 2 3; }
+#xsec svg.xs text { font: 10px/1 var(--mono); fill: var(--dim); font-variant-numeric: tabular-nums; }
+#xsec svg.xs text.sta { font: 600 11px/1 var(--mono); fill: #fff; }
+#xsec svg.xs text.area { fill: #ffb3a8; }
+#xsec > .note { margin: 0; padding: 0 12px 8px; font-size: 11px; color: var(--dim); }
+/* A pad on an area's card: its elevation and slopes to change, and what to do with it. */
+#card .pad { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 2px 12px 8px; font-size: 11.5px; color: var(--dim); }
+#card .pad label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+#card .pad input { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.3); color: #fff; font: 12px/1.2 var(--mono); }
+#card .pad input.r { width: 48px; }
+#card .pad button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#card .pad button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+#card .pad button:disabled { opacity: 0.6; cursor: default; }

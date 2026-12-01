@@ -11,6 +11,8 @@
 //! [`Host`] is plain Rust and is tested natively against the real pack. The
 //! wasm face at the bottom is a few lines over it.
 
+pub mod earth;
+pub mod shape;
 pub mod storm;
 pub mod tem;
 
@@ -87,6 +89,14 @@ enum Job {
     TemSeep { how: tem::How, top: f64, bot: f64, thr: f64 },
     /// What the model says down one point of the ground, beside what was measured nearest it.
     TemProbe { how: tem::How, x: f64, y: f64, at: tem::At, blend: bool },
+    /// A shape read off the ground at a click: a pile's edge, a contour, a toe.
+    Boundary { how: shape::How, x: f64, y: f64 },
+    /// The ground that drains through a point.
+    Catchment { x: f64, y: f64 },
+    /// A graded pad on an area: its cut and fill, and where its slopes meet the ground.
+    Pad { ask: earth::PadAsk, solved: Option<(f64, u32)> },
+    /// Cross-sections along a line.
+    Sections { align: Vec<[f64; 2]>, interval: f64, width: f64 },
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -431,6 +441,24 @@ impl Host {
                 }
                 Job::TemSeep { how: tem::How::from_json(&j)?, top, bot, thr: j["thr"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) }
             }
+            Some("boundary") => Job::Boundary { how: j["how"].as_str().and_then(shape::How::of).ok_or("a boundary is a pile's, a contour or a toe")?, x: num("x")?, y: num("y")? },
+            Some("catchment") => Job::Catchment { x: num("x")?, y: num("y")? },
+            Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
+            Some("sections") => {
+                let align: Vec<[f64; 2]> = j["align"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
+                if align.len() < 2 || align.iter().flatten().any(|v| !v.is_finite()) {
+                    return Err("the job has no line of two points or more".into());
+                }
+                let (interval, width) = (j["interval"].as_f64().unwrap_or(50.0), j["width"].as_f64().unwrap_or(200.0));
+                if !(5.0..=1000.0).contains(&interval) || !(10.0..=2000.0).contains(&width) {
+                    return Err("sections stand 5 to 1,000 ft apart and are 10 to 2,000 ft wide".into());
+                }
+                let length: f64 = align.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+                if length / interval > 400.0 {
+                    return Err("too many sections: stand them further apart".into());
+                }
+                Job::Sections { align, interval, width }
+            }
             other => return Err(format!("no such job: {other:?}")),
         };
         let h = self.next;
@@ -632,6 +660,10 @@ impl Host {
                     None => json!({ "z": null }),
                 })
             }
+            Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
+            Job::Catchment { x, y } => self.catchment_of(*x, *y),
+            Job::Pad { ask, solved } => self.pad(ask, solved),
+            Job::Sections { align, interval, width } => self.sections(align, *interval, *width),
             Job::Volume { ring } => {
                 let (mut b0, mut b1) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
                 for p in ring.iter() {

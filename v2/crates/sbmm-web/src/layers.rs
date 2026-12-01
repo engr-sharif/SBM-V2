@@ -250,6 +250,8 @@ pub const FLOW_WRAP_S: f64 = 4096.0;
 const RUN: &str = "#4FC3F7";
 const HERE: &str = "#3D9BFF";
 const FENCE: &str = "#C9A7FF";
+/// A redline: a mark-up is red, whatever it is drawn over.
+const REDLINE: &str = "#FF4D4D";
 const PIPE: &str = "#7FA7C9";
 
 /// Their declarations. Classes: 0 a line, 1 an area, 2 a point (`sbmm_core::work::Store::layer`);
@@ -310,8 +312,8 @@ fn own_layers() -> Vec<LayerDecl> {
     };
     vec![
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0), class("fence swath", "#C9A7FF73", 1.0, Some("#C9A7FF0F"), None, Some([3.0, 4.0]), false), named(class("route", "#FFFFFF", 2.2, None, None, Some([10.0, 5.0]), true), "note", 0.0), named(class("proposed", "#FFD166", 2.0, None, Some(("ring", 12.0)), None, true), "note", 0.0)], 19.0),
-        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true)], 20.0),
-        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false)], 0.0),
+        decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true), class("dimension", "#FFD166", 1.5, None, None, None, true), class("text", "#FFFFFF", 1.4, None, Some(("circle", 5.0)), None, true), class("redline", REDLINE, 3.0, None, None, None, false)], 20.0),
+        decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false), class("", REDLINE, 3.0, None, None, None, false)], 0.0),
     ]
 }
 

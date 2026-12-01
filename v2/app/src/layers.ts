@@ -7,12 +7,13 @@
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
+import type { Earth } from "./earth.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
-import type { Tools } from "./tools.ts";
+import type { Tools, Made } from "./tools.ts";
 import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
 import { STORM } from "./storm.ts";
@@ -99,7 +100,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet): { render(): void; table: Table; tem: Tem } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth): { render(): void; table: Table; tem: Tem } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -342,11 +343,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             }
             const pick = el("input");
             pick.type = "file";
-            pick.accept = ".json,application/json";
+            pick.accept = ".json,.dxf,.csv,application/json,text/csv";
             pick.hidden = true;
             pick.onchange = () => { const f = pick.files?.[0]; if (f) void f.text().then(t => tools.open(t, f.name)); pick.value = ""; };
             const open = el("button", "", "Open…");
-            open.title = "Add a session file's features to what is here: this app's, or the current app's (.sbmm.json). A file dropped on the view is opened too.";
+            open.title = "Add a file's features to what is here: a session (this app's, or the current app's .sbmm.json), a DXF drawing in State Plane feet, or a CSV table of points. A file dropped on the view is opened too.";
             open.onclick = () => pick.click();
             file.append(open, pick);
             sec.append(file);
@@ -486,6 +487,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     };
     acts.append(b);
   };
+
+  /** The button that grades a pad on an area; on one of the user's own, the pad is kept with it. */
+  const padOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number, m?: Made) => {
+    if (!engine.is_area(f.layer, f.feature)) return;
+    const flat = engine.ring(f.layer, f.feature);
+    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!] as [number, number]);
+    earth.pad(ring, m?.id ?? null, m?.pad, acts, table, () => turn === showing && !card.hidden);
+  };
+  // what a pad drew on the view goes when the card does
+  new MutationObserver(() => { if (card.hidden) earth.cardGone(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
 
   /** An overtopping analysis as the worker answers it. */
   type Stage = { level: number; area_ft2: number; storage_ft3: number; extra: boolean; via: string | null; rings: number[][][] };
@@ -674,6 +685,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const turn = ++showing;
     // the water of an analysis belongs to the card that asked for it
     stageOn(null);
+    earth.cardGone();
     if (!f) { card.hidden = true; return; }
     card.hidden = false;
     // what the card is about is marked on the view: its own shape, or — for what stands — its place
@@ -726,6 +738,42 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ed.onclick = () => { tools.edit(m.id); card.hidden = true; };
       // a raindrop's run is what its trace found: it is not reshaped by hand
       if (m.kind === "raindrop") acts.append(ren, del); else acts.append(ed, ren, del);
+      // a raindrop: the ground that drains through where it set down, kept as an area
+      if (m.kind === "raindrop") {
+        const c = el("button", "", "Catchment");
+        c.title = "The ground that drains through where this drop set down, as an area of your own";
+        c.onclick = () => { c.disabled = true; c.textContent = "Reading…"; void tools.catchmentAt(m.at[0], m.at[1]).then(id => { if (!id) { c.disabled = false; c.textContent = "Catchment"; } }); };
+        acts.prepend(c);
+      }
+      // words are changed as words, a dimension's line is set as a number
+      if (m.kind === "text") {
+        const w = el("button", "", "Change text");
+        w.onclick = () => { const words = prompt("Text", m.rows[0]?.[1] ?? m.name); if (words?.trim()) { tools.setText(m.id, words); card.hidden = true; } };
+        acts.prepend(w);
+      }
+      // what can be done to it: moved, copied, turned, mirrored, offset, taken apart, joined
+      const can = m.can ?? [];
+      if (can.length) {
+        const mod = el("div", "acts modify");
+        const WORDS: [string, string, string][] = [
+          ["move", "Move", "Move it: a base point, then where it goes"],
+          ["copy", "Copy", "A copy of it: a base point, then where the copy goes"],
+          ["rotate", "Rotate", "Turn it about a point"],
+          ["mirror", "Mirror", "Its mirror image across a line of two points (this one is kept)"],
+          ["offset", "Offset", "A copy of it a distance to one side"],
+          ["explode", "Explode", "Take it apart into its edges, each a line"],
+          ["join", "Join", "Join it with the lines whose ends meet its ends"],
+        ];
+        for (const [what, label, tip] of WORDS) {
+          if (!can.includes(what)) continue;
+          const b = el("button", "", label);
+          b.title = tip;
+          b.dataset["op"] = what;
+          b.onclick = () => { card.hidden = true; tools.op(what, m.id); };
+          mod.append(b);
+        }
+        card.append(mod);
+      }
       // a fence: its section is across the foot of the view, and what it found is here
       if (m.kind === "fence") {
         const sec = el("button", "", "Section");
@@ -743,6 +791,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         });
       }
       volumeOf(f, acts, table, turn);
+      if (m.kind === "area") padOf(f, acts, table, turn, m);
+      if (m.kind === "distance" && m.pts) earth.sections(m.pts, m.id, m.name, m.sections, acts);
       card.insertBefore(acts, table.nextSibling);
       return;
     }
@@ -779,6 +829,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     const acts = el("div", "acts");
     volumeOf(f, acts, table, turn);
+    padOf(f, acts, table, turn);
     overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
     const [log, lab, p, model] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature), modelFor(f)]);

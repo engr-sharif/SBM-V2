@@ -13,6 +13,9 @@
 pub mod batch;
 pub mod camera;
 pub mod catalog;
+pub mod csvin;
+pub mod draft;
+pub mod dxfin;
 pub mod drape;
 pub mod labels;
 pub mod pack;
