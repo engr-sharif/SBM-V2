@@ -47,11 +47,21 @@ called ported:
   and drainage references. A kernel is ported only when the same golden passes;
 - the coordinate system, the DEM stack order, "analysis and display read the
   same heights";
-- the cultural-resources gate, the password gate, the watermark burned into
-  every export, session files from v2 to v8 loading, the voice rules;
+- the password gate, the watermark burned into every export, session files
+  from v2 to v8 loading, the voice rules;
+- the cultural-resources data stays protected — here by leaving it out. The
+  current app carries it behind an acknowledgement; V2's pack carries none of
+  it (the builder refuses it, `--verify` and the suite say so), which is a
+  decision, not a gap: it comes back only by the project lead's word;
 - **double-click still works.** The data pack has two transports: HTTP for the
   hosted and installed app, and script files for a folder opened from disk;
 - no analytics, no CDNs, no network calls from the app.
+
+One thing of the current app's is deliberately not carried: its command
+line. Every capability behind its 82 commands is to be reached from the view,
+a card or the layers panel — a tool's key, a button where the thing is, the
+find box for a layer, a place or a coordinate — and typed input survives where
+typing is the point (a coordinate, a distance and bearing, hole names).
 
 ## 3. The proof (done), and the streamed engine (phase 1, in progress)
 
@@ -370,8 +380,8 @@ them (1,336.45 surveyed; the pipes at 1,341.55, +5.10 ft, 109.2 ac-ft; the
 sandbag crest at 1,343.54; the rim at 1,343.84, 160.7 ac-ft), and a slider
 that raises the water on the view through the 44 rows of the stage table with
 each way out marked, and a button that sets a raindrop down at the first way
-out and keeps its route. The rim band is on the view with it (below). Not yet:
-the rim's own overflow route.
+out and keeps its route. The rim band is on the view with it (below); the rim's
+own overflow route is a what-if on the same card (further on).
 
 **Water that moves.** A line's stroke can say it is water moving, and how
 fast: the shader then runs the line's own pattern the way its points run —
@@ -437,7 +447,7 @@ highest ground at the top, with the native contact, the top of bedrock and
 the water level joined between neighbours that both met them and the
 distance between two neighbours said under them; a neighbour's name opens
 its own log. The card it was opened from waits under the sheet, and what it
-is about stays marked on the view. Not yet: the printed sheet.
+is about stays marked on the view. It prints (further on).
 
 ![a boring's log as a sheet at one inch to five feet](img/log_sheet.png)
 
@@ -488,8 +498,8 @@ and as a section-coordinate DXF; the line and its swath go out with the rest
 of the work (GeoJSON, DXF, the table) and are kept in a session, and the
 current app's fences open as fences. Drawn through SB-9, SB-10 and SB-11 it
 answers the recorded numbers: stations 0 / 463.70 / 869.19 ft, 5 class bands
-over 2 spans, 9 units matched. Not yet: a fence through holes named in words,
-its strip standing in the 3D view, the TEM behind it.
+over 2 spans, 9 units matched. A fence through holes named in words, the
+section standing in the 3D view and the TEM behind it are further on.
 
 **Streams, and the area that drains through the ground.** The drainage map
 says where every square foot goes; flow accumulation says how much ground
@@ -569,9 +579,9 @@ grid of steps as an amount's, each step a kind with its name and colour, and
 halved for distance by the kind most of its cells are (a road or a roof wins
 a tie over the grass beside it) — so the pointer reads "Mine waste · CN 94"
 and the legend lights the kind it is on. The depths are provisional until the
-Atlas 14 export replaces them, and the drawer says so. Not yet: a storm of
-one's own (a depth typed in, a cover drawn over), which needs the kernel in
-the worker; the runoff depth as a map; a report sheet.
+Atlas 14 export replaces them, and the drawer says so. A storm of one's own
+is run in the worker (further on). Not yet: a cover drawn over; the runoff
+depth as a map; a report sheet.
 
 **The keys, to look up.** A *?* beside the name opens what the keys and the
 gestures do — one panel, put away by a press anywhere else.
@@ -683,7 +693,9 @@ from one click are what a browser blocks. The zip is written on the page,
 stored, with no library; a test parses it back and holds its checksums
 against node's own.
 
-Not yet: sections standing alone, the model as a VTK block, a report sheet.
+The model as a VTK block, the TEM behind a fence's section and its place on
+the report sheet are further on. Not yet: calibration against the borings,
+pinned probes, sections that are no fence's.
 
 **The excavation against the lidar.** EA's residential excavation bottom less
 the ground under it, worked out when the pack is built by the current app's
@@ -1005,7 +1017,8 @@ self-test. *Exit:* the terrain view matches the current app's fidelity check
 shader-draped layers; the spatial index and the pick; selection; the readout
 and legend registry; the layer tree. Then every read-only project layer (the
 23 data modules: decision units, piles, EA's GIS and CAD, storm network,
-samples, datasets, trees, built features, site areas, cultural). *Exit:* every
+samples, datasets, trees, built features, site areas; the cultural layers are
+left out by decision, above). *Exit:* every
 layer row of the current app draws in V2, in plan and in 3D, from one
 declaration.
 
