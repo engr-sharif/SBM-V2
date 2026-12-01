@@ -694,8 +694,24 @@ stored, with no library; a test parses it back and holds its checksums
 against node's own.
 
 The model as a VTK block, the TEM behind a fence's section and its place on
-the report sheet are further on. Not yet: calibration against the borings,
-pinned probes, sections that are no fence's.
+the report sheet are further on. Not yet: sections that are no fence's.
+
+**The model against the borings, and probes that are kept.** Under the slice,
+*Against the borings* reads the gridded model every foot down each 2025 boring
+inside the survey, through the classes its logged contacts set (waste to the
+native contact, native to the top of bedrock, bedrock to the bottom of the
+hole). It reports the median per hole and class, the pooled median and
+quartiles per class, and the one resistivity that best tells waste from native
+by balanced accuracy, either way round. It is the current app's `calibrate()`
+moved into the worker, held to that code to the bit: 13 holes; waste 16.6 Ω·m
+(quartiles 9.9–22.4), native 9.56 (6.68–13.1), bedrock 17.2 (11.0–29.4); waste
+above 13.8 Ω·m at 70 % — with a row a boring and a CSV. Interpreted,
+planning-level, and it says so. A probe opened by a click on a TEM map can be
+*pinned*: it becomes an ordinary point of the user's own carrying the depth it
+was read at, so it is in sessions, the exports and undo with nothing new (a
+current-app session's pins open as pins). Its card reads the model there as
+it stands now. Two or more pins compare on one chart, each pin's model down
+its point in its own colour, with a CSV.
 
 **The excavation against the lidar.** EA's residential excavation bottom less
 the ground under it, worked out when the pack is built by the current app's
@@ -893,6 +909,51 @@ below the rim, the overtopping card offers *Rim overflow, what if*: a raindrop
 from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
+
+**The view, kept.** Where the view is — its target, the bearing looked along,
+the tilt, the range, plan or 3D — is written to the browser within a second of
+its coming to rest and put back at the next visit, at once and with no flight.
+A record is believed only when every number in it is finite and it is a view
+of this site: its target within 4,000 ft of the surveyed box, its range
+between the rig's nearest and four times the whole-site range. Anything else
+is no record and the visit opens on the whole site, which is itself kept as no
+record at all. A view named in the address (`?view=x,y,bearing,tilt,range`, or
+`view=home`) wins. One button beside the view's own opens the rest, on a phone
+as on a desk: the standard views (top; looking north, east, south and west at
+26° down; the south-west isometric — on 1, 2, 4, Shift+3, 5 and 6, since 3 is
+plan-or-3D), up to twelve views saved by name (a thirteenth is refused in
+words; none is dropped to make room), *Fly round* — once about the target in
+24 s, stopped by any key, press or wheel, not begun under reduced motion — and
+*Picture*, the view as a PNG at the canvas's own size with whose it is in its
+corner. A pair of numbers typed in the find box is a place: State Plane feet
+in either order, or a latitude and longitude through the site's affine. It is
+offered first and gone to with nothing dropped there; a pair off the surveyed
+ground is said to be. A padlock by the "?" puts the gate up at once, the "?"
+panel chooses the idle limit under the key the current app shares, and a line
+counts the last thirty seconds down. The gate itself is unchanged, and a key
+pressed behind a gate that is up reaches no tool.
+`test/viewstore.test.mjs` and `test/goto.test.mjs` hold the reading of a
+record and of a coordinate; one block of the suite holds the rest.
+
+**Overtopping for any water, and its chart.** The analysis is on the card of
+every water body EA mapped and of every area of the user's own: the ring is
+where the water stands, and the August-2026 survey's facts go only where its
+water-level shot lies inside it. Frog Pond leaves through its culvert at
+1,415.74 ft, under its rim at 1,416.04; Green Pond through its outlet at
+1,394.50, under its rim at 1,399.14. A ring drawn as EA's polygon is the same
+analysis; one off the survey is refused in words. Under the slider is the
+stage–storage chart: storage and area against the level, the ways out and the
+surveyed levels as rules, the slider's level a cursor; its table leaves as
+CSV. Where the water leaves through parallel barrels the card says so
+("through the two 24-in pipes"), and the discharge is the conduit chain
+itself, laid out by the worker from the network (`discharge.rs`, the current
+app's `pipeChainRoute`): the spine, each barrel beside it in its own drawn
+line, then ordinary descent from where the pipes let the water out. The pipe
+length is the spine's alone (812.2 ft for the impoundment). *Clear water*
+closes the analysis and takes away every raindrop run as one edit, which one
+undo brings back. Not yet: a raindrop set down in the impoundment says nothing
+of the second barrel on its card, and a chain run's fall is taken over its
+length on the ground alone.
 
 **Drawing exactly.** A point aimed within a few pixels of what is drawn and
 on lands on it: a point that stands for something (a well, a boring, a

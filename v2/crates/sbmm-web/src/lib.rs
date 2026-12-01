@@ -970,6 +970,13 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// Have the next frame drawn though nothing has changed. A picture of the
+    /// view is read off the canvas in the breath after a frame, and an idle
+    /// view draws none.
+    pub fn redraw(&mut self) {
+        self.dirty = true;
+    }
+
     /// Whether the view goes on changing by itself: water moves and some of it
     /// is drawn. The page then asks for a frame at the animation's own pace;
     /// with nothing to move, a view at rest draws nothing.

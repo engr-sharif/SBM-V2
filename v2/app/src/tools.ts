@@ -53,6 +53,11 @@ export type Tools = {
   /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0.
    *  `block` is a body of water it is not to fall back into; `name` what the run is called. */
   dropAt(x: number, y: number, opts?: { block?: number[][]; name?: string }): Promise<number>;
+  /** Keep where a body of water's first discharge goes: down the conduit chain from conduit `id`, every parallel
+   *  barrel beside it, and on from where the pipes let it out, named `name`. Its id, or 0 (the refusal is said). */
+  dischargeFrom(id: string, name: string): Promise<number>;
+  /** Take away every raindrop run as one edit (one undo puts them all back): how many went. */
+  clearRuns(): number;
   /** A click, and a pointer's move, at a place on the ground (world feet) rather than on the view: a drawing sheet laid out flat. */
   clickWorld(x: number, y: number, reach: number): void;
   moveWorld(x: number, y: number, reach: number): void;
@@ -112,6 +117,9 @@ const RAINDROP = "raindrop";
 const BOUNDARY = "boundary";
 /** The shapes it reads, and what each is called in the tool's line. */
 const SHAPES: [string, string][] = [["pile", "a pile's edge"], ["contour", "the contour round a place"], ["toe", "a toe or crest"]];
+
+/** Whether the gate stands in front of the app. */
+const gateUp = (): boolean => document.getElementById("gate")?.hidden === false;
 
 /** `changed` is called whenever what the user has made is different. */
 export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: Compute, kick: () => void, changed: () => void): Tools {
@@ -384,6 +392,24 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     if (landed && show) api.onMade(landed);
     return landed;
   };
+  /** The same for a body of water's first discharge: the worker lays out the conduit chain and runs on from its end. */
+  const dischargeFrom = async (id: string, name: string): Promise<number> => {
+    tracing++;
+    say();
+    let landed = 0;
+    try {
+      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number }; chain: { words: string } }>({ kind: "discharge", id, broken: water.broken });
+      landed = engine.work_add_flow(JSON.stringify({ ...run, name }));
+      const ft = (v: number) => `${Math.round(v).toLocaleString("en-US")} ft`;
+      if (landed) toast(`${run.chain.words.replace(/^./, c => c.toUpperCase())}: ${ft(run.flow.pipe_ft)} in pipes, ${ft(run.flow.length_ft)} over the ground after`);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      toast(why.charAt(0).toUpperCase() + why.slice(1));
+    }
+    tracing--;
+    after();
+    return landed;
+  };
   /** Keep a shape the worker read off the ground as the user's own, and say what was found. */
   const keep = (s: Shape): number => {
     const id = engine.work_add(s.closed ? "area" : "distance", new Float64Array(s.pts.flat()), s.name);
@@ -457,7 +483,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   undoBtn.onclick = undo;
   redoBtn.onclick = redo;
   addEventListener("keydown", e => {
-    if (typingIn(e)) return;
+    // (this listener is ahead of the gate's own: behind a gate that is up, a key is nobody's)
+    if (typingIn(e) || gateUp()) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && k === "z") { (e.shiftKey ? redo : undo)(); e.preventDefault(); }
@@ -502,7 +529,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   const shifted = (e: KeyboardEvent) => {
     if (e.key !== "Shift") return;
     const down = e.type === "keydown";
-    if (down && typingIn(e)) return;
+    if (gateUp() || (down && typingIn(e))) return;
     hold(down);
     if (down && !e.repeat && reaim()) { say(); kick(); }
   };
@@ -632,6 +659,13 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
     dropAt: (x, y, opts) => dropAt(x, y, false, opts),
+    dischargeFrom,
+    clearRuns() {
+      const ids = (JSON.parse(engine.work()) as Made[]).filter(m => m.kind === "raindrop").map(m => m.id);
+      const n = ids.length ? engine.work_remove_many(new Float64Array(ids), ids.length === 1 ? "water route" : "water routes") : 0;
+      if (n) after();
+      return n;
+    },
     catchmentAt: (x, y) => read({ kind: "catchment", x, y }, true),
     standsIn,
     keep(name, pts, closed) { const id = engine.work_add(closed ? "area" : "distance", new Float64Array(pts.flat()), name); if (id) after(); return id; },

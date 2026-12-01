@@ -907,6 +907,246 @@ pub fn seep_json(s: &Soundings, r: &TemResult, refd: &Reference, top: f64, bot: 
     }))
 }
 
+// ------------------------------------------------------------- calibration --
+
+/// The key prefix of the borings' logs in the pack: one chunk a hole, the source's own JSON.
+pub const LOGS: &str = "l/";
+
+/// What the calibration reads of a boring's log: where it is, how deep it
+/// went, and its two logged contacts (feet below ground).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalHole {
+    pub id: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub depth: Option<f64>,
+    pub native: Option<f64>,
+    pub rock: Option<f64>,
+}
+
+impl CalHole {
+    /// From a hole's log as the pack carries it (data/borings_logs.json, one hole).
+    pub fn from_log(text: &str) -> Result<CalHole, String> {
+        let h: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let f = |v: &Value| v.as_f64().filter(|v| v.is_finite());
+        Ok(CalHole { id: h["id"].as_str().ok_or("a log with no id")?.to_string(), x: f(&h["x"]), y: f(&h["y"]), depth: f(&h["depth"]), native: f(&h["contacts"]["native_contact"]), rock: f(&h["contacts"]["bedrock_top"]) })
+    }
+    /// js/geophys.js `bandsOfHole`: the hole's classes by its LOGGED CONTACTS —
+    /// waste from the ground to the native contact, native from there to the
+    /// top of bedrock (or the bottom of the hole), bedrock from there down.
+    pub fn bands(&self) -> Vec<(usize, f64, f64)> {
+        let dp = self.depth.unwrap_or(0.0);
+        let mut out = Vec::new();
+        if let Some(nat) = self.native {
+            if nat > 0.0 {
+                out.push((0, 0.0, nat.min(dp)));
+            }
+            let nb = self.rock.map_or(dp, |r| r.min(dp));
+            if nb > nat {
+                out.push((1, nat, nb));
+            }
+        }
+        if let Some(rock) = self.rock {
+            if dp > rock {
+                out.push((2, rock, dp));
+            }
+        }
+        out
+    }
+}
+
+/// Holes in the order the source lists them: SB-1, SB-2 … SB-6A, SB-7 … (the
+/// number, then what follows it), which a sort of the keys as text is not.
+pub fn hole_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let split = |s: &str| -> (String, u64, String) {
+        let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
+        let j = s[i..].find(|c: char| !c.is_ascii_digit()).map_or(s.len(), |k| i + k);
+        (s[..i].to_string(), s[i..j].parse().unwrap_or(0), s[j..].to_string())
+    };
+    split(a).cmp(&split(b))
+}
+
+/// The classes a boring logs, in the order they are said.
+pub const CLASSES: [&str; 3] = ["waste", "native", "bedrock"];
+
+/// The model at a point (grid units) and a depth (js/geophys.js `gridValue`):
+/// log10 of the resistivity; NaN off the grid or where the model does not reach.
+pub fn grid_value(s: &Soundings, r: &TemResult, gx: f64, gy: f64, depth: f64, blend: bool) -> f64 {
+    if gx < 0.0 || gy < 0.0 || gx > (r.nx - 1) as f64 || gy > (r.ny - 1) as f64 {
+        return f64::NAN;
+    }
+    let n = r.nx * r.ny;
+    let (l0, l1, f) = s.blend_of(depth, blend);
+    let a = bilin(&r.log[l0 * n..(l0 + 1) * n], r.nx, r.ny, gx, gy);
+    // `!(f > 0)`: at a layer's own middle the next layer is not read at all (a NaN there must not reach)
+    if l1 == l0 || !(f > 0.0) {
+        return a;
+    }
+    let b = bilin(&r.log[l1 * n..(l1 + 1) * n], r.nx, r.ny, gx, gy);
+    a * (1.0 - f) + b * f
+}
+
+/// `median`: the middle of the sorted values (the upper one of an even count).
+fn median_of(a: &[f64]) -> f64 {
+    let mut s = a.to_vec();
+    s.sort_by(|x, y| x.total_cmp(y));
+    s.get(s.len() >> 1).copied().unwrap_or(f64::NAN)
+}
+/// `quant`: the value at a share of the sorted values, rounded to the nearest one.
+fn quant_of(a: &[f64], p: f64) -> f64 {
+    let mut s = a.to_vec();
+    s.sort_by(|x, y| x.total_cmp(y));
+    if s.is_empty() {
+        return f64::NAN;
+    }
+    s[(js_round(p * (s.len() - 1) as f64).max(0.0) as usize).min(s.len() - 1)]
+}
+
+/// One boring against the model: the median of the model down each class it logged, and how many feet it read.
+pub struct CalRow {
+    pub id: String,
+    pub native: Option<f64>,
+    pub rock: Option<f64>,
+    pub depth: Option<f64>,
+    pub sounding: String,
+    pub sounding_ft: f64,
+    pub med: [Option<f64>; 3],
+    pub n: [usize; 3],
+}
+/// A class pooled over the holes: feet sampled, holes, median and quartiles (Ω·m).
+pub struct CalClass {
+    pub samples: usize,
+    pub holes: usize,
+    pub median: Option<f64>,
+    pub p25: Option<f64>,
+    pub p75: Option<f64>,
+}
+/// The one resistivity that best tells waste from native.
+pub struct CalThreshold {
+    pub rho: f64,
+    pub above: bool,
+    pub acc: f64,
+}
+pub struct Calibration {
+    pub holes: Vec<CalRow>,
+    pub classes: [CalClass; 3],
+    pub threshold: Option<CalThreshold>,
+}
+
+/// The model against the borings (js/geophys.js `calibrate`): every boring
+/// inside the survey sampled every foot down each of its logged class bands,
+/// a median per hole and class, the pooled median and quartiles per class,
+/// and the one resistivity that best separates waste from native by balanced
+/// accuracy, either way round. The current app's own arithmetic, moved: the
+/// half-foot start, the strict `<` at a band's foot, the rounding of a
+/// candidate threshold to three places, the first best kept.
+pub fn calibrate(s: &Soundings, r: &TemResult, logs: &[CalHole], blend: bool) -> Calibration {
+    let dm = s.deepest();
+    let mut holes = Vec::new();
+    let mut pool: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for h in logs {
+        let (Some(x), Some(y)) = (h.x, h.y) else { continue };
+        let (gx, gy) = ((x - r.x0) / r.dx, (y - r.y0) / r.dx);
+        if !grid_value(s, r, gx, gy, 5.0, blend).is_finite() {
+            continue;
+        }
+        // `nearestSounding`: the first of the nearest, by `Math.hypot` (not the platform's: they part in the last bit)
+        let far = |i: usize| sbmm_kernels::geom::hypot(s.x[i] - x, s.y[i] - y);
+        let k = (0..s.n).min_by(|a, b| far(*a).total_cmp(&far(*b))).expect("there are soundings");
+        let mut row = CalRow { id: h.id.clone(), native: h.native, rock: h.rock, depth: h.depth, sounding: s.id[k].clone(), sounding_ft: far(k), med: [None; 3], n: [0; 3] };
+        for (cls, a, b) in h.bands() {
+            let mut vals = Vec::new();
+            let mut d = a + 0.5;
+            while d < b.min(dm) {
+                let v = grid_value(s, r, gx, gy, d, blend);
+                if v.is_finite() {
+                    vals.push(v);
+                }
+                d += 1.0;
+            }
+            if vals.is_empty() {
+                continue;
+            }
+            row.med[cls] = Some(js_pow(10.0, median_of(&vals)));
+            row.n[cls] = vals.len();
+            pool[cls].extend_from_slice(&vals);
+        }
+        holes.push(row);
+    }
+    let class = |c: usize| {
+        let a = &pool[c];
+        let some = |v: f64| (!a.is_empty()).then(|| js_pow(10.0, v));
+        CalClass { samples: a.len(), holes: holes.iter().filter(|h| h.med[c].is_some()).count(), median: some(median_of(a)), p25: some(quant_of(a, 0.25)), p75: some(quant_of(a, 0.75)) }
+    };
+    let classes = [class(0), class(1), class(2)];
+    // every distinct pooled value (to three places) tried as a cut, both ways round
+    let (w, nn) = (&pool[0], &pool[1]);
+    let mut threshold: Option<CalThreshold> = None;
+    if w.len() >= 5 && nn.len() >= 5 {
+        let mut cand: Vec<f64> = w.iter().chain(nn).map(|v| js_to_fixed(*v, 3)).collect();
+        cand.sort_by(|a, b| a.total_cmp(b));
+        cand.dedup();
+        let (wn, nnn) = (w.len() as f64, nn.len() as f64);
+        for t in cand {
+            let wl = w.iter().filter(|v| **v < t).count() as f64 / wn;
+            let nl = nn.iter().filter(|v| **v < t).count() as f64 / nnn;
+            let (below, above) = ((wl + (1.0 - nl)) / 2.0, ((1.0 - wl) + nl) / 2.0);
+            let (acc, up) = if below >= above { (below, false) } else { (above, true) };
+            if threshold.as_ref().is_none_or(|b| acc > b.acc) {
+                threshold = Some(CalThreshold { rho: js_pow(10.0, t), above: up, acc });
+            }
+        }
+    }
+    Calibration { holes, classes, threshold }
+}
+
+/// The calibration as the page takes it: the per-hole rows, the classes, the
+/// threshold, and what to say of them. `Err` in words where there is nothing
+/// to say: no boring inside the survey.
+pub fn calibration_json(s: &Soundings, how: &How, r: &TemResult, logs: &[CalHole], blend: bool) -> Result<Value, String> {
+    let c = calibrate(s, r, logs, blend);
+    if c.holes.is_empty() {
+        return Err("no 2025 boring lies inside the TEM survey".into());
+    }
+    let n = c.holes.len();
+    let n = format!("{n} boring{}", if n == 1 { "" } else { "s" });
+    let side = |t: &CalThreshold| if t.above { ("above", "below") } else { ("below", "above") };
+    let said = match &c.threshold {
+        Some(t) => format!("{n} inside the survey: waste reads {} {} Ω·m, native {} it — {} % balanced accuracy", side(t).0, ohm(t.rho), side(t).1, js_round(t.acc * 100.0)),
+        None => format!("{n} inside the survey: too few feet of waste or native read to set a threshold between them"),
+    };
+    let mut rows: Vec<[String; 2]> = CLASSES
+        .iter()
+        .zip(&c.classes)
+        .map(|(name, k)| {
+            let word = format!("{}{}", name[..1].to_uppercase(), &name[1..]);
+            match (k.median, k.p25, k.p75) {
+                (Some(m), Some(a), Some(b)) => [word, format!("{} Ω·m · quartiles {}–{} · {} holes, {} ft", ohm(m), ohm(a), ohm(b), k.holes, thousands(k.samples as f64, 0))],
+                _ => [word, "not logged inside the survey".into()],
+            }
+        })
+        .collect();
+    if let Some(t) = &c.threshold {
+        rows.push(["Waste against native".into(), format!("waste {} {} Ω·m · {} % balanced accuracy", side(t).0, ohm(t.rho), js_round(t.acc * 100.0))]);
+    }
+    rows.push(["Model".into(), format!("{} · {}-ft grid · {}", how.method_said(), thousands(how.cell, 0), if blend { "blended between layers" } else { "each layer alone" })]);
+    let opt = |v: Option<f64>| v.map_or(Value::Null, |v| json!(v));
+    Ok(json!({
+        "holes": c.holes.iter().map(|h| json!({
+            "id": h.id, "native_ft": opt(h.native), "rock_ft": opt(h.rock), "depth_ft": opt(h.depth),
+            "sounding": h.sounding, "sounding_ft": h.sounding_ft,
+            "med": { "waste": opt(h.med[0]), "native": opt(h.med[1]), "bedrock": opt(h.med[2]) },
+            "n": { "waste": h.n[0], "native": h.n[1], "bedrock": h.n[2] },
+        })).collect::<Vec<_>>(),
+        "classes": CLASSES.iter().zip(&c.classes).map(|(name, k)| (name.to_string(), json!({ "samples": k.samples, "holes": k.holes, "median": opt(k.median), "p25": opt(k.p25), "p75": opt(k.p75) }))).collect::<serde_json::Map<_, _>>(),
+        "threshold": c.threshold.as_ref().map(|t| json!({ "rho": t.rho, "dir": side(t).0, "acc": t.acc })),
+        "said": said,
+        "rows": rows,
+        "note": "the model read every foot down each hole's classes, set by its logged contacts · interpreted, planning-level",
+        "model": { "method": how.method.as_str(), "cell": how.cell, "blank": how.blank, "blend": blend },
+    }))
+}
+
 fn vg_said(k: VgType) -> &'static str {
     match k {
         VgType::Sph => "spherical",
@@ -1042,6 +1282,53 @@ mod tests {
         assert!(at["rows"].as_array().unwrap().iter().any(|x| x[0] == "Nearest boring" && x[1].as_str().unwrap().contains("native contact logged at 20.0 ft · waste at this depth")));
         // off the grid there is nothing to read
         assert!(probe_json(&s, &r, None, -9999.0, 0.0, At::Depth(5.0), true).is_err());
+    }
+
+    #[test]
+    fn a_boring_is_read_through_the_classes_its_logged_contacts_set() {
+        let hole = |native: Option<f64>, rock: Option<f64>, depth: f64| CalHole { id: "SB-1".into(), x: Some(50.0), y: Some(50.0), depth: Some(depth), native, rock };
+        // waste to the native contact, native to the top of bedrock, bedrock to the bottom
+        assert_eq!(hole(Some(10.0), Some(25.0), 40.0).bands(), vec![(0, 0.0, 10.0), (1, 10.0, 25.0), (2, 25.0, 40.0)]);
+        // no waste logged at the top; no bedrock reached; a contact below the bottom of the hole
+        assert_eq!(hole(Some(0.0), Some(5.5), 45.4).bands(), vec![(1, 0.0, 5.5), (2, 5.5, 45.4)]);
+        assert_eq!(hole(Some(12.0), None, 30.0).bands(), vec![(0, 0.0, 12.0), (1, 12.0, 30.0)]);
+        assert_eq!(hole(Some(50.0), None, 30.0).bands(), vec![(0, 0.0, 30.0)]);
+        assert_eq!(hole(None, Some(8.0), 20.0).bands(), vec![(2, 8.0, 20.0)]);
+        // the source's order, not the keys' as text
+        let mut ids = vec!["SB-10", "SB-6A", "SB-2", "SB-1", "SB-7", "SB-46"];
+        ids.sort_by(|a, b| hole_order(a, b));
+        assert_eq!(ids, ["SB-1", "SB-2", "SB-6A", "SB-7", "SB-10", "SB-46"]);
+        let read = CalHole::from_log(r#"{"id":"SB-9","x":1.5,"y":2.5,"depth":45.4,"contacts":{"native_contact":7.5,"bedrock_top":null}}"#).unwrap();
+        assert_eq!(read, CalHole { id: "SB-9".into(), x: Some(1.5), y: Some(2.5), depth: Some(45.4), native: Some(7.5), rock: None });
+    }
+
+    #[test]
+    fn the_model_against_borings_reads_each_foot_down_each_class_and_refuses_with_none_inside() {
+        let s = small();
+        let how = How { method: TemMethod::Nn, cell: 50.0, blank: 200.0, ..How::default() };
+        let r = sbmm_kernels::tem(&how.job(&s)).unwrap();
+        // on the first sounding: 10 ohm-m to 10 ft, 100 to 30 ft, 1,000 below; each layer alone
+        let on = CalHole { id: "SB-1".into(), x: Some(0.0), y: Some(0.0), depth: Some(40.0), native: Some(10.0), rock: Some(30.0) };
+        let c = calibrate(&s, &r, std::slice::from_ref(&on), false);
+        assert_eq!(c.holes.len(), 1);
+        let h = &c.holes[0];
+        assert_eq!((h.n, h.sounding.as_str(), h.sounding_ft), ([10, 20, 10], "A", 0.0), "a foot each: 0.5 … 9.5, 10.5 … 29.5, 30.5 … 39.5");
+        let m = h.med.map(|v| v.unwrap());
+        assert!((m[0] - 10.0).abs() < 1e-4 && (m[1] - 100.0).abs() < 1e-3 && (m[2] - 1000.0).abs() < 1e-2, "{m:?}");
+        // waste reads below native, and a cut between them tells every foot apart
+        let t = c.threshold.as_ref().unwrap();
+        assert!(!t.above && t.acc == 1.0 && t.rho > 10.0 && t.rho <= 100.0, "{} {} {}", t.rho, t.above, t.acc);
+        let j = calibration_json(&s, &how, &r, std::slice::from_ref(&on), false).unwrap();
+        assert_eq!(j["said"].as_str().unwrap(), format!("1 boring inside the survey: waste reads below {} Ω·m, native above it — 100 % balanced accuracy", ohm(t.rho)));
+        assert_eq!((j["classes"]["native"]["samples"].as_u64(), j["threshold"]["dir"].as_str()), (Some(20), Some("below")));
+        // a boring off the model, or with no place, is not read; with none inside, it says so
+        let off = CalHole { id: "SB-2".into(), x: Some(5000.0), y: Some(5000.0), ..on.clone() };
+        let nowhere = CalHole { id: "SB-3".into(), x: None, ..on.clone() };
+        assert_eq!(calibration_json(&s, &how, &r, &[off, nowhere], true).unwrap_err(), "no 2025 boring lies inside the TEM survey");
+        // too few feet of a class to set a threshold: the classes still, no threshold
+        let shallow = CalHole { native: Some(3.0), rock: None, depth: Some(6.0), ..on };
+        let j = calibration_json(&s, &how, &r, &[shallow], true).unwrap();
+        assert!(j["threshold"].is_null() && j["said"].as_str().unwrap().contains("too few feet"), "{}", j["said"]);
     }
 
     #[test]

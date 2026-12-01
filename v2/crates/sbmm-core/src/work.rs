@@ -403,6 +403,26 @@ impl Store {
         true
     }
 
+    /// Remove several features as ONE edit, said in its own words ("delete 3
+    /// water routes"): one undo puts them all back where they were. Ids that
+    /// are not here are passed over; answers how many went, and with none
+    /// there is no edit.
+    pub fn remove_many(&mut self, ids: &[u64], word: &str) -> usize {
+        let mut edits = Vec::new();
+        // from the end of the order back, so each remembered place is where it was when the others were still there
+        let mut at: Vec<usize> = self.features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(i, _)| i).collect();
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        for i in at {
+            edits.push(Edit::Remove(self.features.remove(i), i));
+        }
+        let n = edits.len();
+        if n > 0 {
+            let word = if word.trim().is_empty() { "features" } else { word.trim() };
+            self.did(Edit::Named(format!("delete {n} {word}"), edits));
+        }
+        n
+    }
+
     pub fn rename(&mut self, id: u64, name: &str) -> bool {
         let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
         if name.is_empty() || f.name == name {
@@ -666,8 +686,14 @@ impl Store {
             None => out.left.push((what.to_string(), 1)),
         };
         for f in list {
-            // this app's own feature (what was found of it kept with it), or the current app's
-            let mut attrs: Vec<(String, String)> = Vec::new();
+            // what a table said of it travels with it; and a point the current app pinned on the TEM
+            // model is one here too, carrying the depth it was read at (its `provenance`)
+            let mut attrs: Vec<(String, String)> = if f.get("kind").is_some() {
+                serde_json::from_value(f["attrs"].clone()).unwrap_or_default()
+            } else {
+                tem_pin_of_v1(f)
+            };
+            // this app's own feature, or the current app's
             let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>, Option<Box<Note>>)> = if f.get("kind").is_some() {
                 serde_json::from_value::<Feature>(f.clone()).ok().map(|f| {
                     attrs = f.attrs;
@@ -974,6 +1000,24 @@ fn fence_of_v1(p: &serde_json::Value) -> Fence {
     .sane()
 }
 
+/// The attribute names a point pinned on the TEM model carries: the depth below
+/// ground it was read at, and the elevation that was there.
+pub const TEM_PIN_DEPTH: &str = "TEM probe depth (ft)";
+pub const TEM_PIN_ELEV: &str = "TEM probe elevation (ft)";
+
+/// A current app's spot pinned on the TEM model (`props.provenance = {source:
+/// "tem", depth, elev}`) as this app's attributes; anything else carries none.
+fn tem_pin_of_v1(f: &serde_json::Value) -> Vec<(String, String)> {
+    let p = &f["props"]["provenance"];
+    if f["type"] != "spot" || p["source"] != "tem" {
+        return Vec::new();
+    }
+    let Some(d) = p["depth"].as_f64().filter(|d| d.is_finite()) else { return Vec::new() };
+    let mut out = vec![(TEM_PIN_DEPTH.to_string(), format!("{d}"))];
+    out.extend(p["elev"].as_f64().filter(|e| e.is_finite()).map(|e| (TEM_PIN_ELEV.to_string(), format!("{e}"))));
+    out
+}
+
 /// A raindrop's run as the current app kept it (`props` of a `flow` feature).
 /// A pipe there is its two ends: the app drew it from its network.
 fn flow_of_v1(p: &serde_json::Value) -> Flow {
@@ -1018,7 +1062,7 @@ fn describe(e: &Edit) -> String {
         Edit::Change(a, b) if a.name != b.name => format!("rename {}", b.name),
         Edit::Change(a, b) if a.fence != b.fence => format!("recut {}", b.name),
         Edit::Change(_, b) => format!("edit {}", b.name),
-        Edit::Many(all) => format!("open {} features", all.len()),
+        Edit::Many(all) => format!("open {} feature{}", all.len(), if all.len() == 1 { "" } else { "s" }),
         Edit::Named(what, _) => what.clone(),
     }
 }
@@ -1533,6 +1577,23 @@ mod tests {
     }
 
     #[test]
+    fn several_removed_at_once_are_one_edit_and_come_back_in_place() {
+        let mut s = Store::default();
+        let ids: Vec<u64> = (0..4).map(|k| s.add(Kind::Line, "", &[at(k as f64, 0.0), at(k as f64 + 1.0, 0.0)]).unwrap()).collect();
+        let order = |s: &Store| s.features().iter().map(|f| f.id).collect::<Vec<_>>();
+        // the first and the third, and one that is not here
+        assert_eq!(s.remove_many(&[ids[0], ids[2], 999], "water routes"), 2);
+        assert_eq!(order(&s), vec![ids[1], ids[3]]);
+        assert_eq!(s.undo().as_deref(), Some("delete 2 water routes"));
+        assert_eq!(order(&s), ids, "back where they were");
+        assert_eq!(s.redo().as_deref(), Some("delete 2 water routes"));
+        assert_eq!(order(&s), vec![ids[1], ids[3]]);
+        // none to remove is no edit
+        assert_eq!(s.remove_many(&[999], "water routes"), 0);
+        assert_eq!(s.undo().as_deref(), Some("delete 2 water routes"));
+    }
+
+    #[test]
     fn every_edit_can_be_undone_and_done_again() {
         let mut s = Store::default();
         let a = s.add(Kind::Line, "", &[at(0.0, 0.0), at(100.0, 0.0)]).unwrap();
@@ -1725,6 +1786,33 @@ mod tests {
         assert!(t.open("{}").is_err() && t.open("nonsense").is_err());
         assert_eq!(t.open("[]").unwrap().took, 0, "an empty file is no edit");
         assert!(t.undo().is_some() && t.features().len() == 1);
+    }
+
+    #[test]
+    fn what_a_point_carries_is_kept_when_a_session_is_opened() {
+        // a point of this app's own with attributes (a TEM pin), through a session file and back
+        let mut s = Store::default();
+        let pin = format!(r#"[{{"id":0,"kind":"point","name":"TEM P1","pts":[[{},{}]],"attrs":[["{TEM_PIN_DEPTH}","30"],["{TEM_PIN_ELEV}","1301.5"]]}}]"#, O[0], O[1]);
+        assert_eq!(s.open(&pin).unwrap().took, 1);
+        let want = vec![(TEM_PIN_DEPTH.to_string(), "30".to_string()), (TEM_PIN_ELEV.to_string(), "1301.5".to_string())];
+        assert_eq!(s.features()[0].attrs, want);
+        let mut t = Store::default();
+        t.open(&s.session()).unwrap();
+        assert_eq!(t.features()[0].attrs, want, "a session round trip keeps them");
+        // and one undo takes the pin away
+        assert!(s.undo().is_some() && s.features().is_empty());
+        // the current app's pin: a spot whose provenance says it was read off the TEM model, and at what depth
+        let v1 = format!(
+            r#"{{"app":"SBMM Site Explorer","version":8,"features":[
+            {{"name":"TEM P2","type":"spot","pts":[[{x},{y}]],"props":{{"provenance":{{"source":"tem","depth":42.5,"elev":1288.25}}}}}},
+            {{"name":"Spot","type":"spot","pts":[[{x},{y}]],"props":{{"provenance":{{"source":"sheet"}}}}}}]}}"#,
+            x = O[0],
+            y = O[1]
+        );
+        let mut u = Store::default();
+        assert_eq!(u.open(&v1).unwrap().took, 2);
+        assert_eq!(u.features()[0].attrs, vec![(TEM_PIN_DEPTH.to_string(), "42.5".to_string()), (TEM_PIN_ELEV.to_string(), "1288.25".to_string())]);
+        assert!(u.features()[1].attrs.is_empty());
     }
 
     #[test]

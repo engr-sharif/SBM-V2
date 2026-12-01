@@ -11,6 +11,7 @@
 //! [`Host`] is plain Rust and is tested natively against the real pack. The
 //! wasm face at the bottom is a few lines over it.
 
+pub mod discharge;
 pub mod drainmap;
 pub mod earth;
 pub mod shape;
@@ -97,6 +98,10 @@ enum Job {
     /// The conductive zones of a band of elevations under the impoundment's
     /// water, and the least-resistive way from it to the lake.
     TemSeep { how: tem::How, top: f64, bot: f64, thr: f64 },
+    /// The model against the 2025 borings: read down each hole inside the
+    /// survey through its logged classes, and the resistivity that best tells
+    /// waste from native.
+    TemCal { how: tem::How, blend: bool },
     /// What the model says down one point of the ground, beside what was measured nearest it.
     TemProbe { how: tem::How, x: f64, y: f64, at: tem::At, blend: bool },
     /// A shape read off the ground at a click: a pile's edge, a contour, a toe.
@@ -127,6 +132,10 @@ enum Job {
     /// height, larger than an area, traced. `ring` is the area's outline as
     /// given; a ring that is not one is refused when the job is stepped.
     Stands { ring: Vec<[f64; 2]> },
+    /// Where a body of water's first discharge goes: down the conduit chain from
+    /// the conduit named, every parallel barrel beside it, and on from where
+    /// the pipes let it out (discharge.rs).
+    Discharge(Box<discharge::Ask>),
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -161,7 +170,7 @@ fn fixed(v: f64, places: usize) -> String {
 /// rising water meets them, each a row of the card; the stage table with the
 /// water's outline at every level, for the view to draw; and where each way
 /// out is. Outlines are kept to a hundredth of a foot.
-fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>, grid: &str) -> Value {
+fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>, grid: &str, broken: &[usize]) -> Value {
     let r = &a.result;
     let acft = |ft3: f64| ft3 / 43560.0;
     // the storage and the area at a level, from the stage table's own row for it
@@ -180,9 +189,21 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
     // has them), the sandbag crest, the rim
     let rim = r.primary.as_ref().map(|p| p.level);
     let mut marks: Vec<Value> = Vec::new();
+    // where the water leaves through parallel barrels, all of them are the one first discharge, and the card says how many
+    let side: Vec<String> = r
+        .conduit_spill
+        .as_ref()
+        .and_then(|c| net.and_then(|n| Some((n, n.links.iter().position(|l| l.id == c.id)?))))
+        .map(|(n, k)| discharge::barrels(n, k, &|q| n.links[q].broken || broken.contains(&q)).into_iter().map(|q| n.links[q].id.clone()).collect())
+        .unwrap_or_default();
+    let through = |id: &str| match net.and_then(|n| n.links.iter().position(|l| l.id == id).map(|k| (n, k))) {
+        Some((n, k)) if !side.is_empty() && r.conduit_spill.as_ref().is_some_and(|c| c.id == id) => format!("the {}", discharge::barrel_words(n, k, side.len() + 1)),
+        _ => label(id),
+    };
     if let Some(c) = &r.conduit_spill {
-        rows.push(["First discharge".into(), format!("{} · through {}", said(c.stage_level), label(&c.id))]);
-        marks.push(json!({ "kind": "conduit", "level": c.stage_level, "x": r2(c.x), "y": r2(c.y), "name": label(&c.id), "id": c.id, "outlet": [r2(c.outlet[0]), r2(c.outlet[1])] }));
+        let through = through(&c.id);
+        rows.push(["First discharge".into(), format!("{} · through {through}", said(c.stage_level))]);
+        marks.push(json!({ "kind": "conduit", "level": c.stage_level, "x": r2(c.x), "y": r2(c.y), "name": label(&c.id), "id": c.id, "outlet": [r2(c.outlet[0]), r2(c.outlet[1])], "barrels": side.len() + 1, "parallel": side, "through": through }));
     } else if let Some(p) = facts.and_then(|f| f.pipe_invert) {
         rows.push(["Surveyed pipe inverts".into(), said(p)]);
     }
@@ -194,7 +215,7 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
         // the rim's level is between two rows of the table: its storage is the analysis's own
         let rim = format!("{} ft · +{} ft · {} ac-ft", fixed(p.level, 2), fixed(p.level - r.z0, 2), fixed(acft(r.storage_ft3), 1));
         rows.push(["Rim spill".into(), match below {
-            Some(c) => format!("{rim} · {} ft above {}", fixed(p.level - c.stage_level, 2), label(&c.id)),
+            Some(c) => format!("{rim} · {} ft above {}", fixed(p.level - c.stage_level, 2), through(&c.id)),
             None => rim,
         }]);
         marks.push(json!({ "kind": "rim", "level": p.level, "x": r2(p.x), "y": r2(p.y), "name": "rim spill" }));
@@ -208,8 +229,13 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
         .iter()
         .map(|s| {
             let rings: Vec<Vec<[f64; 2]>> = s.rings.iter().map(|ring| ring.iter().map(|p| [r2(p[0]), r2(p[1])]).collect()).collect();
-            json!({ "level": s.level, "area_ft2": s.area_ft2, "storage_ft3": s.storage_ft3, "extra": s.extra, "via": s.via.as_deref().map(label), "rings": rings })
+            json!({ "level": s.level, "area_ft2": s.area_ft2, "storage_ft3": s.storage_ft3, "extra": s.extra, "via": s.via.as_deref().map(through), "rings": rings })
         })
+        .collect();
+    // the levels the survey measured, for the chart to mark: the pipe inverts and the sandbag crest
+    let levels: Vec<Value> = [(facts.and_then(|f| f.pipe_invert), "pipe inverts"), (facts.and_then(|f| f.wall_crest), "sandbag crest")]
+        .into_iter()
+        .filter_map(|(v, name)| v.map(|v| json!({ "level": v, "name": name })))
         .collect();
     let lidar = format!("{} lidar (Jan 2024)", if r.cell <= 1.0 { "1-ft" } else { "2-ft" });
     let note = match facts {
@@ -217,7 +243,7 @@ fn overtop_json(a: &Analysis, net: Option<&Network>, facts: Option<&SurveyFacts>
         None => format!("{lidar} · static, no inflow · planning-level"),
     };
     json!({
-        "rows": rows, "note": note, "marks": marks, "stage": stage, "band": rim_band(r),
+        "rows": rows, "note": note, "marks": marks, "stage": stage, "band": rim_band(r), "levels": levels,
         "z0": r.z0, "z0_lidar": r.z0_lidar, "surveyed": facts.is_some(),
         "rim": rim, "conduit": r.conduit_spill.as_ref().map(|c| json!({ "id": c.id, "level": c.level, "stage_level": c.stage_level })),
         "freeboard_ft": r.freeboard_ft, "freeboard_conduit_ft": r.freeboard_conduit_ft,
@@ -494,6 +520,8 @@ pub struct Host {
     model: Option<(tem::How, sbmm_kernels::TemResult)>,
     /// What the TEM interpretations read beside the model (`Some(None)`: the pack has none).
     reference: Option<Option<tem::Reference>>,
+    /// The borings' logs as the calibration reads them (`Some(None)`: the pack has none).
+    logs: Option<Option<Vec<tem::CalHole>>>,
     /// How many times the soundings have been gridded.
     gridded: u32,
     /// The design surfaces the pack lists, once a job has needed them (none: an
@@ -525,7 +553,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, canopy: None, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, canopy: None, logs: None, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -570,6 +598,11 @@ impl Host {
                     attempt: 1,
                 }
             }
+            Some("discharge") => {
+                let Some(id) = j["id"].as_str().filter(|s| !s.is_empty()) else { return Err("the job names no conduit".into()) };
+                let broken = j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                Job::Discharge(Box::new(discharge::Ask::new(id.to_string(), broken)))
+            }
             Some("tem") => {
                 let at = match (j["at"]["depth"].as_f64(), j["at"]["elev"].as_f64()) {
                     (Some(d), None) if d.is_finite() && d >= 0.0 => tem::At::Depth(d),
@@ -594,6 +627,7 @@ impl Host {
                 };
                 Job::TemProbe { how: tem::How::from_json(&j)?, x: num("x")?, y: num("y")?, at, blend: j["blend"].as_bool().unwrap_or(true) }
             }
+            Some("temcal") => Job::TemCal { how: tem::How::from_json(&j)?, blend: j["blend"].as_bool().unwrap_or(true) },
             Some("temwaste") => {
                 use sbmm_kernels::temwaste::WasteMethod;
                 let method = match j["map"].as_str() {
@@ -877,6 +911,32 @@ impl Host {
         }
     }
 
+    /// The borings' logs, every one the pack has (`l/…`, one chunk a hole):
+    /// `Err` with the files to fetch first. In the order the source lists them.
+    fn logs(&mut self) -> Result<(), Step> {
+        if self.logs.is_some() {
+            return Ok(());
+        }
+        let keys: Vec<String> = self.chunks.keys().filter(|k| k.starts_with(tem::LOGS)).cloned().collect();
+        if keys.is_empty() {
+            self.logs = Some(None);
+            return Ok(());
+        }
+        let missing: Vec<String> = keys.iter().filter(|k| !self.got.contains_key(*k)).cloned().collect();
+        if !missing.is_empty() {
+            return Err(Step::Need(missing.iter().filter_map(|k| self.ask(k)).collect()));
+        }
+        let mut holes = Vec::with_capacity(keys.len());
+        for k in &keys {
+            let bytes = self.got.remove(k).expect("every log is here");
+            let text = std::str::from_utf8(&bytes).map_err(|e| Step::Fail(format!("{k}: {e}")))?;
+            holes.push(tem::CalHole::from_log(text).map_err(|e| Step::Fail(format!("{k}: {e}")))?);
+        }
+        holes.sort_by(|a, b| tem::hole_order(&a.id, &b.id));
+        self.logs = Some(Some(holes));
+        Ok(())
+    }
+
     /// The TEM model gridded the way a job asks: `Err` with what to do first —
     /// fetch the soundings, or step again (the gridding is the long part: it is
     /// done once for a way of gridding, and the job gives way after it).
@@ -917,6 +977,7 @@ impl Host {
                 })
             }
             Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
+            Job::Discharge(ask) => self.discharge(ask),
             Job::Catchment { x, y } => self.catchment_of(*x, *y),
             Job::Pad { ask, solved } => self.pad(ask, solved),
             Job::Pipes { broken } => {
@@ -1092,7 +1153,7 @@ impl Host {
                     OvertopReason::Window => Step::Fail("the water finds no way out within half a mile of its shore".into()),
                     OvertopReason::NoSeed => Step::Fail("no flat water there on the lidar to rise from".into()),
                     OvertopReason::NoSpill => Step::Fail("the water finds no way out on the surveyed ground".into()),
-                    OvertopReason::Ok => Step::Done(overtop_json(&a, net, self.facts.as_ref().filter(|_| a.survey_applied), &name)),
+                    OvertopReason::Ok => Step::Done(overtop_json(&a, net, self.facts.as_ref().filter(|_| a.survey_applied), &name, &opts.broken)),
                 }
             }
             Job::Tem { how, at, blend } => {
@@ -1119,6 +1180,20 @@ impl Host {
                 }
                 let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
                 match tem::probe_json(s, r, self.reference.as_ref().and_then(|f| f.as_ref()), *x, *y, *at, *blend) {
+                    Ok(v) => Step::Done(v),
+                    Err(why) => Step::Fail(why),
+                }
+            }
+            Job::TemCal { how, blend } => {
+                if let Err(step) = self.logs() {
+                    return step;
+                }
+                if let Err(step) = self.gridded_as(how) {
+                    return step;
+                }
+                let (Some(Some(s)), Some((_, r))) = (&self.soundings, &self.model) else { unreachable!("gridded above") };
+                let Some(Some(logs)) = &self.logs else { return Step::Fail("this pack has no boring logs to read the model against".into()) };
+                match tem::calibration_json(s, how, r, logs, *blend) {
                     Ok(v) => Step::Done(v),
                     Err(why) => Step::Fail(why),
                 }

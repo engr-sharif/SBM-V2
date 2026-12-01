@@ -1641,6 +1641,93 @@ for (const mode of modes) {
       check(mode, "what the drafting made is undone and the view is as it was", dEnd.left === 0 && dEnd.tool === "null" && dEnd.focus !== "INPUT", JSON.stringify(dEnd));
     }
 
+    // ---- overtopping for any pond and for an area of one's own: Frog Pond from its card through the real button
+    // (its culvert, then its rim), the stage–storage chart with the slider's level a cursor on it, the routes and
+    // the analysis taken away together; an area of one's own drawn as Green Pond gives Green Pond's numbers, and a
+    // ring off the survey is refused in words
+    {
+      const pondAt = await S(async () => {
+        const E = SBV2.engine, ID = "design/gis_water";
+        const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+        const was = { cam: Array.from(E.camera()), on: row().on, opacity: row().opacity, ids: SBV2.tools.made().map(m => m.id) };
+        E.set_layer(ID, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !row().loaded; k++) await new Promise(r => setTimeout(r, 50));
+        E.fly_to_layer(ID, JSON.parse(E.feature_names(ID)).indexOf("Frog Pond")); SBV2.kick();
+        await SBV2.settled(60000);
+        const r = SBV2.canvas.getBoundingClientRect();
+        return { was, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      await page.mouse.click(pondAt.x, pondAt.y);
+      const pond = await S(async () => {
+        const E = SBV2.engine, card = document.getElementById("card");
+        for (let k = 0; k < 100 && card.hidden; k++) await new Promise(r => setTimeout(r, 50));
+        const button = () => card.querySelector("header b")?.textContent === "Frog Pond" && [...card.querySelectorAll(".acts button")].find(b => b.textContent === "Overtopping");
+        for (let n = card.querySelectorAll("footer button").length, k = 0; k < n && !button(); k++) {
+          [...card.querySelectorAll("footer button")].find(b => b.textContent === "Frog Pond")?.click() ?? card.querySelectorAll("footer button")[0]?.click();
+          await new Promise(r => setTimeout(r, 200));
+        }
+        const b = button();
+        if (!b) return { button: false, title: card.querySelector("header b")?.textContent, also: [...card.querySelectorAll("footer button")].map(x => x.textContent) };
+        b.click();
+        for (let k = 0; k < 2400 && !card.querySelector(".stage input") && !/^No overtopping/.test(card.querySelector(".note")?.textContent ?? ""); k++) await new Promise(r => setTimeout(r, 50));
+        const rows = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]));
+        const range = card.querySelector(".stage input"), fig = card.querySelector(".stagechart");
+        const svg = fig?.querySelector("svg"), cur = () => Number(fig?.querySelector(".c line")?.getAttribute("x1"));
+        const chart = { rows: Number(range?.max) + 1, rules: svg?.querySelectorAll("line.r").length ?? 0, named: [...(svg?.querySelectorAll("text.rn") ?? [])].map(t => t.textContent), label: svg?.getAttribute("aria-label") ?? "", shown: fig?.querySelector(".c")?.getAttribute("visibility"), csv: !!fig?.querySelector("button") };
+        chart.x0 = cur(); chart.level0 = fig?.dataset.level;
+        range.value = range.max; range.dispatchEvent(new Event("input"));
+        chart.x1 = cur(); chart.level1 = fig?.dataset.level;
+        range.value = "0"; range.dispatchEvent(new Event("input"));
+        chart.x2 = cur();
+        // the discharge traced, then the water cleared: the analysis and every route, one undo brings the routes back
+        const n0 = SBV2.tools.made().length;
+        const go = [...card.querySelectorAll(".acts button")].find(x => x.textContent === "Trace the discharge");
+        go?.click();
+        for (let k = 0; k < 2400 && go && !/Traced|No route/.test(go.textContent); k++) await new Promise(r => setTimeout(r, 50));
+        const traced = SBV2.tools.made().length - n0;
+        [...card.querySelectorAll(".acts button")].find(x => x.textContent === "Clear water")?.click();
+        await SBV2.settled(60000);
+        const clear = { traced, hidden: card.hidden, left: SBV2.tools.made().filter(m => m.kind === "raindrop").length, said: document.getElementById("toast")?.textContent ?? "", band: JSON.parse(E.values_at(...Array.from(E.camera()).slice(0, 2)) || "[]").some(v => v.layer === "mywork/water") };
+        const undone = E.work_undo();
+        clear.undo = undone; clear.back = SBV2.tools.made().length - n0;
+        for (const m of SBV2.tools.made().slice(n0)) SBV2.tools.remove(m.id);
+        return { button: true, title: card.querySelector("header b")?.textContent, rows, chart, clear };
+      });
+      check(mode, "any water body has the overtopping from its card: Frog Pond leaves through its culvert at 1,415.74 ft, under its rim at 1,416.04, with the stage–storage chart drawn and the slider's level a cursor on it", pond.button && pond.title === "Frog Pond" && /^1,415\.74 ft · \+[\d.]+ ft( · [\d.]+ ac-ft)? · through pond culvert$/.test(pond.rows?.["First discharge"] ?? "") && /^1,416\.04 ft .* above pond culvert$/.test(pond.rows["Rim spill"] ?? "") && /the lidar's flat return/.test(pond.rows["Water level"] ?? "") && pond.chart.rows > 2 && new RegExp(`, ${pond.chart.rows} rows$`).test(pond.chart.label) && pond.chart.rules >= 2 && pond.chart.named.includes("rim") && pond.chart.named.includes("pond culvert") && pond.chart.shown === "visible" && pond.chart.csv && pond.chart.x1 > pond.chart.x0 && pond.chart.x2 < pond.chart.x0 && pond.chart.level1 !== pond.chart.level0, JSON.stringify({ ...pond, clear: undefined }));
+      check(mode, "clear water takes the analysis and every route away as one edit, and one undo brings the routes back", pond.clear?.traced === 1 && pond.clear.hidden && pond.clear.left === 0 && /water route cleared with the analysis/.test(pond.clear.said) && !pond.clear.band && pond.clear.undo === "delete 1 water route" && pond.clear.back === 1, JSON.stringify(pond.clear));
+      const own = await S(async () => {
+        const E = SBV2.engine, ID = "design/gis_water", card = document.getElementById("card");
+        const ask = async (pts, name) => {
+          const id = SBV2.tools.keep(name, pts, true);
+          SBV2.tools.onMade(id);
+          for (let k = 0; k < 100 && card.querySelector("header b")?.textContent !== name; k++) await new Promise(r => setTimeout(r, 50));
+          const b = [...card.querySelectorAll(".acts button")].find(x => x.textContent === "Overtopping");
+          b?.click();
+          for (let k = 0; k < 2400 && b && !card.querySelector(".stage input") && !/^No overtopping/.test(card.querySelector(".note")?.textContent ?? ""); k++) await new Promise(r => setTimeout(r, 50));
+          const out = { id, button: !!b, rows: Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent])), note: card.querySelector(".note")?.textContent ?? "", chart: !!card.querySelector(".stagechart svg") };
+          card.hidden = true;
+          SBV2.tools.remove(id);
+          return out;
+        };
+        const flat = E.ring(ID, JSON.parse(E.feature_names(ID)).indexOf("Green Pond"));
+        const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2], flat[i * 2 + 1]]);
+        const green = await ask(ring, "My Green Pond");
+        // well west of the survey, out over the lake
+        const off = await ask([[6360000, 2128000], [6360300, 2128000], [6360300, 2128300], [6360000, 2128300]], "Off the survey");
+        return { green, off };
+      }, null);
+      check(mode, "an area of one's own drawn as Green Pond has Green Pond's numbers: out through its outlet at 1,394.50 ft, its rim at 1,399.14", own.green.button && /^1,394\.50 ft · .* · through green outlet$/.test(own.green.rows["First discharge"] ?? "") && /^1,399\.14 ft/.test(own.green.rows["Rim spill"] ?? "") && own.green.chart, JSON.stringify(own.green));
+      check(mode, "a ring of one's own off the survey is refused in words", own.off.button && /^No overtopping analysis: .+\.$/.test(own.off.note) && !own.off.chart, JSON.stringify(own.off));
+      await S(async was => {
+        const E = SBV2.engine;
+        document.getElementById("card").hidden = true;
+        for (const m of SBV2.tools.made()) if (!was.ids.includes(m.id)) SBV2.tools.remove(m.id);
+        E.set_layer("design/gis_water", was.on, was.opacity);
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
+        await SBV2.settled(60000);
+      }, pondAt.was);
+    }
+
     // ---- a storm of one's own: a depth and a duration go to the worker, which runs the pack's own kernels over the
     // set-up the pack carries; the answer is a storm like the baked ones, and stands beside them in Compare
     {
@@ -1700,6 +1787,155 @@ for (const mode of modes) {
       const sum = o => Object.values(o).reduce((a, v) => a + v, 0);
       check(mode, "the drainage map says when it is not the map of the drains as they are now taken, and is worked out again for them when asked: the outfall loses the impoundment's ground, the site is the same site", live.before.line.text === "" && Math.abs(live.before.acres.outfall - 282.01) < 0.01 && live.stale.dom === "This map is of every storm drain working. Work it out for 2 conduits taken as broken" && /^Working the map out for 2 conduits/.test(live.busy) && live.after.line.text === "Worked out here for 2 conduits taken as broken." && live.after.line.ask === null && live.after.loaded && Math.abs(live.after.acres.outfall - 197.88) < 0.5 && Math.abs(sum(live.after.acres) - sum(live.before.acres)) < 0.05 && live.moved && /This map: 2 conduits taken as broken/.test(live.after.prov), JSON.stringify(live.after));
       check(mode, "with every drain working again the pack's own map is put back", live.offer.ask === "Put the pack's own back" && live.back.why === "" && live.back.line.text === "" && Math.abs(live.back.acres.outfall - 282.01) < 0.01 && live.back.prov, JSON.stringify({ offer: live.offer, back: live.back }));
+    }
+
+    // ---- the view, kept and gone back to: a view saved under a name, the standard views on their keys, a coordinate
+    // typed where a place is looked for, the view as a picture, a turn about the target, and the padlock by the "?"
+    {
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), kept: localStorage.getItem("sbv2.view.v1"), views: localStorage.getItem("sbv2.views.v1"), panel: document.getElementById("layers").hidden, made: JSON.parse(SBV2.engine.work()).length }));
+      const camNow = () => S(() => Array.from(SBV2.engine.camera()));
+      const still = () => S(async () => { for (let k = 0; k < 4; k++) if (await SBV2.settled()) return true; return false; });
+      const put = async (x, y, az, el, range) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, [x, y, az, el, range]); return still(); };
+      const turnOff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+      // a place in the mine area, in plan and close: frames here are cheap
+      const [AX, AY] = [6371500, 2129300];
+      await put(AX, AY, 0, 90, 700);
+      const here = await camNow();
+
+      // a view saved under a name, gone back to from somewhere else, and removed
+      await S(() => { document.getElementById("viewsBtn").click(); const f = document.querySelector("#views form"); f.querySelector("input").value = "  Suite   view "; f.requestSubmit(); });
+      const saved = await S(() => ({ open: !document.getElementById("views").hidden, rows: [...document.querySelectorAll("#views .saved .go")].map(b => b.textContent), list: SBV2.views.list(), store: JSON.parse(localStorage.getItem("sbv2.views.v1") ?? "[]"), next: document.querySelector("#views form input").placeholder }));
+      await put(AX + 260, AY - 180, 30, 90, 900);
+      await S(() => { [...document.querySelectorAll("#views .saved .go")].find(b => b.textContent === "Suite view")?.click(); });
+      await still();
+      const back = await camNow();
+      // (the view came to rest a moment ago: what is kept for the next visit is written within a second of that)
+      await page.waitForTimeout(1300);
+      const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.view.v1") ?? "null"));
+      await S(() => { [...document.querySelectorAll("#views .saved .x")].find(b => b.getAttribute("aria-label") === "Remove Suite view")?.click(); });
+      const gone = await S(() => ({ rows: document.querySelectorAll("#views .saved .go").length, none: document.querySelector("#views .saved p")?.textContent ?? "", list: SBV2.views.list().length, store: localStorage.getItem("sbv2.views.v1"), went: SBV2.views.go("Suite view") }));
+      const s0 = saved.list.find(v => v.name === "Suite view");
+      check(mode, "a view saved under a name is gone back to — its target, bearing, tilt and range — and removed", saved.open && saved.rows.includes("Suite view") && !!s0 && saved.store.some(v => v.name === "Suite view" && v.plan === true) && Math.hypot(back[0] - here[0], back[1] - here[1]) < 0.5 && turnOff(back[3], here[3]) < 0.01 && Math.abs(back[4] - here[4]) < 0.01 && Math.abs(back[5] - here[5]) < 0.5 && gone.rows === saved.rows.length - 1 && gone.list === saved.list.length - 1 && !gone.went && (gone.list > 0 || (gone.store === null && gone.none === "None saved.")), `saved ${JSON.stringify(s0)}, next "${saved.next}"; back to within ${Math.hypot(back[0] - here[0], back[1] - here[1]).toFixed(3)} ft; then ${gone.list} kept`);
+      check(mode, "where the view is, is written for the next visit once it has come to rest: this view, plan said outright", !!kept && Math.hypot(kept.x - back[0], kept.y - back[1]) < 0.02 && turnOff(kept.az, back[3]) < 0.002 && Math.abs(kept.el - back[4]) < 0.002 && Math.abs(kept.range - back[5]) < 0.02 && kept.plan === true, JSON.stringify(kept));
+
+      // the standard views, on their keys: each from a little off it, so the flight to it is a short one (and from
+      // far enough off that a low view to the horizon is not a million triangles on a renderer that counts them)
+      const std = [];
+      for (const [id, key, az, el] of [["top", "1", 0, 90], ["n", "2", 0, 26], ["e", "4", 90, 26], ["s", "Shift+Digit3", 180, 26], ["w", "5", 270, 26], ["iso", "6", 45, 35.264]]) {
+        await S(p => { SBV2.engine.fly(...p, 0); }, [AX, AY, az + 4, el === 90 ? 84 : el + 3, 12000]);
+        await page.keyboard.press(key);
+        await still();
+        const c = await camNow();
+        std.push({ id, az: +c[3].toFixed(3), el: +c[4].toFixed(3), ok: turnOff(c[3], az) < 0.01 && Math.abs(c[4] - el) < 0.01 && Math.hypot(c[0] - AX, c[1] - AY) < 0.5 });
+      }
+      const stdBtns = await S(() => [...document.querySelectorAll("#views .std button")].map(b => `${b.textContent}:${b.title}`));
+      check(mode, "the standard views are the bearing and tilt they say, about the same target: top, looking north, east, south (Shift+3: 3 is still plan or 3D), west, and the south-west isometric", std.length === 6 && std.every(v => v.ok) && stdBtns.length === 6 && /Looking south \(Shift\+3\)/.test(stdBtns.join()), std.map(v => `${v.id} ${v.az}°/${v.el}°`).join(", "));
+      await put(AX, AY, 0, 90, 700);
+
+      // a coordinate typed where a place is looked for: State Plane feet, then a latitude and longitude
+      const type = async text => {
+        await page.keyboard.press("/");
+        await page.keyboard.press("Control+A");
+        await page.keyboard.type(text);
+        await page.waitForFunction(() => !!document.querySelector("#layers .coord"), null, { timeout: 30000 }).catch(() => {});
+        return S(() => ({ first: document.querySelector("#layers .body .place")?.textContent ?? "", note: document.querySelector("#layers .coord .none")?.textContent ?? "", coord: !!document.querySelector("#layers .coord .place") }));
+      };
+      const marks = () => S(() => ({ marked: Array.from(SBV2.engine.marked()).join(), made: JSON.parse(SBV2.engine.work()).length, card: document.getElementById("card").hidden }));
+      const m0 = await marks();
+      const o1 = await type("6371820, 2129140");
+      await page.keyboard.press("Enter");
+      await still();
+      const g1 = await camNow();
+      const m1 = await marks();
+      check(mode, "a State Plane pair typed where a place is looked for is the first thing offered, and Enter flies the view's target there to the foot, as close as it was, dropping nothing", /^Go to E 6,371,820 N 2,129,140State Plane feet$/.test(o1.first) && Math.hypot(g1[0] - 6371820, g1[1] - 2129140) < 1 && Math.abs(g1[5] - 700) < 1 && g1[4] > 89.9 && JSON.stringify(m1) === JSON.stringify(m0), `"${o1.first}" → ${g1[0].toFixed(2)}, ${g1[1].toFixed(2)} from ${g1[5].toFixed(0)} ft`);
+      const o2 = await type("39.0057, -122.6627");
+      await page.keyboard.press("Enter");
+      await still();
+      const g2 = await camNow();
+      const want = await S(() => Array.from(SBV2.engine.to_plane(-122.6627, 39.0057)));
+      const o3 = await type("6471500, 2129300");
+      await page.keyboard.press("Enter");
+      await still();
+      const g3 = await camNow();
+      check(mode, "a latitude and longitude go where the site's affine puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.8/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.52, g2[1] - 2128765.75) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
+      await S(panel => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
+
+      // the view as a picture: a PNG of the canvas's own size, the view pixel for pixel but for whose it is, in its corner
+      const pic = await S(async () => {
+        const url = SBV2.views.picture();
+        const bytes = Uint8Array.from(atob(url.split(",")[1] ?? ""), c => c.charCodeAt(0));
+        const dv = new DataView(bytes.buffer);
+        const img = new Image(); img.src = url; await img.decode();
+        const c = SBV2.canvas, k = c.width / c.clientWidth;
+        const a = document.createElement("canvas"), b = document.createElement("canvas"); a.width = b.width = c.width; a.height = b.height = c.height;
+        const ga = a.getContext("2d", { willReadFrequently: true }), gb = b.getContext("2d", { willReadFrequently: true });
+        ga.drawImage(img, 0, 0);
+        SBV2.engine.set_flow(SBV2.ground.flow()); SBV2.engine.frame(performance.now()); gb.drawImage(c, 0, 0);
+        const da = ga.getImageData(0, 0, c.width, c.height).data, db = gb.getImageData(0, 0, c.width, c.height).data;
+        // the corner the name is written in: 230 x 30 pointer pixels
+        let corner = 0, rest = 0, lit = 0; const seen = new Set();
+        for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+          const i = (y * c.width + x) * 4, d = Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]);
+          if (x > c.width - 230 * k && y > c.height - 30 * k) { if (d > 24) corner++; } else if (d > 24) rest++;
+          if ((x & 15) === 0 && (y & 15) === 0) { seen.add((da[i] >> 4) << 8 | (da[i + 1] >> 4) << 4 | da[i + 2] >> 4); if (da[i + 3] === 255) lit++; }
+        }
+        return { type: url.slice(0, 22), sig: Array.from(bytes.slice(0, 8)).join(), ihdr: String.fromCharCode(...bytes.slice(12, 16)), w: dv.getUint32(16), h: dv.getUint32(20), canvas: [c.width, c.height], corner, rest: +(rest / (c.width * c.height)).toFixed(5), colours: seen.size, opaque: lit === Math.ceil(c.width / 16) * Math.ceil(c.height / 16), mb: +(bytes.length / 1e6).toFixed(2) };
+      });
+      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }).catch(() => null), S(() => { document.getElementById("viewPng").click(); })]);
+      const fname = dl?.suggestedFilename() ?? "";
+      check(mode, "the view as a picture is a PNG of the canvas's own size: the view pixel for pixel, with whose it is written in its corner; its button saves it as a file named for the day and the place", pic.type === "data:image/png;base64," && pic.sig === "137,80,78,71,13,10,26,10" && pic.ihdr === "IHDR" && pic.w === pic.canvas[0] && pic.h === pic.canvas[1] && pic.colours > 100 && pic.opaque && pic.corner > 150 && pic.rest < 0.002 && /^sbmm_view_\d{4}-\d\d-\d\d_E\d{7}_N\d{7}\.png$/.test(fname), `${pic.w} x ${pic.h}, ${pic.mb} MB, ${pic.colours} colours, ${pic.corner} pixels of name, ${(pic.rest * 100).toFixed(3)} % elsewhere; ${fname}`);
+
+      // a turn about the target: not under reduced motion; else the bearing goes round until any key, and then the view is still
+      await put(g2[0], g2[1], 20, 60, 700);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const calm = await S(async () => { document.getElementById("flyRound").click(); await new Promise(r => setTimeout(r, 400)); return { turning: SBV2.views.turning(), said: document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent, az: SBV2.engine.camera()[3] }; });
+      await page.emulateMedia({ reducedMotion: null });
+      check(mode, "under reduced motion the view is not turned, and that is said", !calm.turning && /Reduced motion is on: the view is not turned/.test(calm.said) && turnOff(calm.az, 20) < 1e-6, calm.said);
+      const t0 = await S(() => { const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.getElementById("flyRound").click(); return { turning: SBV2.views.turning(), pressed: document.getElementById("flyRound").getAttribute("aria-pressed"), away: v.hidden }; });
+      await page.waitForFunction(() => Math.abs(((SBV2.engine.camera()[3] - 20 + 540) % 360) - 180) > 3, null, { timeout: 120000 }).catch(() => {});
+      const t1 = await S(() => ({ turning: SBV2.views.turning(), cam: Array.from(SBV2.engine.camera()), moving: SBV2.stats[10] }));
+      await page.keyboard.press("Shift");
+      const t2 = await S(async () => { const turning = SBV2.views.turning(); const still = (await SBV2.settled()) || (await SBV2.settled()); const a = SBV2.engine.camera()[3]; await new Promise(r => setTimeout(r, 500)); return { turning, still, drift: Math.abs(SBV2.engine.camera()[3] - a), cam: Array.from(SBV2.engine.camera()), pressed: document.getElementById("flyRound").getAttribute("aria-pressed") }; });
+      check(mode, "fly round turns the view about its target, at the tilt it had; any key stops it, and then the view is still", t0.turning && t0.pressed === "true" && t0.away && t1.turning && turnOff(t1.cam[3], 20) > 3 && Math.hypot(t1.cam[0] - g2[0], t1.cam[1] - g2[1]) < 0.5 && Math.abs(t1.cam[4] - 60) < 0.01 && !t2.turning && t2.still && t2.drift === 0 && t2.pressed === "false" && Math.hypot(t2.cam[0] - g2[0], t2.cam[1] - g2[1]) < 0.5, `turned to ${t1.cam[3].toFixed(1)}° when a key was pressed, at rest on ${t2.cam[3].toFixed(1)}°`);
+
+      // the padlock, on a page of its own (the suite's page is not locked: it could only come back by its password or
+      // a reload): the gate goes up at once and the unlock is forgotten; unlocked again as this suite is, the app is back
+      let lock = { skipped: true };
+      if (mode !== "file") {
+        const hash = await S(() => JSON.parse(localStorage.getItem("sbmm.gate.v1")).h);
+        const lp = await page.context().browser().newPage({ viewport: { width: 1440, height: 900 } });
+        await lp.addInitScript(h => { try { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, hash);
+        await lp.goto(page.url());
+        await lp.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
+        const open = await lp.evaluate(() => ({ gate: document.getElementById("gate").hidden, locked: SBV2.gate.locked, by: document.getElementById("lockBtn")?.previousElementSibling?.id, limit: SBV2.lock.limit(), shown: document.querySelector("#keys .lock select")?.value, choices: [...document.querySelectorAll("#keys .lock option")].map(o => o.value).join() }));
+        await lp.click("#keysBtn");
+        await lp.selectOption("#keys .lock select", "15");
+        const lim = await lp.evaluate(() => ({ kept: localStorage.getItem("sbmm.gate.idle"), limit: SBV2.lock.limit() }));
+        await lp.click("#lockBtn");
+        await lp.waitForTimeout(400);
+        const cam = await lp.evaluate(() => Array.from(SBV2.engine.camera()));
+        await lp.keyboard.press("2");
+        await lp.mouse.wheel(0, -400);
+        await lp.waitForTimeout(300);
+        const shut = await lp.evaluate(() => ({ up: !document.getElementById("gate").hidden, locked: SBV2.gate.locked, record: localStorage.getItem("sbmm.gate.v1"), cam: Array.from(SBV2.engine.camera()) }));
+        await lp.reload();
+        await lp.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
+        const again = await lp.evaluate(() => ({ gate: document.getElementById("gate").hidden, locked: SBV2.gate.locked }));
+        await lp.close();
+        lock = { open, lim, shut: { ...shut, cam: shut.cam.every((v, i) => Math.abs(v - cam[i]) < 1e-9) }, again };
+      }
+      check(mode, "the padlock by the \"?\" puts the gate up at once, forgets the unlock, and the view behind it hears nothing; unlocked again the app is back. The idle limit is chosen in the \"?\" panel", lock.skipped || (lock.open.gate && !lock.open.locked && lock.open.by === "keysBtn" && lock.open.limit === 0 && lock.open.shown === "0" && lock.open.choices === "5,15,30,60,0" && lock.lim.kept === "15" && lock.lim.limit === 15 && lock.shut.up && lock.shut.locked && lock.shut.record === null && lock.shut.cam && lock.again.gate && !lock.again.locked), JSON.stringify(lock));
+
+      // as it was: the view, the panels, and what the browser keeps (a view kept by this block is not left for a later reload)
+      await S(c => { const v = document.getElementById("views"); if (!v.hidden) document.getElementById("viewsBtn").click(); SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); }, was.cam);
+      await still();
+      await page.waitForTimeout(1300);
+      const end = await S(w => {
+        for (const [k, v] of [["sbv2.view.v1", w.kept], ["sbv2.views.v1", w.views]]) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+        const c = Array.from(SBV2.engine.camera());
+        return { cam: c, off: Math.hypot(c[0] - w.cam[0], c[1] - w.cam[1]), kept: localStorage.getItem("sbv2.view.v1") === w.kept, views: localStorage.getItem("sbv2.views.v1") === w.views, panel: document.getElementById("layers").hidden === w.panel, popover: document.getElementById("views").hidden, turning: SBV2.views.turning(), made: JSON.parse(SBV2.engine.work()).length === w.made, typed: document.querySelector("#layers .find input").value };
+      }, was);
+      check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.popover && !end.turning && end.made && end.typed === "", JSON.stringify({ ...end, cam: undefined }));
     }
 
     // ---- a fence standing in the ground: the section on a wall along its line, from the ground down to its datum,
@@ -1880,6 +2116,98 @@ for (const mode of modes) {
       });
       check(mode, "an area's card traces the canopy stands inside it: each an area named Stand N carrying its numbers, as many as the worker found, all of them one undo", st.made.length > 1 && st.made.length === st.job && st.made.every((m, i) => m.kind === "area" && m.name.startsWith("Stand ") && m.name === `Stand ${i + 1}` && m.rows.includes("Tallest canopy (ft)")) && st.said === st.said_job && /mine area only/.test(st.title) && st.undone === `add ${st.job} canopy stands` && st.left === 1, JSON.stringify({ n: st.made.length, job: st.job, said: st.said, undone: st.undone, left: st.left }));
       check(mode, "an area off the canopy model is refused in words, and nothing is added", /outside the canopy height model \(mine-area window only\)/.test(st.refused.said) && st.refused.added === 0 && st.back, JSON.stringify(st.refused));
+    }
+
+    // ---- the TEM against the 2025 borings, and probes that are kept: the calibration asked for through its own
+    // button (13 holes, waste above 13.8 Ω·m at 70 % balanced accuracy); a probe opened by a click on the slice,
+    // pinned as a point of the user's own with its depth, taken back by one undo; two pinned and compared
+    {
+      const was = await S(async () => {
+        const { engine: E } = SBV2;
+        const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+        const out = { n: SBV2.tools.made().length, on: ["invest/tem_slice", "invest/tem_map", "invest/tem_waste", "invest/tem_seep", "invest/tem_soundings"].map(id => [id, !!layer(id)?.on]), cam: Array.from(E.camera()), panel: document.getElementById("layers").hidden };
+        if (out.panel) document.getElementById("layersBtn").click();
+        // (the TEM's rows are under Investigations: its group is opened if it is shut)
+        const tick = id => [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
+        if (![...document.querySelectorAll("#layers label.row")].some(r => /a slice at a depth/.test(r.textContent))) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+        for (const id of ["invest/tem_map", "invest/tem_waste", "invest/tem_seep"]) if (layer(id)?.on) tick(id);
+        if (!layer("invest/tem_slice").on) tick("invest/tem_slice");
+        await SBV2.tem.set({ datum: "depth", depth: 30 });
+        for (let k = 0; k < 1200 && !SBV2.tem.shown(); k++) await new Promise(r => setTimeout(r, 50));
+        E.set_layer("invest/tem_soundings", true, 1); SBV2.kick();
+        for (let k = 0; k < 200 && !E.fly_to_layer("invest/tem_soundings", -1); k++) await new Promise(r => setTimeout(r, 100));
+        SBV2.kick();
+        await SBV2.settled(60000);
+        E.set_layer("invest/tem_soundings", false, 1); SBV2.kick();
+        await SBV2.settled(30000);
+        return out;
+      });
+      // the calibration, through the button under the slice
+      const calBtn = page.locator('#layers .worked[data-layer="invest/tem_slice"] button', { hasText: "Against the borings" });
+      await calBtn.click();
+      await page.waitForFunction(() => !!document.getElementById("card").dataset.temcal || /No answer/.test(document.getElementById("card").textContent), null, { timeout: 120000 }).catch(() => {});
+      const cal = await S(() => {
+        const card = document.getElementById("card");
+        const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
+        const out = { head: card.querySelector("header b")?.textContent, holes: card.dataset.temcal, said: card.querySelector(".said")?.textContent, rows: card.querySelectorAll(".holes tbody tr").length, waste: pairs["Waste"], native: pairs["Native"], bedrock: pairs["Bedrock"], thr: pairs["Waste against native"], note: card.querySelector("p.note")?.textContent, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "CSV") };
+        delete card.dataset.temcal;
+        card.hidden = true;
+        return out;
+      });
+      check(mode, "the TEM against the 2025 borings, asked for under the slice: 13 holes inside the survey, waste 16.6 Ω·m, native 9.56, bedrock 17.2 at the median; waste above 13.8 Ω·m at 70 % balanced accuracy, a row a boring and a CSV", cal.head === "TEM against the borings" && cal.holes === "13" && cal.rows === 13 && cal.said === "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy" && /^16\.6 Ω·m · quartiles 9\.90–22\.4 · 12 holes/.test(cal.waste) && /^9\.56 Ω·m · quartiles 6\.68–13\.1 · 13 holes/.test(cal.native) && /^17\.2 Ω·m · quartiles 11\.0–29\.4 · 10 holes/.test(cal.bedrock) && cal.thr === "waste above 13.8 Ω·m · 70 % balanced accuracy" && /interpreted, planning-level/.test(cal.note) && cal.csv, `${cal.said} · ${cal.waste} · ${cal.native} · ${cal.bedrock}`);
+
+      // a probe, by a click on the slice where nothing else is; pinned
+      const free = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); const got = []; for (let y = 200; y < r.height - 200; y += 37) for (let x = 400; x < r.width - 200; x += 41) { const p = E.pick(x, y); if (p.length && !JSON.parse(E.pick_features(x, y)).length && E.values_at(p[0], p[1]).includes("invest/tem_slice")) got.push([x + r.left, y + r.top]); } return got.length ? [got[Math.floor(got.length / 3)], got[Math.floor((2 * got.length) / 3)]] : null; });
+      const pinAt = async xy => {
+        await page.mouse.click(xy[0], xy[1]);
+        await page.waitForFunction(() => /^TEM at this point/.test(document.querySelector("#card header")?.textContent ?? "") && !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
+        await page.locator("#card .acts button", { hasText: /^Pin$/ }).click();
+        await page.waitForFunction(() => /^TEM P\d/.test(document.querySelector("#card header b")?.textContent ?? "") && document.getElementById("card").dataset.pinValue !== undefined, null, { timeout: 60000 }).catch(() => {});
+      };
+      let pin = null;
+      if (free) {
+        await pinAt(free[0]);
+        pin = await S(n => {
+          const made = SBV2.tools.made(), m = made[made.length - 1], card = document.getElementById("card");
+          const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
+          return { added: made.length - n, kind: m?.kind, name: m?.name, depth: m?.rows.find(r => r[0] === "TEM probe depth (ft)")?.[1], elev: m?.rows.find(r => r[0] === "TEM probe elevation (ft)")?.[1], head: card.querySelector("header b")?.textContent, now: pairs["TEM now"], value: card.dataset.pinValue, session: SBV2.tools.session().includes("TEM probe depth (ft)") };
+        }, was.n);
+        // one undo takes the pin back
+        await page.click("#undo");
+        pin.undone = await S(n => SBV2.tools.made().length - n, was.n);
+      }
+      check(mode, "a probe opened by a click on the slice is pinned: one point of the user's own carrying the depth it was read at, its card reading the model there now; one undo takes it back", !!pin && pin.added === 1 && pin.kind === "point" && /^TEM P\d+$/.test(pin.name) && pin.depth === "30" && Number(pin.elev) > 1000 && pin.head === pin.name && /^[\d.]+ Ω·m · 30 ft down · layer 7 of 20$/.test(pin.now) && Number(pin.value) > 0 && pin.session && pin.undone === 0, pin ? `${pin.name} at ${pin.depth} ft (${pin.elev} ft elevation): ${pin.now} · undone, ${pin.undone} left` : "no place found to click");
+
+      // two pinned: one chart, a line a pin
+      let cmp = null;
+      if (free) {
+        await pinAt(free[0]);
+        await S(() => { document.getElementById("card").hidden = true; });
+        await S(() => SBV2.settled(30000));
+        await pinAt(free[1]);
+        await page.locator("#card .acts button", { hasText: /^Compare 2 pins$/ }).click();
+        await page.waitForFunction(() => document.getElementById("card").dataset.pins !== undefined, null, { timeout: 60000 }).catch(() => {});
+        cmp = await S(n => {
+          const card = document.getElementById("card");
+          const out = { head: card.querySelector("header b")?.textContent, pins: card.dataset.pins, lines: card.querySelectorAll(".compare svg path.pin").length, named: [...card.querySelectorAll(".compare svg path.pin")].map(p => p.dataset.pin), listed: card.querySelectorAll("dl dt .sw").length, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "CSV"), made: SBV2.tools.made().length - n };
+          delete card.dataset.pins;
+          card.hidden = true;
+          return out;
+        }, was.n);
+        // the store as it was found: both pins taken back
+        for (let k = 0; k < 2; k++) await page.click("#undo");
+        cmp.left = await S(n => SBV2.tools.made().length - n, was.n);
+      }
+      check(mode, "two pins compare on one chart: each one's model down its point, a colour a pin, named, with a CSV", !!cmp && cmp.made === 2 && cmp.head === "TEM pins" && cmp.pins === "2" && cmp.lines === 2 && cmp.named.every(n => /^TEM P\d+$/.test(n)) && cmp.named[0] !== cmp.named[1] && cmp.listed === 2 && cmp.csv && cmp.left === 0, JSON.stringify(cmp));
+      await S(async w => {
+        const { engine: E } = SBV2;
+        // every TEM layer off, each through its own box, as a reader leaves them
+        const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+        for (const [id] of w.on) if (layer(id)?.on) [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
+        if (w.panel) document.getElementById("layersBtn").click();
+        E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
+        await SBV2.settled(60000);
+      }, was);
     }
 
     // ---- the TEM behind a fence: across the TEM survey, the resistivity model is painted behind the columns down the

@@ -20,6 +20,8 @@ The view, and the buttons at its right edge. Plan and 3D are one camera.
 - Drag pans, the wheel or a double-click zooms about the pointer, right-drag or Shift-drag turns and tilts about where the drag began.
 - **3** (or the button under the compass) switches plan and 3D; **N** puts north up; **H** or **Home** shows the whole site; arrows move a third of the view.
 - On glass: one finger moves, two zoom and turn.
+- The view is where you left it at the next visit. The **views** button under the others has the standard views (**1** top · **2** north · **4** east · **Shift+3** south · **5** west · **6** isometric), up to twelve views saved by name, **Fly round** (once about the target; any key or press stops it) and **Picture** (the view as a PNG).
+- A pair of numbers in the find box is a place: State Plane feet, or latitude and longitude. Enter goes there.
 
 The status line gives E, N and ground elevation under the pointer, and says *USGS 3DEP* beyond the survey.
 
@@ -68,7 +70,10 @@ The bar at the top. A tool takes clicks; a drag still moves the view. The line a
 | Text | T | type the words, then click |
 | Redline | — | draw with the button held |
 
-- A click within a few pixels of a vertex lands on it (*on …*); hold **Alt** for the ground itself. **Backspace** takes back a point; **Esc** puts the tool down; Ctrl+Z / Ctrl+Y undo and redo, one step an edit.
+- A click within a few pixels of what is drawn lands on it, and the line says which: a named point, a vertex, an *intersection*, a *midpoint*, the *perpendicular* from the last point, or the nearest point *on* a line. Hold **Alt** for the ground itself.
+- Hold **Shift** to keep the next point on a bearing, every 15° (*held to 45° · 131.7 ft*).
+- Type a point instead of clicking it — start with a digit, `@`, `-` or `.`: `6371500, 2128900` (E, N) · `39.0057, -122.6627` · `@150,75` (from the last point) · `@150<45` (150 ft at 45° counter-clockwise from east) · `80` (80 ft along the line to the pointer). Enter places it.
+- **Backspace** takes back a point; **Esc** puts the tool down; Ctrl+Z / Ctrl+Y undo and redo, one step an edit.
 - What you make is listed under My work. A card gives plan and ground length, rise and grade, area, perimeter, low and high ground; a distance's card charts the ground along it.
 - On the card: **Edit shape** (drag a point; double-click the line to add one, a point to remove it), **Rename**, **Delete**, **Change text**, and **Move**, **Copy**, **Rotate** (or type an angle), **Mirror** (original kept), **Offset** (or type a distance), **Explode**, **Join**.
 
@@ -77,7 +82,8 @@ The bar at the top. A tool takes clicks; a drag still moves the view. The line a
 From an area's card, or the Trace tool.
 
 - **Trace** (**B**): click the ground; the shape found is kept as your own. **S** cycles *a pile's edge*, *the contour round a place*, *a toe or crest*.
-- **Volume** (any area): above and below across its edge, on the finest grid covering it — Pile 1 (Fig 2) about 278 cu yd fill, −48 net. On EA's excavation bottom it adds the cut: Lot 13's limit, "850 cu yd over 22,848 sq ft".
+- **Volume** (any area): above and below across its edge, on the finest grid covering it — Pile 1 (Fig 2) about 278 cu yd fill, −48 net. **Base** changes what it is measured against: the perimeter TIN (the default), a best-fit plane, the lowest rim point, or a fixed elevation; ground below the base is the cut. **Range** gives low, best and high across five bases (Pile 1: 280 – 1,100 cu yd). **Cut/fill map** lays the ground less the base on the view, red below, blue above.
+- **Stands** (any area): every patch of canopy 6 ft or taller and over 500 sq ft inside it, each kept as an area with its canopy area and heights; one undo takes them all back. The canopy model covers the mine area only. On EA's excavation bottom it adds the cut: Lot 13's limit, "850 cu yd over 22,848 sq ft".
 - **Pad**: level at the mean ground round the edge, 3:1 slopes to daylight; cut, fill, net, disturbed ground, the daylight line and contours drawn. Change *Pad at* or *Slopes*; **Balance** finds cut = fill; **Keep daylight line** makes it an area. Kept with your own areas. A 200-ft square at E 6,371,300, N 2,129,000 (SW corner) pads at 1,382.71 ft, cutting about 2,100 and filling 2,300 cu yd; balanced at 1,382.55 ft.
 - **Sections** (a distance's card): a drawer, a drawing a station (0+00 on). *Every* 10–200 ft, *Wide* 50–400 ft. Over the excavation bottom each shows the design and the cut, with the average-end-area volume in the head. **CSV**, a row an offset.
 - **Excavation — cut against the lidar** (*Design areas*): 7,556.1 yd³ of cut; each of EA's fifteen limits gives its own beside EA's area × depth. The surface is the ground less the sheets' depth, not an EA TIN.
@@ -89,7 +95,7 @@ All on the January 2024 lidar.
 - **Raindrop** (**R**): click; the run is kept with its ground line, pipes and ponds. **S** takes the storm drains in or out. A drop in the Herman Impoundment fills it to 1,341.5 ft and leaves by the south barrel: 812.2 ft of pipe to the outfall. Drains out, it fills to the rim, 1,343.8 ft, and goes over.
 - **A broken conduit**: **Take as broken** on its card; raindrops avoid it (south barrel broken, the water takes the north). **Take as working** undoes it.
 - **Catchment** (a raindrop's card): the ground draining through the drop, as an area.
-- **Overtopping** (a water body's card, e.g. Herman Impoundment): the levels in order, and a slider raising the water. Herman: surveyed 1,336.45 ft; pipes 1,341.55 (+5.10 ft, 109.2 ac-ft); sandbag crest 1,343.54; rim 1,343.84 (160.7 ac-ft). The rim band reads in ft above the rim's low point. **Trace the discharge** follows the first way out; **Rim overflow, what if** traces the rim route as if the conduit did not carry it.
+- **Overtopping** (the card of any water body, or of an area of your own): the levels in order, a slider raising the water, and the stage–storage chart under it (**CSV**). Frog Pond leaves by its culvert at 1,415.74 ft, under its rim at 1,416.04; Green Pond by its outlet at 1,394.50. **Clear water** takes the analysis and every raindrop run away as one edit. Herman: surveyed 1,336.45 ft; pipes 1,341.55 (+5.10 ft, 109.2 ac-ft); sandbag crest 1,343.54; rim 1,343.84 (160.7 ac-ft). The rim band reads in ft above the rim's low point. **Trace the discharge** follows the first way out — for Herman both 24-in barrels, 812.2 ft of pipe; **Rim overflow, what if** traces the rim route as if the conduit did not carry it.
 - **Drainage map** (*Drainage (lidar + storm drains)*): of every drain working. With drains out or a conduit broken it says so and offers **Work it out for …** (about 10 s; 4-ft grid on a phone); **Put the pack's own back** restores it.
 - **Design storm**: **Results** beside *Design storm* opens a drawer. Pick a storm, or **A storm of one's own…** (depth, hours, Type IA / Type I / uniform, soils as mapped / all C / all D) and **Run**. **Compare**, **CSV**. 25-year 24-hour: 6.4 in over 978.49 ac, CN 82.2, 356.69 ac-ft, site peak 1,034.8 cfs; the impoundment rises 0.82 ft to 1,337.27 and stays under its pipes. Depths are marked *provisional*.
 - **Pipe capacity** (a conduit's card): Manning flowing full where size, material and a slope are known, else what is missing. Two of 27 today — the impoundment's mains, 29 cfs each, provisional (lidar ground both ends).
@@ -111,12 +117,13 @@ Through SB-9, SB-10, SB-11: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 un
 - **Resistivity — a slice at a depth**: on, it grids the 1,032 soundings (kriging, 20 ft). **Depth** or **Elevation** and a slider; *Blend between layers*; the gridding method; **Cut the ground open** (*under the view*, **Here**); **Grid**; **VTK**.
 - **Resistivity — an interval, or the top of the conductor**: **An interval** (geometric mean, along or across the layers, conductance, anisotropy) or **Top of the conductor** (depth, elevation or thickness, first below or above a resistivity).
 - **Base of waste** and **Conductive zones**: each with its settings and the sentence saying what it found.
-- **Probe**: click a TEM map where nothing else is: *TEM at this point*, the model over the nearest sounding.
+- **Probe**: click a TEM map where nothing else is: *TEM at this point*, the model over the nearest sounding. **Pin** keeps it as a point of your own carrying its depth; two or more pins **Compare** on one chart.
+- **Against the borings** (under the slice): the model read down each 2025 boring inside the survey by its logged classes. 13 holes: waste 16.6 Ω·m, native 9.56, bedrock 17.2 at the median; waste above 13.8 Ω·m at 70 % balanced accuracy. Interpreted, planning-level.
 - **Grid**: a zip of ESRI ASCII grid, EPSG:6418 `.prj` and readme. **VTK**: the whole model.
 
 ## Drawing sheets
 
-Under *Sheets (draped)*. A ticked row lies on the ground. **⤢** lays it out flat: the list has all twenty; **−**, **+**, **Fit**, wheel, pinch, drag; **On the ground** goes to the plan. With a tool in hand a click on a plan is a click on the ground, drawn back over the sheet; a title block refuses.
+Under *Sheets (draped)*. A ticked row lies on the ground. **⤢** lays it out flat: the list has all twenty; **−**, **+**, **Fit**, **Wide** (the view's width), wheel, pinch, drag; **On the ground** goes to the plan. With a tool in hand a click on a plan is a click on the ground, drawn back over the sheet; a title block refuses.
 
 ## Files
 
@@ -148,18 +155,21 @@ The panel starts closed, a card is a sheet across the bottom, and the view keeps
 | right-drag, Shift-drag | turn and tilt |
 | + · − · arrows | zoom · a third of the view |
 | N · 3 · H, Home | north up · plan or 3D · whole site |
+| 1 · 2 · 4 · Shift+3 · 5 · 6 | top · north · east · south · west · isometric |
 | / · L | find · layers |
 | G · C | ground · contours |
 | D A P R F B M T | distance, area, point, raindrop, fence, trace, dimension, text |
 | S | drains in or out · next shape |
 | Enter, double-click · Backspace | finish · last point back |
-| Alt | no snapping, held |
+| Alt · Shift | no snapping · hold a bearing, every 15° |
+| 0–9 · @ · - · . | type the next point |
 | Esc | tool down, card closed |
 | Ctrl+Z · Ctrl+Y | undo · redo |
 | ? · `` ` `` | keys · frame numbers |
 
 ## Not covered here
 
+The padlock by the **?** locks at once; the **?** panel sets the idle limit.
+
 - The hosted address: not in the sources.
-- Locking by hand or changing the idle time: no V2 control.
 - Not built (the plan's "not yet"): tree shadows; fences and poles in 3D; D-infinity; runoff depth map; storm report sheet; EA's other three surfaces; a surface of one's own; TEM sections alone; an imported CSV as its own layer.

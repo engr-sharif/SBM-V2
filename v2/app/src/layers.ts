@@ -20,8 +20,11 @@ import type { Tools, Made } from "./tools.ts";
 import { STYLES } from "./labels.ts";
 import { READ, sig2, type Reading } from "./hud.ts";
 import { STORM } from "./storm.ts";
+import { cursorAt, stageChart, stageCsv, type StageMark } from "./stagechart.ts";
+import { coordRow } from "./goto.ts";
 import type { Compute } from "./compute.ts";
-import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
+import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Probe, type Tem } from "./tem.ts";
+import { calCsv, calTable, compareChart, compareCsv, nextPinName, pinOf, pinSession, PIN_INKS, type Cal, type PinProfile } from "./temcal.ts";
 
 import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
 import { typingIn } from "./typing.ts";
@@ -137,6 +140,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
 
   // a layer that is worked out when it is switched on: the TEM slice
   const tem = attachTem(canvas, engine, compute, kick, () => render());
+  tem.onCal = c => void showCal(c);
 
   const find = el("div", "find");
   const q = el("input");
@@ -217,6 +221,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const words = query.split(/\s+/).filter(Boolean);
     let shown = 0;
     if (words.length) {
+      // a coordinate typed here is a place too, and the first one offered (goto.ts)
+      const at = coordRow(q.value, engine, kick);
+      if (at) { body.append(at); shown++; }
       void learnPlaces();
       // names that begin with what was typed first, then names that hold it; a dozen at most
       const hits = (places ?? []).filter(p => words.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(query)) - Number(a.low.startsWith(query)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })).slice(0, 12);
@@ -507,6 +514,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // ---- what the pointer is on -------------------------------------------------
   const tip = document.getElementById("tip")!;
   const card = document.getElementById("card")!;
+  /** What a card said of the TEM for whoever reads it (the suite): gone with the card it was said on. */
+  const forget = () => { for (const k of ["temcal", "pins", "pinValue"]) delete card.dataset[k]; };
   let at: [number, number] | null = null;
   let asked = false;
   let down: { x: number; y: number; t: number } | null = null;
@@ -710,6 +719,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     // the view as a picture: drawn now, read in the same breath, with whose it is written in its corner
     let figure = "";
     try {
+      engine.redraw();
       engine.frame(performance.now());
       const c = el("canvas");
       const k = Math.min(1, 1600 / canvas.width);
@@ -770,7 +780,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
 
   /** An overtopping analysis as the worker answers it. */
   type Stage = { level: number; area_ft2: number; storage_ft3: number; extra: boolean; via: string | null; rings: number[][][] };
-  type Overtop = { rows: [string, string][]; note: string; stage: Stage[]; marks: { kind: string; level: number; x: number; y: number; name: string }[]; z0: number; rim: number | null; conduit: { stage_level: number } | null; /** The rim band as a grid the engine takes: how far above the rim's low point each flooded cell near it is. */ band: { values: unknown; grid: string } | null };
+  type Overtop = { rows: [string, string][]; note: string; stage: Stage[]; marks: { kind: string; level: number; x: number; y: number; name: string; id?: string; barrels?: number; through?: string }[]; /** The levels the survey measured there, for the chart. */ levels: { level: number; name: string }[]; z0: number; rim: number | null; conduit: { stage_level: number } | null; /** The rim band as a grid the engine takes: how far above the rim's low point each flooded cell near it is. */ band: { values: unknown; grid: string } | null };
   const n1 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const n2 = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   /** The water of the analysis on the view, at one row of its table; `null` takes it away. */
@@ -796,8 +806,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** The button that works out what it takes for a body of water to overtop, and where its
    *  answer goes: the levels in the order the rising water meets them, and a slider that
    *  raises the water on the view through the table's rows. */
-  const overtopOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
-    if (!/\/gis_water$/.test(f.layer) || !engine.is_area(f.layer, f.feature)) return;
+  const overtopOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number, m?: Made) => {
+    // a water body EA mapped, or an area of one's own: its ring is where the water stands
+    if (!(/\/gis_water$/.test(f.layer) || (f.layer === WORK && m?.kind === "area")) || !engine.is_area(f.layer, f.feature)) return;
+    const water = m?.name ?? (f.name || "Water");
     const b = el("button", "", "Overtopping");
     b.title = "How far the water can rise, and where it leaves first: the storm drains, the surveyed pipes, the rim";
     const note = el("p", "note");
@@ -811,7 +823,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       try { r = await compute.run<Overtop>({ kind: "overtop", ring, ...tools.water() }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
       if (turn !== showing) return;
       b.remove();
-      if (!r) { note.textContent = `No answer: ${why}.`; table.after(note); return; }
+      if (!r) { note.textContent = `No overtopping analysis: ${why}.`; table.after(note); return; }
       const got = r;
       for (const [k, v] of got.rows) table.append(el("dt", "", k), el("dd", "", v));
       note.textContent = got.note;
@@ -833,16 +845,55 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       range.oninput = paint;
       const lift = el("div", "stage");
       lift.append(range, said);
-      table.after(lift, note);
+      // the stage table as a chart: storage and area against the level, the ways out and the surveyed levels marked,
+      // and the slider's level a cursor on it
+      const marks: StageMark[] = [
+        ...got.marks.filter(k => k.kind === "conduit" || k.kind === "rim").map(k => ({ level: k.level, kind: k.kind as "conduit" | "rim", name: k.kind === "rim" ? "rim" : (k.barrels ?? 1) > 1 ? `${k.barrels} pipes` : k.name })),
+        ...(got.levels ?? []).map(l => ({ level: l.level, kind: "survey" as const, name: l.name === "sandbag crest" ? "crest" : l.name === "pipe inverts" ? "inverts" : l.name })),
+      ];
+      const chart = el("figure", "stagechart");
+      chart.innerHTML = stageChart(got.stage, marks, water);
+      const cursor = chart.querySelector<SVGGElement>(".c");
+      const csv = el("button", "", "CSV");
+      csv.title = "The stage table as CSV";
+      csv.onclick = () => {
+        const a = el("a");
+        // the table names each level in full: the first discharge, the rim spill, what the survey measured
+        const named: StageMark[] = [
+          ...got.marks.filter(k => k.kind === "conduit").map(k => ({ level: k.level, kind: "conduit" as const, name: `first discharge · ${k.through ?? k.name}` })),
+          ...got.marks.filter(k => k.kind === "rim").map(k => ({ level: k.level, kind: "rim" as const, name: "rim spill" })),
+          ...(got.levels ?? []).map(l => ({ level: l.level, kind: "survey" as const, name: `${l.name} · surveyed Aug 2026` })),
+        ];
+        a.href = URL.createObjectURL(new Blob([stageCsv(got.stage, named, water, got.note)], { type: "text/csv" }));
+        a.download = `${water.replace(/[^\w.-]+/g, "_")}_stage_storage.csv`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      };
+      if (chart.innerHTML) chart.append(csv);
+      const place = (s: Stage) => {
+        const at = cursorAt(got.stage, s);
+        if (!cursor || !at) return;
+        cursor.setAttribute("visibility", "visible");
+        cursor.querySelector("line")!.setAttribute("x1", at.x.toFixed(1));
+        cursor.querySelector("line")!.setAttribute("x2", at.x.toFixed(1));
+        cursor.querySelector("circle")!.setAttribute("cx", at.x.toFixed(1));
+        cursor.querySelector("circle")!.setAttribute("cy", at.y.toFixed(1));
+        chart.dataset["level"] = s.level.toFixed(2);
+      };
+      range.addEventListener("input", () => place(got.stage[Number(range.value)]!));
+      table.after(lift, chart, note);
       paint();
+      place(got.stage[Number(range.value)]!);
       // where the first discharge goes from there: a drop set down at the way out, kept as a raindrop
       const out = got.marks.find(m => m.kind === "conduit");
       if (out) {
         const go = el("button", "", "Trace the discharge");
-        go.title = `Where the water leaving through ${out.name} goes: down the pipes, and on from where they let it out`;
+        // where the water leaves through parallel barrels the route is the conduit chain, every barrel in its own line
+        const barrels = (out.barrels ?? 1) > 1 && out.id;
+        go.title = `Where the water leaving ${barrels ? out.through ?? out.name : `through ${out.name}`} goes: down the pipes, and on from where they let it out`;
         go.onclick = async () => {
           go.disabled = true;
-          const id = await tools.dropAt(out.x, out.y);
+          const id = barrels ? await tools.dischargeFrom(out.id!, `${water} discharge`) : await tools.dropAt(out.x, out.y);
           if (turn !== showing) return;
           go.textContent = id ? "Traced" : "No route";
         };
@@ -853,15 +904,25 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const rim = got.marks.find(m => m.kind === "rim");
       if (rim) {
         const over = el("button", "", out ? "Rim overflow, what if" : "Trace the overflow");
-        over.title = out ? `Where the water would go over the rim at ${n2(rim.level)} ft if ${out.name} did not carry it: a what-if` : `Where the water goes over the rim at ${n2(rim.level)} ft`;
+        over.title = out ? `Where the water would go over the rim at ${n2(rim.level)} ft if ${out.through ?? out.name} did not carry it: a what-if` : `Where the water goes over the rim at ${n2(rim.level)} ft`;
         over.onclick = async () => {
           over.disabled = true;
-          const id = await tools.dropAt(rim.x, rim.y, { block: ring, name: `${f.name || "Water"} rim overflow${out ? " · what-if" : ""}` });
+          const id = await tools.dropAt(rim.x, rim.y, { block: ring, name: `${water} rim overflow${out ? " · what-if" : ""}` });
           if (turn !== showing) return;
           over.textContent = id ? "Traced" : "No route";
         };
         acts.append(over);
       }
+      // the analysis and every route traced, taken away together: one undo brings the routes back
+      const clear = el("button", "", "Clear water");
+      clear.dataset["act"] = "clearwater";
+      clear.title = "Close this analysis and take away every raindrop run with it, as one undo";
+      clear.onclick = () => {
+        const n = tools.clearRuns();
+        card.hidden = true;
+        tools.say(n ? `${n === 1 ? "One water route" : `${n} water routes`} cleared with the analysis.` : "Analysis closed: no water routes to clear.");
+      };
+      acts.append(clear);
     };
     acts.append(b);
   };
@@ -927,9 +988,117 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.classList.add("haslog");
   };
 
-  /** What the TEM model says down a point: its card. */
-  async function probeAt(x: number, y: number): Promise<void> {
+  /** A text the page made, handed over as a file. */
+  const saveText = (name: string, text: string, type = "text/csv") => {
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  /** The card's head: what it is, a line under it, and the close. */
+  const headOf = (what: string, sub: string) => {
+    const head = el("header");
+    head.append(el("b", "", what), el("span", "", sub));
+    const close = el("button", "close", "×");
+    close.onclick = () => { card.hidden = true; };
+    head.append(close);
+    return head;
+  };
+  /** A card that is no feature's: the view's mark and any analysis's water go. */
+  const freshCard = (): number => {
     const turn = ++showing;
+    forget();
+    stageOn(null);
+    earth.cardGone();
+    card.classList.remove("haslog");
+    card.hidden = false;
+    card.replaceChildren();
+    return turn;
+  };
+
+  /** The model against the 2025 borings: its card. */
+  async function showCal(c: Cal | string): Promise<void> {
+    freshCard();
+    if (engine.marked().some(n => n > 0)) { engine.unmark(); kick(); }
+    card.append(headOf("TEM against the borings", "2025 borings · TEM2Go soundings, May 2026"));
+    const table = el("dl");
+    card.append(table);
+    if (typeof c === "string") { table.append(el("dt", "", "No answer"), el("dd", "", c)); tools.say(`No calibration: ${c}.`); return; }
+    card.dataset["temcal"] = String(c.holes.length);
+    const said = el("p", "said", c.said);
+    card.insertBefore(said, table);
+    for (const [k, v] of c.rows) table.append(el("dt", "", k), el("dd", "", v));
+    const holes = el("div", "holes");
+    holes.innerHTML = calTable(c);
+    table.after(holes);
+    const note = el("p", "note", c.note);
+    holes.after(note);
+    const acts = el("div", "acts");
+    const csv = el("button", "", "CSV");
+    csv.title = "Boring by boring, the classes pooled and the threshold, as a table";
+    csv.onclick = () => saveText(`tem_against_borings_${c.model.method}.csv`, calCsv(c));
+    acts.append(csv);
+    note.after(acts);
+  }
+
+  /** The user's own points that are kept TEM probes, with where each was read. */
+  const pins = () => tools.made().map((m, i) => ({ m, i, at: m.kind === "point" ? pinOf(m.rows) : null })).filter(p => p.at !== null) as { m: Made; i: number; at: { depth: number; elev: number | null } }[];
+  /** Keep the probe that is open: a point of the user's own carrying the depth it was read at. One edit. */
+  const pinProbe = (p: Probe) => {
+    const name = nextPinName(tools.made().map(m => m.name));
+    const said = JSON.parse(engine.work_open(pinSession(p.x, p.y, name, p.depth_ft, p.ground_ft - p.depth_ft))) as { took?: number; why?: string };
+    if (!said.took) { tools.say(`Not pinned: ${said.why ?? "the point could not be kept"}.`); return; }
+    tools.touched();
+    const made = tools.made();
+    const i = made.length - 1;
+    tools.say(`Pinned as ${name}.`);
+    void show([{ layer: WORK, label: "Measurements", feature: i, name: made[i]!.name, px: 0, inside: false, props: null }]);
+  };
+  /** Every pin's model down its point, on one chart: its card. */
+  async function comparePins(): Promise<void> {
+    const turn = freshCard();
+    if (engine.marked().some(n => n > 0)) { engine.unmark(); kick(); }
+    card.append(headOf("TEM pins", "the model down each pinned point"));
+    const table = el("dl");
+    card.append(table);
+    const all = pins();
+    if (all.length < 2) { table.append(el("dt", "", "Pins"), el("dd", "", `${all.length} pinned: two or more are compared`)); return; }
+    table.append(el("dt", "", "Reading"), el("dd", "", "…"));
+    const read = await Promise.all(all.map(q => tem.probe(q.m.at[0], q.m.at[1], { depth: q.at.depth })));
+    if (turn !== showing) return;
+    table.replaceChildren();
+    const got: PinProfile[] = [];
+    read.forEach((p, k) => {
+      const q = all[k]!;
+      if (typeof p === "string") { table.append(el("dt", "", q.m.name), el("dd", "", p)); return; }
+      got.push({ name: q.m.name, ink: PIN_INKS[got.length % PIN_INKS.length]!, depth_ft: p.depth_ft, value: p.value, top_ft: p.profile.top_ft, bot_ft: p.profile.bot_ft, model: p.profile.model, x: p.x, y: p.y, ground_ft: p.ground_ft, near: { id: p.near.id, dist_ft: p.near.dist_ft } });
+    });
+    card.dataset["pins"] = String(got.length);
+    if (!got.length) return;
+    const fig = el("figure", "sounding compare");
+    fig.innerHTML = compareChart(got, 300, 220);
+    card.insertBefore(fig, table);
+    for (const g of got) {
+      const dt = el("dt");
+      const sw = el("i", "sw");
+      sw.style.background = g.ink;
+      dt.append(sw, g.name);
+      table.append(dt, el("dd", "", `${g.value === null ? "—" : `${g.value >= 100 ? g.value.toFixed(0) : g.value >= 10 ? g.value.toFixed(1) : g.value.toFixed(2)} Ω·m`} · ${g.depth_ft.toFixed(g.depth_ft % 1 ? 1 : 0)} ft down · ${g.near.id} ${Math.round(g.near.dist_ft)} ft away`));
+    }
+    table.after(el("p", "note", "the model as it stands now, each at the depth its pin was read · interpolated · interpreted, planning-level"));
+    const acts = el("div", "acts");
+    const csv = el("button", "", "CSV");
+    csv.title = "Every pin's model down its point, layer by layer, as a table";
+    csv.onclick = () => saveText("tem_pins.csv", compareCsv(got));
+    acts.append(csv);
+    card.append(acts);
+  }
+
+  /** What the TEM model says down a point: its card. `at` reads it at a depth of its own (a pin's), not the slice's; `pinned` says it is a pin's already. */
+  async function probeAt(x: number, y: number, at?: { depth: number }, pinned?: string): Promise<void> {
+    const turn = ++showing;
+    forget();
     stageOn(null);
     card.classList.remove("haslog");
     card.hidden = false;
@@ -938,14 +1107,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     kick();
     card.replaceChildren();
     const head = el("header");
-    head.append(el("b", "", "TEM at this point"), el("span", "", `E ${Math.round(x).toLocaleString("en-US")}  N ${Math.round(y).toLocaleString("en-US")}`));
+    head.append(el("b", "", pinned ?? "TEM at this point"), el("span", "", `E ${Math.round(x).toLocaleString("en-US")}  N ${Math.round(y).toLocaleString("en-US")}`));
     const close = el("button", "close", "×");
     close.onclick = () => { card.hidden = true; };
     head.append(close);
     const table = el("dl");
     table.append(el("dt", "", "Reading"), el("dd", "", "…"));
     card.append(head, table);
-    const p = await tem.probe(x, y);
+    const p = await tem.probe(x, y, at);
     if (turn !== showing) return;
     table.replaceChildren();
     if (typeof p === "string") { table.append(el("dt", "", "No reading"), el("dd", "", p)); return; }
@@ -961,6 +1130,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     go.title = "The nearest sounding's own card";
     go.onclick = () => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(q => q.model); if (l) goTo({ layer: l.id, i: p.near.feature, name: p.near.id }, l); };
     acts.append(go);
+    // the probe can be kept: a point of the user's own that carries the depth it was read at
+    if (!pinned) {
+      const keep = el("button", "", "Pin");
+      keep.title = "Keep this probe as a point of your own, at this depth: its card reads the model there as it stands";
+      keep.disabled = p.value === null;
+      keep.onclick = () => pinProbe(p);
+      acts.prepend(keep);
+    }
     card.insertBefore(acts, table.nextSibling);
   }
 
@@ -968,6 +1145,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   async function show(found: Found[], which = 0): Promise<void> {
     const f = found[which];
     const turn = ++showing;
+    forget();
     // the water of an analysis belongs to the card that asked for it
     stageOn(null);
     cutFillOff();
@@ -1013,6 +1191,21 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const m = tools.made()[f.feature];
       if (!m) { card.hidden = true; return; }
       for (const [k, v] of m.rows) table.append(el("dt", "", k), el("dd", "", v));
+      // a kept TEM probe: what the model says there now, at the depth it was read
+      const pin = m.kind === "point" ? pinOf(m.rows) : null;
+      if (pin) {
+        const now = el("dl", "pin");
+        now.append(el("dt", "", "TEM now"), el("dd", "", "…"));
+        card.insertBefore(now, table);
+        void tem.probe(m.at[0], m.at[1], { depth: pin.depth }).then(p => {
+          if (turn !== showing) return;
+          now.replaceChildren();
+          if (typeof p === "string") { now.append(el("dt", "", "TEM now"), el("dd", "", p)); return; }
+          // the slice's row is this pin's own depth here
+          for (const [k, v] of p.rows) if (k !== "Down the point") now.append(el("dt", "", k === "At the slice" ? "TEM now" : k), el("dd", "", v));
+          card.dataset["pinValue"] = p.value === null ? "" : String(p.value);
+        });
+      }
       const chart = m.kind === "distance" ? profileChart(engine, m.id, kick) : null;
       if (chart) card.insertBefore(chart, table);
       // a photograph's card is its picture first
@@ -1031,6 +1224,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ed.onclick = () => { tools.edit(m.id); card.hidden = true; };
       // a raindrop's run is what its trace found: it is not reshaped by hand
       if (m.kind === "raindrop") acts.append(ren, del); else acts.append(ed, ren, del);
+      if (pin) {
+        const prof = el("button", "", "Profile");
+        prof.title = "The model down this point, over what the nearest sounding measured";
+        prof.onclick = () => void probeAt(m.at[0], m.at[1], { depth: pin.depth }, m.name);
+        acts.prepend(prof);
+        const n = pins().length;
+        if (n >= 2) {
+          const cmp = el("button", "", `Compare ${n} pins`);
+          cmp.title = "Every pin's model down its point, on one chart";
+          cmp.onclick = () => void comparePins();
+          acts.prepend(cmp);
+        }
+      }
       // a raindrop: the ground that drains through where it set down, kept as an area
       if (m.kind === "raindrop") {
         const c = el("button", "", "Catchment");
@@ -1086,6 +1292,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       volumeOf(f, acts, table, turn);
       if (m.kind === "area") padOf(f, acts, table, turn, m);
       if (m.kind === "area") standsOf(f, acts);
+      if (m.kind === "area") overtopOf(f, acts, table, turn, m);
       if (m.kind === "distance" && m.pts) earth.sections(m.pts, m.id, m.name, m.sections, acts);
       card.insertBefore(acts, table.nextSibling);
       return;

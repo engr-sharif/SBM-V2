@@ -107,6 +107,14 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card .sounding { margin: 0; padding: 8px 12px 0; }
 #card .sounding svg { display: block; width: 100%; height: auto; }
 #card .sounding text { font: 10px var(--mono); fill: var(--dim); }
+/* the TEM against the borings, and the pins compared */
+#card .said { margin: 0; padding: 8px 12px 0; font-size: 12px; line-height: 1.4; color: var(--text); }
+#card .holes { padding: 0 12px 8px; max-height: 240px; overflow-y: auto; }
+#card table.temcal caption { caption-side: top; text-align: left; font-size: 10.5px; color: var(--dim); padding-bottom: 3px; }
+#card table.temcal { font-size: 10.5px; }
+#card table.temcal th, #card table.temcal td { padding-left: 3px; padding-right: 3px; }
+#card dl.pin { border-bottom: 1px solid var(--line); }
+#card dt .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 #card .profile p { margin: 2px 0 0; font: 11.5px/1.4 var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
 #card .note { margin: 0; padding: 0 12px 10px; font-size: 11px; line-height: 1.4; color: var(--dim); }
 #card .acts button:disabled { opacity: 0.6; cursor: default; }
@@ -606,3 +614,55 @@ body.sectioned:not(.stood) #layers > header { position: sticky; top: 0; z-index:
 /* the graphics taken away: said over the view, with the way on */
 #fatal.lost { background: rgba(11, 16, 19, 0.86); z-index: 20; }
 #fatal.lost button { border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-radius: 8px; padding: 7px 16px; font: 500 13px/1.2 var(--sans); cursor: pointer; }
+/* an overtopping analysis's stage–storage chart: storage solid, area dashed, the ways out and the surveyed levels as rules */
+#card .stagechart { margin: 0; padding: 4px 12px 2px; }
+#card .stagechart svg { display: block; width: 100%; height: auto; }
+#card .stagechart text { font: 10px var(--mono); fill: var(--dim); }
+#card .stagechart .x { stroke: var(--line); }
+#card .stagechart .st { fill: none; stroke: #ffd166; stroke-width: 1.6; stroke-linejoin: round; }
+#card .stagechart .ar { fill: none; stroke: #7cc4ff; stroke-width: 1.2; stroke-dasharray: 4 3; }
+#card .stagechart .d { fill: #ffd166; stroke: #10161a; stroke-width: 0.8; }
+#card .stagechart .r { stroke-width: 1; }
+#card .stagechart .r.rim { stroke: #ff4d3d; }
+#card .stagechart .r.conduit { stroke: #7cc4ff; }
+#card .stagechart .r.survey { stroke: #7cc4ff; stroke-dasharray: 3 3; }
+#card .stagechart .rn.rim { fill: #ff8a7d; }
+#card .stagechart .rn.conduit, #card .stagechart .rn.survey { fill: #9fd3ff; }
+#card .stagechart .c line { stroke: #fff; stroke-opacity: 0.7; stroke-width: 1; }
+#card .stagechart .c circle { fill: #fff; }
+#card .stagechart button { display: block; margin: 2px 0 0 auto; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 1px 8px; font: 400 10.5px/1.2 var(--sans); cursor: pointer; }
+
+/* ---- the views: one button beside the view's own, and what it opens (views.ts) ---- */
+#viewsBtn[aria-expanded="true"] { color: var(--accent); }
+#views { position: absolute; right: 70px; top: 50%; transform: translateY(-50%); width: 236px; max-width: calc(100% - 84px); max-height: calc(100% - 130px); overflow-y: auto; padding: 4px 12px 12px; z-index: 5; scrollbar-width: thin; }
+#views[hidden] { display: none; }
+#views h3 { margin: 10px 0 6px; font: 600 10.5px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+#views button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 5px 0; font: 500 11.5px/1.2 var(--sans); cursor: pointer; }
+#views button:hover { background: rgba(255, 255, 255, 0.12); }
+#views button:focus-visible, #lockBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#views .std { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+#views .saved { display: flex; flex-direction: column; gap: 3px; }
+#views .saved p { margin: 0; font-size: 12px; color: var(--dim); }
+#views .saved div { display: flex; gap: 4px; }
+#views .saved .go { flex: 1; min-width: 0; padding: 5px 8px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#views .saved .x { flex: none; width: 26px; color: var(--dim); }
+#views .saved .x:hover { color: var(--warn); }
+#views form { display: flex; gap: 4px; margin-top: 6px; }
+#views form input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--text); font: 400 12px/1.2 var(--sans); outline: none; user-select: text; -webkit-user-select: text; }
+#views form input::placeholder { color: var(--dim); }
+#views form input:focus { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+#views form button { flex: none; padding: 5px 11px; }
+#views .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+#views #flyRound[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--accent); }
+/* the padlock beside the "?", the idle limit in its panel, and the line that says a lock is about to fall (lock.ts) */
+#lockBtn { margin-left: 2px; align-self: center; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--dim); cursor: pointer; padding: 0; }
+#lockBtn:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+#keys .lock { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
+#keys .lock select { background: rgba(255, 255, 255, 0.05); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#idleWarn { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); padding: 7px 13px; font-size: 12.5px; pointer-events: none; z-index: 8000; white-space: nowrap; max-width: calc(100% - 28px); overflow: hidden; text-overflow: ellipsis; }
+#idleWarn[hidden] { display: none; }
+/* a coordinate in the find box says its own whole length: what kind it is goes beside it, or under it where there is no room */
+#layers .coord .place { flex-wrap: wrap; row-gap: 1px; }
+#layers .coord .place span { max-width: none; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#layers .coord .place em { flex: 1 0 auto; }
+#layers .coord .none { margin: 4px 12px; }

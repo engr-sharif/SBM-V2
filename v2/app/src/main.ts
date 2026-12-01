@@ -13,6 +13,9 @@ import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
+import { attachViews } from "./views.ts";
+import { attachLock } from "./lock.ts";
+import { siteIs, type Box } from "./goto.ts";
 import { attachOffline } from "./offline.ts";
 import { attachDrainLive } from "./drainlive.ts";
 import { attachSection, type Section } from "./section.ts";
@@ -84,7 +87,7 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   const entries = Engine.bundle_entries(boot) as (string | Uint8Array)[];
   const manifest = new TextDecoder().decode(entries[1] as Uint8Array);
   engine.set_manifest(manifest);
-  const layers = (JSON.parse(manifest) as { layers: Record<string, { kind: string }> }).layers;
+  const { layers, extent = null } = JSON.parse(manifest) as { layers: Record<string, { kind: string }>; extent?: number[] };
   const heights = new Set(Object.keys(layers).filter(k => layers[k]!.kind === "height"));
   const software = SOFTWARE.test(engine.backend()) || (/WebGpu/.test(engine.backend()) && (await softwareGpu()));
   engine.set_options(Number(q.get("px")) || (software ? 3 : 2), Number(q.get("z")) || 1, q.has("tint"), !q.has("noimg"));
@@ -100,7 +103,7 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   await Promise.all(taking);
   stream.feed(Infinity);
   engine.frame(performance.now());
-  return { engine, stream, compute: new Compute(transport, manifest), software };
+  return { engine, stream, compute: new Compute(transport, manifest), software, extent };
 }
 
 async function start(): Promise<void> {
@@ -147,7 +150,7 @@ async function start(): Promise<void> {
     up = await bringUp(canvas, transport, boot, true, dpr, kick);
     T["fallback"] = 1;
   }
-  const { engine, stream, compute, software } = up;
+  const { engine, stream, compute, software, extent } = up;
   // a WebGL context the browser takes away does not come back by itself: the engine's own buffers went with it
   // (and it is not asked back: a context restored is an empty one, which the engine would go on drawing into with what it made in the old)
   canvas.addEventListener("webglcontextlost", () => lost());
@@ -167,7 +170,9 @@ async function start(): Promise<void> {
   section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
   const storm = attachStorm(stream, compute);
   const locate = attachLocate(engine, kick, tools.say);
-  const offline = attachOffline(engine, attachKeys().panel);
+  const keys = attachKeys();
+  const offline = attachOffline(engine, keys.panel);
+  const lock = attachLock(g, keys.panel);
   const logsheet = attachLogSheet(engine, stream, kick);
   sheets = attachSheets(engine, stream, kick, tools);
   const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
@@ -177,6 +182,10 @@ async function start(): Promise<void> {
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
+  // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
+  // drawn anything; a coordinate typed in the find box is held to the same surveyed box
+  siteIs(extent && extent.length === 4 ? (extent as Box) : null);
+  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, redraw: () => engine.redraw() });
 
   // the page's panels, as the engine needs to know them: no name is placed under one
   const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
@@ -207,6 +216,7 @@ async function start(): Promise<void> {
       frames++;
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
       ground.frame();
+      views.frame();
       lastDrawn = t;
       stream.request();
     } else {
@@ -230,7 +240,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     /** The report sheet of what has been made, as the document its button prints. */

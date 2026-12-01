@@ -530,7 +530,7 @@ fn overtopping_from_the_pack_s_tiles_is_the_analysis_of_the_whole_rasters() {
     let (r, _) = run(&mut host(&pack), &pack, &serde_json::json!({ "kind": "overtop", "ring": water_ring("Herman Impoundment") }).to_string());
     let row = |k: &str| r["rows"].as_array().unwrap().iter().find(|x| x[0] == k).map(|x| x[1].as_str().unwrap().to_string()).unwrap_or_default();
     assert_eq!(row("Water level"), "1,336.45 ft · surveyed Aug 2026 (lidar 1,336.58)");
-    assert_eq!(row("First discharge"), "1,341.55 ft · +5.10 ft · 109.2 ac-ft · through herman pipe s");
+    assert_eq!(row("First discharge"), "1,341.55 ft · +5.10 ft · 109.2 ac-ft · through the two 24-in pipes");
     assert_eq!(row("Sandbag crest"), "1,343.54 ft · +7.09 ft · 153.8 ac-ft");
     assert!(row("Rim spill").starts_with("1,343.84 ft · +7.39 ft · 160.7 ac-ft"), "{}", row("Rim spill"));
     // a ring over no water is refused in words
@@ -891,6 +891,104 @@ fn the_whole_tem_model_is_handed_over_for_a_file() {
     let before = h.gridded();
     let _ = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":20}}"#);
     assert_eq!(h.gridded(), before);
+}
+
+/// Any pond, and any ring: Frog Pond and Green Pond land on the levels the current app records
+/// (the conduits first, then the rim), and a ring of the user's own drawn as EA's polygon — the other
+/// way round, without its closing point — is the same analysis. The survey's facts go only where the
+/// surveyed water-level shot is inside the ring.
+#[test]
+fn any_pond_and_any_ring_of_one_s_own_is_the_same_analysis() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let r2 = |v: &serde_json::Value| (v.as_f64().unwrap() * 100.0).round() / 100.0;
+    for (name, conduit, level, rim) in [("Frog Pond", "pond_culvert", 1415.74, 1416.04), ("Green Pond", "green_outlet", 1394.50, 1399.14)] {
+        let ring = water_ring(name);
+        let (a, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "overtop", "ring": ring }).to_string());
+        assert_eq!(a["conduit"]["id"], conduit, "{name}: the first way out");
+        assert_eq!(r2(&a["conduit"]["level"]), level, "{name}: where it leaves through {conduit}");
+        assert_eq!(r2(&a["rim"]), rim, "{name}: the rim spill");
+        assert_eq!(a["surveyed"], false, "{name}: the survey's water-level shot is not in it");
+        assert!(a["levels"].as_array().unwrap().is_empty(), "{name}: no surveyed levels to mark");
+        let first = a["rows"].as_array().unwrap().iter().find(|x| x[0] == "First discharge").unwrap()[1].as_str().unwrap().to_string();
+        assert!(!first.contains("through the "), "{name}: one conduit, by name: {first}");
+        // a ring of one's own: the same outline the other way round, and open
+        let mut own: Vec<[f64; 2]> = ring.clone();
+        if own.first() == own.last() {
+            own.pop();
+        }
+        own.reverse();
+        let (b, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "overtop", "ring": own }).to_string());
+        for k in ["z0", "rim", "storage_ft3", "area_ft2", "surveyed"] {
+            assert_eq!(a[k], b[k], "{name}: {k} from a ring of one's own");
+        }
+        assert_eq!(a["conduit"], b["conduit"], "{name}: the first way out from a ring of one's own");
+        let (sa, sb) = (a["stage"].as_array().unwrap(), b["stage"].as_array().unwrap());
+        assert_eq!(sa.len(), sb.len(), "{name}: stage rows");
+        for (x, y) in sa.iter().zip(sb) {
+            assert_eq!((&x["level"], &x["storage_ft3"], &x["area_ft2"]), (&y["level"], &y["storage_ft3"], &y["area_ft2"]), "{name}: a stage row");
+        }
+        println!("{name}: {} at {level}, rim {rim}, {} stage rows, the same from a ring of one's own", conduit, sa.len());
+    }
+}
+
+/// The impoundment leaves through its two 24-in barrels: the card says two, the route is the conduit
+/// chain with both barrels in their own drawn lines, and the pipe length is the spine's alone.
+#[test]
+fn the_impoundment_s_discharge_is_both_barrels_and_the_spine_s_length() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (o, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "overtop", "ring": water_ring("Herman Impoundment") }).to_string());
+    let mark = o["marks"].as_array().unwrap().iter().find(|m| m["kind"] == "conduit").expect("a conduit spill");
+    assert_eq!((mark["id"].as_str(), mark["barrels"].as_u64(), mark["through"].as_str()), (Some("herman_pipe_s"), Some(2), Some("the two 24-in pipes")));
+    assert_eq!(mark["parallel"], serde_json::json!(["herman_pipe_n"]));
+    let row = |k: &str| o["rows"].as_array().unwrap().iter().find(|x| x[0] == k).map(|x| x[1].as_str().unwrap().to_string()).unwrap_or_default();
+    assert!(row("Rim spill").ends_with("2.29 ft above the two 24-in pipes"), "{}", row("Rim spill"));
+    assert!(o["stage"].as_array().unwrap().iter().any(|s| s["via"] == "the two 24-in pipes"), "the slider says the water leaves through both");
+    let levels: Vec<(f64, String)> = o["levels"].as_array().unwrap().iter().map(|l| ((l["level"].as_f64().unwrap() * 100.0).round() / 100.0, l["name"].as_str().unwrap().to_string())).collect();
+    assert_eq!(levels, vec![(1341.55, "pipe inverts".to_string()), (1343.54, "sandbag crest".to_string())]);
+    let (d, _) = run(&mut h, &pack, r#"{"kind":"discharge","id":"herman_pipe_s"}"#);
+    let legs = d["flow"]["legs"].as_array().unwrap();
+    let ids: Vec<&str> = legs.iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(&ids[..4], &["herman_pipe_s", "herman_pipe_n", "herman_main_s", "herman_main_n"], "the spine with each barrel beside it");
+    assert!(legs[..4].iter().all(|l| l["name"] == "two 24-in pipes"), "the barrels said once, as two");
+    assert_eq!((legs[0]["at"].as_u64(), legs[1]["at"].as_u64(), legs[2]["at"].as_u64(), legs[3]["at"].as_u64()), (Some(0), Some(0), Some(1), Some(1)));
+    assert_eq!(d["flow"]["pipe_ft"].as_f64(), Some(812.2), "the spine's length: the water goes down it once");
+    assert_eq!(d["chain"]["words"], "through the two 24-in pipes");
+    assert_eq!(d["chain"]["spine"], serde_json::json!(["herman_pipe_s", "herman_main_s"]));
+    assert_eq!(d["chain"]["parallel"], serde_json::json!([["herman_pipe_n", "herman_main_n"]]));
+    assert_eq!(d["flow"]["outfall"], true);
+    // each barrel follows its own drawn line, the two 2.35 ft apart, not a straight line from end to end
+    let net = network();
+    let line = |id: &str| net.links.iter().find(|l| l.id == id).unwrap().pts.clone();
+    for (l, id) in legs[2..4].iter().zip(["herman_main_s", "herman_main_n"]) {
+        let pts: Vec<[f64; 2]> = serde_json::from_value(l["pts"].clone()).unwrap();
+        let drawn = line(id);
+        assert!(pts.len() >= drawn.len(), "{id}: its drawn line ({} of {} points)", pts.len(), drawn.len());
+        let far = drawn.iter().map(|q| pts.iter().map(|p| (p[0] - q[0]).hypot(p[1] - q[1])).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
+        assert!(far < 0.01, "{id}: every drawn vertex is on the leg ({far} ft)");
+    }
+    // nothing over the ground before the outfall: the chain's own points are its two outlets
+    let pts: Vec<[f64; 2]> = serde_json::from_value(d["pts"].clone()).unwrap();
+    assert!(pts.len() >= 3);
+    println!("discharge: {} legs, {} ft in pipes, {} ft over the ground after, ends {}", legs.len(), d["flow"]["pipe_ft"], d["flow"]["length_ft"], d["flow"]["end"]);
+    // one conduit is one conduit, by name, and its chain runs on through what follows it
+    let (f, _) = run(&mut h, &pack, r#"{"kind":"discharge","id":"pond_culvert"}"#);
+    assert_eq!(f["chain"]["parallel"], serde_json::json!([]));
+    assert_eq!(f["flow"]["legs"][0]["id"], "pond_culvert");
+    assert!(f["chain"]["words"].as_str().unwrap().starts_with("through "));
+    // a conduit that is not there, or is taken not to work, is refused in words
+    let id = h.start(r#"{"kind":"discharge","id":"herman_pipe_s","broken":["herman_pipe_s"]}"#).unwrap();
+    let mut said = String::new();
+    for _ in 0..100 {
+        match h.step(id) {
+            Step::Need(names) => names.iter().for_each(|n| h.put(n, &std::fs::read(pack.join(format!("{n}.bin"))).unwrap()).unwrap()),
+            Step::More => {}
+            Step::Done(_) => break,
+            Step::Fail(why) => { said = why; break; }
+        }
+    }
+    assert!(said.contains("taken not to work"), "{said}");
 }
 
 /// A what-if from the rim: a drop set down on the impoundment's rim spill, with the impoundment
@@ -1284,4 +1382,113 @@ fn canopy_stands_are_the_javascript_s() {
     }
     println!("{rings} areas with stands, {stands} stands, {values} values compared, worst difference {worst:e}");
     assert!(rings >= 3);
+}
+
+// ------------------------------------------------------- the TEM against the borings
+
+/// The TEM model against the 2025 borings, with the numbers the current app
+/// records (its handover file, v36 phase 5): kriging at 20 ft, 13 holes;
+/// waste 16.6 Ω·m (IQR 9.9–22.4), native 9.6 (6.7–13.1), bedrock 17.2
+/// (11.0–29.4); waste ABOVE 13.8 Ω·m at 70 % balanced accuracy.
+#[test]
+fn the_tem_against_the_borings_answers_the_recorded_numbers() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let (c, files) = run(&mut h, &pack, r#"{"kind":"temcal"}"#);
+    assert_eq!((files, h.gridded()), (45, 1), "every boring's log, the soundings, and one gridding");
+    let holes = c["holes"].as_array().unwrap();
+    let k = |cls: &str, what: &str| c["classes"][cls][what].as_f64().unwrap();
+    let r1 = |v: f64| sbmm_kernels::js_to_fixed(v, 1);
+    println!(
+        "TEM against the borings: {} holes; waste {:.4} ({:.4}–{:.4}), native {:.4} ({:.4}–{:.4}), bedrock {:.4} ({:.4}–{:.4}); waste {} {:.4} at {:.4}",
+        holes.len(), k("waste", "median"), k("waste", "p25"), k("waste", "p75"), k("native", "median"), k("native", "p25"), k("native", "p75"),
+        k("bedrock", "median"), k("bedrock", "p25"), k("bedrock", "p75"), c["threshold"]["dir"], c["threshold"]["rho"].as_f64().unwrap(), c["threshold"]["acc"].as_f64().unwrap()
+    );
+    assert_eq!(holes.len(), 13);
+    assert_eq!([r1(k("waste", "median")), r1(k("waste", "p25")), r1(k("waste", "p75"))], [16.6, 9.9, 22.4]);
+    assert_eq!([r1(k("native", "median")), r1(k("native", "p25")), r1(k("native", "p75"))], [9.6, 6.7, 13.1]);
+    assert_eq!([r1(k("bedrock", "median")), r1(k("bedrock", "p25")), r1(k("bedrock", "p75"))], [17.2, 11.0, 29.4]);
+    assert_eq!((c["threshold"]["dir"].as_str(), r1(c["threshold"]["rho"].as_f64().unwrap()), sbmm_kernels::js_round(c["threshold"]["acc"].as_f64().unwrap() * 100.0)), (Some("above"), 13.8, 70.0));
+    assert_eq!(c["said"].as_str().unwrap(), "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy");
+    assert!(c["note"].as_str().unwrap().contains("interpreted, planning-level"));
+    // the holes in the order the source lists them, each read beside its nearest sounding
+    let ids: Vec<&str> = holes.iter().map(|x| x["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_by(|a, b| sbmm_compute::tem::hole_order(a, b));
+    assert_eq!(ids, sorted);
+    assert!(holes.iter().all(|x| x["sounding"].as_str().is_some_and(|s| !s.is_empty()) && x["sounding_ft"].as_f64().unwrap() < 60.0));
+    // asked again, nothing is fetched and nothing gridded again
+    let (_, files) = run(&mut h, &pack, r#"{"kind":"temcal"}"#);
+    assert_eq!((files, h.gridded()), (0, 1));
+}
+
+/// A host over the real pack less some of its chunks.
+fn host_without(pack: &PathBuf, gone: impl Fn(&str) -> bool) -> Host {
+    let boot = std::fs::read(pack.join("boot.bin")).unwrap();
+    let entries = sbmm_core::pack::read_bundle(&boot).unwrap();
+    let mut m: serde_json::Value = serde_json::from_slice(entries.iter().find(|e| e.0 == "manifest").unwrap().1).unwrap();
+    m["chunks"].as_object_mut().expect("the manifest lists its chunks").retain(|k, _| !gone(k));
+    Host::new(&m.to_string()).unwrap()
+}
+
+/// What the calibration says when it has nothing to read: no model, no logs.
+#[test]
+fn the_tem_against_the_borings_says_why_it_cannot_be() {
+    let Some(pack) = pack() else { return };
+    let mut h = host_without(&pack, |k| k == "g/tem");
+    assert_eq!(ends(&mut h, &pack, r#"{"kind":"temcal"}"#), Step::Fail("this pack has no TEM soundings".into()));
+    let mut h = host_without(&pack, |k| k.starts_with("l/"));
+    assert_eq!(ends(&mut h, &pack, r#"{"kind":"temcal"}"#), Step::Fail("this pack has no boring logs to read the model against".into()));
+    let mut h = host(&pack);
+    assert!(h.start(r#"{"kind":"temcal","method":"spline"}"#).unwrap_err().contains("no such way of gridding"));
+}
+
+/// The calibration against the current app's own code (`calibrate()` cut out
+/// of js/geophys.js, over js/compute.js's `tem`), value by value: ignored
+/// unless `SBMM_JS_REF_TEMCAL` names the output of tests/support/temcal_ref.mjs.
+///
+/// ```text
+/// node v2/crates/sbmm-compute/tests/support/temcal_ref.mjs /tmp/temcal/temcal_ref.json
+/// SBMM_JS_REF_TEMCAL=/tmp/temcal/temcal_ref.json cargo test -p sbmm-compute --release --test pack -- --ignored temcal --nocapture
+/// ```
+#[test]
+#[ignore = "needs SBMM_JS_REF_TEMCAL: the output of tests/support/temcal_ref.mjs"]
+fn temcal_against_the_current_app() {
+    let Some(pack) = pack() else { return };
+    let p = std::env::var("SBMM_JS_REF_TEMCAL").expect("set SBMM_JS_REF_TEMCAL");
+    let refv: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let mut h = host(&pack);
+    let same = |what: &str, a: &serde_json::Value, b: &serde_json::Value| {
+        // a number the same to the bit, or both absent
+        match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) => assert_eq!(x.to_bits(), y.to_bits(), "{what}: {x} against the current app's {y}"),
+            _ => assert!(a.is_null() && b.is_null(), "{what}: {a} against the current app's {b}"),
+        }
+    };
+    for run_ in refv["runs"].as_array().unwrap() {
+        let (method, blend) = (run_["method"].as_str().unwrap(), run_["blend"].as_bool().unwrap());
+        let (c, _) = run(&mut h, &pack, &format!(r#"{{"kind":"temcal","method":"{method}","blend":{blend}}}"#));
+        let (ours, theirs) = (c["holes"].as_array().unwrap(), run_["holes"].as_array().unwrap());
+        assert_eq!(ours.len(), theirs.len(), "{method}: holes");
+        for (a, b) in ours.iter().zip(theirs) {
+            assert_eq!((a["id"].as_str(), a["sounding"].as_str()), (b["id"].as_str(), b["sounding"].as_str()));
+            for k in ["native_ft", "rock_ft", "depth_ft", "sounding_ft"] {
+                same(&format!("{method} {} {k}", b["id"]), &a[k], &b[k]);
+            }
+            for cls in sbmm_compute::tem::CLASSES {
+                same(&format!("{method} {} {cls}", b["id"]), &a["med"][cls], &b["med"][cls]);
+                assert_eq!(a["n"][cls].as_u64().unwrap_or(0), b["n"][cls].as_u64().unwrap_or(0), "{method} {} {cls} feet", b["id"]);
+            }
+        }
+        for cls in sbmm_compute::tem::CLASSES {
+            for k in ["median", "p25", "p75", "samples", "holes"] {
+                same(&format!("{method} {cls} {k}"), &c["classes"][cls][k], &run_["classes"][cls][k]);
+            }
+        }
+        for k in ["rho", "acc"] {
+            same(&format!("{method} threshold {k}"), &c["threshold"][k], &run_["threshold"][k]);
+        }
+        assert_eq!(c["threshold"]["dir"], run_["threshold"]["dir"]);
+        println!("  PASS  temcal {method}{}: {} holes, every number the current app's to the bit", if blend { "" } else { " (no blend)" }, ours.len());
+    }
 }

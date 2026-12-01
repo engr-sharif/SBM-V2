@@ -1354,6 +1354,17 @@ impl Engine {
         done
     }
 
+    /// Remove several features as one edit (one undo puts them all back),
+    /// said as "delete N `word`". Answers how many went.
+    pub fn work_remove_many(&mut self, ids: &[f64], word: &str) -> f64 {
+        let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+        let n = self.work.remove_many(&ids, word);
+        if n > 0 {
+            self.sync_work();
+        }
+        n as f64
+    }
+
     pub fn work_rename(&mut self, id: f64, name: &str) -> bool {
         let done = self.work.rename(id as u64, name.trim());
         if done {

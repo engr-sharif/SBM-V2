@@ -16,6 +16,7 @@ import type { Compute } from "./compute.ts";
 import { gridZip, type Lies } from "./gridout.ts";
 import { modelVtk, METHOD_NAME } from "./temvtk.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
+import type { Cal } from "./temcal.ts";
 
 /** The layer a slice is drawn on, and the one a derived map is. */
 export const SLICE = "invest/tem_slice";
@@ -98,8 +99,12 @@ export type Tem = {
   grid(layer: string): { name: string; bytes: Uint8Array } | null;
   /** Does a TEM layer that is on say anything at this point of the ground? */
   reads(x: number, y: number): boolean;
-  /** What the model says down a point, at the slice's setting: the answer, or in words why there is none. */
-  probe(x: number, y: number): Promise<Probe | string>;
+  /** What the model says down a point, at the slice's setting (or at `at`: a pin's own depth): the answer, or in words why there is none. */
+  probe(x: number, y: number, at?: { depth: number } | { elev: number }): Promise<Probe | string>;
+  /** The model against the 2025 borings, gridded as the slice is: the answer, or in words why there is none. */
+  calibrate(): Promise<Cal | string>;
+  /** Called with the calibration when it is asked for from the slice's controls. */
+  onCal: (c: Cal | string) => void;
   /** The two interpretations. */
   waste: Part<WasteSetting>;
   seep: Part<SeepSetting>;
@@ -432,7 +437,16 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     }
     vtk.disabled = false;
   };
-  box.append(seg, range, said, opts, cuts, out, vtk, note);
+  // the model against what was drilled: the 2025 borings inside the survey
+  const cal = el("button", "here out", "Against the borings");
+  cal.title = "The model read down each 2025 boring inside the survey, through the classes its logged contacts set: the resistivity of waste, native and bedrock, and the one that best tells waste from native";
+  cal.onclick = async () => {
+    cal.disabled = true;
+    const c = await api.calibrate();
+    cal.disabled = false;
+    api.onCal(c);
+  };
+  box.append(seg, range, said, opts, cuts, out, vtk, cal, note);
 
   /** The controls say what is set; the slider's ends come from the model once one has been answered. */
   const paint = () => {
@@ -684,17 +698,23 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   paint();
   paintMap();
 
-  return {
+  const api: Tem = {
     grid: layer => (layer === SLICE ? sliceGrid() : layer === MAP ? mapGrid() : layer === WASTE ? W.grid() : layer === SEEP ? Z.grid() : null),
     reads(x, y) {
       const said = engine.values_at(x, y);
       return !!said && (JSON.parse(said) as { layer: string }[]).some(v => v.layer.startsWith("invest/tem_"));
     },
-    async probe(x, y) {
+    async probe(x, y, at) {
       const s = S.set;
-      try { return await compute.run<Probe>({ kind: "temprobe", x, y, method: s.method, blend: s.blend, at: s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth } }); }
+      try { return await compute.run<Probe>({ kind: "temprobe", x, y, method: s.method, blend: s.blend, at: at ?? (s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth }) }); }
       catch (e) { return e instanceof Error ? e.message : String(e); }
     },
+    async calibrate() {
+      const s = S.set;
+      try { return await compute.run<Cal>({ kind: "temcal", method: s.method, blend: s.blend }); }
+      catch (e) { return e instanceof Error ? e.message : String(e); }
+    },
+    onCal: () => {},
     waste: part(W),
     seep: part(Z),
     sync(on, mapOn, wasteOn = false, seepOn = false) {
@@ -715,4 +735,5 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     },
     map: { controls: () => mbox, setting: () => ({ ...M.set }), set: c => M.change(c), shown: () => M.current(), why: () => M.why },
   };
+  return api;
 }
