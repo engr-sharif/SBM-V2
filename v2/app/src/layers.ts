@@ -106,7 +106,7 @@ function swatch(c: Class): string {
 const WORK = "mywork/features";
 
 /** Units a property's key carries in its name: said after the number on a card. */
-const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_ft$/, "ft"], [/_in$/, "in"], [/_ac$/, "ac"], [/_cfs$/, "cfs"], [/_pct$/, "%"]];
+const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_sf$/, "sq ft"], [/_yd3$/, "cu yd"], [/_ft$/, "ft"], [/_in$/, "in"], [/_ac$/, "ac"], [/_cfs$/, "cfs"], [/_pct$/, "%"]];
 /** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
 const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "handles", "outfall"]);
 

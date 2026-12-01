@@ -667,9 +667,13 @@ const BORING_FT: f64 = 150.0;
 /// interpolated), and the nearest boring's logged contact where one is near.
 pub fn probe_json(s: &Soundings, r: &TemResult, refd: Option<&Reference>, x: f64, y: f64, at: At, blend: bool) -> Result<Value, String> {
     let (gx, gy) = ((x - r.x0) / r.dx, (y - r.y0) / r.dx);
-    if !(gx >= 0.0 && gy >= 0.0 && gx <= (r.nx - 1) as f64 && gy <= (r.ny - 1) as f64) {
+    // a node is the middle of its cell, so the slice is drawn half a cell past the outer nodes: a point
+    // there is on the slice, and reads its edge
+    let (mx, my) = ((r.nx - 1) as f64, (r.ny - 1) as f64);
+    if !(gx >= -0.5 && gy >= -0.5 && gx <= mx + 0.5 && gy <= my + 0.5) {
         return Err("outside the survey".into());
     }
+    let (gx, gy) = (gx.clamp(0.0, mx), gy.clamp(0.0, my));
     let n = r.nx * r.ny;
     let down: Vec<f64> = (0..r.nl).map(|l| bilin(&r.log[l * n..(l + 1) * n], r.nx, r.ny, gx, gy)).collect();
     if down[0].is_nan() {
@@ -1282,6 +1286,16 @@ mod tests {
         assert!(at["rows"].as_array().unwrap().iter().any(|x| x[0] == "Nearest boring" && x[1].as_str().unwrap().contains("native contact logged at 20.0 ft · waste at this depth")));
         // off the grid there is nothing to read
         assert!(probe_json(&s, &r, None, -9999.0, 0.0, At::Depth(5.0), true).is_err());
+        // the slice is drawn half a cell past its outer nodes: a point there reads the node it is the cell of,
+        // and a point further out reads nothing
+        let (ex, ey) = (r.x0 + (r.nx - 1) as f64 * r.dx, r.y0 + (r.ny - 1) as f64 * r.dx);
+        let (edge, just) = (probe_json(&s, &r, None, ex, ey, At::Depth(5.0), true), probe_json(&s, &r, None, ex + 0.4 * r.dx, ey + 0.4 * r.dx, At::Depth(5.0), true));
+        match (edge, just) {
+            (Ok(a), Ok(b)) => assert_eq!(a["value"], b["value"]),
+            (Err(a), Err(b)) => assert_eq!(a, b),
+            (a, b) => panic!("the corner node and the cell round it differ: {a:?} against {b:?}"),
+        }
+        assert_eq!(probe_json(&s, &r, None, ex + 0.6 * r.dx, ey, At::Depth(5.0), true).unwrap_err(), "outside the survey");
     }
 
     #[test]
