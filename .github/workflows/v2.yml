@@ -1,11 +1,19 @@
 # V2 — the new engine (v2/). Separate from the matrix: the current app's
 # suite does not run V2 and V2's does not run the current app.
 #
+# The job `v2` builds and checks everything that needs no browser:
+#
 #   rules     cargo test: the engine's rules and the pack's formats, natively
 #   pack      the data pack built from the repository's rasters, every height verified
 #   app       the engine compiled to WebAssembly, the page type-checked and built twice
-#   browser   the built app driven on WebGL2 and from file:// (software renderer)
-#   phone     the hosted build on a phone's screen, with fingers
+#
+# and hands the two builds on. The job `browser` then drives them, a job a
+# mode, side by side (one after the other they are most of an hour on a
+# software renderer):
+#
+#   gl        the hosted build on WebGL2; then on a phone's screen, with
+#             fingers; then its shaders as a WebGPU browser reads them
+#   file      the portable build, opened from the disk
 #
 # The portable build — a folder that opens by double-clicking index.html — is
 # uploaded as the artifact `sbmm-v2-portable`.
@@ -70,21 +78,15 @@ jobs:
           npm run check
           npm run build
 
-      - name: Browser
-        working-directory: v2/app
-        run: |
-          npx playwright install --with-deps chromium
-          xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs gl,file
-
-      - name: Browser, on a phone
-        working-directory: v2/app
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs
-
-      # the suite runs on WebGL2, where the shaders reach the browser translated; a WebGPU
-      # browser reads them as written and is stricter (it passes, saying so, where there is no adapter)
-      - name: Browser, the shaders on WebGPU
-        working-directory: v2/app
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/webgpu.mjs
+      # the two builds, for the browser jobs: one file, as it is (most of it is pictures already packed)
+      - name: The builds, handed on
+        run: tar -cf "$RUNNER_TEMP/v2-dist.tar" -C app dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2-dist
+          path: ${{ runner.temp }}/v2-dist.tar
+          compression-level: 0
+          retention-days: 1
 
       - name: Upload the portable build
         if: always()
@@ -97,13 +99,60 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  browser:
+    needs: v2
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [gl, file]
+    defaults:
+      run:
+        working-directory: v2/app
+    steps:
+      # the harnesses and the few files of the current app they read (the gate's hash, a photograph, the site's affine)
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            v2/app
+            js/gate.js
+            test/fixtures
+            data/affine.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: v2-dist
+          path: ${{ runner.temp }}
+      - name: The builds, and a browser
+        run: |
+          tar -xf "$RUNNER_TEMP/v2-dist.tar"
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Browser
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs ${{ matrix.mode }}
+
+      - name: Browser, on a phone
+        if: matrix.mode == 'gl'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs
+
+      # the suite runs on WebGL2, where the shaders reach the browser translated; a WebGPU
+      # browser reads them as written and is stricter (it passes, saying so, where there is no adapter)
+      - name: Browser, the shaders on WebGPU
+        if: matrix.mode == 'gl'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/webgpu.mjs
+
       - name: Upload screenshots
         if: always()
         continue-on-error: true
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: v2-shots
+          name: v2-shots-${{ matrix.mode }}
           path: v2/app/test/shots
           retention-days: 7
           if-no-files-found: ignore
