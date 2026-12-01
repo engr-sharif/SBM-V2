@@ -1468,6 +1468,55 @@ for (const mode of modes) {
       await SBV2.settled(60000);
     }, draftWas);
 
+    // ---- a layer's classes, one at a time: a layer of the CAD is found by one of EA's own layer names, and that class
+    // is put away, shown alone, given another colour and brought back from the legend; what is put away is not picked
+    {
+      const ID = "design/cad_storm";
+      const cls0 = await S(async ID => {
+        localStorage.removeItem("sbv2.classes.v1");
+        const E = SBV2.engine, row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+        const was = { cam: Array.from(E.camera()), on: row().on };
+        E.set_layer(ID, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !row().loaded; k++) await new Promise(r => setTimeout(r, 50));
+        E.fly_to_layer(ID, 0); SBV2.kick();
+        await SBV2.settled(60000);
+        // magenta on the view: a colour nothing of the site is drawn in
+        const magenta = () => { const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0, at = null; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 90 && d[i + 2] > 200) { n++; at ??= [((i / 4) % c.width) * SBV2.canvas.clientWidth / c.width, Math.floor(i / 4 / c.width) * SBV2.canvas.clientHeight / c.height]; } return { n, at }; };
+        const names = row().classes.map(c => c.name);
+        const none = magenta().n;
+        // the class that is on this view: the one that turns it magenta
+        let which = -1, lit = null;
+        for (let i = 0; i < names.length && which < 0; i++) { E.set_class(ID, i, true, "#ff00ff"); const m = magenta(); if (m.n > 20) { which = i; lit = m; } else E.set_class(ID, i, true, ""); }
+        const picked = at => JSON.parse(E.pick_features(at[0], at[1])).filter(f => f.layer === ID).length;
+        // (how many of the layer's features are picked at a pixel of the line: another class's may lie within reach of it too)
+        const hitBefore = lit ? picked(lit.at) : null;
+        E.set_class(ID, which, false, "#ff00ff");
+        const away = magenta().n, hitAway = lit ? picked(lit.at) : null, state = row();
+        E.set_class(ID, which, true, "");
+        const back = magenta().n, hitBack = lit ? picked(lit.at) : null;
+        return { was, names, none, which, lit: lit?.n ?? 0, away, back, hitBefore, hitAway, hitBack, awayList: state.away, tints: state.tints, bad: E.set_class(ID, 99, false, "") || E.set_class("no/such", 0, false, "") };
+      }, ID);
+      // from the legend: the layer found by a class's name, the class lit; a click puts it away and it is remembered by name
+      const name = cls0.names[cls0.which] ?? "";
+      await page.fill("#layers input", name.toLowerCase());
+      await page.waitForTimeout(250);
+      const nth = `#layers .key[data-layer="${ID}"] button:nth-of-type(${cls0.which + 1})`;
+      const found = await S(([ID, nth]) => ({ keys: [...document.querySelectorAll("#layers .key")].map(k => k.dataset.layer), hit: [...document.querySelectorAll(`#layers .key[data-layer="${ID}"] button.hit`)].map(b => b.textContent), title: document.querySelector(nth)?.title ?? "" }), [ID, nth]);
+      await page.click(nth);
+      await page.waitForTimeout(150);
+      const off = await S(([ID, nth]) => ({ away: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === ID).away, kept: JSON.parse(localStorage.getItem("sbv2.classes.v1") ?? "{}")[ID], pressed: document.querySelector(nth).getAttribute("aria-pressed") }), [ID, nth]);
+      await page.click(nth);
+      await page.click(nth, { modifiers: ["Shift"] });
+      await page.waitForTimeout(150);
+      const solo = await S(ID => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === ID).away, ID);
+      await page.click(`#layers .key[data-layer="${ID}"] button.all`);
+      await page.waitForTimeout(150);
+      const end = await S(async ([ID, was]) => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers.find(l => l.id === ID); const out = { away: l.away, tints: l.tints, kept: localStorage.getItem("sbv2.classes.v1"), all: !!document.querySelector(`#layers .key[data-layer="${ID}"] button.all`) }; E.set_layer(ID, was.on, 1); E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); return out; }, [ID, cls0.was]);
+      await page.fill("#layers input", "");
+      check(mode, "a class of a layer is drawn in another colour, put away and brought back: put away it is neither drawn nor picked", cls0.names.length === 5 && cls0.none === 0 && cls0.which >= 0 && cls0.lit > 20 && cls0.away === 0 && cls0.back === 0 && cls0.hitBefore > 0 && cls0.hitAway < cls0.hitBefore && cls0.hitBack === cls0.hitBefore && cls0.awayList.join() === String(cls0.which) && cls0.tints.length === 1 && !cls0.bad, JSON.stringify({ ...cls0, was: undefined }));
+      check(mode, "a layer of the CAD is found by one of EA's own layer names; its legend puts that class away with a click (remembered by name), shows it alone with Shift, and puts all as drawn", found.keys.join() === ID && found.hit.includes(name) && /click: put away · Shift-click: only this · Alt-click: another colour/.test(found.title) && off.away.join() === String(cls0.which) && off.kept?.away.join() === name && off.pressed === "false" && solo.length === cls0.names.length - 1 && !solo.includes(cls0.which) && end.away.length === 0 && end.tints.length === 0 && end.kept === "{}" && !end.all, `${name}: ${JSON.stringify(found)} ${JSON.stringify(off)} solo ${solo} ${JSON.stringify(end)}`);
+    }
+
     // ---- a drawing sheet laid out flat: every sheet of the set, whole, in a panel of its own; with a tool in hand a
     // click on a plan is that tool's click on the ground, and a click where the sheet is no place is refused in words
     const flat0 = await S(async () => {

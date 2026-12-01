@@ -895,6 +895,17 @@ wins the moment it can be reached. A copy of an older build says how many of
 its files have changed; *Remove* lets it go. The folder that opens from disk
 has none of this: it is already on the disk.
 
+**A layer's classes, one at a time.** A layer of the CAD is a group of EA's
+own layers, a class each, and its legend is those classes. Each is a button:
+a click puts the class away or brings it back, Shift-click shows it alone,
+Alt-click gives it another colour, *as drawn* undoes all of it. A class put
+away keeps its place in the layer and is neither drawn, named, picked nor
+snapped to (the engine's style table and its pick both know). The search box
+finds a layer by the name of one of its classes — `V-STRM`, `C-TOPO-MAJR` —
+and shows that layer's classes, the ones typed lit, though it is off. What is
+chosen is remembered by the class's name, so it holds across a pack built
+again. This is the current app's layer manager, without a dialog of its own.
+
 About 350 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 

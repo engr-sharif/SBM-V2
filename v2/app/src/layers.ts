@@ -22,10 +22,8 @@ import { STORM } from "./storm.ts";
 import type { Compute } from "./compute.ts";
 import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Tem } from "./tem.ts";
 
-type Stroke = { color: string; width: number; casing?: number; dash?: [number, number] };
-type Symbol = { shape: string; size: number; color: string; outline?: string };
-type Class = { name: string; stroke?: Stroke; fill?: string; point?: Symbol; labelled?: boolean; naming?: { style: string } };
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
+import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number } };
@@ -183,8 +181,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     arrive(100);
   };
 
+  /** Whether the classes have been put as they were left (once, when the layers are first known). */
+  let classesBack = false;
   const render = () => {
     let tree = JSON.parse(engine.layers()) as Tree;
+    if (!classesBack && tree.layers.length) {
+      classesBack = true;
+      if (classesAsLeft(engine, tree.layers)) { tree = JSON.parse(engine.layers()) as Tree; kick(); }
+    }
     if (!restored && tree.layers.length) { restore(tree); tree = JSON.parse(engine.layers()) as Tree; }
     toggle.hidden = tree.layers.length === 0;
     const onCount = tree.layers.filter(l => l.on).length;
@@ -216,7 +220,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     for (const g of tree.groups) {
       const all = tree.layers.filter(l => l.group === g.id);
-      const mine = words.length ? all.filter(l => { const hay = `${l.label} ${l.sub ?? ""} ${g.label}`.toLowerCase(); return words.every(w => hay.includes(w)); }) : all;
+      const mine = words.length ? all.filter(l => matches(l, g.label, words)) : all;
       if (!mine.length) continue;
       shown += mine.length;
       const sec = el("section");
@@ -368,14 +372,57 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             continue;
           }
           // a layer with several classes shows what each one is
-          if (l.on && l.classes.length > 1) {
+          // — each a button where the classes are the layer's own geometry: one is put away or brought back with a
+          // click, shown alone with Shift, given another colour with Alt. A layer found by a class's name shows its
+          // classes though it is off, the ones that were typed lit.
+          const found = words.length > 0 && l.classes.some(c => c.name && words.some(w => c.name.toLowerCase().includes(w)));
+          if ((l.on || found) && l.classes.length > 1) {
             const key = el("div", "key");
             key.dataset.layer = l.id;
-            for (const c of l.classes) {
-              const k = el("span");
-              k.innerHTML = swatch(c);
+            const own = !l.values && l.picture === null && l.id !== WORK;
+            const set = (i: number, on: boolean, hex: string) => engine.set_class(l.id, i, on, hex);
+            const done = () => { keepClasses(JSON.parse(engine.layers()).layers.find((x: Layer) => x.id === l.id)); kick(); render(); };
+            l.classes.forEach((c, i) => {
+              const hex = l.tints.find(t => t[0] === i)?.[1], off = l.away.includes(i);
+              if (!own) {
+                const k = el("span");
+                k.innerHTML = swatch(c);
+                k.append(c.name || "—");
+                key.append(k);
+                return;
+              }
+              const k = el("button");
+              k.innerHTML = swatch(tinted(c, hex));
               k.append(c.name || "—");
+              k.setAttribute("aria-pressed", String(!off));
+              k.title = `${off ? "Put away" : "Drawn"} · click: ${off ? "bring back" : "put away"} · Shift-click: only this · Alt-click: another colour`;
+              if (found && c.name && words.some(w => c.name.toLowerCase().includes(w))) k.classList.add("hit");
+              k.onclick = e => {
+                e.preventDefault();
+                if (e.altKey) {
+                  // the browser's own colour picker, started on the colour the class is in
+                  const pick = el("input") as HTMLInputElement;
+                  pick.type = "color";
+                  pick.value = hex ?? colourOf(c);
+                  pick.oninput = () => { set(i, true, pick.value); keepClasses({ ...l, away: l.away.filter(a => a !== i), tints: [...l.tints.filter(t => t[0] !== i), [i, pick.value]] }); k.innerHTML = swatch(tinted(c, pick.value)); k.append(c.name || "—"); kick(); };
+                  pick.onchange = () => render();
+                  pick.click();
+                  return;
+                }
+                if (e.shiftKey) {
+                  // only this one — or, when it already is the only one, all of them again
+                  const alone = !off && l.classes.every((_, j) => j === i || l.away.includes(j));
+                  l.classes.forEach((_, j) => set(j, alone || j === i, l.tints.find(t => t[0] === j)?.[1] ?? ""));
+                } else set(i, off, hex ?? "");
+                done();
+              };
               key.append(k);
+            });
+            if (own && (l.away.length || l.tints.length)) {
+              const all = el("button", "all", "as drawn");
+              all.title = "Every class back, in its own colour";
+              all.onclick = () => { l.classes.forEach((_, j) => set(j, true, "")); done(); };
+              key.append(all);
             }
             sec.append(key);
           }

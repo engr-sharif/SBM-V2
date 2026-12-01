@@ -979,6 +979,8 @@ impl Engine {
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,
                     "classes": l.decl.classes,
+                    "away": (0..l.decl.classes.len().min(16)).filter(|c| l.away >> c & 1 == 1).collect::<Vec<_>>(),
+                    "tints": l.tints,
                 })
             })
             .collect();
@@ -995,6 +997,16 @@ impl Engine {
         }
         self.dirty = true;
         true
+    }
+
+    /// Put one class of a layer away (`on` false: it is not drawn, named or
+    /// picked) or bring it back, and draw it in another colour (`"#rrggbb"`) or
+    /// its own (`""`). False if there is no such layer or class.
+    pub fn set_class(&mut self, id: &str, class: u32, on: bool, colour: &str) -> bool {
+        let Some(i) = self.layers.find(id) else { return false };
+        let done = self.layers.set_class(&self.queue, i, class as usize, on, (!colour.is_empty()).then_some(colour));
+        self.dirty |= done;
+        done
     }
 
     /// What is under a pixel, in the layers that are on: JSON `[{layer, label,

@@ -59,19 +59,31 @@ fn shape_id(name: &str) -> f32 {
     }
 }
 
-fn style_of(decl: &LayerDecl, opacity: f32) -> Style {
+/// A class's colour as the user has set it: the new hue, at the opacity the class was drawn with.
+fn tinted(own: [u8; 4], tint: Option<[u8; 4]>) -> [u8; 4] {
+    tint.map_or(own, |t| [t[0], t[1], t[2], own[3]])
+}
+
+/// What a layer's shaders read: each class's colours and sizes. A class the
+/// user has put away (`away`, a bit a class) keeps its place and draws nothing;
+/// one given another colour (`tints`) is drawn in it.
+fn style_of(decl: &LayerDecl, opacity: f32, away: u16, tints: &[(usize, String)]) -> Style {
     let mut s = Style::zeroed();
     for (i, c) in decl.classes.iter().take(CLASSES).enumerate() {
+        if away >> i & 1 == 1 {
+            continue;
+        }
+        let tint = tints.iter().find(|t| t.0 == i).and_then(|t| colour(&t.1));
         if let Some(st) = &c.stroke {
-            s.stroke[i] = linear(colour(&st.color).unwrap_or([255, 255, 255, 255]));
+            s.stroke[i] = linear(tinted(colour(&st.color).unwrap_or([255, 255, 255, 255]), tint));
             let dash = st.dash.unwrap_or([0.0, 0.0]);
             s.line[i] = [st.width, st.casing, dash[0], dash[1]];
         }
         if let Some(f) = &c.fill {
-            s.fill[i] = linear(colour(f).unwrap_or([0, 0, 0, 0]));
+            s.fill[i] = linear(tinted(colour(f).unwrap_or([0, 0, 0, 0]), tint));
         }
         if let Some(p) = &c.point {
-            s.pcol[i] = linear(colour(&p.color).unwrap_or([255, 255, 255, 255]));
+            s.pcol[i] = linear(tinted(colour(&p.color).unwrap_or([255, 255, 255, 255]), tint));
             s.pout[i] = linear(p.outline.as_deref().and_then(colour).unwrap_or([16, 22, 26, 255]));
             s.pt[i] = [p.size, shape_id(&p.shape), 0.0, 0.0];
         }
@@ -335,6 +347,10 @@ pub struct Layer {
     loaded: Option<Loaded>,
     /// The layer's picture, when it has one (a drawing sheet on the ground).
     pic: Option<Pic>,
+    /// The classes the user has put away, a bit a class: not drawn, not named, not picked.
+    pub away: u16,
+    /// The classes the user has given another colour: `(class, "#rrggbb")`.
+    pub tints: Vec<(usize, String)>,
 }
 
 /// A layer's picture: where it lies, and — once it has arrived — the picture.
@@ -624,14 +640,14 @@ impl Layers {
         self.list.clear();
         for decl in catalog.layers {
             let opacity = decl.opacity.unwrap_or(1.0);
-            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, opacity)));
+            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, opacity, 0, &[])));
             let bind = self.bind(device, globals, depth, &style);
             // a picture, or a grid of values the engine paints into one: either lies on the ground the same way
             let pic = decl.picture.as_ref().map(|p| p.rect).or(decl.values.as_ref().map(|v| v.rect)).map(|r| {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
                 Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
             });
-            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic });
+            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new() });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
             if self.list.last().unwrap().decl.chunk.is_empty() {
                 self.install(device, self.list.len() - 1, VectorLayer::default());
@@ -644,9 +660,9 @@ impl Layers {
             self.groups.push(sbmm_core::catalog::Group { id: "mywork".into(), label: "My work".into() });
         }
         for decl in own_layers() {
-            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0)));
+            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0, 0, &[])));
             let bind = self.bind(device, globals, depth, &style);
-            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None });
+            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new() });
             self.install(device, self.list.len() - 1, VectorLayer::default());
         }
     }
@@ -722,11 +738,33 @@ impl Layers {
         l.on = on;
         if l.opacity != opacity {
             l.opacity = opacity;
-            queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, opacity)));
+            queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, opacity, l.away, &l.tints)));
             if let Some(p) = &l.pic {
                 queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity, 0.0, 0.0, 0.0] }));
             }
         }
+    }
+
+    /// Put one class of a layer away or bring it back, and give it another
+    /// colour or its own again (`None`). False if the layer has no such class.
+    pub fn set_class(&mut self, queue: &wgpu::Queue, i: usize, class: usize, on: bool, tint: Option<&str>) -> bool {
+        let l = &mut self.list[i];
+        if class >= l.decl.classes.len().min(CLASSES) {
+            return false;
+        }
+        l.away = if on { l.away & !(1 << class) } else { l.away | 1 << class };
+        l.tints.retain(|t| t.0 != class);
+        if let Some(t) = tint.filter(|t| colour(t).is_some()) {
+            l.tints.push((class, t.to_string()));
+        }
+        queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, l.opacity, l.away, &l.tints)));
+        true
+    }
+
+    /// Whether a feature's class has been put away.
+    fn put_away(&self, li: usize, feature: u32) -> bool {
+        let l = &self.list[li];
+        l.away != 0 && l.loaded.as_ref().and_then(|x| x.vector.features.get(feature as usize)).is_some_and(|f| l.away >> f.class & 1 == 1)
     }
 
     /// Pack keys of the geometry that is switched on and has not arrived.
@@ -1060,7 +1098,7 @@ impl Layers {
         for (li, l) in self.list.iter().enumerate().rev() {
             let (Some(x_), true) = (l.loaded.as_ref(), l.on && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
             for h in x_.index.near(&x_.vector, x, y, reach) {
-                if self.only_a_name(li, h.feature) {
+                if self.only_a_name(li, h.feature) || self.put_away(li, h.feature) {
                     continue;
                 }
                 out.push(Found { layer: li, feature: h.feature, label: x_.vector.features[h.feature as usize].label.clone(), distance: h.distance, inside: h.inside });
@@ -1069,7 +1107,7 @@ impl Layers {
         // the names on the view that are all there is of their place
         for (li, k, b) in &self.label_last {
             let Some(n) = self.list[*li].loaded.as_ref().and_then(|x| x.named.get(*k as usize).map(|n| (n.0, x.vector.features[n.0 as usize].label.clone()))) else { continue };
-            if self.only_a_name(*li, n.0) && (at[0] - b[0]).abs() <= b[2] * 0.5 && (at[1] - b[1]).abs() <= b[3] * 0.5 {
+            if self.only_a_name(*li, n.0) && !self.put_away(*li, n.0) && (at[0] - b[0]).abs() <= b[2] * 0.5 && (at[1] - b[1]).abs() <= b[3] * 0.5 {
                 out.push(Found { layer: *li, feature: n.0, label: n.1, distance: 0.0, inside: false });
             }
         }
@@ -1086,7 +1124,7 @@ impl Layers {
         let mut best: Option<([f64; 2], f64, String, Option<u32>)> = None;
         for (li, l) in self.list.iter().enumerate().filter(|(_, l)| l.on && l.opacity > 0.0 && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) {
             let Some(v) = l.loaded.as_ref() else { continue };
-            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && !self.only_a_name(li, h.feature)) {
+            for h in v.index.near(&v.vector, x, y, reach).into_iter().filter(|h| h.distance.is_finite() && !self.only_a_name(li, h.feature) && !self.put_away(li, h.feature)) {
                 if let Some((p, d)) = v.vector.nearest_vertex(h.feature, x, y).filter(|n| n.1 <= reach && best.as_ref().is_none_or(|b| n.1 < b.1)) {
                     let name = &v.vector.features[h.feature as usize].label;
                     let own = (l.decl.id == WORK).then_some(h.feature);
@@ -1221,6 +1259,9 @@ impl Layers {
             for (k, n) in x.named.iter().enumerate() {
                 let (Some(z), Some(r)) = (x.named_z.get(k).copied().flatten(), rects.get(n.1 as usize)) else { continue };
                 let f = &x.vector.features[n.0 as usize];
+                if l.away >> f.class & 1 == 1 {
+                    continue;
+                }
                 let class = l.decl.classes.get(f.class as usize);
                 // the class's own rules: big enough on the view to be named, and not a
                 // name for the whole of something the view is now inside
