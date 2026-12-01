@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { axisTop, chart, fate, shown, stormCsv } from "../src/storm.ts";
+import { axisTop, chart, fate, shown, stormCsv, ownName, ownWhy, compare } from "../src/storm.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 let bad = 0;
@@ -46,6 +46,16 @@ if (built) {
   check("in it the impoundment holds its water under its pipes, and Frog Pond leaves through its culvert", /^held, 4\.\d\d ft to spare$/.test(fate(herman)) && fate(frog) === "out through pond culvert", `${fate(herman)} | ${fate(frog)}`);
   check("its catchments shown are the three the drainage map draws", shown(r).length === 3 && r.catchments.length >= 3, shown(r).map(c => c.name).join(" | "));
 } else console.log("(no pack built here: the pack's own storms are not read)");
+
+// ---- a storm of one's own, and storms side by side
+check("a storm of one's own is named by its depth and duration, and by what was changed from the usual", ownName({ depth_in: 3, duration_h: 6, dist: "IA", soil: "ruling" }) === "3.00 in in 6 h" && ownName({ depth_in: 4.5, duration_h: 0.5, dist: "uniform", soil: "D" }) === "4.50 in in 0.5 h (uniform, all group D)", `${ownName({ depth_in: 3, duration_h: 6, dist: "IA", soil: "ruling" })} | ${ownName({ depth_in: 4.5, duration_h: 0.5, dist: "uniform", soil: "D" })}`);
+check("one that is no storm is refused in words before anything is asked for", /more than 0/.test(ownWhy({ depth_in: 0, duration_h: 24, dist: "IA", soil: "ruling" })) && /at most 40/.test(ownWhy({ depth_in: 41, duration_h: 24, dist: "IA", soil: "ruling" })) && /between 0\.1 and 72/.test(ownWhy({ depth_in: 3, duration_h: 0, dist: "IA", soil: "ruling" })) && /72/.test(ownWhy({ depth_in: 3, duration_h: NaN, dist: "IA", soil: "ruling" })) && ownWhy({ depth_in: 3, duration_h: 6, dist: "IA", soil: "ruling" }) === "");
+{
+  const run = (name, p_in, hours, vol, peak, ponds) => ({ id: name, name, ari: 0, hours, p_in, site: { area_ac: 100, cn: 80, volume_acft: vol, peak_cfs: peak, t_peak_h: 8.2, step_h: null, q: null }, catchments: [], ponds, goes: [] });
+  const P = (name, peak_ft, more = {}) => ({ name, catchment_ac: 1, inflow_acft: 1, inflow_peak_cfs: 1, start_ft: 100, peak_ft, peak_t_h: 9, rise_ft: peak_ft - 100, rim_ft: 105, conduit_ft: 103, conduit: "its pipe", overtops: false, through_conduit: false, peak_out_cfs: 0, balance_pct: 0, into: null, ...more });
+  const t = compare([run("2-year", 3.3, 24, 133.04, 300, [P("Herman", 101)]), run("big", 9, 0.5, 502.66, 2400.4, [P("Herman", 105.2, { overtops: true }), P("Frog", 103.4, { through_conduit: true })])]);
+  check("storms stand side by side: what runs off, the peak, and each pond's highest water and what became of it; a pond a storm does not have is a dash", t.head.join("|") === "Storm|in|h|runs off ac-ft|peak cfs|at h|Herman|Frog" && t.rows[0].join("|") === "2-year|3.30|24|133.0|300|8.2|101.00 ft · held, 2.00 ft to spare|—" && t.rows[1].join("|") === "big|9.00|0.5|502.7|2,400|8.2|105.20 ft · over its rim|103.40 ft · out through its pipe", t.rows.map(r => r.join("|")).join("  ||  "));
+}
 
 console.log(bad ? `${bad} FAILED` : "all passed");
 process.exit(bad ? 1 : 0);

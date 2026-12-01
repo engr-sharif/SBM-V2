@@ -919,7 +919,34 @@ frame, and reaches a few feet past the line on the other so the ragged edge a
 cut across the ground's mesh has is behind the wall. The drawer steps aside
 while it stands; lying down again, or the drawer closed, the ground is whole.
 
-About 350 native tests cover the rules. Known and not yet done: the photograph is
+**A storm of one's own, and storms side by side.** The pack bakes the five
+storms the dialog offers; any other is run when asked. The storm run moved
+from the pack's builder into `sbmm-compute` (the builder calls it, and writes
+every byte it wrote before), with what a run needs beyond the storm itself —
+the label rasters, the cover, the catchments and their flow paths, the
+accumulation under them, the ponds' stage tables — as one chunk,
+`a/runoff_setup` (0.74 MB). The worker's `storm` job reads it once and
+answers in the shape of a baked storm: each of the five, asked for, is the
+pack's own entry value for value. The drawer's list ends in *A storm of one's
+own…*: a depth, a duration, how the rain falls in time and the soil group —
+the assumptions the current app's dialog lets one change, and no others.
+*Compare* sets every storm, baked or one's own, side by side: what runs off,
+the peak, and how high each pond comes and what becomes of it.
+
+**The drainage map for the drains as they are taken to be.** The pack's map
+is of every storm drain working. With the drains switched out, or a conduit
+taken as broken — which a raindrop already honours — the map says it is no
+longer the map of the drains as they are, and is worked out again when asked:
+the worker's `drainage` job, the pack's own builder moved into `sbmm-compute`
+(with every drain working its four layers are the pack's, byte for byte), over
+the site grid read from the pack's tiles and EA's water from a small set-up
+chunk. The four layers take the pack's place — declaration, geometry and
+attributes, in the forms the pack carries them (`Engine::replace_layer`, and
+the stream answers for the attributes) — and the pack's own are put back when
+every drain works again. Ten seconds of a worker at the survey's 2 ft; a phone
+works at 4.
+
+About 360 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

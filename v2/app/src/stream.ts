@@ -45,8 +45,17 @@ export class Stream {
     return this.ready.length;
   }
 
+  /** Chunks the page has in place of the pack's: a layer worked out again has attributes of its own. */
+  private own = new Map<string, Uint8Array>();
+  /** Put bytes in the place of a chunk of the pack, or (null) let the pack's own back. */
+  replace(key: string, bytes: Uint8Array | null): void {
+    if (bytes) this.own.set(key, bytes); else this.own.delete(key);
+  }
+
   /** Fetch a chunk the engine does not ask for itself (a layer's attributes), by its pack key. */
   async fetchChunk(key: string): Promise<Uint8Array | null> {
+    const mine = this.own.get(key);
+    if (mine) return mine;
     const name = this.engine.chunk_name(key);
     if (!name) return null;
     const bytes = await this.transport.get(name);

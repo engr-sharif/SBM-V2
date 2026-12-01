@@ -1468,6 +1468,67 @@ for (const mode of modes) {
       await SBV2.settled(60000);
     }, draftWas);
 
+    // ---- a storm of one's own: a depth and a duration go to the worker, which runs the pack's own kernels over the
+    // set-up the pack carries; the answer is a storm like the baked ones, and stands beside them in Compare
+    {
+      const own = await S(async () => {
+        await SBV2.storm.open();
+        const n0 = SBV2.storm.all().length;
+        const bad = await SBV2.storm.own({ depth_in: 0, duration_h: 24, dist: "IA", soil: "ruling" });
+        const why = await SBV2.storm.own({ depth_in: 3, duration_h: 6, dist: "IA", soil: "ruling" });
+        const r = SBV2.storm.all().at(-1), by = Object.fromEntries(SBV2.storm.all().map(x => [x.id, x.site.volume_acft]));
+        const what = document.querySelector("#storm .what").textContent, opts = [...document.querySelectorAll("#storm select.which option")].map(o => o.textContent);
+        // the same storm on soils all of group D runs off more; asked again, it is not run again
+        const whyD = await SBV2.storm.own({ depth_in: 3, duration_h: 6, dist: "IA", soil: "D" });
+        const d = SBV2.storm.all().at(-1);
+        await SBV2.storm.own({ depth_in: 3, duration_h: 6, dist: "IA", soil: "ruling" });
+        SBV2.storm.compare(true);
+        const rows = [...document.querySelectorAll("#storm table.cmp tbody tr")].map(tr => [...tr.children].map(td => td.textContent)), cur = document.querySelector("#storm table.cmp tr.cur td")?.textContent;
+        SBV2.storm.compare(false);
+        const out = { n0, n: SBV2.storm.all().length, bad, why, whyD, name: r.name, vol: r.site.volume_acft, peak: r.site.peak_cfs, sum: +r.catchments.reduce((a, c) => a + c.volume_acft, 0).toFixed(1), ponds: r.ponds.length, worst: Math.max(...r.ponds.map(p => Math.abs(p.balance_pct))), small: by["25:1"], two: by["2:24"], volD: d.site.volume_acft, nameD: d.name, what, opts, rows: rows.length, last: rows.at(-2), cur, chart: !!document.querySelector("#storm .right svg path"), form: !!document.querySelector("#storm form.own") };
+        SBV2.storm.close();
+        return out;
+      });
+      check(mode, "a storm of one's own is run in the worker over the pack's own catchments, cover and ponds: it lies between the storms either side of it, its ponds balance, and one that is no storm is refused in words", own.n0 === 5 && own.n === 7 && /more than 0 and at most 40/.test(own.bad) && own.why === "" && own.whyD === "" && own.name === "3.00 in in 6 h" && own.vol > own.small && own.vol < own.two && Math.abs(own.sum - own.vol) < 0.3 && own.ponds === 6 && own.worst < 0.01 && own.volD > own.vol && own.nameD === "3.00 in in 6 h (all group D)" && /^3\.00 in in 6 h · Type IA · one's own$/.test(own.what) && own.opts.at(-1) === "A storm of one's own…" && own.chart && own.form, JSON.stringify({ ...own, opts: undefined, last: undefined }));
+      check(mode, "the storms stand side by side: what runs off, the peak, and how high each pond comes and what becomes of it", own.rows === 7 && own.last?.[0] === "3.00 in in 6 h" && own.last[1] === "3.00" && own.last.length === 12 && /ft · /.test(own.last[7]) && own.cur === "3.00 in in 6 h", JSON.stringify(own.last));
+    }
+
+    // ---- the drainage map for the drains as they are taken to be: with a conduit taken as broken the map says it is no
+    // longer the map of the drains as they are, is worked out again in the worker when asked, and takes the pack's place
+    {
+      const ID = "framework/drainage_outlets";
+      const live = await S(async ID => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID);
+        const acres = async () => Object.fromEntries(JSON.parse(new TextDecoder().decode(await SBV2.stream.fetchChunk("p/drainage_outlets"))).map(o => [o.kind, o.acres]));
+        const was = { on: row().on, water: SBV2.tools.water() };
+        E.set_layer(ID, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !row().loaded; k++) await wait(50);
+        const before = { line: SBV2.drains.line(), acres: await acres(), prov: row().provenance };
+        SBV2.tools.setBroken("herman_pipe_s", true); SBV2.tools.setBroken("herman_pipe_n", true);
+        await wait(100);
+        const stale = { line: SBV2.drains.line(), dom: document.querySelector("#layers p.live")?.textContent ?? null, button: document.querySelector("#layers p.live button")?.textContent ?? null };
+        document.querySelector("#layers p.live button")?.click();
+        await wait(50);
+        const busy = SBV2.drains.line().text;
+        for (let k = 0; k < 2400 && SBV2.drains.state().working; k++) await wait(100);
+        await SBV2.settled(60000);
+        const after = { line: SBV2.drains.line(), dom: document.querySelector("#layers p.live")?.textContent ?? null, acres: await acres(), prov: row().provenance, loaded: row().loaded, n: row().features };
+        // every drain working again: the pack's own are put back
+        SBV2.tools.setBroken("herman_pipe_s", false); SBV2.tools.setBroken("herman_pipe_n", false);
+        await wait(100);
+        const offer = SBV2.drains.line();
+        const why = await SBV2.drains.run();
+        await SBV2.settled(60000);
+        const back = { why, line: SBV2.drains.line(), acres: await acres(), prov: row().provenance === before.prov };
+        E.set_layer(ID, was.on, 1); SBV2.kick();
+        return { before: { ...before, prov: undefined }, stale, busy, after: { ...after, prov: after.prov.slice(-110) }, moved: after.prov !== before.prov && /Worked out here, when asked/.test(after.prov) && !/assumed working/.test(after.prov), offer, back };
+      }, ID);
+      const sum = o => Object.values(o).reduce((a, v) => a + v, 0);
+      check(mode, "the drainage map says when it is not the map of the drains as they are now taken, and is worked out again for them when asked: the outfall loses the impoundment's ground, the site is the same site", live.before.line.text === "" && Math.abs(live.before.acres.outfall - 282.01) < 0.01 && live.stale.dom === "This map is of every storm drain working. Work it out for 2 conduits taken as broken" && /^Working the map out for 2 conduits/.test(live.busy) && live.after.line.text === "Worked out here for 2 conduits taken as broken." && live.after.line.ask === null && live.after.loaded && Math.abs(live.after.acres.outfall - 197.88) < 0.5 && Math.abs(sum(live.after.acres) - sum(live.before.acres)) < 0.05 && live.moved && /This map: 2 conduits taken as broken/.test(live.after.prov), JSON.stringify(live.after));
+      check(mode, "with every drain working again the pack's own map is put back", live.offer.ask === "Put the pack's own back" && live.back.why === "" && live.back.line.text === "" && Math.abs(live.back.acres.outfall - 282.01) < 0.01 && live.back.prov, JSON.stringify({ offer: live.offer, back: live.back }));
+    }
+
     // ---- a fence standing in the ground: the section on a wall along its line, from the ground down to its datum,
     // the ground beside it cut open on the side it is looked at from; lying down again, the ground is whole
     {

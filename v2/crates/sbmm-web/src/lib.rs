@@ -1088,6 +1088,17 @@ impl Engine {
         true
     }
 
+    /// A layer of the pack worked out again (the drainage map, for storm
+    /// drains in another state) takes the pack's place: `decl` is the layer's
+    /// declaration as the catalog has one, `geom` its geometry as a `v/…`
+    /// chunk. False if there is no layer of that name.
+    pub fn replace_layer(&mut self, decl: &str, geom: &[u8]) -> Result<bool, JsValue> {
+        let decl: sbmm_core::catalog::LayerDecl = serde_json::from_str(decl).map_err(js_err)?;
+        let done = self.layers.replace(&self.device, &self.queue, decl, geom).map_err(js_err)?;
+        self.dirty |= done;
+        Ok(done)
+    }
+
     /// Put one class of a layer away (`on` false: it is not drawn, named or
     /// picked) or bring it back, and draw it in another colour (`"#rrggbb"`) or
     /// its own (`""`). False if there is no such layer or class.

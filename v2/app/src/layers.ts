@@ -9,6 +9,7 @@ import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
 import type { Sheets } from "./sheets.ts";
+import { DRAIN_LAYERS, REPLACED, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
@@ -100,7 +101,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets): { render(): void; table: Table; tem: Tem; report(): string } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; table: Table; tem: Tem; report(): string } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -245,6 +246,21 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 h.append(open);
               }
               sec.append(h);
+              // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
+              // so, and is worked out again for them when asked
+              if ((DRAIN_LAYERS as readonly string[]).includes(l.id)) {
+                const line = drains.line();
+                if (line.text) {
+                  const p = el("p", "live", line.text);
+                  if (line.ask) {
+                    const go = el("button", "", line.ask);
+                    go.title = "The drainage map, where the water goes and the flow paths, for the storm drains as raindrops now take them (about ten seconds)";
+                    go.onclick = async () => { const why = await drains.run(); if (why) tools.say(why, 6000); };
+                    p.append(" ", go);
+                  }
+                  sec.append(p);
+                }
+              }
             }
           }
           const row = el("label", "row" + (l.on ? " on" : ""));
@@ -513,6 +529,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   });
 
   const cache = new Map<string, Record<string, unknown>[]>();
+  // a layer worked out again has attributes of its own: what was read of the old one is forgotten
+  document.addEventListener(REPLACED, () => cache.clear());
   const propsOf = async (key: string | null, i: number): Promise<Record<string, unknown> | null> => {
     if (!key) return null;
     if (!cache.has(key)) {

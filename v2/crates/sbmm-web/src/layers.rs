@@ -904,6 +904,24 @@ impl Layers {
         Ok(true)
     }
 
+    /// A layer worked out again on the page takes the place of the pack's own:
+    /// its declaration (what its classes are and how they are drawn) and its
+    /// geometry, both in the forms the pack carries them. It stays on or off,
+    /// and as see-through, as it was; classes put away or recoloured are as
+    /// drawn again, since they may not be the same classes. False if there is
+    /// no layer of that name.
+    pub fn replace(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, decl: LayerDecl, bytes: &[u8]) -> Result<bool, String> {
+        let Some(i) = self.find(&decl.id) else { return Ok(false) };
+        let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{}: {e:?}", decl.id))?;
+        let l = &mut self.list[i];
+        l.decl = decl;
+        l.away = 0;
+        l.tints.clear();
+        queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, l.opacity, 0, &[])));
+        self.install(device, i, vector);
+        Ok(true)
+    }
+
     /// Give a layer its geometry: a chunk that has arrived, or — for the layers
     /// the engine makes itself, the user's work and the sketch in hand —
     /// whatever they hold now.

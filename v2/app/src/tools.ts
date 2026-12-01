@@ -124,7 +124,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     const w = JSON.parse(localStorage.getItem(WATER) ?? "null") as { storm?: unknown; broken?: unknown } | null;
     if (w) { water.storm = w.storm !== false; water.broken = Array.isArray(w.broken) ? w.broken.filter(x => typeof x === "string") : []; }
   } catch { /* an unreadable preference is the default */ }
-  const keepWater = () => { try { localStorage.setItem(WATER, JSON.stringify(water)); } catch { /* not kept */ } };
+  // (and said aloud: the drainage map under the layers says whether it is still the map of the drains as they now are)
+  const keepWater = () => { try { localStorage.setItem(WATER, JSON.stringify(water)); } catch { /* not kept */ } document.dispatchEvent(new CustomEvent("sbv2:water")); };
   const drains = () => !water.storm ? "storm drains left out" : water.broken.length ? `storm drains taken to work, ${water.broken.length} broken` : "storm drains taken to work";
 
   let toastTimer = 0;

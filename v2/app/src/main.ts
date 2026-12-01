@@ -14,6 +14,7 @@ import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachOffline } from "./offline.ts";
+import { attachDrainLive } from "./drainlive.ts";
 import { attachSection, type Section } from "./section.ts";
 import { attachLogSheet } from "./logsheet.ts";
 import { attachSheets, type Sheets } from "./sheets.ts";
@@ -148,7 +149,7 @@ async function start(): Promise<void> {
   let sheets: Sheets | null = null;
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
   section = attachSection(engine, stream, tools, kick);
-  const storm = attachStorm(stream);
+  const storm = attachStorm(stream, compute);
   const locate = attachLocate(engine, kick, tools.say);
   const offline = attachOffline(engine, attachKeys().panel);
   const logsheet = attachLogSheet(engine, stream, kick);
@@ -156,7 +157,8 @@ async function start(): Promise<void> {
   const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
   document.getElementById("photoBtn")!.onclick = () => photos.pick();
   const earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep });
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets);
+  const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
 
@@ -212,7 +214,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     /** The report sheet of what has been made, as the document its button prints. */
