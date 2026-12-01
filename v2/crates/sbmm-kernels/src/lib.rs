@@ -53,6 +53,11 @@
 //! | [`tem`] | the 2026 TEM soundings gridded by kriging, IDW, nearest neighbour or minimum curvature | `temJob` |
 //! | [`temmap`] | maps derived from the TEM model: an interval, the top of the conductor, the support | `temMapJob` |
 //! | [`temwaste`] | the base of the waste: the logged contacts kriged, with or without the TEM as a drift | `temWasteJob` |
+//! | [`raster`] | the analysis rasters (slope, aspect, elevation tint, canopy height) as RGBA | `demRasterRGBA` |
+//! | [`treedetect`] | individual trees in a canopy height model: apexes, crowns, heights | `treeDetect` |
+//! | [`catchment`] | the ground that drains to a point | `catchment` |
+//! | [`hydraulics`] | Manning, HEC-22 grates, the steady HGL/EGL pass; the host job | `hydraulicsJob`, `js/pipes.js` `jobFor` |
+//! | [`smart`] | the smart boundaries: pile wand, contour snap, toe/crest, canopy stands | `pileWand`, `contourBoundary`, `toeCrest`, `canopyStands` |
 //! | [`temseep`] | the conductive ground in an elevation band and the least-resistive route across it | `temSeepJob` |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
@@ -66,23 +71,28 @@
 #![forbid(unsafe_code)]
 
 pub mod accum;
+pub mod catchment;
 pub mod contours;
 pub mod delaunay;
 pub mod drainage;
 pub mod fill;
 pub mod flowpath;
 pub mod geom;
+pub mod hydraulics;
 pub mod isopach;
 mod heap;
 pub mod job;
 pub mod network;
 pub mod overtop;
+pub mod raster;
 pub mod runoff;
+pub mod smart;
 pub mod tem;
 pub mod temmap;
 pub mod temseep;
 pub mod temwaste;
 pub mod trace;
+pub mod treedetect;
 pub mod volume;
 
 pub use accum::{accum, AccumConduit, AccumError, AccumJob, AccumMethod, AccumResult, LabelRaster};
@@ -94,8 +104,12 @@ pub use flowpath::{flowpath, Conduit, FlowError, FlowJob, FlowResult};
 pub use geom::simplify_path;
 pub use isopach::{isopach, DesignRaster, IsopachJob, IsopachResult};
 pub use network::{Link, Mouth, Network, Node};
+pub use raster::{raster, RasterError, RasterJob, RasterKind, RasterResult};
 pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
+pub use catchment::{catchment, CatchmentError, CatchmentJob, CatchmentResult};
+pub use hydraulics::{hydraulics, pipe_job, HydConduit, HydInlet, HydJob, HydNode, HydResult, PipeHost};
 pub use runoff::{route_one, runoff, RouteResult, RouteSpec, RunoffJob, RunoffResult, StageRow};
+pub use smart::{canopy_stands, contour_boundary, pile_wand, pile_wand_preview, toe_crest, CboundJob, CboundResult, Stand, StandsJob, StandsResult, ToeCrestJob, ToeCrestResult, WandJob, WandPreview, WandResult};
 pub use tem::{tem, Experimental, TemError, TemIdwOptions, TemJob, TemMcOptions, TemMethod, TemModel, TemResult,
               TemVgOptions, Variogram, VgType};
 pub use temmap::{tem_stats, temmap, TemDatum, TemDir, TemInterval, TemMapJob, TemMapResult, TemMapWhat, TemStats,
@@ -103,6 +117,7 @@ pub use temmap::{tem_stats, temmap, TemDatum, TemDir, TemInterval, TemMapJob, Te
 pub use temseep::{temseep, SeepRoute, SeepStats, TemSeepJob, TemSeepResult};
 pub use temwaste::{temwaste, TemWasteJob, TemWasteResult, WasteCv, WasteHole, WasteHoleOut, WasteMethod, WasteTarget};
 pub use trace::{trace, Leg, Trace, TraceOptions, Tracer};
+pub use treedetect::{tree_detect, TreeError, TreeJob, TreeResult};
 pub use volume::{volume, Base, DesignGrid, VolumeJob, VolumeResult};
 
 /// The api version of `js/compute.js` these kernels implement.
