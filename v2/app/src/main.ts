@@ -15,6 +15,7 @@ import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachSection, type Section } from "./section.ts";
 import { attachLogSheet } from "./logsheet.ts";
+import { attachSheets, type Sheets } from "./sheets.ts";
 import { attachPhotos } from "./photo.ts";
 import { attachEarth } from "./earth.ts";
 import { attachStorm } from "./storm.ts";
@@ -143,21 +144,23 @@ async function start(): Promise<void> {
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: ReturnType<typeof attachLayers> | undefined;
   let section: Section | null = null;
-  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); });
+  let sheets: Sheets | null = null;
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
   section = attachSection(engine, stream, tools, kick);
   const storm = attachStorm(stream);
   const locate = attachLocate(engine, kick, tools.say);
   attachKeys();
   const logsheet = attachLogSheet(engine, stream, kick);
+  sheets = attachSheets(engine, stream, kick, tools);
   const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
   document.getElementById("photoBtn")!.onclick = () => photos.pick();
   const earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep });
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth);
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #xsec, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -208,7 +211,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, storm, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     /** The report sheet of what has been made, as the document its button prints. */

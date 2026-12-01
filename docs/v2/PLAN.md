@@ -860,7 +860,29 @@ layer at the layer's mid-depth under the model's own ground, double
 precision because an easting is 6.37 million feet — byte for byte the
 current app's file.
 
-About 345 native tests cover the rules. Known and not yet done: the photograph is
+**A drawing sheet laid out flat.** The pack carries all twenty sheets of the
+set whole, as they were plotted (`s/full_<sheet>`, with one list, `g/sheets`,
+of each sheet's size and how a pixel of it is a place on the ground: one
+affine for the page — plans are drafted turned — or one a plan where a sheet
+draws the same ground twice; a sheet of details or notes has none). ⤢ on a
+plan's layer row, or the panel's own list, lays a sheet out square to the
+screen: the wheel or a pinch zooms about the pointer, a drag moves it, and the
+part in view is drawn into a canvas the panel's size (a twelve-megapixel
+picture scaled as an element is more than a browser will composite close in).
+With a tool in hand a click on a plan is that tool's click on the ground,
+snapped to a vertex as on the view, so what is made is an ordinary feature —
+on the view at once and drawn back over the sheet, on each plan of a sheet
+that has several. A click on a title block of such a sheet, or anywhere on a
+sheet that lies nowhere, is refused in words. *On the ground* takes the view
+to where the plan lies.
+
+**The rim's overflow as a what-if.** Where a conduit carries the water out
+below the rim, the overtopping card offers *Rim overflow, what if*: a raindrop
+from the rim's low point which is not let fall back into the water it left
+(the drop job takes the water body's ring as ground it may not enter), kept as
+a feature named for what it assumes.
+
+About 350 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
 ## 4. The scoreboard

@@ -609,6 +609,38 @@ impl Engine {
             return;
         }
         let aim = self.aim(x, y);
+        self.tool_move_to(aim);
+    }
+
+    /// The same from a place on the ground (world feet) rather than on the
+    /// view — a pointer over a drawing sheet laid out flat. A vertex within
+    /// `reach_ft` is snapped to.
+    pub fn tool_move_world(&mut self, x: f64, y: f64, reach_ft: f64) {
+        if self.tool.is_some() && x.is_finite() && y.is_finite() {
+            let aim = self.aim_world([x, y], reach_ft);
+            self.tool_move_to(Some(aim));
+        }
+    }
+
+    /// A click at a place on the ground (world feet): as `tool_click` answers.
+    pub fn tool_click_world(&mut self, x: f64, y: f64, reach_ft: f64) -> f64 {
+        if !(x.is_finite() && y.is_finite()) {
+            return -1.0;
+        }
+        let aim = self.aim_world([x, y], reach_ft);
+        self.tool_click_to(Some(aim))
+    }
+
+    /// A drawing sheet's picture, for a page that shows it flat: `{"chunk":
+    /// pack key of its image, "rect": [x0, y0, x1, y1] world feet, "size":
+    /// [w, h] pixels}`, north up; empty for a layer that is not one.
+    pub fn picture_of(&self, id: &str) -> String {
+        self.layers.find(id).and_then(|i| self.layers.list[i].decl.picture.as_ref()).map_or(String::new(), |p| serde_json::json!({ "chunk": p.chunk, "rect": p.rect, "size": p.size }).to_string())
+    }
+}
+
+impl Engine {
+    fn tool_move_to(&mut self, aim: Option<([f64; 2], Option<String>)>) {
         let (at, snapped) = (aim.as_ref().map(|a| a.0), aim.as_ref().and_then(|a| a.1.as_ref().map(|_| a.0)));
         self.snap_name = aim.and_then(|a| a.1);
         if let Some(t) = self.tool.as_mut() {
@@ -620,11 +652,18 @@ impl Engine {
         }
     }
 
-    /// A click with a tool in hand: a point on the ground under it. Returns the
-    /// id of the feature it made (the point tool makes one at once), 0 when it
-    /// placed a point of a sketch, -1 when there was no ground under it.
-    pub fn tool_click(&mut self, x: f64, y: f64) -> f64 {
-        let Some((at, _)) = self.aim(x, y) else { return -1.0 };
+    fn aim_world(&self, p: [f64; 2], reach_ft: f64) -> ([f64; 2], Option<String>) {
+        if !self.snap || !(reach_ft > 0.0) {
+            return (p, None);
+        }
+        match self.layers.snap(p[0], p[1], reach_ft, reach_ft / SNAP_PX) {
+            Some((v, whose, own)) => (v, Some(own.and_then(|i| self.work.features().get(i as usize)).map_or(whose, |f| f.name.clone()))),
+            None => (p, None),
+        }
+    }
+
+    fn tool_click_to(&mut self, aim: Option<([f64; 2], Option<String>)>) -> f64 {
+        let Some((at, _)) = aim else { return -1.0 };
         let Some(t) = self.tool.as_mut() else { return -1.0 };
         match &t.job {
             Job::Ink => return -1.0,
@@ -674,6 +713,18 @@ impl Engine {
         t.hover = Some(at);
         self.sync_sketch();
         0.0
+    }
+
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// A click with a tool in hand: a point on the ground under it. Returns the
+    /// id of the feature it made (the point tool makes one at once), 0 when it
+    /// placed a point of a sketch, -1 when there was no ground under it.
+    pub fn tool_click(&mut self, x: f64, y: f64) -> f64 {
+        let aim = self.aim(x, y);
+        self.tool_click_to(aim)
     }
 
     /// The words the text tool places at the next click.

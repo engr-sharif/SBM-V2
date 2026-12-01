@@ -691,8 +691,41 @@ fn sheets(repo: &Path, d: &J) -> R<Vec<Layer>> {
         l.polygon(0, name, &[(ring, false)], obj(vec![("sheet", st(name)), ("subject", st(subject)), ("design_set", keep("design_set")), ("ft_per_px", r.get("ft_per_px").clone()), ("rotation_deg", keep("rot_deg")), ("residual_max_ft", keep("resid_max_ft")), ("ortho_agree_ft", keep("ortho_agree_ft"))]));
         out.push(l);
     }
+    // ---- every drawing as it was plotted, whole, for the page to lay out flat: the title block, the
+    // notes and the details with the plan, and the sheets that lie nowhere on the ground among them.
+    // Each travels as its own chunk, fetched when it is opened; one short list says what there is and
+    // how a pixel of each is a place (its own affine, or one a plan where a sheet has several).
+    if let (Some(first), Ok(text)) = (out.first_mut(), std::fs::read_to_string(repo.join("data/sheets_full.json"))) {
+        let full: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("data/sheets_full.json: {e}"))?;
+        let six = |a: &serde_json::Value| -> Option<[f64; 6]> { Some([a["a"].as_f64()?, a["b"].as_f64()?, a["c"].as_f64()?, a["d"].as_f64()?, a["e"].as_f64()?, a["f"].as_f64()?]) };
+        let mut list = Vec::new();
+        let (mut placed, mut bytes_all) = (0usize, 0usize);
+        for sh in full["sheets"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let (Some(id), Some(file)) = (sh["sheet"].as_str(), sh["file"].as_str()) else { continue };
+            let Ok(bytes) = std::fs::read(repo.join("data/design").join(file)) else {
+                println!("layers: no data/design/{file}: sheet {id} is not laid out flat");
+                continue;
+            };
+            let key = format!("{FULL_SHEET}{}", slug(id));
+            let affine = six(&sh["affine"]);
+            placed += affine.is_some() as usize;
+            bytes_all += bytes.len();
+            let views: Vec<serde_json::Value> = sh["viewports"].as_array().map(Vec::as_slice).unwrap_or(&[]).iter().filter_map(|v| Some(serde_json::json!({ "name": v["name"].as_str().unwrap_or(""), "px": v["px"], "affine": six(&v["affine"])? }))).collect();
+            list.push(serde_json::json!({
+                "id": id, "title": sh["title"].as_str().unwrap_or(""), "set": sh["design_set"].as_str().unwrap_or(""), "chunk": key,
+                "size": [sh["w"], sh["h"]], "affine": affine, "viewports": views, "layer": format!("design/sheet_{}", slug(id)),
+            }));
+            first.more.push((key, bytes));
+        }
+        println!("layers: sheets laid out flat: {} drawings ({placed} placed on the ground), {:.1} MB, a chunk each", list.len(), bytes_all as f64 / 1e6);
+        first.more.push((FULL_SHEETS.into(), serde_json::to_vec(&list).expect("the list serialises")));
+    }
     Ok(out)
 }
+
+/// The pack key of the list of whole drawing sheets, and the prefix of each one's image.
+pub const FULL_SHEETS: &str = "g/sheets";
+pub const FULL_SHEET: &str = "s/full_";
 
 fn ring_area(r: &[[f64; 2]]) -> f64 {
     (0..r.len()).map(|i| r[i][0] * r[(i + 1) % r.len()][1] - r[(i + 1) % r.len()][0] * r[i][1]).sum::<f64>().abs() / 2.0

@@ -8,6 +8,7 @@ import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
+import type { Sheets } from "./sheets.ts";
 import { reportHtml, printDoc } from "./report.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
@@ -101,7 +102,7 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth): { render(): void; table: Table; tem: Tem; report(): string } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets): { render(): void; table: Table; tem: Tem; report(): string } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -258,6 +259,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
           else if (l.features !== null && l.picture === null && l.values === null) row.append(el("em", "", String(l.features)));
+          // a drawing sheet can be laid out flat, to read closely and to measure on
+          if (l.picture !== null) {
+            const flat = el("button", "sheet", "⤢");
+            flat.title = "Lay this sheet out flat: read it closely, and measure on it";
+            flat.setAttribute("aria-label", `Lay ${l.label} out flat`);
+            flat.onclick = e => { e.preventDefault(); e.stopPropagation(); void sheets.open(l.id); };
+            row.append(flat);
+          }
           if (l.on) {
             const more = el("button", "more", "⋯");
             more.title = "Opacity, zoom to";
@@ -615,6 +624,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           go.textContent = id ? "Traced" : "No route";
         };
         acts.append(go);
+      }
+      // and where it would go over the rim, if the drains did not carry it: a what-if, kept as a raindrop that
+      // is not let fall back into the water it left
+      const rim = got.marks.find(m => m.kind === "rim");
+      if (rim) {
+        const over = el("button", "", out ? "Rim overflow, what if" : "Trace the overflow");
+        over.title = out ? `Where the water would go over the rim at ${n2(rim.level)} ft if ${out.name} did not carry it: a what-if` : `Where the water goes over the rim at ${n2(rim.level)} ft`;
+        over.onclick = async () => {
+          over.disabled = true;
+          const id = await tools.dropAt(rim.x, rim.y, { block: ring, name: `${f.name || "Water"} rim overflow${out ? " · what-if" : ""}` });
+          if (turn !== showing) return;
+          over.textContent = id ? "Traced" : "No route";
+        };
+        acts.append(over);
       }
     };
     acts.append(b);

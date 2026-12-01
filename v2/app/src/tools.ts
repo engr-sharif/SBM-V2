@@ -48,8 +48,12 @@ export type Tools = {
   /** What a raindrop takes the storm drains to be: all of them working or not, and the conduits taken as broken. */
   water(): { storm: boolean; broken: string[] };
   setBroken(id: string, broken: boolean): void;
-  /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0. */
-  dropAt(x: number, y: number): Promise<number>;
+  /** Set a drop of water down at a place on the ground (world feet) and keep where it goes: its id, or 0.
+   *  `block` is a body of water it is not to fall back into; `name` what the run is called. */
+  dropAt(x: number, y: number, opts?: { block?: number[][]; name?: string }): Promise<number>;
+  /** A click, and a pointer's move, at a place on the ground (world feet) rather than on the view: a drawing sheet laid out flat. */
+  clickWorld(x: number, y: number, reach: number): void;
+  moveWorld(x: number, y: number, reach: number): void;
   /** A fence through the borings named ("SB-9 SB-10 SB-11", or "9 10 11"), in that order: its id, or 0. */
   fenceThrough(names: string): number;
   /** Keep a shape worked out elsewhere as the user's own (an area, or a line), named and numbered: its id, or 0. */
@@ -200,6 +204,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     undoBtn.disabled = !u;
     redoBtn.disabled = !r;
     canvas.classList.toggle("tool", tool !== "" || engine.editing() >= 0);
+    document.body.classList.toggle("tooled", tool !== "");
   };
   const save = () => { try { localStorage.setItem(STORE, engine.work_json()); } catch { /* a full or private store: the work is still on the view */ } };
   const after = () => { save(); buttons(); say(); changed(); kick(); };
@@ -247,14 +252,15 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     await dropAt(g[0]!, g[1]!, true);
   };
   /** The same from a place on the ground (world feet). `show` opens the run's card when it lands. */
-  const dropAt = async (wx: number, wy: number, show: boolean): Promise<number> => {
+  const dropAt = async (wx: number, wy: number, show: boolean, opts: { block?: number[][]; name?: string } = {}): Promise<number> => {
     const g = [wx, wy];
     tracing++;
     say();
     let landed = 0;
     try {
-      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1], storm: water.storm, broken: water.broken });
+      const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1], storm: water.storm, broken: water.broken, ...(opts.block ? { block: opts.block } : {}) });
       const id = engine.work_add_flow(JSON.stringify(run));
+      if (id && opts.name) engine.work_rename(id, opts.name);
       if (id) {
         landed = id;
         const ft = (v: number) => `${Math.round(v).toLocaleString("en-US")} ft`;
@@ -468,11 +474,27 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
-    dropAt: (x, y) => dropAt(x, y, false),
+    dropAt: (x, y, opts) => dropAt(x, y, false, opts),
     catchmentAt: (x, y) => read({ kind: "catchment", x, y }, true),
     keep(name, pts, closed) { const id = engine.work_add(closed ? "area" : "distance", new Float64Array(pts.flat()), name); if (id) after(); return id; },
     touched: () => after(),
     fenceThrough,
+    clickWorld(x, y, reach) {
+      if (engine.editing() >= 0) return;
+      if (tool === RAINDROP) { void dropAt(x, y, true); return; }
+      if (tool === BOUNDARY) { void read({ kind: "boundary", how: SHAPES[shape]![0], x, y }, true); return; }
+      if (tool === "redline") { toast("A redline is drawn on the view."); return; }
+      if (tool === "text" && !typed.value.trim()) { toast("Type the words first."); typed.focus(); return; }
+      const was = opOf;
+      const r = engine.tool_click_world(x, y, reach);
+      if (r > 0) {
+        if (was) { tool = ""; opOf = 0; }
+        if (tool === "text") { typed.value = ""; engine.tool_words(""); }
+        after();
+        if (was) api.onMade(r);
+      } else { say(); kick(); }
+    },
+    moveWorld(x, y, reach) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move_world(x, y, reach); say(); kick(); },
     open,
   };
   return api;

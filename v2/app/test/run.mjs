@@ -610,6 +610,14 @@ for (const mode of modes) {
       range.value = "0"; range.dispatchEvent(new Event("input"));
       await SBV2.settled(60000);
       const atLow = { said: out.textContent, px: shot() };
+      // the rim's overflow as a what-if: a raindrop from the rim's low point that is not let fall back into the water it left
+      const rimB = [...card.querySelectorAll(".acts button")].find(b => /^Rim overflow/.test(b.textContent));
+      const n0 = SBV2.tools.made().length, rimLabel = rimB?.textContent ?? "", rimTitle = rimB?.title ?? "";
+      rimB?.click();
+      for (let k = 0; k < 2400 && rimB && !/Traced|No route/.test(rimB.textContent); k++) await new Promise(r => setTimeout(r, 50));
+      const rim = { label: rimLabel, title: rimTitle, said: rimB?.textContent ?? "", made: SBV2.tools.made().slice(n0).map(m => ({ kind: m.kind, name: m.name, at: m.at, rows: m.rows })) };
+      for (let k = 0; k < 3 && SBV2.tools.made().length > n0; k++) E.work_undo();
+      rim.left = SBV2.tools.made().length - n0;
       card.querySelector("header .close").click();
       await SBV2.settled(60000);
       const gone = shot();
@@ -618,9 +626,10 @@ for (const mode of modes) {
       E.set_layer(ID, was.on, was.opacity);
       E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
-      return { title, button: true, band, rows, note: card.querySelector(".note")?.textContent, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
+      return { title, button: true, band, rows, note: card.querySelector(".note")?.textContent, rim, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
         }, overAt.was);
     check(mode, "the impoundment's overtopping is asked from its card and answered with the survey's numbers, and a slider raises the water", over.button && over.title === "Herman Impoundment" && /^1,336\.45 ft · surveyed Aug 2026/.test(over.rows?.["Water level"] ?? "") && /^1,341\.55 ft · \+5\.10 ft · 109\.2 ac-ft · through /.test(over.rows["First discharge"] ?? "") && /^1,343\.54 ft/.test(over.rows["Sandbag crest"] ?? "") && /^1,343\.84 ft · \+7\.39 ft · 160\.7 ac-ft/.test(over.rows["Rim spill"] ?? "") && /planning-level/.test(over.note ?? "") && over.steps === 44 && /^1,341\.55 ft · 22\.2 ac · 109\.2 ac-ft · leaving through /.test(over.first) && /over the rim$/.test(over.top) && /^1,336\.45 ft .* 5\.10 ft to go$/.test(over.low) && over.raised > 0.01 && over.more > 0.002 && over.less > 0.002 && over.gone < 0.01, `${over.title}; ${JSON.stringify(over.rows)}; ${over.steps} levels; "${over.first}" / "${over.top}" / "${over.low}"; view changed ${over.raised}, ${over.more}, ${over.less}; after closing ${over.gone}; names ${over.names?.join(" | ")}`);
+    check(mode, "where the water would go over the rim if the pipes did not carry it is traced as a what-if: a raindrop from the rim's low point, named for what it assumes", over.rim?.label === "Rim overflow, what if" && /would go over the rim at 1,343\.84 ft if .* did not carry it: a what-if/.test(over.rim.title) && over.rim.said === "Traced" && over.rim.made.length === 1 && over.rim.made[0].kind === "raindrop" && over.rim.made[0].name === "Herman Impoundment rim overflow · what-if" && over.rim.left === 0, JSON.stringify(over.rim));
     check(mode, "the analysis's rim band is on the view with it: where the water gets out, read under the pointer in feet above the rim's low point, and gone with the card", over.band && over.band.unit === "ft above the rim's low point" && over.band.found > 10 && over.band.least < 1.5 && over.band.kept === over.band.least && over.band.gone, JSON.stringify(over.band));
 
     // a drawing sheet lies on the ground where it was registered: a picture layer, fetched when switched on,
@@ -1199,7 +1208,7 @@ for (const mode of modes) {
         { name: "Old line", type: "line", pts: [s0, [s0[0] + 40, s0[1] + 10]], props: {} },
         { name: "Old pile", type: "volume", pts: [s0, [s0[0] + 30, s0[1]], [s0[0] + 30, s0[1] + 30]], props: {} },
         { name: "A note", type: "text", pts: [s0], props: {} },
-        { name: "A-A", type: "section", pts: [s0, [s0[0] + 40, s0[1]]], props: {} },
+        { name: "P-1", type: "photo", pts: [s0], props: {} },
         { name: "Old drop", type: "flow", pts: [s0, [s0[0] + 20, s0[1] - 20], [s0[0] + 50, s0[1] - 30]], props: { length_ft: 61.9, pipe_ft: 0, fall_ft: 3.1, storm: true, end: { reason: "nodata" }, grids: ["1-ft"], legs: [], ponds: [] } }] });
       const ok = SBV2.tools.open(v1, "old.sbmm.json");
       const said = document.getElementById("toast").textContent;
@@ -1216,7 +1225,7 @@ for (const mode of modes) {
       SBV2.engine.work_undo();
       return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
     }, s0);
-    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 section/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
+    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 photo without its picture/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
     // ---- drafting: a dimension, words, a redline; and what is made is moved, copied, turned, mirrored,
     // offset, taken apart and joined — each one edit. (On a view of its own, and cleared away after.)
     const draftWas = await S(async () => {
@@ -1455,6 +1464,69 @@ for (const mode of modes) {
       E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
     }, draftWas);
+
+    // ---- a drawing sheet laid out flat: every sheet of the set, whole, in a panel of its own; with a tool in hand a
+    // click on a plan is that tool's click on the ground, and a click where the sheet is no place is refused in words
+    const flat0 = await S(async () => {
+      const list = await SBV2.sheets.list();
+      const n0 = SBV2.tools.made().length;
+      const ok = await SBV2.sheets.open("design/sheet_c_106");
+      await new Promise(r => setTimeout(r, 300));
+      const r = document.querySelector("#sheet .pane").getBoundingClientRect();
+      return { n0, ok, n: list.length, placed: list.filter(s => s.affine || s.viewports.length).length, two: list.filter(s => s.viewports.length > 1).map(s => s.id), said: SBV2.sheets.said(), options: document.querySelectorAll("#sheet select option").length, pane: [r.left, r.top, r.width, r.height], what: document.querySelector("#sheet .what").textContent };
+    });
+    {
+      const [px, py, pw, ph] = flat0.pane;
+      await page.mouse.move(px + pw / 2, py + ph / 2);
+      for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -240);
+      await page.waitForTimeout(200);
+      await page.keyboard.press("d");
+      const A = [px + pw * 0.35, py + ph * 0.4], B = [px + pw * 0.65, py + ph * 0.6];
+      const ends = await S(([a, b]) => [SBV2.sheets.worldAt(a[0], a[1]), SBV2.sheets.worldAt(b[0], b[1]), SBV2.sheets.said().k], [[A[0] - px, A[1] - py], [B[0] - px, B[1] - py]]);
+      await page.mouse.click(...A); await page.mouse.move(B[0] - 20, B[1]); await page.mouse.click(...B);
+      await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
+      const flat = await S(async ({ n0, ends }) => {
+        const made = SBV2.tools.made().slice(n0);
+        const want = Math.hypot(ends[0][0] - ends[1][0], ends[0][1] - ends[1][1]);
+        const drawn = document.querySelectorAll("#sheet svg polyline").length;
+        // a sheet of two plans, by its number, from the panel's own list
+        const sel = document.querySelector("#sheet select");
+        sel.value = "C-202"; sel.dispatchEvent(new Event("change"));
+        for (let k = 0; k < 200 && SBV2.sheets.said().id !== "C-202"; k++) await new Promise(r => setTimeout(r, 50));
+        await new Promise(r => setTimeout(r, 200));
+        const two = SBV2.sheets.said(), what2 = document.querySelector("#sheet .what").textContent;
+        const r = document.querySelector("#sheet .pane").getBoundingClientRect();
+        // its title block, at the right of the sheet: no place on the ground
+        const off = [(r.width - 4200 * two.k) / 2 + 4100 * two.k, r.height / 2];
+        return { made: made.map(m => [m.kind, m.rows[0]?.[1]]), want, drawn, two, what2, off, offWorld: SBV2.sheets.worldAt(off[0], off[1]), on: SBV2.sheets.worldAt((r.width - 4200 * two.k) / 2 + 900 * two.k, (r.height - 2800 * two.k) / 2 + 700 * two.k), pane: [r.left, r.top], go: !document.querySelector("#sheet .go").hidden };
+      }, { n0: flat0.n0, ends });
+      await page.keyboard.press("d");
+      await page.mouse.click(flat.pane[0] + flat.off[0], flat.pane[1] + flat.off[1]);
+      await page.waitForTimeout(150);
+      const refused = await S(async () => {
+        const toast = () => document.getElementById("toast").textContent;
+        const offSaid = toast();
+        // a sheet of details lies nowhere: it is read, and a tool's click on it is refused
+        await SBV2.sheets.open("C-501");
+        await new Promise(r => setTimeout(r, 200));
+        const r = document.querySelector("#sheet .pane").getBoundingClientRect();
+        return { offSaid, details: SBV2.sheets.said(), what: document.querySelector("#sheet .what").textContent, go: !document.querySelector("#sheet .go").hidden, at: [r.left + r.width / 2, r.top + r.height / 2] };
+      });
+      await page.mouse.click(...refused.at);
+      await page.waitForTimeout(150);
+      const end = await S(async n0 => {
+        const said = document.getElementById("toast").textContent;
+        const n = SBV2.tools.made().length - n0;
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return { said, n };
+      }, flat0.n0);
+      await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
+      const shut = await S(async n0 => { await new Promise(r => setTimeout(r, 100)); const open = SBV2.sheets.said().open; SBV2.sheets.close(); for (let k = 0; k < 3 && SBV2.tools.made().length > n0; k++) SBV2.engine.work_undo(); return { open, left: SBV2.tools.made().length - n0 }; }, flat0.n0);
+      check(mode, "a drawing sheet is laid out flat, whole: all twenty of the set, each with how its pixels are places on the ground", flat0.ok && flat0.n === 20 && flat0.placed === 14 && flat0.two.join() === "C-202" && flat0.options === 20 && flat0.said.id === "C-106" && flat0.said.size.join() === "4200,2800" && flat0.said.placed && /ft to a pixel/.test(flat0.what) && flat.go, `${flat0.n} sheets, ${flat0.placed} placed; ${JSON.stringify(flat0.said)}; "${flat0.what}"`);
+      check(mode, "with a tool in hand a click on a sheet's plan is that click on the ground: a distance measured on the sheet is the distance between the two places, and is drawn back over it", ends[2] > flat0.said.k * 4 && flat.made.length === 1 && flat.made[0][0] === "distance" && Math.abs(parseFloat(flat.made[0][1]) - flat.want) <= 0.06 && flat.drawn === 1, `${JSON.stringify(flat.made)} for ${flat.want.toFixed(2)} ft at ${ends[2].toFixed(2)} px to a pixel`);
+      check(mode, "a sheet of two plans reads a pixel through the plan it falls in, and its title block is no place: a click there, or on a sheet of details, is refused in words", flat.two.plans === 2 && /2 plans/.test(flat.what2) && flat.offWorld === null && Array.isArray(flat.on) && /^That is off the plan/.test(refused.offSaid) && !refused.details.placed && refused.details.id === "C-501" && /not placed on the ground/.test(refused.what) && !refused.go && /^C-501 lies nowhere on the ground/.test(end.said) && end.n === 1 && !shut.open && shut.left === 0, `"${flat.what2}"; "${refused.offSaid}"; "${refused.what}"; "${end.said}"; open ${shut.open}`);
+    }
 
     // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
     const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));

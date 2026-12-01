@@ -747,3 +747,28 @@ fn the_whole_tem_model_is_handed_over_for_a_file() {
     let _ = run(&mut h, &pack, r#"{"kind":"tem","at":{"depth":20}}"#);
     assert_eq!(h.gridded(), before);
 }
+
+/// A what-if from the rim: a drop set down on the impoundment's rim spill, with the impoundment
+/// itself blocked, does not fall back into the water it left — it runs on down the far side.
+#[test]
+fn a_drop_from_the_rim_does_not_fall_back_into_its_water() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let ring = water_ring("Herman Impoundment");
+    let ring_json = serde_json::to_string(&ring).unwrap();
+    let (o, _) = run(&mut h, &pack, &format!(r#"{{"kind":"overtop","ring":{ring_json}}}"#));
+    let rim = o["marks"].as_array().unwrap().iter().find(|m| m["kind"] == "rim").expect("a rim spill");
+    let (x, y) = (rim["x"].as_f64().unwrap(), rim["y"].as_f64().unwrap());
+    let (free, _) = run(&mut h, &pack, &format!(r#"{{"kind":"drop","x":{x},"y":{y},"storm":false}}"#));
+    let (held, _) = run(&mut h, &pack, &format!(r#"{{"kind":"drop","x":{x},"y":{y},"storm":false,"block":{ring_json}}}"#));
+    let inside = |v: &serde_json::Value| {
+        let p: Vec<[f64; 2]> = serde_json::from_value(v["pts"].clone()).unwrap();
+        let last = *p.last().unwrap();
+        (p.len(), sbmm_kernels::point_in_poly(last[0], last[1], &ring))
+    };
+    let (nh, held_in) = inside(&held);
+    assert!(nh > 10 && !held_in, "the blocked run ends outside the impoundment ({nh} points)");
+    assert!(held["flow"]["length_ft"].as_f64().unwrap() > 200.0, "{}", held["flow"]["length_ft"]);
+    // (here the spill cell already faces away from the water: the unblocked drop takes the same way)
+    assert!(!inside(&free).1);
+}

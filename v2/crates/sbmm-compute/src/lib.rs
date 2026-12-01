@@ -61,7 +61,9 @@ enum Job {
     /// Where a raindrop set down at a point goes: the kernel chained window by
     /// window, through the storm drains if they are taken to work. `broken`
     /// names conduits taken not to. The trace is begun once the network is here.
-    Drop { x: f64, y: f64, storm: bool, broken: Vec<String>, tracer: Option<Box<Tracer>> },
+    /// `block` is a body of water the run is not to fall back into (a what-if
+    /// from its rim).
+    Drop { x: f64, y: f64, storm: bool, broken: Vec<String>, block: Option<Vec<[f64; 2]>>, tracer: Option<Box<Tracer>> },
     /// The ground standing above (fill) and lying below (cut) the surface
     /// stretched across an area's own edge: the memo method of the current app.
     Volume { ring: Vec<[f64; 2]> },
@@ -380,6 +382,7 @@ impl Host {
                 y: num("y")?,
                 storm: j["storm"].as_bool().unwrap_or(true),
                 broken: j["broken"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default(),
+                block: j["block"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect::<Vec<[f64; 2]>>()).filter(|r| r.len() >= 3 && r.iter().flatten().all(|v| v.is_finite())),
                 tracer: None,
             },
             Some("volume") => {
@@ -853,7 +856,7 @@ impl Host {
                     Err(why) => Step::Fail(why),
                 }
             }
-            Job::Drop { x, y, storm, broken, tracer } => {
+            Job::Drop { x, y, storm, broken, block, tracer } => {
                 if *storm {
                     if let Err(step) = self.network() {
                         return step;
@@ -862,7 +865,7 @@ impl Host {
                 let net = self.network.as_ref().and_then(|n| n.as_ref()).filter(|_| *storm);
                 let t = tracer.get_or_insert_with(|| {
                     let broken = net.map(|n| n.links.iter().enumerate().filter(|(_, l)| broken.contains(&l.id)).map(|(i, _)| i).collect()).unwrap_or_default();
-                    Box::new(Tracer::new(*x, *y, TraceOptions { storm: *storm, broken, ..Default::default() }))
+                    Box::new(Tracer::new(*x, *y, TraceOptions { storm: *storm, broken, block_ring: block.clone(), ..Default::default() }))
                 });
                 // One window a step, and of the ground only what that window reads. The tracer
                 // says a box big enough for any grid (`needs`); what it reads in it is the

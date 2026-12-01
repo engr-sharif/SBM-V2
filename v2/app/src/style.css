@@ -505,3 +505,21 @@ body.sectioned #card { max-height: calc(54% - 28px); }
 /* A photograph on its card. */
 #card img.photo { display: block; width: calc(100% - 24px); max-height: 260px; object-fit: contain; margin: 2px 12px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.3); }
 #card dd.pending { color: var(--dim); }
+/* A drawing sheet laid out flat: the right half of the view, its picture zoomed and moved in a pane. */
+#sheet { position: absolute; right: 64px; top: 60px; bottom: 52px; width: min(48%, 900px); display: flex; flex-direction: column; overflow: hidden; z-index: 3; }
+#sheet[hidden] { display: none; }
+#sheet > header { display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#sheet > header select { flex: 0 1 auto; min-width: 0; max-width: 44%; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 6px; font: 600 12px/1.2 var(--sans); cursor: pointer; }
+#sheet > header select option { background: #12181c; color: var(--text); font-weight: 400; }
+#sheet > header button[hidden] { display: none; }
+#sheet > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font: 11.5px/1 var(--mono); }
+#sheet > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 8px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#sheet > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#sheet > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
+#sheet .pane { position: relative; flex: 1 1 0; overflow: hidden; background: #2a2f33; cursor: grab; touch-action: none; outline: none; }
+#sheet .pane:active { cursor: grabbing; }
+body.tooled #sheet .pane { cursor: crosshair; }
+#sheet .pane canvas, #sheet .pane svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+#layers .row .sheet { border: 0; background: none; color: var(--dim); cursor: pointer; padding: 0 4px; font-size: 13px; line-height: 1; }
+#layers .row .sheet:hover { color: #fff; }
+@media (max-width: 900px) { #sheet { left: 8px; right: 8px; width: auto; top: 56px; bottom: 112px; } }
