@@ -55,6 +55,8 @@
 //! | [`temwaste`] | the base of the waste: the logged contacts kriged, with or without the TEM as a drift | `temWasteJob` |
 //! | [`raster`] | the analysis rasters (slope, aspect, elevation tint, canopy height) as RGBA | `demRasterRGBA` |
 //! | [`treedetect`] | individual trees in a canopy height model: apexes, crowns, heights | `treeDetect` |
+//! | [`design`] | a graded / sloped pad with daylight slopes, and the cut = fill bisection | `designGrid`, `balancePad` |
+//! | [`sections`] | stationed cross-sections with isopach-tolerant end areas | `sectionsSample` |
 //! | [`catchment`] | the ground that drains to a point | `catchment` |
 //! | [`hydraulics`] | Manning, HEC-22 grates, the steady HGL/EGL pass; the host job | `hydraulicsJob`, `js/pipes.js` `jobFor` |
 //! | [`smart`] | the smart boundaries: pile wand, contour snap, toe/crest, canopy stands | `pileWand`, `contourBoundary`, `toeCrest`, `canopyStands` |
@@ -72,6 +74,7 @@
 
 pub mod accum;
 pub mod catchment;
+pub mod design;
 pub mod contours;
 pub mod delaunay;
 pub mod drainage;
@@ -86,6 +89,7 @@ pub mod network;
 pub mod overtop;
 pub mod raster;
 pub mod runoff;
+pub mod sections;
 pub mod smart;
 pub mod tem;
 pub mod temmap;
@@ -106,6 +110,8 @@ pub use isopach::{isopach, DesignRaster, IsopachJob, IsopachResult};
 pub use network::{Link, Mouth, Network, Node};
 pub use raster::{raster, RasterError, RasterJob, RasterKind, RasterResult};
 pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
+pub use design::{balance, design, eval_pad, prepare_pad, BalanceJob, BalanceResult, DesignJob, DesignResult, PadEval, PadKind, PadSide, PreparedPad};
+pub use sections::{end_area_volumes, sections, SectionsJob, SectionsResult};
 pub use catchment::{catchment, CatchmentError, CatchmentJob, CatchmentResult};
 pub use hydraulics::{hydraulics, pipe_job, HydConduit, HydInlet, HydJob, HydNode, HydResult, PipeHost};
 pub use runoff::{route_one, runoff, RouteResult, RouteSpec, RunoffJob, RunoffResult, StageRow};

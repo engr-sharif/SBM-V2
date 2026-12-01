@@ -180,7 +180,7 @@ fn plane_base(perim: &[[f64; 3]]) -> (f64, f64, f64, f64, f64) {
 }
 
 /// `dgridAt`: node-based bilinear, NaN outside or on any NaN corner.
-fn dgrid_at(d: &DesignGrid, x: f64, y: f64) -> f64 {
+pub(crate) fn dgrid_at(d: &DesignGrid, x: f64, y: f64) -> f64 {
     let fx = (x - d.x0) / d.cell;
     let fy = (y - d.y0) / d.cell;
     let i = fx.floor();

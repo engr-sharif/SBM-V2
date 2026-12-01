@@ -102,12 +102,18 @@ fn ground_cell(grids: &[Grid], x: f64, y: f64) -> f64 {
 
 /// `isoTol`: the difference that is not a difference, at a point.
 fn iso_tol(job: &IsopachJob, x: f64, y: f64, dcell: f64) -> f64 {
-    let q = job.zstep_design + job.zstep_ground;
-    let gc = ground_cell(job.grids, x, y);
+    iso_tol_at(job.grids, job.zstep_design, job.zstep_ground, x, y, dcell)
+}
+
+/// `isoTol` over any ground stack and pair of steps (the cross-sections' end
+/// areas use the same tolerance).
+pub(crate) fn iso_tol_at(grids: &[Grid], zstep_design: f64, zstep_ground: f64, x: f64, y: f64, dcell: f64) -> f64 {
+    let q = zstep_design + zstep_ground;
+    let gc = ground_cell(grids, x, y);
     if !(gc > dcell) {
         return q;
     }
-    let (e, w, n, s) = (elev_of(job.grids, x + gc, y), elev_of(job.grids, x - gc, y), elev_of(job.grids, x, y + gc), elev_of(job.grids, x, y - gc));
+    let (e, w, n, s) = (elev_of(grids, x + gc, y), elev_of(grids, x - gc, y), elev_of(grids, x, y + gc), elev_of(grids, x, y - gc));
     if e.is_nan() || w.is_nan() || n.is_nan() || s.is_nan() {
         return q;
     }
