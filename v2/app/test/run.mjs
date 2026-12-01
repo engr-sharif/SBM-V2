@@ -72,6 +72,18 @@ for (const mode of modes) {
     await cold.close();
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // A click is sent whole. Playwright's own sends the press, waits for the page to answer it, then sends the
+  // lift — so a slow frame between the two (one software-GL frame can be half a second on a shared runner)
+  // makes the lift late by the events' own clock, and the app, which tells a click from a hold by that clock,
+  // rightly takes it for a hold. A hand's click has no such wait in it: the press and the lift are both sent
+  // before either is answered.
+  {
+    const m = page.mouse;
+    m.click = async (x, y, o = {}) => {
+      await m.move(x, y);
+      for (let k = 0; k < (o.clickCount ?? 1); k++) await Promise.all([m.down({ button: o.button, clickCount: k + 1 }), m.up({ button: o.button, clickCount: k + 1 })]);
+    };
+  }
   // every other check runs on a browser that HAS been unlocked: exactly the record a real unlock writes
   await page.addInitScript(h => { try { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, GATE_HASH);
   const logs = [];
@@ -1088,7 +1100,7 @@ for (const mode of modes) {
     await S(async () => { SBV2.engine.set_layer("invest/tem_soundings", true, 1); SBV2.kick(); for (let k = 0; k < 200 && !SBV2.engine.fly_to_layer("invest/tem_soundings", -1); k++) await new Promise(r => setTimeout(r, 100)); SBV2.kick(); return SBV2.settled(60000); });
     await page.screenshot({ path: path.join(SHOTS, `${mode}_tem.png`) });
     // under the pointer the slice is read as the number it is, and marked on its scale
-    const spot = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); for (let y = 200; y < r.height - 200; y += 40) for (let x = 400; x < r.width - 200; x += 40) { const p = E.pick(x, y); const v = p.length ? E.values_at(p[0], p[1]) : ""; if (v && JSON.parse(v).some(q => q.layer === "invest/tem_slice")) return [x + r.left, y + r.top]; } return null; });
+    const spot = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); const on = (x, y) => { const p = E.pick(x, y); const v = p.length ? E.values_at(p[0], p[1]) : ""; return !!v && JSON.parse(v).some(q => q.layer === "invest/tem_slice"); }; /* (a place well inside the slice, not on its edge: its neighbours are on it too) */ for (let y = 200; y < r.height - 200; y += 40) for (let x = 400; x < r.width - 200; x += 40) if (on(x, y) && on(x - 40, y) && on(x + 40, y) && on(x, y - 40) && on(x, y + 40)) return [x + r.left, y + r.top]; return null; });
     if (spot) await page.mouse.move(spot[0], spot[1]);
     await page.waitForFunction(() => /Ω·m/.test(document.getElementById("coords").textContent), null, { timeout: 20000 }).catch(() => {});
     const hov = await S(() => ({ text: document.getElementById("coords").textContent, mark: document.querySelector('#layers .scale[data-layer="invest/tem_slice"] .mark')?.hidden === false }));
@@ -1105,7 +1117,7 @@ for (const mode of modes) {
         probed = await S(() => {
           const card = document.getElementById("card");
           const pairs = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? ""]));
-          const out = { head: card.querySelector("header")?.textContent ?? "", paths: card.querySelectorAll(".sounding svg path").length, mark: !!card.querySelector(".sounding svg line.at"), at: pairs["At the slice"] ?? "", near: pairs["Nearest sounding"] ?? "", ground: pairs["Ground"] ?? "", note: card.querySelector("p.note")?.textContent ?? "", go: card.querySelector(".acts button")?.textContent ?? "", refused: pairs["No reading"] ?? "" };
+          const out = { head: card.querySelector("header")?.textContent ?? "", paths: card.querySelectorAll(".sounding svg path").length, mark: !!card.querySelector(".sounding svg line.at"), at: pairs["At the slice"] ?? "", near: pairs["Nearest sounding"] ?? "", ground: pairs["Ground"] ?? "", note: card.querySelector("p.note")?.textContent ?? "", go: [...card.querySelectorAll(".acts button")].map(b => b.textContent).find(t => /^ID\d+$/.test(t)) ?? "", pin: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Pin"), refused: pairs["No reading"] ?? "" };
           card.hidden = true;
           return out;
         });
