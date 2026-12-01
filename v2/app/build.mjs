@@ -8,6 +8,7 @@
 
 import { build } from "vite";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,7 +30,10 @@ if (only !== "portable") {
   // the page's own files, for the offline copy (public/sw.js keeps them; the page names the pack's chunks itself)
   const files = fs.readdirSync(out, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.relative(out, path.join(e.parentPath, e.name)).split(path.sep).join("/")).filter(f => !f.startsWith("pack/") && f !== "shell.json").sort();
   const packDir = path.join(out, "pack");
-  fs.writeFileSync(path.join(out, "shell.json"), JSON.stringify({ built: new Date().toISOString().slice(0, 10), files, bytes: size(out) - (fs.existsSync(path.join(out, "shell.json")) ? fs.statSync(path.join(out, "shell.json")).size : 0), pack_files: fs.existsSync(packDir) ? fs.readdirSync(packDir).length : 0 }));
+  // (the stamp is what the page's files are: a copy kept of another build's page says it is an older one)
+  const stamp = crypto.createHash("sha256");
+  for (const f of files) stamp.update(f).update(fs.readFileSync(path.join(out, f)));
+  fs.writeFileSync(path.join(out, "shell.json"), JSON.stringify({ built: new Date().toISOString().slice(0, 10), stamp: stamp.digest("hex").slice(0, 16), files, bytes: size(out) - (fs.existsSync(path.join(out, "shell.json")) ? fs.statSync(path.join(out, "shell.json")).size : 0), pack_files: fs.existsSync(packDir) ? fs.readdirSync(packDir).length : 0 }));
   console.log(`hosted    ${mb(size(out))}  ${path.relative(process.cwd(), out)}`);
 }
 

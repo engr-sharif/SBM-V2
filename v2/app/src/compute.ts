@@ -47,12 +47,21 @@ async function run(id, job) {
       else if (s.state === "done") { postMessage({ t: "done", id, result: s.result }); break; }
       else throw new Error(s.why);
     }
-  } catch (err) { postMessage({ t: "fail", id, why: said(err) }); }
-  finally { if (h) C.end(h); }
+  } catch (err) {
+    // a trap inside the module (it ran out of memory) leaves it unusable: say so, and the page starts another
+    const dead = (typeof WebAssembly !== "undefined" && err instanceof WebAssembly.RuntimeError) || /unreachable|out of memory|recursive use|null pointer passed/i.test(said(err));
+    postMessage({ t: "fail", id, why: said(err), dead });
+    if (dead) return;
+  }
+  try { if (h) C.end(h); } catch (err) { /* the job is over either way */ }
 }
 `;
 
-type FromWorker = { t: "ready" } | { t: "want"; file: string } | { t: "done"; id: number; result: unknown } | { t: "fail"; id: number; why: string } | { t: "broken"; why: string };
+type FromWorker = { t: "ready" } | { t: "want"; file: string } | { t: "done"; id: number; result: unknown } | { t: "fail"; id: number; why: string; dead?: boolean } | { t: "broken"; why: string };
+
+/** What a job that took its worker down with it is refused with. */
+import { WORKER_DIED } from "./died.ts";
+export { WORKER_DIED };
 
 /** The engine's bytes for the worker: fetched from a host, a script in a folder on disk. */
 async function wasmBytes(): Promise<Uint8Array> {
@@ -77,7 +86,13 @@ export class Compute {
   private jobs = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private next = 1;
 
-  constructor(private transport: Transport, private manifest: string) {}
+  private transport: Transport;
+  private manifest: string;
+
+  constructor(transport: Transport, manifest: string) {
+    this.transport = transport;
+    this.manifest = manifest;
+  }
 
   /** How many jobs are running. */
   get busy(): number {
@@ -114,7 +129,13 @@ export class Compute {
         else {
           const j = this.jobs.get(m.id);
           this.jobs.delete(m.id);
-          if (m.t === "done") j?.resolve(m.result); else j?.reject(new Error(m.why));
+          if (m.t === "done") j?.resolve(m.result);
+          else if (m.dead) {
+            // the module trapped: nothing more can be asked of this worker. The job is refused in words, any other job
+            // with it, and the next one asked for starts a fresh worker
+            j?.reject(new Error(WORKER_DIED));
+            fail("The analyses were restarted: ask again.");
+          } else j?.reject(new Error(m.why));
         }
       };
       w.postMessage({ t: "init", wasm, manifest: this.manifest });

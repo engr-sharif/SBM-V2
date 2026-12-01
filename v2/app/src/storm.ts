@@ -109,10 +109,13 @@ export function chart(r: Run, w: number, h: number): string {
 }
 
 /** A storm as a table someone can keep: the site, the catchments, the ponds, where the water goes. */
-export function stormCsv(d: Storms, r: Run): string {
+export function stormCsv(d: Storms, r: Run, asked?: Own): string {
   const cell = (v: unknown) => { const s = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const out: unknown[][] = [
-    ["SBMM design storm", r.name, `${r.p_in} in`, d.distribution, d.provisional ? "PROVISIONAL rainfall depths" : ""],
+    // a storm of one's own was run on what was asked, not on the pack's table: how its rain falls, and its soils
+    asked
+      ? ["SBMM design storm", r.name, `${r.p_in} in`, DISTS.find(x => x[0] === asked.dist)?.[1] ?? asked.dist, SOILS.find(x => x[0] === asked.soil)?.[1] ?? asked.soil, "a storm of one's own"]
+      : ["SBMM design storm", r.name, `${r.p_in} in`, d.distribution, d.provisional ? "PROVISIONAL rainfall depths" : ""],
     [],
     ["catchment", "acres", "CN", "runoff_in", "volume_acft", "tc_min", "peak_cfs", "t_peak_h", "rational_cfs"],
     ["Site", r.site.area_ac, r.site.cn, "", r.site.volume_acft, "", r.site.peak_cfs, r.site.t_peak_h, ""],
@@ -124,8 +127,8 @@ export function stormCsv(d: Storms, r: Run): string {
     ["where the water goes", "acres", "volume_acft"],
     ...r.goes.map(g => [g.name, g.acres, g.volume_acft]),
     [],
-    ["cover", "acres", "CN", "soil group"],
-    ...d.cover.map(c => [c.name, c.acres, c.cn ?? "", c.hsg ?? ""]),
+    // (with every soil taken as one group the cover's mapped curve numbers are not the ones the run used: they are left out)
+    ...(asked && asked.soil !== "ruling" ? [["cover", "acres"], ...d.cover.map(c => [c.name, c.acres])] : [["cover", "acres", "CN", "soil group"], ...d.cover.map(c => [c.name, c.acres, c.cn ?? "", c.hsg ?? ""])]),
   ];
   return out.map(row => row.map(cell).join(",")).join("\n") + "\n";
 }
@@ -251,7 +254,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   el.querySelector<HTMLElement>(".csv")!.onclick = () => {
     if (!data || !cur) return;
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([stormCsv(data, cur)], { type: "text/csv" }));
+    a.href = URL.createObjectURL(new Blob([stormCsv(data, cur, mine.find(m => m.id === cur!.id)?.asked)], { type: "text/csv" }));
     a.download = cur.id.startsWith("own:") ? `design_storm_${cur.p_in}in_${cur.hours}h.csv` : `design_storm_${cur.id.replace(":", "yr_")}h.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);

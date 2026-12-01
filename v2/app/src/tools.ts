@@ -260,8 +260,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     let landed = 0;
     try {
       const run = await compute.run<{ pts: [number, number][]; flow: { length_ft: number; pipe_ft: number } }>({ kind: "drop", x: g[0], y: g[1], storm: water.storm, broken: water.broken, ...(opts.block ? { block: opts.block } : {}) });
-      const id = engine.work_add_flow(JSON.stringify(run));
-      if (id && opts.name) engine.work_rename(id, opts.name);
+      const id = engine.work_add_flow(JSON.stringify(opts.name ? { ...run, name: opts.name } : run));
       if (id) {
         landed = id;
         const ft = (v: number) => `${Math.round(v).toLocaleString("en-US")} ft`;

@@ -228,9 +228,12 @@ pub struct Engine {
     forest: trees::Forest,
     /// The buildings.
     built: solids::Built,
-    /// A section standing in the ground, when one does; and its trench: how long it runs and how far it reaches, feet.
+    /// A section standing in the ground, when one does; and its trench: the cut
+    /// beside it, with how long it runs and how far it reaches, feet. The trench
+    /// is not the TEM's cut (`cut`): each is set and cleared by its own owner,
+    /// and while a section stands its trench is the one the ground shows.
     strip: strip::Strip,
-    trench: Option<[f64; 2]>,
+    trench: Option<(Cut, [f64; 2])>,
     /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
     wear: u32,
     contours: bool,
@@ -832,9 +835,6 @@ impl Engine {
             self.cut = Some(cut);
             self.dirty = true;
         }
-        // a cut of this kind is not the trench of a section standing in the ground: that goes
-        self.dirty |= self.strip.clear();
-        self.trench = None;
         true
     }
 
@@ -873,8 +873,7 @@ impl Engine {
         if !self.strip.put(&self.device, &self.queue, &self.globals, &corners, picture) {
             return false;
         }
-        self.cut = Some(Cut { rect: [0.0; 4], pivot: a, axis: [(b[0] - a[0]) / run, (b[1] - a[1]) / run], level: true, value: z_bot });
-        self.trench = Some([run, reach]);
+        self.trench = Some((Cut { rect: [0.0; 4], pivot: a, axis: [(b[0] - a[0]) / run, (b[1] - a[1]) / run], level: true, value: z_bot }, [run, reach]));
         self.face_trench();
         self.dirty = true;
         true
@@ -886,8 +885,8 @@ impl Engine {
     /// ragged edge the ground's own mesh gives a cut that lies across it is
     /// behind the wall, not in front.
     fn face_trench(&mut self) {
-        let (Some([run, reach]), Some(c)) = (self.trench, self.cut.as_mut()) else { return };
         let eye = self.rig.cam.eye();
+        let Some((c, [run, reach])) = self.trench.as_mut().map(|t| (&mut t.0, t.1)) else { return };
         let left = c.axis[0] * (eye.y - c.pivot[1]) - c.axis[1] * (eye.x - c.pivot[0]) >= 0.0;
         let (back, pad) = (6.0, 15.0);
         c.rect = if left { [-pad, -back, run + pad, reach] } else { [-pad, -reach, run + pad, back] };
@@ -896,8 +895,7 @@ impl Engine {
     /// Take the standing section away and close its trench. False if none stood.
     pub fn clear_strip(&mut self) -> bool {
         let stood = self.strip.clear();
-        if stood {
-            self.cut = None;
+        if stood || self.trench.is_some() {
             self.trench = None;
             self.dirty = true;
         }
@@ -912,8 +910,6 @@ impl Engine {
     /// Close the ground again. False if it was not cut.
     pub fn clear_cut(&mut self) -> bool {
         self.dirty |= self.cut.is_some();
-        self.strip.clear();
-        self.trench = None;
         self.cut.take().is_some()
     }
 
@@ -921,8 +917,9 @@ impl Engine {
     /// "volume": {"rect", "size", "deep_ft"} | null}`.
     pub fn cut(&self) -> String {
         serde_json::json!({
-            // (world feet for a cut that lies with the grid; for one along a fence, its own frame, with `axis` and `pivot`)
-            "cut": self.cut.map(|c| serde_json::json!({ "rect": if c.axis == [1.0, 0.0] { [c.pivot[0] + c.rect[0], c.pivot[1] + c.rect[1], c.pivot[0] + c.rect[2], c.pivot[1] + c.rect[3]] } else { c.rect }, "level": c.level, "value": c.value, "axis": c.axis, "pivot": c.pivot })),
+            "cut": self.cut.map(|c| serde_json::json!({ "rect": [c.pivot[0] + c.rect[0], c.pivot[1] + c.rect[1], c.pivot[0] + c.rect[2], c.pivot[1] + c.rect[3]], "level": c.level, "value": c.value })),
+            // a standing section's trench: its rectangle in its own frame (x along `axis` from `pivot`)
+            "trench": self.trench.map(|(c, _)| serde_json::json!({ "rect": c.rect, "level": c.level, "value": c.value, "axis": c.axis, "pivot": c.pivot })),
             "volume": self.volume.as_ref().map(|v| serde_json::json!({ "rect": v.rect, "size": v.size, "deep_ft": v.deep })),
         })
         .to_string()
@@ -1091,10 +1088,12 @@ impl Engine {
     /// A layer of the pack worked out again (the drainage map, for storm
     /// drains in another state) takes the pack's place: `decl` is the layer's
     /// declaration as the catalog has one, `geom` its geometry as a `v/…`
-    /// chunk. False if there is no layer of that name.
-    pub fn replace_layer(&mut self, decl: &str, geom: &[u8]) -> Result<bool, JsValue> {
+    /// chunk. `own` says it was worked out here (the pack's chunk of that key,
+    /// should it arrive later, is then not taken); false puts the pack's own back.
+    /// False if there is no layer of that name.
+    pub fn replace_layer(&mut self, decl: &str, geom: &[u8], own: bool) -> Result<bool, JsValue> {
         let decl: sbmm_core::catalog::LayerDecl = serde_json::from_str(decl).map_err(js_err)?;
-        let done = self.layers.replace(&self.device, &self.queue, decl, geom).map_err(js_err)?;
+        let done = self.layers.replace(&self.device, &self.queue, decl, geom, own).map_err(js_err)?;
         self.dirty |= done;
         Ok(done)
     }
@@ -1483,6 +1482,8 @@ impl Engine {
 
         let origin = self.world.as_ref().map(|w| w.origin).unwrap_or(self.rig.cam.target);
         let view = self.rig.cam.view(origin);
+        // the cut the ground shows: a standing section's trench while one stands, else the TEM's
+        let shown = self.trench.map(|t| t.0).or(self.cut);
         let g = Globals {
             view_proj: view.view_proj.to_cols_array(),
             eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, 0.0],
@@ -1497,10 +1498,10 @@ impl Engine {
             fog: [1.0 / 70_000.0, view.near as f32, self.config.width as f32, self.config.height as f32],
             solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
-            cut: self.cut.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
-            cut2: self.cut.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
+            cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
+            cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
             vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
-            turn: self.cut.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
+            turn: shown.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;

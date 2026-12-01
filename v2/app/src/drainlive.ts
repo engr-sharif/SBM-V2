@@ -13,6 +13,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import type { Compute } from "./compute.ts";
+import { WORKER_DIED } from "./died.ts";
 import { fromBase64 } from "./pack.ts";
 
 export type Drains = { storm: boolean; broken: string[] };
@@ -64,7 +65,7 @@ export function attachDrainLive(engine: Engine, stream: Stream, compute: Compute
       if (d.props) stream.replace(d.props, null);
       const geom = await stream.fetchChunk(d.chunk);
       if (!geom) return `${d.id}: its geometry could not be read.`;
-      engine.replace_layer(JSON.stringify(d), geom);
+      engine.replace_layer(JSON.stringify(d), geom, false);
     }
     return "";
   };
@@ -80,13 +81,15 @@ export function attachDrainLive(engine: Engine, stream: Stream, compute: Compute
       if (keyOf(want) === "") why = await packs();
       else {
         // the survey's own 2-ft grid where there is the memory for it; every other node of it on a phone
-        const cell = matchMedia("(max-width: 600px)").matches || ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) < 4 ? 4 : 2;
-        const got = await compute.run<Got>({ kind: "drainage", storm: want.storm, broken: want.broken, cell });
+        // (a device that does not say how much memory it has is asked for 2 ft; if that is more than it gives, 4 ft is asked once)
+        const small = matchMedia("(max-width: 600px)").matches || ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) < 4;
+        const ask = (cell: number) => compute.run<Got>({ kind: "drainage", storm: want.storm, broken: want.broken, cell });
+        const got = small ? await ask(4) : await ask(2).catch((e: unknown) => { if (e instanceof Error && e.message === WORKER_DIED) return ask(4); throw e; });
         for (const l of got.layers) {
           // what the layer says of itself is the pack's words: here it was not worked out when the pack was built, nor for drains all working
           const d = l.decl as { provenance?: string | null };
           if (d.provenance) d.provenance = d.provenance.replace("Worked out when the pack was built", "Worked out here, when asked").replace(" and assumed working", "").replace(/no storm network \(it is not in this build\)/, "the storm network left out") + ` This map: ${wordsOf(want)}${got.cell_ft > 2 ? `, on every other node of the grid (${got.cell_ft} ft)` : ""}.`;
-          if (!engine.replace_layer(JSON.stringify(l.decl), fromBase64(l.geom))) { why = `${l.decl.id}: there is no such layer to put it in.`; break; }
+          if (!engine.replace_layer(JSON.stringify(l.decl), fromBase64(l.geom), true)) { why = `${l.decl.id}: there is no such layer to put it in.`; break; }
           if (l.decl.props) stream.replace(l.decl.props, enc.encode(l.props));
         }
       }

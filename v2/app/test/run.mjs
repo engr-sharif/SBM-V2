@@ -619,7 +619,9 @@ for (const mode of modes) {
       rimB?.click();
       for (let k = 0; k < 2400 && rimB && !/Traced|No route/.test(rimB.textContent); k++) await new Promise(r => setTimeout(r, 50));
       const rim = { label: rimLabel, title: rimTitle, said: rimB?.textContent ?? "", made: SBV2.tools.made().slice(n0).map(m => ({ kind: m.kind, name: m.name, at: m.at, rows: m.rows })) };
-      for (let k = 0; k < 3 && SBV2.tools.made().length > n0; k++) E.work_undo();
+      // made under its name in one edit: one undo takes it away
+      rim.undos = 0;
+      for (let k = 0; k < 3 && SBV2.tools.made().length > n0; k++) { E.work_undo(); rim.undos++; }
       rim.left = SBV2.tools.made().length - n0;
       card.querySelector("header .close").click();
       await SBV2.settled(60000);
@@ -632,7 +634,7 @@ for (const mode of modes) {
       return { title, button: true, band, rows, note: card.querySelector(".note")?.textContent, rim, steps: Number(range.max) + 1, first: atFirst.said, names: atFirst.names, top: atTop.said, low: atLow.said, raised: differ(before, atFirst.px), more: differ(atFirst.px, atTop.px), less: differ(atFirst.px, atLow.px), gone: differ(before, gone) };
         }, overAt.was);
     check(mode, "the impoundment's overtopping is asked from its card and answered with the survey's numbers, and a slider raises the water", over.button && over.title === "Herman Impoundment" && /^1,336\.45 ft · surveyed Aug 2026/.test(over.rows?.["Water level"] ?? "") && /^1,341\.55 ft · \+5\.10 ft · 109\.2 ac-ft · through /.test(over.rows["First discharge"] ?? "") && /^1,343\.54 ft/.test(over.rows["Sandbag crest"] ?? "") && /^1,343\.84 ft · \+7\.39 ft · 160\.7 ac-ft/.test(over.rows["Rim spill"] ?? "") && /planning-level/.test(over.note ?? "") && over.steps === 44 && /^1,341\.55 ft · 22\.2 ac · 109\.2 ac-ft · leaving through /.test(over.first) && /over the rim$/.test(over.top) && /^1,336\.45 ft .* 5\.10 ft to go$/.test(over.low) && over.raised > 0.01 && over.more > 0.002 && over.less > 0.002 && over.gone < 0.01, `${over.title}; ${JSON.stringify(over.rows)}; ${over.steps} levels; "${over.first}" / "${over.top}" / "${over.low}"; view changed ${over.raised}, ${over.more}, ${over.less}; after closing ${over.gone}; names ${over.names?.join(" | ")}`);
-    check(mode, "where the water would go over the rim if the pipes did not carry it is traced as a what-if: a raindrop from the rim's low point, named for what it assumes", over.rim?.label === "Rim overflow, what if" && /would go over the rim at 1,343\.84 ft if .* did not carry it: a what-if/.test(over.rim.title) && over.rim.said === "Traced" && over.rim.made.length === 1 && over.rim.made[0].kind === "raindrop" && over.rim.made[0].name === "Herman Impoundment rim overflow · what-if" && over.rim.left === 0, JSON.stringify(over.rim));
+    check(mode, "where the water would go over the rim if the pipes did not carry it is traced as a what-if: a raindrop from the rim's low point, named for what it assumes", over.rim?.label === "Rim overflow, what if" && /would go over the rim at 1,343\.84 ft if .* did not carry it: a what-if/.test(over.rim.title) && over.rim.said === "Traced" && over.rim.made.length === 1 && over.rim.made[0].kind === "raindrop" && over.rim.made[0].name === "Herman Impoundment rim overflow · what-if" && over.rim.undos === 1 && over.rim.left === 0, JSON.stringify(over.rim));
     check(mode, "the analysis's rim band is on the view with it: where the water gets out, read under the pointer in feet above the rim's low point, and gone with the card", over.band && over.band.unit === "ft above the rim's low point" && over.band.found > 10 && over.band.least < 1.5 && over.band.kept === over.band.least && over.band.gone, JSON.stringify(over.band));
 
     // a drawing sheet lies on the ground where it was registered: a picture layer, fetched when switched on,
@@ -1559,27 +1561,34 @@ for (const mode of modes) {
         btn.click();
         for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
         await SBV2.settled(60000);
-        const up = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).cut, pressed: btn.getAttribute("aria-pressed"), drawer: getComputedStyle(document.querySelector("#section .draw")).display, cam: Array.from(E.camera()), px: shot() };
+        const up = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).trench, pressed: btn.getAttribute("aria-pressed"), drawer: getComputedStyle(document.querySelector("#section .draw")).display, cam: Array.from(E.camera()), px: shot() };
+        // the TEM's cut is not the trench: cut and closed while the section stands, the wall and its trench are as they were
+        const c0 = up.cam, tr0 = JSON.stringify(JSON.parse(E.cut()).trench);
+        E.set_cut(c0[0] - 2000, c0[1] - 2000, c0[0] - 1900, c0[1] - 1900, false, 20);
+        const both = { tem: !!JSON.parse(E.cut()).cut, trench: JSON.stringify(JSON.parse(E.cut()).trench) === tr0, corners: E.strip() };
+        E.clear_cut();
+        const apart = both.tem && both.trench && both.corners === up.corners && E.strip() === up.corners && JSON.stringify(JSON.parse(E.cut()).trench) === tr0 && JSON.parse(E.cut()).cut === null;
         // from the other side the trench is on the other side: the wall is seen from where it is looked at
         E.fly(NaN, NaN, up.cam[3] + 180, NaN, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
-        const round = JSON.parse(E.cut()).cut.rect;
+        const round = JSON.parse(E.cut()).trench.rect;
         E.fly(NaN, NaN, up.cam[3], NaN, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
         btn.click();
         await wait(200); await SBV2.settled(60000);
-        const down = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).cut, drawer: getComputedStyle(document.querySelector("#section .draw")).display, px: shot() };
+        const down = { standing: SBV2.section.standing(), corners: E.strip(), cut: JSON.parse(E.cut()).trench, drawer: getComputedStyle(document.querySelector("#section .draw")).display, px: shot() };
         // and it goes with its drawer
         btn.click();
         for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
         SBV2.section.close();
-        const closed = { corners: E.strip(), cut: JSON.parse(E.cut()).cut };
+        const closed = { corners: E.strip(), cut: JSON.parse(E.cut()).trench };
         const said = SBV2.section.said();
         for (let k = 0; k < 3 && SBV2.tools.made().length > was.n; k++) E.work_undo();
         E.set_layer(row().id, was.on, 1);
         E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
-        return { id, up: { ...up, px: undefined }, round, down: { ...down, px: undefined }, closed, stood: differ(up.px, down.px), left: SBV2.tools.made().length - was.n, said };
+        return { id, apart, up: { ...up, px: undefined }, round, down: { ...down, px: undefined }, closed, stood: differ(up.px, down.px), left: SBV2.tools.made().length - was.n, said };
       });
       const c = st.up.cut, len = c ? c.rect[2] - c.rect[0] : 0, wide = c ? Math.max(Math.abs(c.rect[1]), Math.abs(c.rect[3])) : 0;
       check(mode, "a fence stands in the ground: its section on a wall along its line, the ground beside it cut open down to the section's datum on the side it is looked at from", st.id > 0 && st.up.standing && st.up.corners > 100 && st.up.pressed === "true" && st.up.drawer === "none" && !!c && c.level && Math.abs(Math.hypot(c.axis[0], c.axis[1]) - 1) < 1e-9 && len > 840 && len < 900 && wide >= 80 && Math.min(Math.abs(c.rect[1]), Math.abs(c.rect[3])) === 6 && Math.abs(st.up.cam[4] - 28) < 0.5 && st.stood > 0.03 && Math.sign(st.round[1] + st.round[3]) === -Math.sign(c.rect[1] + c.rect[3]), `${st.up.corners} corners; cut ${JSON.stringify(c)}; from the other side ${JSON.stringify(st.round)}; the view changed ${st.stood}`);
+      check(mode, "the TEM's cut and a standing section's trench are each their own: one cut and closed leaves the other as it was", st.apart === true, String(st.apart));
       check(mode, "lying down again, or its drawer closed, the wall is gone and the ground is whole", !st.down.standing && st.down.corners === 0 && st.down.cut === null && st.down.drawer !== "none" && st.closed.corners === 0 && st.closed.cut === null && st.left === 0, JSON.stringify({ down: st.down, closed: st.closed, left: st.left }));
     }
 
@@ -1947,7 +1956,7 @@ for (const mode of modes) {
     else if (mode === "gl") {
       const first = await S(async () => { const st = await SBV2.offline.state(); return { st, said: SBV2.offline.said(), section: [...document.querySelectorAll("#keys h3")].some(h => h.textContent === "Offline copy") }; });
       const why = await S(() => SBV2.offline.keep());
-      const kept = await S(async () => ({ st: await SBV2.offline.state(), said: SBV2.offline.said(), chunks: (await (await caches.open("sbv2-pack-v1")).keys()).length, want: SBV2.engine.chunk_files().length }));
+      const kept = await S(async () => ({ st: await SBV2.offline.state(), said: SBV2.offline.said(), chunks: (await (await caches.open(SBV2.offline.names().pack)).keys()).length, want: SBV2.engine.chunk_files().length }));
       down = true;
       let off = null;
       try {
@@ -1956,7 +1965,7 @@ for (const mode of modes) {
         off = await S(async () => { const still = await SBV2.settled(60000); const b = await SBV2.stream.fetchChunk("g/sheets"); const job = await SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).catch(e => ({ why: String(e) })); return { still, frames: SBV2.frames, sheets: b ? JSON.parse(new TextDecoder().decode(b)).length : 0, z: job.z ?? null, said: SBV2.offline.said() }; });
       } catch (e) { off = { why: String(e).slice(0, 200) }; }
       down = false;
-      const gone = off.why ? null : await S(async () => { await SBV2.offline.drop(); return { st: await SBV2.offline.state(), caches: (await caches.keys()).filter(c => c !== "sbv2-meta-v1"), said: SBV2.offline.said() }; });
+      const gone = off.why ? null : await S(async () => { await SBV2.offline.drop(); return { st: await SBV2.offline.state(), caches: await caches.keys(), said: SBV2.offline.said() }; });
       check(mode, "an offline copy is kept when asked for and not before: the page's own files and every chunk of the pack", first.section && first.st.kept === null && /^None kept\. A copy is the whole app, 1\d\d MB/.test(first.said) && why === "" && kept.st.kept?.files >= kept.want + 6 && kept.st.missing === 0 && kept.chunks === kept.want && kept.want > 4000 && /^Kept on \d{4}-\d\d-\d\d: this opens with no signal\.$/.test(kept.said), `"${first.said}" → ${JSON.stringify(kept)} ${why}`);
       check(mode, "with the server gone the kept copy opens: the view is drawn, a chunk is read and an analysis runs; asked to, it is let go", !!off && !off.why && off.still && off.frames > 3 && off.sheets === 20 && Math.abs(off.z - 1387.86) < 0.01 && gone?.st.kept === null && gone.caches.length === 0 && /^None kept/.test(gone.said), `${JSON.stringify(off)} → ${JSON.stringify(gone)}`);
     }

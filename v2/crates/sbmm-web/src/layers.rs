@@ -351,6 +351,8 @@ pub struct Layer {
     pub away: u16,
     /// The classes the user has given another colour: `(class, "#rrggbb")`.
     pub tints: Vec<(usize, String)>,
+    /// Its geometry was worked out on the page (`replace`), and is not the pack's chunk of the same key.
+    replaced: bool,
 }
 
 /// A layer's picture: where it lies, and — once it has arrived — the picture.
@@ -647,7 +649,7 @@ impl Layers {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
                 Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
             });
-            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new() });
+            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new(), replaced: false });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
             if self.list.last().unwrap().decl.chunk.is_empty() {
                 self.install(device, self.list.len() - 1, VectorLayer::default());
@@ -662,7 +664,7 @@ impl Layers {
         for decl in own_layers() {
             let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0, 0, &[])));
             let bind = self.bind(device, globals, depth, &style);
-            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new() });
+            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false });
             self.install(device, self.list.len() - 1, VectorLayer::default());
         }
     }
@@ -899,6 +901,10 @@ impl Layers {
     /// A geometry chunk has arrived. True if a layer took it.
     pub fn put(&mut self, device: &wgpu::Device, key: &str, bytes: &[u8]) -> Result<bool, String> {
         let Some(i) = self.list.iter().position(|l| !l.decl.chunk.is_empty() && l.decl.chunk == key) else { return Ok(false) };
+        // a layer worked out here keeps the pack's key: the pack's own chunk, fetched before and landing after, is not its geometry
+        if self.list[i].replaced {
+            return Ok(false);
+        }
         let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{key}: {e:?}"))?;
         self.install(device, i, vector);
         Ok(true)
@@ -910,13 +916,14 @@ impl Layers {
     /// and as see-through, as it was; classes put away or recoloured are as
     /// drawn again, since they may not be the same classes. False if there is
     /// no layer of that name.
-    pub fn replace(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, decl: LayerDecl, bytes: &[u8]) -> Result<bool, String> {
+    pub fn replace(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, decl: LayerDecl, bytes: &[u8], own: bool) -> Result<bool, String> {
         let Some(i) = self.find(&decl.id) else { return Ok(false) };
         let vector = VectorLayer::from_bytes(bytes, self.origin).map_err(|e| format!("{}: {e:?}", decl.id))?;
         let l = &mut self.list[i];
         l.decl = decl;
         l.away = 0;
         l.tints.clear();
+        l.replaced = own;
         queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, l.opacity, 0, &[])));
         self.install(device, i, vector);
         Ok(true)

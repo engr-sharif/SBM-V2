@@ -199,10 +199,16 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
     return createImageBitmap(c);
   };
+  /** Each asking for a wall: only the latest one, for the fence still shown, stands it. */
+  let asked = 0;
   const stand = async (f: Fence, pts: XY[], face: boolean, bd: Backdrop | null): Promise<boolean> => {
+    const [mine, whose] = [++asked, shown];
     // drawn for the wall, not the drawer: wide enough for its length, and with a plate behind it (a wall is not see-through)
     const d = drawFence(withTem(f, bd), { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), bg: "#12181C", ...drawOpts(bd) });
-    const bmp = await picture(d.svg, d.w, d.h, Math.min(2, 4096 / Math.max(d.w, d.h)));
+    // (a picture that will not decode stands nothing; nor does one that comes after the fence has changed)
+    let bmp: ImageBitmap;
+    try { bmp = await picture(d.svg, d.w, d.h, Math.min(2, 4096 / Math.max(d.w, d.h))); } catch { return false; }
+    if (mine !== asked || whose !== shown) { bmp.close(); return standing; }
     if (!standing) { bmp.close(); return false; }
     const [a, b] = [pts[0]!, pts[pts.length - 1]!];
     if (face) {

@@ -147,6 +147,9 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
   document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "table") close(); });
+  // a layer worked out again (the drainage map, for the drains in another state) has rows of its own: what was read
+  // of the old one is forgotten, and the table open on it is read again
+  document.addEventListener("sbv2:layers-replaced", () => { kept.clear(); if (!el.hidden && cur?.props) void open(cur.layer, cur.label, cur.props); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) { close(); e.stopPropagation(); } }, true);
   void kick;
   const given = (layer: string, label: string, data: Row[]) => {

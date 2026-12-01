@@ -128,8 +128,12 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
   /** Every sheet: the pack's list of whole sheets; in a pack with none, the plans as they are draped. */
   let listed: Promise<Sheet[]> | null = null;
   const list = () => (listed ??= (async () => {
-    const bytes = await stream.fetchChunk("g/sheets").catch(() => null);
+    // (a pack that has the list and could not hand it over just now is asked again next time: the plans as they are
+    // draped stand in for this once, and are not kept as the list)
+    const has = !!engine.chunk_name("g/sheets");
+    const bytes = has ? await stream.fetchChunk("g/sheets").catch(() => null) : null;
     if (bytes) return JSON.parse(new TextDecoder().decode(bytes)) as Sheet[];
+    if (has) queueMicrotask(() => { listed = null; });
     type L = { id: string; label: string; picture: boolean | null };
     return (JSON.parse(engine.layers()) as { layers: L[] }).layers.filter(l => l.picture !== null).flatMap(l => {
       const p = engine.picture_of(l.id);
@@ -183,7 +187,7 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
   // a drag moves the sheet; a press let go where it began is a click — the tool's, if one is in hand
   const held = new Map<number, [number, number]>();
   let moved = 0, spread = 0;
-  pane.addEventListener("pointerdown", e => { held.set(e.pointerId, at(e)); moved = 0; pane.setPointerCapture(e.pointerId); if (held.size === 2) { const [a, b] = [...held.values()]; spread = Math.hypot(a![0] - b![0], a![1] - b![1]); } });
+  pane.addEventListener("pointerdown", e => { if (e.pointerType === "mouse" && e.button !== 0) return; held.set(e.pointerId, at(e)); moved = held.size > 1 ? 99 : 0; pane.setPointerCapture(e.pointerId); if (held.size === 2) { const [a, b] = [...held.values()]; spread = Math.hypot(a![0] - b![0], a![1] - b![1]); } });
   pane.addEventListener("pointermove", e => {
     const was = held.get(e.pointerId), now = at(e);
     if (!was) { const w = worldAt(now[0], now[1]); if (w && tools.active()) tools.moveWorld(w[0], w[1], reach()); return; }
@@ -202,18 +206,21 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
   const up = (e: PointerEvent) => {
     const was = held.get(e.pointerId);
     held.delete(e.pointerId);
+    // (two fingers lifted are a pinch ended, not a click: `moved` was counted up while they were down)
     if (!was || held.size || moved > 6 || e.type === "pointercancel" || !tools.active()) return;
     const w = worldAt(...at(e));
     if (w) tools.clickWorld(w[0], w[1], reach()); else tools.say(nowhere(), 4200);
   };
   pane.addEventListener("pointerup", up);
   pane.addEventListener("pointercancel", up);
+  // a pointer whose lift the pane never hears of (a menu took it, the panel closed under it) is not still down
+  pane.addEventListener("lostpointercapture", e => { held.delete(e.pointerId); });
   pane.addEventListener("keydown", e => { if (e.key === "+" || e.key === "=") zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1.3); else if (e.key === "-") zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1 / 1.3); else return; e.stopPropagation(); });
   q<HTMLButtonElement>(".in").onclick = () => zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1.4);
   q<HTMLButtonElement>(".out").onclick = () => zoom(pane.clientWidth / 2, pane.clientHeight / 2, 1 / 1.4);
   q<HTMLButtonElement>(".fit").onclick = whole;
   go.onclick = () => { const l = cur?.sheet.layer; if (!l || !engine.picture_of(l)) return; engine.set_layer(l, true, 1); if (engine.fly_to_layer(l, 0)) kick(); };
-  const close = () => { turn++; box.hidden = true; document.body.classList.remove("sheeted"); cur?.bmp.close(); cur = null; svg.innerHTML = ""; };
+  const close = () => { turn++; held.clear(); box.hidden = true; document.body.classList.remove("sheeted"); cur?.bmp.close(); cur = null; svg.innerHTML = ""; };
   q<HTMLButtonElement>(".close").onclick = close;
   addEventListener("keydown", e => { if (e.key === "Escape" && !box.hidden && !tools.active() && !(e.target as HTMLElement).matches?.("input, textarea")) close(); });
   new ResizeObserver(() => { if (cur) { place(); marks(); } }).observe(pane);

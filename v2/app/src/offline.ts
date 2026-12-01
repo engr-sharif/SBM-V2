@@ -1,36 +1,39 @@
 // The offline copy: the hosted app kept on this device, to open with no signal.
 //
-// One button in the "?" panel. It asks the service worker (public/sw.js) to
-// keep the page's own files and every chunk of the pack — about 135 MB — and
-// says how far it has got. Until it is asked for, the worker answers no
-// request. A copy of an older build says so, and updating it fetches only the
-// chunks that changed (they are named by their content). The portable build
-// has none of this: it is already a folder on the disk.
+// One button in the "?" panel. The page keeps the copy itself, in the caches
+// the service worker (public/sw.js) answers from: the page's own files (the
+// build lists them in `shell.json`) and every chunk of the pack (the engine
+// names them: it has the index) — about 135 MB — saying how far it has got.
+// Until a copy is asked for, the worker answers no request. A copy of an older
+// build says so, and updating it fetches only the chunks that changed (they
+// are named by their content). The page's own files are kept as a whole build
+// and replaced as one: fetched into a cache of their own, and put in the kept
+// one's place only once all of them are in hand. The portable build has none
+// of this: it is already a folder on the disk.
 
 import type { Engine } from "./pkg/sbmm_web.js";
 
-type Kept = { when: string; files: number; built: string };
-type Said =
-  | { type: "state"; kept: Kept | null }
-  | { type: "checked"; missing: number }
-  | { type: "progress"; done: number; total: number; bytes: number }
-  | { type: "kept"; kept: Kept; fetched: number }
-  | { type: "failed"; why: string }
-  | { type: "dropped" };
+export type Kept = { when: string; files: number; built: string; stamp: string };
+type Shell = { built?: string; stamp?: string; files: string[]; bytes?: number };
 
 export const mb = (n: number) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
-/** What the panel says of a copy: none, kept, or kept but of an older build. */
-export function words(kept: Kept | null, missing: number, size: number): string {
+/** What the panel says of a copy: none, kept, or kept but of an older build (`missing` files of this build are not in it; `old`: its page is another build's). */
+export function words(kept: Kept | null, missing: number, size: number, old = false): string {
   if (!kept) return `None kept. A copy is the whole app, ${mb(size)}, on this device: it then opens with no signal.`;
   const day = kept.when.slice(0, 10);
-  return missing > 0 ? `Kept on ${day}, of an older build: ${missing.toLocaleString("en-US")} of its files have changed.` : `Kept on ${day}: this opens with no signal.`;
+  if (missing > 0) return `Kept on ${day}, of an older build: ${missing.toLocaleString("en-US")} of its files have changed.`;
+  return old ? `Kept on ${day}, of an older build: the page itself has changed.` : `Kept on ${day}: this opens with no signal.`;
 }
+/** The caches a copy served from `base` (a path ending in "/") is kept in: the worker's own names. */
+export const cachesFor = (base: string) => ({ shell: `sbv2-shell-v2:${base}`, pack: `sbv2-pack-v2:${base}`, meta: `sbv2-meta-v2:${base}` });
 
-export type Offline = { state(): Promise<{ kept: Kept | null; missing: number }>; keep(): Promise<string>; drop(): Promise<void>; said(): string };
+export type Offline = { state(): Promise<{ kept: Kept | null; missing: number; old: boolean }>; keep(): Promise<string>; drop(): Promise<void>; said(): string; names(): { shell: string; pack: string; meta: string } };
+
+const AT_ONCE = 6;
 
 /** Add the offline copy to the "?" panel. Nothing is added (and null comes back) where there can be none. */
 export function attachOffline(engine: Engine, panel: HTMLElement): Offline | null {
-  if (__PORTABLE__ || !("serviceWorker" in navigator) || !/^https?:$/.test(location.protocol)) return null;
+  if (__PORTABLE__ || !("serviceWorker" in navigator) || !("caches" in globalThis) || !/^https?:$/.test(location.protocol)) return null;
   const h = document.createElement("h3");
   h.textContent = "Offline copy";
   const box = document.createElement("div");
@@ -44,32 +47,60 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
   box.append(line, bar, go, drop);
   panel.append(h, box);
 
+  const base = new URL("./", location.href).pathname;
+  const N = cachesFor(base);
   let size = 135e6;
   const reg = navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready);
-  /** Ask the worker one thing and wait for the answer of one of the kinds given. */
-  const ask = async <T extends Said["type"]>(msg: object, until: T[], each?: (m: Said) => void): Promise<Extract<Said, { type: T }>> => {
+  /** Tell the worker a copy has been kept or let go, and wait until it has heard. */
+  const tell = async (type: "kept" | "dropped"): Promise<void> => {
     const r = await reg;
-    return new Promise(resolve => {
-      const on = (e: MessageEvent<Said>) => {
-        each?.(e.data);
-        if ((until as string[]).includes(e.data.type)) { navigator.serviceWorker.removeEventListener("message", on); resolve(e.data as Extract<Said, { type: T }>); }
-      };
+    await new Promise<void>(resolve => {
+      const on = (e: MessageEvent<{ type?: string }>) => { if (e.data?.type === "heard") { navigator.serviceWorker.removeEventListener("message", on); resolve(); } };
       navigator.serviceWorker.addEventListener("message", on);
-      r.active!.postMessage(msg);
+      r.active!.postMessage({ type });
+      setTimeout(() => { navigator.serviceWorker.removeEventListener("message", on); resolve(); }, 4000);
     });
   };
+  const chunkPaths = () => engine.chunk_files().map(f => `${base}pack/${f}.bin`);
+  /** This build's own list of the page's files, from the network. */
+  const shellNow = async (): Promise<Shell | null> => { try { const r = await fetch("./shell.json", { cache: "reload" }); return r.ok ? ((await r.json()) as Shell) : null; } catch { return null; } };
+  const record = async (): Promise<Kept | null> => {
+    if (!(await caches.has(N.meta))) return null;
+    const r = await (await caches.open(N.meta)).match("kept");
+    return r ? ((await r.json()) as Kept) : null;
+  };
   const state = async () => {
-    const { kept } = await ask({ type: "state" }, ["state"]);
-    const missing = kept ? (await ask({ type: "check", files: engine.chunk_files() }, ["checked"])).missing : 0;
-    return { kept, missing };
+    const kept = await record();
+    if (!kept) return { kept, missing: 0, old: false };
+    // how many of the chunks this build names are not in the copy, and whether the kept page is this build's
+    const have = new Set((await (await caches.open(N.pack)).keys()).map(r => new URL(r.url).pathname));
+    const missing = chunkPaths().filter(p => !have.has(p)).length;
+    const now = await shellNow();
+    return { kept, missing, old: !!now?.stamp && now.stamp !== kept.stamp };
   };
   const show = async () => {
-    const { kept, missing } = await state();
-    line.textContent = words(kept, missing, size);
-    go.textContent = !kept ? "Keep an offline copy" : missing > 0 ? "Update the copy" : "Check again";
+    const { kept, missing, old } = await state();
+    line.textContent = words(kept, missing, size, old);
+    go.textContent = !kept ? "Keep an offline copy" : missing > 0 || old ? "Update the copy" : "Check again";
     go.disabled = false;
     drop.hidden = !kept;
     bar.hidden = true;
+  };
+  /** Fetch and keep `paths` in a cache, a few at once; those already kept are left unless `fresh`. */
+  const keepAll = async (cache: Cache, paths: string[], fresh: boolean, each: (bytes: number) => void): Promise<void> => {
+    let next = 0;
+    const one = async () => {
+      while (next < paths.length) {
+        const p = paths[next++]!;
+        if (!fresh && (await cache.match(p))) { each(0); continue; }
+        const r = await fetch(p, { cache: fresh ? "reload" : "default" });
+        if (!r.ok) throw new Error(`${p.split("/").pop()}: ${r.status}`);
+        const body = await r.clone().arrayBuffer();
+        await cache.put(p, r);
+        each(body.byteLength);
+      }
+    };
+    await Promise.all(Array.from({ length: AT_ONCE }, one));
   };
   const keep = async (): Promise<string> => {
     go.disabled = true;
@@ -78,17 +109,53 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
     try { await navigator.storage?.persist?.(); } catch { /* not offered here */ }
     bar.hidden = false;
     bar.removeAttribute("value");
-    const end = await ask({ type: "keep", files: engine.chunk_files() }, ["kept", "failed"], m => {
-      if (m.type !== "progress") return;
-      bar.max = m.total; bar.value = m.done;
-      line.textContent = `Keeping ${m.done.toLocaleString("en-US")} of ${m.total.toLocaleString("en-US")} files · ${mb(m.bytes)} fetched`;
-    });
+    let why = "";
+    try {
+      const list = await shellNow();
+      if (!list) throw new Error("this build's list of its own files could not be read");
+      const shell = [...list.files.map(f => base + f), `${base}shell.json`, `${base}pack/boot.bin`], chunks = chunkPaths();
+      const total = shell.length + chunks.length;
+      let done = 0, bytes = 0, told = 0;
+      const each = (n: number) => {
+        done++; bytes += n;
+        const t = performance.now();
+        if (t - told < 150 && done !== total) return;
+        told = t;
+        bar.max = total; bar.value = done;
+        line.textContent = `Keeping ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} files · ${mb(bytes)} fetched`;
+      };
+      // the page's own files: a whole build beside the kept one, put in its place only when all of it is here
+      const fresh = `${N.shell}:new`;
+      await caches.delete(fresh);
+      const next = await caches.open(fresh);
+      await keepAll(next, shell, true, each);
+      const pack = await caches.open(N.pack);
+      await keepAll(pack, chunks, false, each);
+      await caches.delete(N.shell);
+      const into = await caches.open(N.shell);
+      for (const req of await next.keys()) { const r = await next.match(req); if (r) await into.put(req, r); }
+      await caches.delete(fresh);
+      // chunks of an older build that this one does not name are let go
+      const wanted = new Set(chunks);
+      for (const r of await pack.keys()) if (!wanted.has(new URL(r.url).pathname)) await pack.delete(r);
+      const meta: Kept = { when: new Date().toISOString(), files: total, built: list.built ?? "", stamp: list.stamp ?? "" };
+      await (await caches.open(N.meta)).put("kept", new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } }));
+      await tell("kept");
+    } catch (e) {
+      why = e instanceof Error ? e.message : String(e);
+    }
     await show();
-    if (end.type === "failed") { line.textContent = `The copy is not whole: ${end.why}. What was fetched is kept; ask again to go on.`; return end.why; }
-    return "";
+    if (why) line.textContent = `The copy is not whole: ${why}. What was fetched is kept; ask again to go on.`;
+    return why;
+  };
+  const letGo = async (): Promise<void> => {
+    // the worker first: once it answers nothing, nothing is written back into what is being cleared
+    await tell("dropped");
+    for (const c of [N.shell, `${N.shell}:new`, N.pack, N.meta]) await caches.delete(c);
+    await show();
   };
   go.onclick = () => void keep();
-  drop.onclick = async () => { drop.disabled = true; await ask({ type: "drop" }, ["dropped"]); drop.disabled = false; await show(); };
-  void fetch("./shell.json").then(r => r.json()).then((j: { bytes?: number }) => { if (j.bytes) size = j.bytes; }).catch(() => {}).then(show);
-  return { state, keep, drop: async () => { await ask({ type: "drop" }, ["dropped"]); await show(); }, said: () => line.textContent ?? "" };
+  drop.onclick = async () => { drop.disabled = true; await letGo(); drop.disabled = false; };
+  void shellNow().then(j => { if (j?.bytes) size = j.bytes; }).then(show);
+  return { state, keep, drop: letGo, said: () => line.textContent ?? "", names: () => N };
 }

@@ -1179,7 +1179,9 @@ impl Engine {
     pub fn work_add_flow(&mut self, run: &str) -> f64 {
         let Ok(mut r) = serde_json::from_str::<serde_json::Value>(run) else { return 0.0 };
         let (Ok(pts), Ok(flow)) = (serde_json::from_value::<Vec<[f64; 2]>>(r["pts"].take()), serde_json::from_value::<Flow>(r["flow"].take())) else { return 0.0 };
-        match self.work.add_flow("", &pts, flow) {
+        // a run that comes with a name (a what-if says what it assumes) is made under it: one edit, not two
+        let name = r["name"].as_str().unwrap_or("").to_string();
+        match self.work.add_flow(&name, &pts, flow) {
             Some(id) => {
                 self.sync_work();
                 id as f64

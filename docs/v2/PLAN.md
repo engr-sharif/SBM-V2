@@ -913,17 +913,22 @@ slice as it is cut, a map derived from it, the base of waste and the
 conductive zones, each with what it found — ahead of what was made.
 
 **The offline copy.** The hosted app can be kept on the device: *Keep an
-offline copy*, at the foot of the "?" panel, has a service worker
-(`public/sw.js`) fetch the page's own files (the build lists them in
-`shell.json`) and every chunk of the pack (the page names them: it has the
-index) — about 135 MB — saying how far it has got. Until a copy is asked for
-the worker answers no request at all. With one kept, a chunk is answered from
-the copy first — chunks are named by their content, so a kept one is right
-for ever and a newer build fetches only what changed — and everything else
-from the network first, the copy when there is none, so a deployed change
-wins the moment it can be reached. A copy of an older build says how many of
-its files have changed; *Remove* lets it go. The folder that opens from disk
-has none of this: it is already on the disk.
+offline copy*, at the foot of the "?" panel, fetches the page's own files
+(the build lists them in `shell.json`, with a stamp of what they are) and
+every chunk of the pack (the page names them: it has the index) — about
+135 MB — saying how far it has got. The page does the keeping; the service
+worker (`public/sw.js`) only answers requests, and until a copy is kept it
+answers none. With one kept, a chunk is answered from the copy first — chunks
+are named by their content, so a kept one is right for ever and a newer build
+fetches only what changed — and everything else from the network first, the
+copy when there is none, so a deployed change wins the moment it can be
+reached. The page's own files are kept as one set and replaced as one set
+(fetched beside the old, then swapped), never one at a time out of passing
+traffic: a copy is always one build's files. A copy of an older build says
+so, and how many chunks have changed; *Remove* lets it go. The caches are
+named for where the app is served from, so two deployments on one host each
+have their own. The folder that opens from disk has none of this: it is
+already on the disk.
 
 **A layer's classes, one at a time.** A layer of the CAD is a group of EA's
 own layers, a class each, and its legend is those classes. Each is a button:
@@ -948,6 +953,9 @@ trees and roofs read too). The trench is on whichever side the eye is, each
 frame, and reaches a few feet past the line on the other so the ragged edge a
 cut across the ground's mesh has is behind the wall. The drawer steps aside
 while it stands; lying down again, or the drawer closed, the ground is whole.
+The trench and the TEM's cut are each kept in their own right: with a section
+standing the trench is the cut that is drawn, and when it lies down again a
+TEM cut that was open is open still.
 
 **A storm of one's own, and storms side by side.** The pack bakes the five
 storms the dialog offers; any other is run when asked. The storm run moved

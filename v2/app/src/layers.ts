@@ -193,6 +193,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let classesBack = false;
   const render = () => {
     let tree = JSON.parse(engine.layers()) as Tree;
+    // the table of what was made, if that is what is open, follows it — whether or not its row is in sight in the panel
+    if (table.shown() === WORK) table.rows(WORK, tree.layers.find(l => l.id === WORK)?.label ?? "My work", madeRows());
     if (!classesBack && tree.layers.length) {
       classesBack = true;
       if (classesAsLeft(engine, tree.layers)) { tree = JSON.parse(engine.layers()) as Tree; kick(); }
@@ -330,8 +332,6 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           // what the user has made is listed under its layer
           if (l.id === WORK) {
             const made = tools.made();
-            // its table, if that is what is open, follows it
-            if (table.shown() === WORK) table.rows(WORK, l.label, madeRows());
             if (!made.length) sec.append(el("p", "hint", "Nothing yet: measure with Distance, Area or Point."));
             const list = el("ul", "made");
             made.forEach((m, i) => {
