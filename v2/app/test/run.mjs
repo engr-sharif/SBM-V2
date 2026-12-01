@@ -1378,11 +1378,18 @@ for (const mode of modes) {
       const E = SBV2.engine, before = SBV2.tools.made().length;
       const ok = SBV2.tools.open("Location,Easting,Northing,Hg (mg/kg)\nT-1,6371500,2129300,12.5\nT-2,6371520,2129310,\n,,,4\n", "pits.csv");
       const said = document.getElementById("toast").textContent, m = SBV2.tools.made().slice(before);
+      // what was made as a table: a row a feature, a CSV's own columns among the columns; it follows what is made
+      [...document.querySelectorAll("#layers .out button")].find(b => b.textContent === "Table")?.click();
+      const heads = [...document.querySelectorAll("#table th")].map(t => t.textContent.trim()), n = document.querySelectorAll("#table tbody tr").length;
+      const cells = [...(document.querySelectorAll("#table tbody tr")[before]?.children ?? [])].map(td => td.textContent);
       const undid = E.work_undo();
+      const table = { open: !document.getElementById("table").hidden, heads, n, cells, after: document.querySelectorAll("#table tbody tr").length };
+      document.querySelector("#table .close")?.click();
       const bad = SBV2.tools.open("a,b\n1,2\n", "odd.csv");
-      return { ok, said, names: m.map(x => x.name), kinds: m.map(x => x.kind), hg: m[0]?.rows.find(r => r[0] === "Hg (mg/kg)")?.[1], undid, bad, badSaid: document.getElementById("toast").textContent, end: SBV2.tools.made().length === before };
+      return { before, table, ok, said, names: m.map(x => x.name), kinds: m.map(x => x.kind), hg: m[0]?.rows.find(r => r[0] === "Hg (mg/kg)")?.[1], undid, bad, badSaid: document.getElementById("toast").textContent, end: SBV2.tools.made().length === before };
     });
     check(mode, "a CSV of points is opened into what is here as one edit: a row a point, named by its id and carrying its columns; a table whose columns do not say where is refused", csvIn.ok && csvIn.names.join() === "T-1,T-2" && csvIn.kinds.join() === "point,point" && csvIn.hg === "12.5" && /Opened 2 from pits\.csv · left: 1 rows without coordinates/.test(csvIn.said) && csvIn.undid === "open 2 features" && !csvIn.bad && /^odd\.csv: its columns do not say/.test(csvIn.badSaid) && csvIn.end, JSON.stringify(csvIn));
+    check(mode, "what has been made is a table too: a row a feature, a CSV's own columns among its columns, and it follows what is made", csvIn.table.open && csvIn.table.heads.slice(0, 2).join() === "name,kind" && csvIn.table.heads.some(h => /^Hg \(mg\/kg\)/.test(h)) && csvIn.table.n === csvIn.before + 2 && csvIn.table.cells[0] === "T-1" && csvIn.table.cells.includes("12.5") && csvIn.table.after === csvIn.before, JSON.stringify(csvIn.table));
 
     // ---- a photograph is kept where its own GPS tag says, with its picture; it travels in the session
     const jpg = fs.readFileSync(path.resolve(HERE, "../../../test/fixtures/photo_exif.jpg")).toString("base64");

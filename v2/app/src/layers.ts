@@ -163,6 +163,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   /** Go to a place: its layer on, the view on it, its card open. */
   // a row of a layer's table goes to its feature, as a place found by name does
+  /** What has been made as rows of a table: each feature's name and kind, then what it measures and carries, a column a thing. */
+  const madeRows = (): Record<string, unknown>[] => tools.made().map(m => {
+    const row: Record<string, unknown> = { name: m.name, kind: m.kind };
+    // (a thing said twice of one feature — two ponds on a run — is numbered, so neither is lost)
+    for (const [k, v] of m.rows) { let key = k, n = 2; while (key in row) key = `${k} ${n++}`; row[key] = v; }
+    return row;
+  });
   const table: Table = attachTable(engine, stream, kick, (layer, _label, feature, name) => {
     const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === layer);
     if (l) goTo({ layer, i: feature, name }, l);
@@ -323,6 +330,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           // what the user has made is listed under its layer
           if (l.id === WORK) {
             const made = tools.made();
+            // its table, if that is what is open, follows it
+            if (table.shown() === WORK) table.rows(WORK, l.label, madeRows());
             if (!made.length) sec.append(el("p", "hint", "Nothing yet: measure with Distance, Area or Point."));
             const list = el("ul", "made");
             made.forEach((m, i) => {
@@ -354,6 +363,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 };
                 out.append(b);
               }
+              // and as a table here: a row a feature, with what it measures and what it carries (a CSV's own columns)
+              const tab = el("button", "", "Table");
+              tab.title = "What has been made as a table: sorted by any column, narrowed by a word; a row goes to its feature";
+              tab.onclick = () => table.rows(WORK, l.label, madeRows());
+              out.append(tab);
               const rep = el("button", "", "Report");
               rep.title = "A sheet to print of what has been made: the view as it stands, and each feature with what it measures";
               rep.onclick = () => printDoc(reportDoc());

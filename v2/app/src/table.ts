@@ -13,6 +13,8 @@ const MOST = 400;
 type Row = Record<string, unknown>;
 export type Table = {
   open(layer: string, label: string, props: string): Promise<void>;
+  /** A table of rows in hand, one a feature of `layer` in its order: what the user has made, with what each measures and carries. */
+  rows(layer: string, label: string, data: Record<string, unknown>[]): void;
   close(): void;
   shown(): string | null;
 };
@@ -121,6 +123,9 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
     const data = kept.get(props);
     if (el.hidden) return;
     if (!data) { rows.textContent = "No table: it could not be fetched."; return; }
+    fill(layer, label, props, data);
+  };
+  const fill = (layer: string, label: string, props: string, data: Row[]) => {
     // the columns: every attribute any row has, in the order they first appear (the builder's own are left out)
     const cols: string[] = [];
     const seen = new Set<string>();
@@ -144,5 +149,18 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "table") close(); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) { close(); e.stopPropagation(); } }, true);
   void kick;
-  return { open, close, shown: () => cur?.layer ?? null };
+  const given = (layer: string, label: string, data: Row[]) => {
+    // the table already open on these rows keeps its sort and what it is narrowed by: the rows under it changed
+    const same = !el.hidden && cur?.layer === layer && cur.props === "";
+    if (!same) {
+      document.dispatchEvent(new CustomEvent(DRAWER, { detail: "table" }));
+      el.hidden = false;
+      document.body.classList.add("sectioned");
+      name.textContent = label;
+      find.value = "";
+      sort = null;
+    }
+    fill(layer, label, "", data);
+  };
+  return { open, rows: given, close, shown: () => cur?.layer ?? null };
 }
