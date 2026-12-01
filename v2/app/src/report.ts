@@ -16,12 +16,14 @@ export type ReportAsk = {
   /** What the figure shows, in a line. */
   caption?: string;
   items: ReportItem[];
+  /** What the layers on the view say that is worked out, not drawn by hand: the TEM's slice, a map derived from it, its two interpretations. */
+  says?: ReportItem[];
   /** Who drew it up, for the title block. */
   by?: string;
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph" };
+const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph", tem: "TEM geophysics" };
 
 export const REPORT_CSS = `
 @page { size: letter portrait; margin: 0.5in; }
@@ -45,15 +47,18 @@ footer { margin-top: 14px; padding-top: 5px; border-top: 1px solid #111; font-si
 
 /** The sheet as a whole document. */
 export function reportHtml(a: ReportAsk): string {
-  const items = a.items.map(it => {
+  const sec = (it: ReportItem) => {
     const rows = it.rows.filter(([, v]) => v !== "").map(([k, v]) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
     return `<section><h2>${esc(it.name)}<span>${esc(KIND[it.kind] ?? it.kind)}</span></h2>${rows ? `<table>${rows}</table>` : ""}${it.img ? `<img src="${esc(it.img)}" alt="">` : ""}</section>`;
-  }).join("");
+  };
+  const items = a.items.map(sec).join("");
+  const says = (a.says ?? []).map(sec).join("");
   const n = a.items.length;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(a.title)}</title><style>${REPORT_CSS}</style></head><body>` +
     `<header><h1>${esc(a.title)}</h1><div class="who">${a.by ? `${esc(a.by)}<br>` : ""}${esc(a.date)}</div></header>` +
     (a.figure ? `<figure><img src="${esc(a.figure)}" alt=""><figcaption>${esc(a.caption ?? "")}</figcaption></figure>` : "") +
-    (n ? items : `<p>Nothing has been made yet.</p>`) +
+    says +
+    (n ? items : says ? "" : `<p>Nothing has been made yet.</p>`) +
     `<footer><span>${n} ${n === 1 ? "feature" : "features"} · coordinates in State Plane feet (EPSG:6418), elevations NAVD88 · lidar ground, January 2024</span><span>volumes and earthworks are planning-level, 2 significant figures</span></footer>` +
     `</body></html>`;
 }

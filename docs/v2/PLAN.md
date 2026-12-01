@@ -882,6 +882,10 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+The report sheet also carries what the TEM's layers on the view say — the
+slice as it is cut, a map derived from it, the base of waste and the
+conductive zones with their findings — ahead of what was made.
+
 **The offline copy.** The hosted app can be kept on the device: *Keep an
 offline copy*, at the foot of the "?" panel, has a service worker
 (`public/sw.js`) fetch the page's own files (the build lists them in

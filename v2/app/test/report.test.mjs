@@ -36,5 +36,14 @@ check(placeOf({ lat: 39, lon: 10 }, plane, null, [3, 4]).source === "tap" && pla
 check(placeOf(null, plane, null, null) === null && placeOf(null, plane, [], [NaN, 1]) === null, "with nowhere to put it, nothing is made");
 check(LONG_SIDE === 1600, "a kept picture's long side is 1,600 pixels at most");
 
+// what the layers on the view say stands before what was made, and a sheet of that alone is not "nothing made"
+{
+  const tem = { name: "Base of waste", kind: "tem", rows: [["Finding", "The TEM does not earn its place"], ["Note", ""]] };
+  const d = reportHtml({ title: "t", date: "2026-12-01", items, says: [tem] });
+  check(d.indexOf("Base of waste") > 0 && d.indexOf("Base of waste") < d.indexOf(items[0].name) && d.includes("<span>TEM geophysics</span>") && !d.includes(">Note<"), "what the TEM's layers on the view say is on the sheet before what was made, under its own kind; a row with nothing to say is left off");
+  const only = reportHtml({ title: "t", date: "2026-12-01", items: [], says: [tem] });
+  check(!only.includes("Nothing has been made yet") && reportHtml({ title: "t", date: "2026-12-01", items: [] }).includes("Nothing has been made yet") && /0 features/.test(only), "a sheet of that alone does not say nothing was made; the foot still counts features");
+}
+
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exit(fails ? 1 : 0);
