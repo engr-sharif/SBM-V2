@@ -22,6 +22,8 @@ const ROWS: [string, [string, string][]][] = [
     ["D · A · P", "distance · area · point"],
     ["R", "raindrop (S: storm drains in or out)"],
     ["F", "fence: a section through the borings"],
+    ["B", "trace a pile's edge, a contour or a toe"],
+    ["M · T", "dimension · text"],
     ["Enter · double-click", "finish"],
     ["Backspace", "take back the last point"],
     ["Alt", "no snapping while held"],
@@ -31,7 +33,7 @@ const ROWS: [string, [string, string][]][] = [
   ["Numbers", [["`", "frame times and what is streaming"]]],
 ];
 
-export function attachKeys(): { toggle(): void } {
+export function attachKeys(): { toggle(): void; panel: HTMLElement } {
   const brand = document.getElementById("brand")!;
   const b = document.createElement("button");
   b.id = "keysBtn";
@@ -77,5 +79,5 @@ export function attachKeys(): { toggle(): void } {
   });
   // a press anywhere else puts it away
   addEventListener("pointerdown", e => { if (!el.hidden && !el.contains(e.target as Node) && e.target !== b) toggle(); }, true);
-  return { toggle };
+  return { toggle, panel: el };
 }

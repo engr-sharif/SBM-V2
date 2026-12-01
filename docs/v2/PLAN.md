@@ -882,6 +882,19 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**The offline copy.** The hosted app can be kept on the device: *Keep an
+offline copy*, at the foot of the "?" panel, has a service worker
+(`public/sw.js`) fetch the page's own files (the build lists them in
+`shell.json`) and every chunk of the pack (the page names them: it has the
+index) — about 135 MB — saying how far it has got. Until a copy is asked for
+the worker answers no request at all. With one kept, a chunk is answered from
+the copy first — chunks are named by their content, so a kept one is right
+for ever and a newer build fetches only what changed — and everything else
+from the network first, the copy when there is none, so a deployed change
+wins the moment it can be reached. A copy of an older build says how many of
+its files have changed; *Remove* lets it go. The folder that opens from disk
+has none of this: it is already on the disk.
+
 About 350 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 

@@ -13,6 +13,7 @@ import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
+import { attachOffline } from "./offline.ts";
 import { attachSection, type Section } from "./section.ts";
 import { attachLogSheet } from "./logsheet.ts";
 import { attachSheets, type Sheets } from "./sheets.ts";
@@ -149,7 +150,7 @@ async function start(): Promise<void> {
   section = attachSection(engine, stream, tools, kick);
   const storm = attachStorm(stream);
   const locate = attachLocate(engine, kick, tools.say);
-  attachKeys();
+  const offline = attachOffline(engine, attachKeys().panel);
   const logsheet = attachLogSheet(engine, stream, kick);
   sheets = attachSheets(engine, stream, kick, tools);
   const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
@@ -211,7 +212,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     /** The report sheet of what has been made, as the document its button prints. */

@@ -27,7 +27,10 @@ const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromi
 // the gate's hash, from the one place it lives
 const GATE_HASH = /var\s+HASH\s*=\s*"([0-9a-f]{64})"/.exec(fs.readFileSync(path.resolve(HERE, "../../../js/gate.js"), "utf8"))[1];
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".bin": "application/octet-stream" };
+// (the server can be taken away, to try the offline copy)
+let down = false;
 const srv = http.createServer((q, s) => {
+  if (down) { q.socket.destroy(); return; }
   const f = path.join(DIST, "hosted", decodeURIComponent(q.url.split("?")[0]).replace(/\/$/, "/index.html"));
   fs.readFile(f, (e, d) => {
     if (e) { s.writeHead(404); s.end(); return; }
@@ -1726,6 +1729,26 @@ for (const mode of modes) {
     const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
+
+    // ---- the offline copy (last: it reloads the page): the hosted app is kept on the device when asked, opens with the
+    // server gone — the view, a chunk the engine does not ask for itself, an analysis — and is let go again when asked
+    if (file) check(mode, "a folder on the disk has no offline copy to keep: it is one", await S(() => SBV2.offline === null && ![...document.querySelectorAll("#keys h3")].some(h => h.textContent === "Offline copy")));
+    else if (mode === "gl") {
+      const first = await S(async () => { const st = await SBV2.offline.state(); return { st, said: SBV2.offline.said(), section: [...document.querySelectorAll("#keys h3")].some(h => h.textContent === "Offline copy") }; });
+      const why = await S(() => SBV2.offline.keep());
+      const kept = await S(async () => ({ st: await SBV2.offline.state(), said: SBV2.offline.said(), chunks: (await (await caches.open("sbv2-pack-v1")).keys()).length, want: SBV2.engine.chunk_files().length }));
+      down = true;
+      let off = null;
+      try {
+        await page.reload();
+        await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 120000 });
+        off = await S(async () => { const still = await SBV2.settled(60000); const b = await SBV2.stream.fetchChunk("g/sheets"); const job = await SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).catch(e => ({ why: String(e) })); return { still, frames: SBV2.frames, sheets: b ? JSON.parse(new TextDecoder().decode(b)).length : 0, z: job.z ?? null, said: SBV2.offline.said() }; });
+      } catch (e) { off = { why: String(e).slice(0, 200) }; }
+      down = false;
+      const gone = off.why ? null : await S(async () => { await SBV2.offline.drop(); return { st: await SBV2.offline.state(), caches: (await caches.keys()).filter(c => c !== "sbv2-meta-v1"), said: SBV2.offline.said() }; });
+      check(mode, "an offline copy is kept when asked for and not before: the page's own files and every chunk of the pack", first.section && first.st.kept === null && /^None kept\. A copy is the whole app, 1\d\d MB/.test(first.said) && why === "" && kept.st.kept?.files >= kept.want + 6 && kept.st.missing === 0 && kept.chunks === kept.want && kept.want > 4000 && /^Kept on \d{4}-\d\d-\d\d: this opens with no signal\.$/.test(kept.said), `"${first.said}" → ${JSON.stringify(kept)} ${why}`);
+      check(mode, "with the server gone the kept copy opens: the view is drawn, a chunk is read and an analysis runs; asked to, it is let go", !!off && !off.why && off.still && off.frames > 3 && off.sheets === 20 && Math.abs(off.z - 1387.86) < 0.01 && gone?.st.kept === null && gone.caches.length === 0 && /^None kept/.test(gone.said), `${JSON.stringify(off)} → ${JSON.stringify(gone)}`);
+    }
   } catch (e) {
     check(mode, "the run completed", false, String(e).slice(0, 300) + " | " + logs.slice(-4).join(" | "));
   }

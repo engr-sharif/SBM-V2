@@ -26,6 +26,10 @@ if (only !== "portable") {
   await build({ root: HERE, mode: "production", logLevel: "warn" });
   const out = path.join(HERE, "dist/hosted");
   if (fs.existsSync(PACK)) fs.cpSync(path.join(PACK, "http"), path.join(out, "pack"), { recursive: true });
+  // the page's own files, for the offline copy (public/sw.js keeps them; the page names the pack's chunks itself)
+  const files = fs.readdirSync(out, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => path.relative(out, path.join(e.parentPath, e.name)).split(path.sep).join("/")).filter(f => !f.startsWith("pack/") && f !== "shell.json").sort();
+  const packDir = path.join(out, "pack");
+  fs.writeFileSync(path.join(out, "shell.json"), JSON.stringify({ built: new Date().toISOString().slice(0, 10), files, bytes: size(out) - (fs.existsSync(path.join(out, "shell.json")) ? fs.statSync(path.join(out, "shell.json")).size : 0), pack_files: fs.existsSync(packDir) ? fs.readdirSync(packDir).length : 0 }));
   console.log(`hosted    ${mb(size(out))}  ${path.relative(process.cwd(), out)}`);
 }
 
@@ -37,7 +41,8 @@ if (only !== "hosted") {
   fs.writeFileSync(path.join(out, "engine.js"), `__sbwasm="${wasm.toString("base64")}";\n`);
   // and the analyses' engine, read by the page the first time a job is asked for and handed to its worker
   fs.writeFileSync(path.join(out, "compute.js"), `__sbcompute="${fs.readFileSync(path.join(HERE, "src/pkg-compute/sbmm_compute_bg.wasm")).toString("base64")}";\n`);
-  for (const f of fs.readdirSync(out)) if (f.endsWith(".wasm")) fs.rmSync(path.join(out, f));
+  // (nor is there an offline copy of a folder that is already on the disk)
+  for (const f of fs.readdirSync(out)) if (f.endsWith(".wasm") || f === "sw.js") fs.rmSync(path.join(out, f));
   // module scripts and cross-origin links do not load over file://
   let html = fs.readFileSync(path.join(out, "index.html"), "utf8");
   html = html.replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/, '<script defer src="./engine.js"></script>\n<script defer src="$1"></script>').replace(/ crossorigin/g, "");

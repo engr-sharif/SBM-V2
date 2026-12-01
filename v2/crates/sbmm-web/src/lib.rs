@@ -1062,6 +1062,14 @@ impl Engine {
         self.world.as_ref().and_then(|w| w.names.get(key).cloned())
     }
 
+    /// Every file the pack is kept in, once each: what an offline copy has to hold.
+    pub fn chunk_files(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.world.iter().flat_map(|w| w.names.values().cloned()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
     /// For each ground: `[patches, height tiles, image tiles, levels drawn as a bit mask]`.
     pub fn sources(&self) -> Vec<f64> {
         let mut out = Vec::new();
