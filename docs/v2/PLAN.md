@@ -976,6 +976,20 @@ view's doing and not an edit. *Clear all* asks once and is one undo. GeoJSON
 carries `colour`, `folder` and `hidden`; a drawing leaves hidden features out and
 gives a coloured one AutoCAD's nearest colour index.
 
+**What is made is kept.** The work is written as it is made in the browser's own
+database (`keep.ts`), which has room for a field day's photographs, and in the
+small store beside it while it is small enough, which survives a tab closed in the
+same breath; the one written last is the work. The versions before a clearing, and
+one every few minutes, are kept (twenty) and listed under *File*, *Earlier…*; going
+back to one is undone like anything else. A write that fails is said beside undo
+for as long as it is so, with the session file as the way out. Two tabs are two
+views of one work: a tab reads again what another has written. A feature this
+version cannot read (a newer one made it) is kept as it was written, said, and
+written back; it costs nothing else. A shape being drawn when the page went is in
+hand again. On the way in from a file, what is not taken is counted in words: a
+volume's own base, a pad battered inwards, a row of a table whose place is off the
+site. A drawing's bends (a polyline's bulges) are drawn as the arcs they are.
+
 **Tables as layers, layers as files, contours at any interval.** A CSV can
 also come in as ONE layer of the user's own. A dialog shows how its columns
 were guessed (easting and northing or latitude and longitude, the id, an

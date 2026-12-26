@@ -146,6 +146,8 @@ At the foot of My work.
 - **Photograph**: placed by its GPS tag, else the device (with *Where I am* on), else the view; the card says which. Not in the GeoJSON.
 - **Where I am** (right edge): the device position and its circle.
 
+What you make is kept in this browser as you make it, photographs too. *File*, **Earlier…** lists the versions kept, to go back to. **Not saved** beside undo means the browser has no room: click it for a session file. Two tabs show the same work.
+
 ## On a phone
 
 The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end.

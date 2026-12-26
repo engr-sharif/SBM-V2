@@ -1089,6 +1089,10 @@ impl Engine {
         out
     }
 
+    /// The points of the shape in hand that have been placed, and not where the pointer is.
+    pub fn tool_placed(&self) -> Vec<f64> {
+        self.tool.as_ref().map_or(Vec::new(), |t| t.pts.iter().flatten().copied().collect())
+    }
     /// The sketch in hand as it would be drawn: `[x, y]` of each point placed,
     /// then of where the pointer aims, world feet. Empty with no sketch in
     /// hand. A sheet laid out flat draws the sketch from this: the view's own
@@ -1599,6 +1603,10 @@ impl Engine {
     /// is there and starts history again; it answers how many it took.
     pub fn work_json(&self) -> String {
         self.work.to_json()
+    }
+    /// How many of the things kept here were made by a newer version of this app: they are kept, and not shown.
+    pub fn work_unread(&self) -> u32 {
+        self.work.unread() as u32
     }
     pub fn work_load(&mut self, json: &str) -> Result<f64, JsValue> {
         let n = self.work.load(json).map_err(|e| JsValue::from_str(&e))?;

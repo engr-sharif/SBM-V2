@@ -110,10 +110,10 @@ fn a_release_12_drawing_is_read_entity_by_entity() {
 }
 
 #[test]
-fn a_release_2000_drawing_reads_lwpolylines_and_drops_elevations_and_bulges() {
+fn a_release_2000_drawing_reads_lwpolylines_and_drops_elevations() {
     let body = lf(&[
         ("0", "LWPOLYLINE"), ("100", "AcDbPolyline"), ("8", "LIMIT"), ("90", "4"), ("70", "1"),
-        ("10", "6371000"), ("20", "2129000"), ("42", "0.5"), ("10", "6371020"), ("20", "2129000"), ("10", "6371020"), ("20", "2129020"), ("42", "-1"), ("10", "6371000"), ("20", "2129020"),
+        ("10", "6371000"), ("20", "2129000"), ("42", "0"), ("10", "6371020"), ("20", "2129000"), ("10", "6371020"), ("20", "2129020"), ("10", "6371000"), ("20", "2129020"),
         // a 3D polyline: its elevations are not read
         ("0", "POLYLINE"), ("8", "3D"), ("66", "1"), ("70", "8"),
         ("0", "VERTEX"), ("10", "6371001"), ("20", "2129001"), ("30", "1340.25"), ("0", "VERTEX"), ("10", "6371011"), ("20", "2129021"), ("30", "1345.5"), ("0", "SEQEND"),
@@ -126,7 +126,7 @@ fn a_release_2000_drawing_reads_lwpolylines_and_drops_elevations_and_bulges() {
     let r = ok(&entities_section(&body));
     let k: Vec<(EntityKind, usize)> = r.entities.iter().map(|e| (e.kind, e.pts.len())).collect();
     assert_eq!(k, [(EntityKind::Ring, 4), (EntityKind::Line, 2), (EntityKind::Line, 2), (EntityKind::Ring, 3), (EntityKind::Line, 2)]);
-    assert_eq!(r.entities[0].pts, [[E, N], [E + 20.0, N], [E + 20.0, N + 20.0], [E, N + 20.0]], "a bulge does not bend the path");
+    assert_eq!(r.entities[0].pts, [[E, N], [E + 20.0, N], [E + 20.0, N + 20.0], [E, N + 20.0]]);
     assert_eq!(r.entities[2].pts, [[E, N], [E + 1.0, N + 1.0]]);
 }
 
@@ -393,4 +393,46 @@ fn javascript_reference_identity() {
     }
     println!("{} cases, {n_ent} entities ({n_pts} points), {n_feat} features: {} differ", refv["cases"].as_array().unwrap().len(), fails.len());
     assert!(fails.is_empty(), "differ: {fails:?}");
+}
+
+fn shoelace(p: &[[f64; 2]]) -> f64 {
+    let o = p[0];
+    (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); (a[0] - o[0]) * (b[1] - o[1]) - (b[0] - o[0]) * (a[1] - o[1]) }).sum::<f64>().abs() / 2.0
+}
+
+#[test]
+fn a_bend_between_two_corners_is_drawn_as_the_arc_it_is() {
+    // a 100 x 60 pad with 20-ft corner radii: the current app joins the corners straight and reads 5,200 sq ft
+    let q = (std::f64::consts::PI / 8.0).tan().to_string();
+    let corners = [(20.0, 0.0, false), (80.0, 0.0, true), (100.0, 20.0, false), (100.0, 40.0, true), (80.0, 60.0, false), (20.0, 60.0, true), (0.0, 40.0, false), (0.0, 20.0, true)];
+    let text: Vec<(String, String)> = [("0", "LWPOLYLINE"), ("8", "PAD"), ("70", "1")]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .chain(corners.iter().flat_map(|&(x, y, bend)| {
+            let mut v = vec![("10".to_string(), (E + x).to_string()), ("20".to_string(), (N + y).to_string())];
+            if bend {
+                v.push(("42".into(), q.clone()));
+            }
+            v
+        }))
+        .collect();
+    let pairs: Vec<(&str, &str)> = text.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let r = ok(&entities_section(&lf(&pairs)));
+    let area = shoelace(&r.entities[0].pts);
+    let true_area = 100.0 * 60.0 - (4.0 - std::f64::consts::PI) * 400.0;
+    assert!((area - true_area).abs() < 4.0, "{area} for {true_area}");
+    assert!(corners.iter().all(|&(x, y, _)| r.entities[0].pts.contains(&[E + x, N + y])), "every corner where it was");
+    // a tank drawn as two half circles, as AutoCAD writes a DONUT or a joined circle: a shape, and round
+    for turn in ["1", "-1"] {
+        let r = ok(&entities_section(&lf(&[("0", "LWPOLYLINE"), ("8", "TANK"), ("70", "1"), ("10", "6371000"), ("20", "2129000"), ("42", turn), ("10", "6371030"), ("20", "2129000"), ("42", turn)])));
+        let p = &r.entities[0].pts;
+        assert!(p.iter().all(|c| ((c[0] - E - 15.0).hypot(c[1] - N) - 15.0).abs() < 1e-6), "{turn}: {p:?}");
+        assert!((shoelace(p) - std::f64::consts::PI * 225.0).abs() < 5.0);
+    }
+    // a quarter turn to the left in an open run, and the same in an old-style polyline, whose bends are on its vertices
+    let new = ok(&entities_section(&lf(&[("0", "LWPOLYLINE"), ("8", "R"), ("70", "0"), ("10", "6371000"), ("20", "2129000"), ("42", &q), ("10", "6371010"), ("20", "2129010")])));
+    let old = ok(&entities_section(&lf(&[("0", "POLYLINE"), ("8", "R"), ("70", "0"), ("0", "VERTEX"), ("10", "6371000"), ("20", "2129000"), ("42", &q), ("0", "VERTEX"), ("10", "6371010"), ("20", "2129010"), ("0", "SEQEND")])));
+    assert_eq!(new.entities[0].pts, old.entities[0].pts);
+    // turning left from (0, 0) to (10, 10) by a quarter: the centre is at (0, 10), so the run bows out to the right
+    assert!(new.entities[0].pts.iter().all(|c| ((c[0] - E).hypot(c[1] - N - 10.0) - 10.0).abs() < 1e-6));
 }

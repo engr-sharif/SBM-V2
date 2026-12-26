@@ -29,6 +29,7 @@ import { calCsv, calTable, compareChart, compareCsv, nextPinName, pinOf, pinSess
 
 import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
 import { typingIn } from "./typing.ts";
+import type { Version } from "./keep.ts";
 import { attachMade, keptWords } from "./made.ts";
 import { attachDatasets, type Datasets } from "./dataset.ts";
 import { exportRow } from "./layerout.ts";
@@ -150,6 +151,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const open: Record<string, boolean> = {};
   /** The layer whose strip of controls is open, and the text being searched for. */
   let detail: string | null = null;
+  /** The versions of the work that can be gone back to, while they are listed. */
+  let earlier: Version[] | null = null;
   let query = "";
 
   // what was on, and how strongly, is remembered between visits
@@ -456,13 +459,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             if (made.length) {
               const keep = el("button", "", "Save");
               keep.title = "Keep what is here as a session file";
-              keep.onclick = () => {
-                const a = el("a");
-                a.href = URL.createObjectURL(new Blob([tools.session()], { type: "application/json" }));
-                a.download = `sbmm_v2_${new Date().toISOString().slice(0, 10)}.sbmm2.json`;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-              };
+              keep.onclick = () => tools.saveFile();
               file.append(keep);
             }
             const pick = el("input");
@@ -474,7 +471,23 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             open.title = "Add a file's features to what is here: a session (this app's, or the current app's .sbmm.json), a DXF drawing in State Plane feet, or a CSV table of points. A file dropped on the view is opened too.";
             open.onclick = () => pick.click();
             file.append(open, pick);
+            // the work as it was: the versions the browser has kept of it
+            const back = el("button", "", "Earlier…");
+            back.title = "Versions of this work kept in this browser, to go back to";
+            back.setAttribute("aria-expanded", String(earlier !== null));
+            back.onclick = () => { if (earlier) { earlier = null; render(); return; } void tools.versions().then(v => { earlier = v; render(); }); };
+            file.append(back);
             sec.append(file);
+            if (earlier) {
+              const list = el("div", "earlier");
+              if (!earlier.length) list.append(el("span", "", "No earlier version kept yet."));
+              for (const v of earlier) {
+                const b = el("button", "", `${new Date(v.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${v.n} thing${v.n === 1 ? "" : "s"}`);
+                b.onclick = () => { earlier = null; void tools.goBack(v.at); };
+                list.append(b);
+              }
+              sec.append(list);
+            }
             sec.append(datasets.row());
             continue;
           }

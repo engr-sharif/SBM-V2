@@ -1245,7 +1245,7 @@ for (const mode of modes) {
       SBV2.engine.work_undo();
       return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
     }, s0);
-    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 photo without its picture/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
+    check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 photo without its picture/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…,Earlier…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
     // ---- drafting: a dimension, words, a redline; and what is made is moved, copied, turned, mirrored,
     // offset, taken apart and joined — each one edit. (On a view of its own, and cleared away after.)
     const draftWas = await S(async () => {
@@ -3226,6 +3226,58 @@ for (const mode of modes) {
       if (was.panel) await page.click("#layersBtn");
       const after = await S(() => ({ own: JSON.parse(SBV2.engine.own_layers()).length, layers: JSON.parse(SBV2.engine.layers()).layers.length, made: SBV2.tools.made().length }));
       check(mode, "the page is left as it was found", after.own === 0 && after.layers === was.layers && after.made === was.made, JSON.stringify({ was: { layers: was.layers, made: was.made }, after }));
+    }
+
+    // ---- what is made is kept: it is there after a reload, the shape in hand with it; another tab's writing is read;
+    // what a newer version made is kept and written back; a browser with no room for it says so; and an earlier version
+    // is gone back to
+    {
+      const ready = () => page.waitForFunction(() => globalThis.SBV2 !== undefined, null, { timeout: 120000 });
+      const wait = ms => page.waitForTimeout(ms);
+      const names = () => S(() => SBV2.tools.made().map(m => m.name));
+      const inDb = () => S(() => new Promise((yes, no) => { const r = indexedDB.open("sbv2", 1); r.onsuccess = () => { const g = r.result.transaction("work").objectStore("work").get("now"); g.onsuccess = () => { r.result.close(); yes(g.result ?? null); }; }; r.onerror = () => no(r.error); }));
+      const put = (text, at) => S(([t, a]) => new Promise((yes, no) => { const r = indexedDB.open("sbv2", 1); r.onsuccess = () => { const x = r.result.transaction("work", "readwrite"); x.objectStore("work").put({ text: t, at: a }, "now"); x.oncomplete = () => { r.result.close(); const c = new BroadcastChannel("sbv2.work"); c.postMessage(a); setTimeout(() => { c.close(); yes(true); }, 50); }; }; r.onerror = () => no(r.error); }), [text, at]);
+      const cleared = await S(() => { SBV2.tools.stop?.(); const n = SBV2.engine.work_clear(); return n >= 0; });
+      await S(() => { for (const [n, x] of [["Kept area", 6371500], ["Kept too", 6371700]]) SBV2.engine.work_add_areas(JSON.stringify([{ name: n, pts: [[x, 2129300], [x + 100, 2129300], [x + 100, 2129400]], attrs: [] }]), n); SBV2.tools.touched(); });
+      await wait(400);
+      // the small store is emptied, as it is for work too large for it: the database alone has it
+      await S(() => { localStorage.removeItem("sbv2.work.v1"); localStorage.removeItem("sbv2.work.v1.at"); document.querySelector('[data-tool="area"]').click(); SBV2.tools.clickWorld(6371520, 2129500, 0); SBV2.tools.clickWorld(6371580, 2129500, 0); });
+      await page.reload(); await ready(); await page.waitForFunction(() => SBV2.tools.made().length > 0, null, { timeout: 15000 }).catch(() => {});
+      const back = { names: await names(), tool: await S(() => ({ placed: Array.from(SBV2.engine.tool_placed()), said: document.getElementById("toast").textContent, pressed: document.querySelector('[data-tool="area"]').getAttribute("aria-pressed") })) };
+      check(mode, "what was made is there after a reload, from the browser's own database, and the shape being drawn is in hand again", cleared && back.names.join() === "Kept area,Kept too" && back.tool.placed.length === 4 && back.tool.pressed === "true" && /still in hand: 2 points/.test(back.tool.said), JSON.stringify(back));
+      await S(() => SBV2.tools.stop?.());
+
+      // another tab writes; and what it wrote has a thing in it this version cannot read
+      const now = await inDb(), list = JSON.parse(now.text), feats = Array.isArray(list) ? list : list.features;
+      const text = JSON.stringify([...feats, { ...feats[0], id: 900, name: "From the other tab" }, { id: 901, kind: "spiral", name: "Next year's" }]);
+      await put(text, now.at + 1000); await wait(500);
+      const other = { names: await names(), said: await S(() => document.getElementById("toast").textContent) };
+      await S(() => { SBV2.engine.work_rename(900, "Renamed here"); SBV2.tools.touched(); }); await wait(400);
+      const written = await inDb();
+      check(mode, "another tab's writing is read here at once; what a newer version made is said, kept and written back as it was", other.names.join() === "Kept area,Kept too,From the other tab" && /newer version/.test(other.said) && written.text.includes("spiral") && written.text.includes("Renamed here") && written.at > now.at + 1000, JSON.stringify({ ...other, at: written.at - now.at }));
+
+      // no room: said beside undo until there is
+      const full = await S(async () => {
+        const w = f => new Promise(r => setTimeout(r, f)), P = IDBObjectStore.prototype, was = [P.put, Storage.prototype.setItem];
+        P.put = () => { throw new DOMException("full", "QuotaExceededError"); }; Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+        SBV2.engine.work_rename(900, "Not kept"); SBV2.tools.touched(); await w(300);
+        const b = document.getElementById("unkept"), out = { shown: !b.hidden, said: document.getElementById("toast").textContent };
+        [P.put, Storage.prototype.setItem] = was;
+        SBV2.engine.work_rename(900, "Kept again"); SBV2.tools.touched(); await w(400);
+        return { ...out, after: b.hidden };
+      });
+      check(mode, "a browser with no room to keep it says so, beside undo and in words, until it has", full.shown && /not being kept/.test(full.said) && full.after, JSON.stringify(full));
+
+      // everything cleared; the version before it is gone back to from the panel
+      await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(400);
+      if (await S(() => document.getElementById("layers").hidden)) await page.click("#layersBtn");
+      await S(() => { [...document.querySelectorAll("#layers .out.file button")].find(b => b.textContent === "Earlier…").click(); });
+      await page.waitForFunction(() => document.querySelector("#layers .earlier"), null, { timeout: 5000 });
+      const listed = await S(() => [...document.querySelectorAll("#layers .earlier button")].map(b => b.textContent));
+      await S(() => document.querySelector("#layers .earlier button")?.click()); await wait(500);
+      const again = await names();
+      check(mode, "work cleared by mistake is gone back to: the version before it is listed with when and how much", listed.length > 0 && / · 4 things$/.test(listed[0]) && again.join() === "Kept area,Kept too,Kept again", JSON.stringify({ listed, again }));
+      await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(300);
     }
 
     // ---- the offline copy (last: it reloads the page): the hosted app is kept on the device when asked, opens with the

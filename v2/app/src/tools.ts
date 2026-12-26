@@ -10,6 +10,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
 import { parseTyped, tooFar, type Typed } from "./typed.ts";
 import { typingIn } from "./typing.ts";
+import { database, keeper, type Small, type Version } from "./keep.ts";
 
 export type Made = {
   id: number; kind: string; name: string; text: string; rows: [string, string][]; can?: string[]; at: [number, number];
@@ -43,6 +44,13 @@ export type Tools = {
   remove(id: number): void;
   rename(id: number, name: string): void;
   /** What has been made, as a file to keep. */
+  /** What is here as a session file, handed to the browser to save. */
+  saveFile(): void;
+  /** The versions of the work that can be gone back to, newest first; and putting one in place of what is here (undone like anything else). */
+  versions(): Promise<Version[]>;
+  goBack(at: number): Promise<boolean>;
+  /** Whether what is made is being kept, and when it was last written. */
+  kept(): { state: string; at: number };
   session(): string;
   /** Open a file's features into what is here (this app's session, or the current app's). Says what it did. */
   open(text: string, name: string): boolean;
@@ -86,6 +94,9 @@ export type Tools = {
 
 const STORE = "sbv2.work.v1";
 const WATER = "sbv2.water.v1";
+const SKETCH = "sbv2.sketch.v1";
+/** The tools whose shape is drawn a point at a time and is worth having back. */
+const KEPT_SKETCH = new Set(["distance", "area", "fence"]);
 const HINT: Record<string, string> = {
   distance: "click to add a point · double-click or Enter to finish · Esc to stop",
   area: "click round the area · double-click or Enter to finish · Esc to stop",
@@ -111,6 +122,16 @@ const TYPED: Record<string, string> = { text: "the words", rotate: "angle, degre
 /** The tools whose next point can be typed in instead of clicked (typed.ts), and how that is asked for. */
 const POINTS = new Set(["distance", "area", "point", "fence", "dimension", "move", "copy", "mirror"]);
 const POINT_ASK = "E,N · @dx,dy · @d<a · distance";
+
+/** How long since, in words. */
+export function ago(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 1) return "a moment ago";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 36) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
 
 /** A boring as it is typed, as it is named: 9, sb9, SB-9 and sb-6a are SB-9, SB-9, SB-9 and SB-6A. */
 export function holeName(typed: string): string {
@@ -169,8 +190,18 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     toastTimer = window.setTimeout(() => { toastEl.hidden = true; }, ms);
   };
 
+  /** A shape being drawn is remembered for as long as the tab is: a reload has it in hand again. */
+  const keepSketch = () => {
+    try {
+      const pts = KEPT_SKETCH.has(tool) ? Array.from(engine.tool_placed()) : [];
+      if (pts.length >= 2) sessionStorage.setItem(SKETCH, JSON.stringify({ tool, pts, at: Date.now() }));
+      else if (sessionStorage.getItem(SKETCH)) sessionStorage.removeItem(SKETCH);
+    } catch { /* not remembered */ }
+  };
+
   /** The line at the foot of the view, from the engine's account of the tool in hand. */
   const say = () => {
+    keepSketch();
     // (whatever else draws the sketch — a sheet laid out flat — hears that it may have changed)
     document.dispatchEvent(new Event("sbv2:tool"));
     type Said = { kind: string; points: number; text: string; detail: string; snap?: string | null; held?: string | null };
@@ -332,7 +363,53 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     canvas.classList.toggle("tool", tool !== "" || engine.editing() >= 0);
     document.body.classList.toggle("tooled", tool !== "");
   };
-  const save = () => { try { localStorage.setItem(STORE, engine.work_json()); } catch { /* a full or private store: the work is still on the view */ } };
+  // ---- what is made is written down as it is made (keep.ts)
+  const small: Small = {
+    get: () => { const text = localStorage.getItem(STORE); return text ? { text, at: Number(localStorage.getItem(`${STORE}.at`)) || 1 } : null; },
+    put: k => { localStorage.setItem(STORE, k.text); localStorage.setItem(`${STORE}.at`, String(k.at)); },
+    drop: () => { localStorage.removeItem(STORE); localStorage.removeItem(`${STORE}.at`); },
+  };
+  // said beside undo for as long as it is so: a write that failed is work that will not be there tomorrow
+  const unkept = document.createElement("button");
+  unkept.id = "unkept";
+  unkept.hidden = true;
+  unkept.textContent = "Not saved";
+  unkept.title = "The browser has no room to keep what is made here. Save it as a session file";
+  unkept.onclick = () => saveFile();
+  redoBtn.after(unkept);
+  const saveFile = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([engine.work_session()], { type: "application/json" }));
+    a.download = `sbmm_v2_${new Date().toISOString().slice(0, 10)}.sbmm2.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  /** Another version of the work in place of what is here: another tab's, or the one the database had. */
+  const swap = (text: string) => {
+    if (engine.editing() >= 0) engine.edit(-1);
+    try { engine.work_load(text); } catch { return; }
+    newer(); buttons(); say(); changed(); kick();
+  };
+  let saidUnread = 0;
+  /** What a newer version of the app made is kept, not shown: said, the once. */
+  const newer = () => {
+    const n = engine.work_unread();
+    if (n > saidUnread) toast(`${n === 1 ? "One thing" : `${n} things`} here ${n === 1 ? "was" : "were"} made by a newer version of this app: kept, and not shown.`, 7000);
+    saidUnread = n;
+  };
+  const kept = keeper({
+    shelf: database(),
+    small,
+    channel: typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("sbv2.work"),
+    said: (s, why) => {
+      if (s === "failed" && unkept.hidden) toast("What is made here is not being kept: the browser has no room for it. Save it as a session file.", 8000);
+      unkept.hidden = s !== "failed";
+      if (why) console.warn("the work was not kept", why);
+    },
+    other: swap,
+  });
+  addEventListener("beforeunload", e => { if (kept.state === "failed" && (JSON.parse(engine.work()) as unknown[]).length) e.preventDefault(); });
+  const save = () => kept.save(engine.work_json());
   const after = () => { save(); buttons(); say(); changed(); kick(); };
   /** A locked feature refuses, in words: what it is called, and what would have been done to it. False if it is not locked. */
   const lockedSays = (id: number, to: string): boolean => {
@@ -614,11 +691,34 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   canvas.addEventListener("click", e => { if (tool === "redline") e.stopImmediatePropagation(); }, true);
 
   // what was made on an earlier visit
+  let shown = "";
   try {
-    const was = localStorage.getItem(STORE);
-    if (was) engine.work_load(was);
-  } catch { /* a session that cannot be read is not loaded */ }
+    const was = small.get();
+    if (was) { engine.work_load(was.text); shown = was.text; newer(); }
+  } catch {
+    // (a text that is not one is put by, not written over: it is somebody's work)
+    try { const was = small.get(); if (was) localStorage.setItem(`${STORE}.bad`, was.text); } catch { /* nor can it be read */ }
+  }
+  // the database has the same, or more: work too large for the small store is only there
+  void kept.first.then(k => {
+    if (!k || k.text === shown) return;
+    const mine = engine.work_json();
+    const made = mine !== shown && (JSON.parse(engine.work()) as unknown[]).length > 0 ? mine : "";
+    swap(k.text);
+    // (what was made in the moment before it was read is added to it)
+    if (made && !shown) { engine.work_open(made); after(); }
+  });
   buttons();
+  // a shape that was being drawn when the page went is in hand again
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SKETCH) ?? "null") as { tool: string; pts: number[]; at: number } | null;
+    if (s && KEPT_SKETCH.has(s.tool) && Date.now() - s.at < 3600_000 && s.pts.length >= 2 && s.pts.every(Number.isFinite)) {
+      take(s.tool);
+      for (let i = 0; i + 1 < s.pts.length; i += 2) engine.tool_click_world(s.pts[i]!, s.pts[i + 1]!, 0);
+      say();
+      toast(`The ${s.tool} you were drawing is still in hand: ${s.pts.length / 2} point${s.pts.length > 2 ? "s" : ""}.`, 5000);
+    }
+  } catch { /* nothing was being drawn */ }
 
   const api: Tools = {
     say: toast,
@@ -677,6 +777,19 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     remove(id) { if (engine.work_remove(id)) after(); else lockedSays(id, "delete it"); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
+    saveFile,
+    versions: () => kept.versions(),
+    kept: () => ({ state: kept.state, at: kept.at }),
+    async goBack(at) {
+      const text = await kept.version(at);
+      if (!text) { toast("That version cannot be read."); return false; }
+      const here = (JSON.parse(engine.work()) as unknown[]).length;
+      if (here) engine.work_clear();
+      const r = JSON.parse(engine.work_open(text)) as { took?: number };
+      after();
+      toast(`${r.took ?? 0} thing${r.took === 1 ? "" : "s"} as they were ${ago(Date.now() - at)}${here ? " · undo twice for what was here" : ""}`, 5000);
+      return true;
+    },
     dropAt: (x, y, opts) => dropAt(x, y, false, opts),
     dischargeFrom,
     clearRuns() {

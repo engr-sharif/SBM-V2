@@ -373,9 +373,16 @@ pub struct Store {
     features: Vec<Feature>,
     /// The layers of the user's own (`own`).
     own: Vec<own::Own>,
+    /// What a newer version of this app made and this one cannot read: kept as it was written, and written back.
+    unread: Vec<serde_json::Value>,
     next: u64,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+}
+
+/// Whether a place is near enough to the site to be meant: within a dozen miles of it.
+fn on_site(x: f64, y: f64) -> bool {
+    (x - 6_372_800.0).abs() < 60_000.0 && (y - 2_128_000.0).abs() < 60_000.0
 }
 
 /// How many edits back undo goes.
@@ -885,16 +892,26 @@ impl Store {
     /// The features as a session keeps them.
     pub fn to_json(&self) -> String {
         // a list of features, as it always was; with layers of one's own, the two side by side
-        if self.own.is_empty() {
+        if self.own.is_empty() && self.unread.is_empty() {
             serde_json::to_string(&self.features).expect("features serialise")
         } else {
-            serde_json::json!({ "features": self.features, "layers": self.own }).to_string()
+            serde_json::json!({ "features": self.all(), "layers": self.own }).to_string()
         }
+    }
+
+    /// The features as they are written, and after them what could not be read, as it was.
+    fn all(&self) -> Vec<serde_json::Value> {
+        self.features.iter().map(|f| serde_json::to_value(f).expect("a feature serialises")).chain(self.unread.iter().cloned()).collect()
+    }
+
+    /// How many things here were made by a newer version of this app, and are kept but not shown.
+    pub fn unread(&self) -> usize {
+        self.unread.len()
     }
 
     /// What is here as a file to keep: this app's session.
     pub fn session(&self) -> String {
-        let mut v = serde_json::json!({ "app": SESSION_APP, "version": 1, "crs": "EPSG:6418 (NAD83(2011) CA SP Zone 2, ftUS)", "features": self.features });
+        let mut v = serde_json::json!({ "app": SESSION_APP, "version": 1, "crs": "EPSG:6418 (NAD83(2011) CA SP Zone 2, ftUS)", "features": self.all() });
         // the layers of one's own are added beside the features: a session without them is as it always was
         if !self.own.is_empty() {
             v["layers"] = serde_json::json!(self.own);
@@ -941,18 +958,30 @@ impl Store {
             };
             // this app's own feature, or the current app's
             let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>, Option<Box<Note>>)> = if f.get("kind").is_some() {
-                serde_json::from_value::<Feature>(f.clone()).ok().map(|f| {
-                    attrs = f.attrs;
-                    kept = (f.colour.as_deref().and_then(colour_of), f.hidden, f.locked, f.folder.as_deref().and_then(folder_of));
-                    (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note)
-                })
+                match serde_json::from_value::<Feature>(f.clone()) {
+                    Ok(f) => {
+                        attrs = f.attrs;
+                        kept = (f.colour.as_deref().and_then(colour_of), f.hidden, f.locked, f.folder.as_deref().and_then(folder_of));
+                        Some((f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note))
+                    }
+                    Err(_) => {
+                        leave(&mut out, "made by a newer version of this app");
+                        None
+                    }
+                }
             } else {
                 let pts: Vec<[f64; 2]> = f["pts"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 let name = f["name"].as_str().unwrap_or("").to_string();
                 match f["type"].as_str().unwrap_or("") {
                     "line" | "profile" => Some((Kind::Line, name, pts, None, None, None)),
                     "ink" => Some((Kind::Line, name, pts, None, None, Some(Box::new(Note::Ink)))),
-                    "area" | "volume" => Some((Kind::Area, name, pts, None, None, None)),
+                    "area" | "volume" => {
+                        // a volume measured to a level, or to a design, is opened as its area: what it was measured to is said, not lost
+                        if matches!(f["props"]["baseMode"].as_str(), Some("fixed" | "plane" | "rim" | "design")) {
+                            leave(&mut out, "volume's own base (its area is here, on its perimeter)");
+                        }
+                        Some((Kind::Area, name, pts, None, None, None))
+                    }
                     "spot" => Some((Kind::Point, name, pts, None, None, None)),
                     "flow" => Some((Kind::Line, name, pts, Some(Box::new(flow_of_v1(&f["props"]))), None, None)),
                     "fence" => Some((Kind::Line, name, pts, None, Some(Box::new(fence_of_v1(&f["props"]))), None)),
@@ -971,7 +1000,12 @@ impl Store {
                     "surface" if pts.len() >= 3 => {
                         let p = &f["props"];
                         let num = |k: &str| p[k].as_f64().filter(|v| v.is_finite());
-                        let pad = num("padZ").filter(|_| p["kind"].as_str() != Some("existing")).map(|z| {
+                        // (a pad battered inwards, a contained cell, is not one graded outwards: its outline is opened, and that said)
+                        let inward = p["side"].as_str() == Some("in") && num("padZ").is_some();
+                        if inward {
+                            leave(&mut out, "pad with inward side slopes (its outline is here)");
+                        }
+                        let pad = num("padZ").filter(|_| !inward && p["kind"].as_str() != Some("existing")).map(|z| {
                             let sloped = p["kind"].as_str() == Some("plane");
                             Box::new(Note::Pad { z, ratio: num("ratio").filter(|r| *r > 0.0).unwrap_or(3.0), grade_pct: if sloped { num("gradePct").unwrap_or(0.0) } else { 0.0 }, grade_dir: if sloped { num("gradeDirDeg").unwrap_or(0.0) } else { 0.0 } })
                         });
@@ -1107,8 +1141,14 @@ impl Store {
             out.left.push(("rows without coordinates".to_string(), got.skipped.len()));
         }
         let mut edits = Vec::new();
+        let mut off = 0usize;
         for (k, p) in got.points.into_iter().enumerate() {
             if !(p.x.is_finite() && p.y.is_finite()) {
+                continue;
+            }
+            // a row whose numbers put it miles off is a slip in the table: it is left out and counted, not placed there
+            if !on_site(p.x, p.y) {
+                off += 1;
                 continue;
             }
             self.next += 1;
@@ -1117,6 +1157,9 @@ impl Store {
             let f = Feature { id: self.next, kind: Kind::Point, name, pts: vec![[p.x, p.y]], flow: None, fence: None, note: None, attrs, colour: None, hidden: false, locked: false, folder: None };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        if off > 0 {
+            out.left.push(("rows whose place is off the site".to_string(), off));
         }
         out.took = edits.len();
         if !edits.is_empty() {
@@ -1129,13 +1172,21 @@ impl Store {
     pub fn load(&mut self, json: &str) -> Result<usize, String> {
         // a list of features; or features and layers of one's own side by side (`to_json`)
         let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let (features, owns): (Vec<Feature>, Vec<own::Own>) = match v {
-            serde_json::Value::Object(mut m) => (
-                serde_json::from_value(m.remove("features").unwrap_or_default()).map_err(|e| e.to_string())?,
-                m.remove("layers").and_then(|l| serde_json::from_value(l).ok()).unwrap_or_default(),
-            ),
-            other => (serde_json::from_value(other).map_err(|e| e.to_string())?, Vec::new()),
+        let (list, layers) = match v {
+            serde_json::Value::Object(mut m) => (m.remove("features").unwrap_or_default(), m.remove("layers").unwrap_or_default()),
+            other => (other, serde_json::Value::Null),
         };
+        let serde_json::Value::Array(list) = list else { return Err("no list of features in it".into()) };
+        // one at a time: what a newer version made and this one cannot read is kept beside the rest, and written back as it was
+        let (mut features, mut unread) = (Vec::new(), Vec::new());
+        for f in list {
+            match Feature::deserialize(&f) {
+                Ok(read) => features.push(read),
+                Err(_) => unread.push(f),
+            }
+        }
+        self.unread = unread;
+        let owns: Vec<own::Own> = layers.as_array().into_iter().flatten().filter_map(|o| serde_json::from_value(o.clone()).ok()).collect();
         self.own = owns.into_iter().filter(|o| o.count() > 0).collect();
         let ok = |f: &Feature| !f.pts.is_empty() && f.pts.iter().flatten().all(|v| v.is_finite()) && (f.kind != Kind::Line || f.pts.len() >= 2) && (f.kind != Kind::Area || f.pts.len() >= 3);
         self.features = features.into_iter().filter(ok).collect();
@@ -2820,5 +2871,50 @@ mod tests {
             }
         }
         assert_eq!(sum, 936_778_517);
+    }
+
+    #[test]
+    fn what_a_newer_version_made_is_kept_and_written_back_and_never_costs_the_rest() {
+        let mut a = Store::default();
+        a.add(Kind::Point, "Mark", &[[6371500.0, 2129300.0]]).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&a.to_json()).unwrap();
+        let newer = serde_json::json!({ "id": 99, "kind": "spiral", "name": "From next year", "turns": 3 });
+        v.as_array_mut().unwrap().push(newer.clone());
+        let mut b = Store::default();
+        assert_eq!(b.load(&v.to_string()), Ok(1), "the rest is here");
+        assert_eq!((b.features().len(), b.unread()), (1, 1));
+        // another thing is made, and all three are written
+        b.add(Kind::Point, "Another", &[[6371510.0, 2129300.0]]).unwrap();
+        for text in [b.to_json(), b.session()] {
+            let w: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let list = w["features"].as_array().unwrap();
+            assert_eq!(list.len(), 3);
+            assert!(list.contains(&newer), "as it was written: {text}");
+        }
+        // and opened as a file it is counted
+        let mut c = Store::default();
+        let o = c.open(&b.session()).unwrap();
+        assert_eq!((o.took, o.left), (2, vec![("made by a newer version of this app".to_string(), 1)]));
+        assert!(b.load("{\"nothing\":1}").is_err());
+        assert_eq!(b.features().len(), 2, "what cannot be read replaces nothing");
+    }
+
+    #[test]
+    fn what_a_file_loses_on_the_way_in_is_said() {
+        let ring = "[[6371500,2129300],[6371560,2129300],[6371560,2129360]]";
+        let v1 = format!(r#"{{"features":[
+            {{"type":"volume","name":"To a level","pts":{ring},"props":{{"baseMode":"fixed","fixedZ":1380}}}},
+            {{"type":"volume","name":"Its rim","pts":{ring},"props":{{"baseMode":"tin"}}}},
+            {{"type":"surface","name":"Cell","pts":{ring},"props":{{"kind":"pad","padZ":1380,"ratio":3,"side":"in"}}}}]}}"#);
+        let mut s = Store::default();
+        let o = s.open(&v1).unwrap();
+        assert_eq!(o.took, 3);
+        assert_eq!(o.left.len(), 2, "{:?}", o.left);
+        assert!(s.features().iter().all(|f| f.note.is_none()), "a cell battered inwards is not opened as a pad graded outwards");
+        // a slip in a table's coordinates is a row left out, not a point in another county
+        let mut t = Store::default();
+        let o = t.open_csv("id,easting,northing\nA,6371200,2129100\nB,637120,2129100\nC,6371300,2192400\nD,6371210,2129110\n", "pts.csv").unwrap();
+        assert_eq!(o.took, 2, "{o:?}");
+        assert_eq!(o.left, vec![("rows whose place is off the site".to_string(), 2)]);
     }
 }

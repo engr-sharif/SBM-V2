@@ -998,3 +998,11 @@ body.touch #views button { min-height: 40px; min-width: 40px; }
   #layers .kinds button { height: 28px; }
   #layers .mfoot button { padding: 6px 11px; }
 }
+
+/* ---- what is made is kept (keep.ts): said beside undo when it is not, and the versions to go back to under File */
+#tools #unkept { width: auto; padding: 0 10px; border-radius: 8px; background: #ffb454; color: #1a1206; font: 600 12px/1 var(--sans, system-ui, sans-serif); }
+#tools #unkept[hidden] { display: none; }
+#layers .earlier { display: flex; flex-direction: column; gap: 1px; padding: 2px 12px 6px 46px; font-size: 12px; color: var(--dim); }
+#layers .earlier button { text-align: left; border: 0; background: none; color: var(--text); padding: 4px 6px; border-radius: 5px; font: inherit; cursor: pointer; }
+#layers .earlier button:hover, #layers .earlier button:focus-visible { background: rgba(255, 255, 255, 0.07); }
+body.touch #layers .earlier button { min-height: 40px; }

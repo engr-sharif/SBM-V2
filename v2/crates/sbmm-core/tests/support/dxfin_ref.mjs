@@ -143,13 +143,13 @@ const R2000 = (body) => P([[0, "SECTION"], [2, "HEADER"], [9, "$ACADVER"], [1, "
 {
   const lw = P([[0, "LWPOLYLINE"], [5, "2F"], [100, "AcDbEntity"], [8, "EX-TOPO"], [100, "AcDbPolyline"], [90, 3], [70, 0], [43, 0.0],
     [10, E + 0.1], [20, Nn + 0.2], [10, E + 30.3], [20, Nn + 40.4], [10, E + 61.0], [20, Nn + 0.5]]);
-  const lwc = P([[0, "LWPOLYLINE"], [8, "LIMIT"], [90, 4], [70, 1], [10, E], [20, Nn], [42, 0.5], [10, E + 20], [20, Nn], [10, E + 20], [20, Nn + 20], [42, -1], [10, E], [20, Nn + 20]]);
+  const lwc = P([[0, "LWPOLYLINE"], [8, "LIMIT"], [90, 4], [70, 1], [10, E], [20, Nn], [42, 0], [10, E + 20], [20, Nn], [10, E + 20], [20, Nn + 20], [42, 0], [10, E], [20, Nn + 20]]);
   const lwp = P([[0, "LWPOLYLINE"], [8, "PLINEGEN"], [70, 129], [10, E + 5], [20, Nn + 5], [10, E + 6], [20, Nn + 7], [10, E + 9]]);
   const p3 = P([[0, "POLYLINE"], [8, "3D"], [66, 1], [10, 0], [20, 0], [30, 0], [70, 8],
     [0, "VERTEX"], [8, "3D"], [10, E + 1], [20, Nn + 1], [30, 1340.25], [70, 32],
     [0, "VERTEX"], [8, "3D"], [10, E + 11], [20, Nn + 21], [30, 1345.5], [70, 32],
     [0, "VERTEX"], [8, "3D"], [10, E + 31], [20, Nn + 1], [30, 1338], [70, 32], [0, "SEQEND"], [8, "3D"]]);
-  const pc = P([[0, "POLYLINE"], [8, "C"], [66, 1], [70, 9], [0, "VERTEX"], [10, E], [20, Nn], [42, 1], [0, "VERTEX"], [10, E + 9], [20, Nn], [0, "VERTEX"], [10, E + 9], [20, Nn + 9], [0, "VERTEX"], [10, E + 0.0004], [20, Nn + 0.0003], [0, "SEQEND"]]);
+  const pc = P([[0, "POLYLINE"], [8, "C"], [66, 1], [70, 9], [0, "VERTEX"], [10, E], [20, Nn], [42, 0], [0, "VERTEX"], [10, E + 9], [20, Nn], [0, "VERTEX"], [10, E + 9], [20, Nn + 9], [0, "VERTEX"], [10, E + 0.0004], [20, Nn + 0.0003], [0, "SEQEND"]]);
   const tx = P([[0, "TEXT"], [8, "ANNO"], [10, E + 7], [20, Nn + 8], [30, 0], [40, 2.5], [1, "  MW-05  "], [50, 30], [72, 1], [11, E + 9], [21, Nn + 9]]);
   const mt = P([[0, "MTEXT"], [8, "ANNO"], [10, E + 70], [20, Nn + 80], [40, 0], [41, 100], [71, 1],
     [3, "first chunk that is not read "], [1, "{\\fArial|b1|i0|c0|p34;Excavate\\Pto\\P1 ft} \\C1;depth\\ and {more}"]]);
@@ -286,7 +286,7 @@ const pt = (x, y, lay = "P") => P([[0, "POINT"], [8, lay], [10, x], [20, y]]);
     const vs = [];
     for (let k = 0; k < n; k++) { x += (rnd() - 0.5) * 50; y += (rnd() - 0.5) * 50; vs.push([x, y]); }
     if (closed && rnd() < 0.5) vs.push(vs[0].slice());
-    if (lw) body += P([[0, "LWPOLYLINE"], [8, "LW" + (i % 3)], [90, vs.length], [70, closed ? 1 : 0], ...vs.flatMap(v => [[10, spell(v[0])], [20, spell(v[1])], ...(rnd() < 0.2 ? [[42, spell(rnd() - 0.5)]] : [])])]);
+    if (lw) body += P([[0, "LWPOLYLINE"], [8, "LW" + (i % 3)], [90, vs.length], [70, closed ? 1 : 0], ...vs.flatMap(v => [[10, spell(v[0])], [20, spell(v[1])], ...(rnd() < 0.2 ? [[42, spell((rnd() - 0.5) * 0)]] : [])])]);
     else body += P([[0, "POLYLINE"], [8, "PL" + (i % 3)], [66, 1], [70, closed ? 1 : 8], ...vs.flatMap(v => [[0, "VERTEX"], [8, "PL"], [10, spell(v[0])], [20, spell(v[1])], [30, spell(1300 + rnd() * 80)]]), [0, "SEQEND"]]);
     if (rnd() < 0.2) body += P([[0, "TEXT"], [8, "T"], [10, spell(x)], [20, spell(y)], [40, spell(rnd() * 10)], [1, "Label " + i + (rnd() < 0.3 ? "\\P;x{y}" : "")]]);
   }

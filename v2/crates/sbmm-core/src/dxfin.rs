@@ -118,22 +118,25 @@ pub fn parse(text: &str) -> (Vec<Entity>, Vec<(String, usize)>) {
                 let (xs, ys) = (e.all(10), e.all(20));
                 let pts: Vec<[f64; 2]> = (0..xs.len().min(ys.len())).map(|k| [js_parse_float(xs[k]), js_parse_float(ys[k])]).collect();
                 let closed = e.flag();
+                let pts = bent(&pts, &e.bulge, closed);
                 if pts.len() >= 2 {
                     push(if closed { EntityKind::Ring } else { EntityKind::Line }, lay, pts, None, None);
                 }
             }
             "POLYLINE" => {
                 let closed = e.flag();
-                let mut pts = Vec::new();
+                let (mut pts, mut bulge) = (Vec::new(), Vec::new());
                 let mut j = i + 1;
                 while j < ents.len() && ents[j].typ == "VERTEX" {
                     pts.push([ents[j].num(10, 0), ents[j].num(20, 0)]);
+                    bulge.push(ents[j].bulge.first().copied().unwrap_or(0.0));
                     j += 1;
                 }
                 if j < ents.len() && ents[j].typ == "SEQEND" {
                     j += 1;
                 }
                 i = j - 1;
+                let pts = bent(&pts, &bulge, closed);
                 if pts.len() >= 2 {
                     push(if closed { EntityKind::Ring } else { EntityKind::Line }, lay, pts, None, None);
                 }
@@ -170,6 +173,42 @@ pub fn parse(text: &str) -> (Vec<Entity>, Vec<(String, usize)>) {
         i += 1;
     }
     (out, skipped)
+}
+
+/// A path with its bends drawn: where a corner has a bulge (the tangent of a quarter of the arc's angle, turning
+/// left when it is positive) the way to the next corner is that arc, a point every five degrees or so, both corners
+/// exactly where they were. The current app leaves the bends out and joins the corners straight: a pad with rounded
+/// corners read a twelfth too small, and a circle drawn as two arcs was no shape at all.
+fn bent(pts: &[[f64; 2]], bulge: &[f64], closed: bool) -> Vec<[f64; 2]> {
+    if !bulge.iter().any(|b| b.abs() > 1e-9) {
+        return pts.to_vec();
+    }
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let p = pts[i];
+        out.push(p);
+        let b = bulge.get(i).copied().unwrap_or(0.0);
+        if (i + 1 == n && !closed) || b.abs() <= 1e-9 {
+            continue;
+        }
+        let q = pts[(i + 1) % n];
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        if !(dx.hypot(dy) > 1e-9) {
+            continue;
+        }
+        let sweep = 4.0 * b.atan();
+        // the centre lies off the middle of the chord, to its left when the arc turns left by under half a circle
+        let k = (1.0 - b * b) / (4.0 * b);
+        let c = [(p[0] + q[0]) * 0.5 - dy * k, (p[1] + q[1]) * 0.5 + dx * k];
+        let (r, a0) = ((p[0] - c[0]).hypot(p[1] - c[1]), (p[1] - c[1]).atan2(p[0] - c[0]));
+        let steps = ((sweep.abs().to_degrees() / 5.0).ceil() as usize).clamp(2, 144);
+        for s in 1..steps {
+            let a = a0 + sweep * s as f64 / steps as f64;
+            out.push([c[0] + r * a.cos(), c[1] + r * a.sin()]);
+        }
+    }
+    out
 }
 
 /// `checkCRS`: `Ok([max |x|, max |y|])`, or the JavaScript's refusal.
@@ -299,6 +338,8 @@ fn split_lines(text: &str) -> Vec<&str> {
 struct Ent<'a> {
     typ: String,
     g: HashMap<u64, Vec<&'a str>>,
+    /// For each corner (code 10) in turn, the bulge that follows it (code 42): how far the way to the next corner bends.
+    bulge: Vec<f64>,
 }
 
 impl<'a> Ent<'a> {
@@ -346,7 +387,7 @@ fn entities<'a>(pairs: &[(f64, &'a str)]) -> Vec<Ent<'a>> {
             }
             cur = sec.as_deref() == Some("ENTITIES");
             if cur {
-                ents.push(Ent { typ: val.to_uppercase(), g: HashMap::new() });
+                ents.push(Ent { typ: val.to_uppercase(), g: HashMap::new(), bulge: Vec::new() });
             }
             continue;
         }
@@ -357,6 +398,14 @@ fn entities<'a>(pairs: &[(f64, &'a str)]) -> Vec<Ent<'a>> {
         }
         if cur {
             if let Some(e) = ents.last_mut() {
+                if c == 10.0 {
+                    e.bulge.push(0.0);
+                } else if c == 42.0 {
+                    let b = js_parse_float(v);
+                    if let Some(last) = e.bulge.last_mut().filter(|_| b.is_finite()) {
+                        *last = b;
+                    }
+                }
                 e.g.entry(c.to_bits()).or_default().push(v);
             }
         }
