@@ -31,6 +31,7 @@ import { attachPhotos } from "./photo.ts";
 import { attachEarth, type Earth } from "./earth.ts";
 import type { Listed } from "./against.ts";
 import { attachStorm } from "./storm.ts";
+import { attachWatch } from "./watch.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
@@ -255,6 +256,7 @@ async function start(): Promise<void> {
     const url = linkTo(location.href, { view: { x, y, az, el, range }, on, wear: g.wear, contours: g.contours, open: lists.opened() });
     tools.say((await copyText(url)) ? "A link to this view is copied." : "The browser would not copy the link.", 3000);
   };
+  const seen = attachWatch(engine, compute, tools, storm, () => panel?.cap, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
   const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, link });
   const want = asked(location.search).open;
   if (want) void lists.openAsked(want);
@@ -268,7 +270,7 @@ async function start(): Promise<void> {
   findBtn(palette);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #watch, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -324,7 +326,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, watch: seen, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },

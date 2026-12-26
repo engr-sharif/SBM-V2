@@ -503,6 +503,20 @@ fn catchment(c: &CatchmentRunoff, id: &str) -> Value {
     })
 }
 
+/// How the storm's rain falls, as the runs took it: the share fallen at each of `RAIN_POINTS` even steps of its length.
+const RAIN_POINTS: usize = 145;
+fn rain_curve(set: &Setup, st: &Ask) -> Vec<Value> {
+    let d = if st.dist == NESTED { set.rain.nested(st.ari.unwrap_or(CUSTOM_ARI), st.hours) } else { set.rain.dist(&st.dist).cloned() };
+    let at = |u: f64| -> f64 {
+        let Some(d) = d.as_ref().filter(|d| d.t_h.len() >= 2) else { return u };
+        let (a, b) = (d.t_h[0], d.t_h[d.t_h.len() - 1]);
+        let h = a + u * (b - a);
+        let k = d.t_h.iter().position(|t| h <= *t).unwrap_or(d.t_h.len() - 1).max(1);
+        d.f[k - 1] + (d.f[k] - d.f[k - 1]) * ((h - d.t_h[k - 1]) / (d.t_h[k] - d.t_h[k - 1]).max(1e-9)).clamp(0.0, 1.0)
+    };
+    (0..RAIN_POINTS).map(|i| n(at(i as f64 / (RAIN_POINTS - 1) as f64), 4)).collect()
+}
+
 /// One storm as `a/runoff` ships it (an entry of its `storms`), and as the worker's `storm` job answers.
 pub fn storm_json(set: &Setup, ran: &Ran) -> Value {
     let a = &ran.a;
@@ -523,7 +537,7 @@ pub fn storm_json(set: &Setup, ran: &Ran) -> Value {
         }
     }
     json!({
-        "id": ran.st.id, "name": ran.st.name, "ari": ran.st.ari, "hours": ran.st.hours, "p_in": ran.st.p_in,
+        "id": ran.st.id, "name": ran.st.name, "ari": ran.st.ari, "hours": ran.st.hours, "p_in": ran.st.p_in, "rain": rain_curve(set, &ran.st),
         "site": {
             "area_ac": n(a.totals.area_ac, 2), "cn": n(a.totals.cn, 1), "volume_acft": n(a.totals.volume_acft, 2), "peak_cfs": n(a.totals.q_peak_cfs, 1), "t_peak_h": n(a.totals.t_peak_h, 2),
             "step_h": site_q.as_ref().map(|s| s.0), "q": site_q.map(|s| s.1),
@@ -538,7 +552,7 @@ pub fn storm_json(set: &Setup, ran: &Ran) -> Value {
                 "inflow_acft": n(r.vol_in_acft, 2), "held_acft": n(r.d_storage_acft, 2), "out_acft": n(r.vol_out_acft, 2), "inflow_peak_cfs": n(r.inflow_peak_cfs, 1),
                 "start_ft": n(r.stage0, 2), "peak_ft": n(r.peak_level, 2), "peak_t_h": n(r.peak_t_h, 2), "rise_ft": n(r.peak_level - r.stage0, 2),
                 "rim_ft": n(p.rim, 2), "conduit_ft": p.conduit.as_ref().map(|c| n(c.0, 2)),
-                "conduit": p.conduit_label,
+                "conduit": p.conduit_label, "conduit_id": p.conduit.as_ref().map(|c| c.1.clone()),
                 "overtops": r.overtops, "through_conduit": r.through_conduit, "peak_out_cfs": n(r.peak_out_cfs, 1), "balance_pct": n(r.balance_pct, 3),
                 "into": name(p.down), "rim_into": name(p.rim_down), "conduit_peak_cfs": n(q.conduit_peak_cfs, 1), "needs": needs(p, q.conduit_peak_cfs),
                 "step_h": step_h, "level": level,

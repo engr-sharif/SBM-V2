@@ -1181,3 +1181,43 @@ body.touch #layers .kinds button { min-height: 40px; min-width: 40px; justify-co
 body.touch #layers .made.tree li button { min-width: 40px; min-height: 40px; margin-right: 0; }
 body.touch #layers .mfoot button { min-height: 40px; min-width: 44px; }
 body.touch #layers .made.tree li { min-height: 44px; }
+
+/* ---- watch it happen: one bar at the foot, its own chart the thing that is pulled along ---- */
+#watch { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); width: min(760px, calc(100vw - 28px)); z-index: 3; padding: 9px 12px 8px; font-size: 12px; }
+#watch[hidden] { display: none; }
+#watch > header { display: flex; align-items: baseline; gap: 10px; }
+#watch > header b { font-weight: 600; white-space: nowrap; }
+#watch .lead { font: 600 17px/1.1 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
+#watch .more { order: 3; }
+#watch > header .more { flex: 0 1 auto; min-width: 0; font: 400 11.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#watch > header button { order: 4; border: 0; background: none; color: var(--dim); font: 400 12px/1 var(--mono); padding: 4px 5px; border-radius: 5px; cursor: pointer; align-self: center; }
+#watch > header button:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+#watch > header .close { font: 400 17px/1 var(--sans); }
+#watch .run { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+#watch .go { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--text); display: grid; place-items: center; cursor: pointer; }
+#watch .go:hover { background: color-mix(in srgb, var(--accent) 38%, transparent); }
+#watch .go svg { width: 17px; height: 17px; fill: currentColor; }
+#watch .go .stop, #watch.playing .go .play { display: none; }
+#watch.playing .go .stop { display: inline; }
+#watch .track { position: relative; flex: 1 1 0; min-width: 0; height: 58px; }
+#watch .chart svg { display: block; overflow: visible; }
+#watch .chart text { font: 400 9.5px/1 var(--mono); fill: var(--dim); }
+#watch .chart .name { fill: var(--text); opacity: 0.85; font-family: var(--sans); font-size: 10px; }
+#watch .chart line { stroke: rgba(255, 255, 255, 0.24); }
+#watch .chart line.mark { stroke: #E8B34B; stroke-dasharray: 2 2; opacity: 0.75; }
+#watch .chart path { fill: none; stroke-width: 1.7; stroke-linejoin: round; stroke: #4FA3F7; }
+#watch .chart path.rain { stroke: #93A6B3; stroke-width: 1.2; stroke-dasharray: 4 3; }
+#watch .chart path.fill { stroke: #D79A5B; }
+#watch .chart path.area { stroke: none; fill: rgba(79, 163, 247, 0.17); }
+#watch .chart path.fill.area { fill: rgba(215, 154, 91, 0.18); }
+#watch .at { position: absolute; top: 12px; bottom: 16px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; pointer-events: none; }
+#watch .at::after { content: ""; position: absolute; left: -4px; bottom: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35); }
+#watch input[type="range"] { position: absolute; inset: 0 -8px; width: calc(100% + 16px); height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
+#watch .track:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+#watch .note { margin: 5px 0 0 52px; font-size: 10.5px; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) {
+  #watch > header { flex-wrap: wrap; row-gap: 2px; }
+  #watch > header b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #watch > header .more { order: 9; flex: 1 1 100%; }
+  #watch .note { margin-left: 0; white-space: normal; }
+}

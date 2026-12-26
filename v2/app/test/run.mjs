@@ -3498,6 +3498,47 @@ for (const mode of modes) {
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
     }
 
+    // ---- watch it happen: the impoundment brought up to its pipes and its rim, a storm by the clock, the pit filled in
+    // lifts and capped — each on the view as its table says, and all of it put back when the bar is closed
+    {
+      const seen = await S(async () => {
+        const E = SBV2.engine, W = SBV2.watch, out = {}, wait = ms => new Promise(r => setTimeout(r, ms));
+        const cam = Array.from(E.camera()), layers = () => JSON.parse(E.layers()).layers.map(l => `${l.id}${l.on}${l.opacity}`).join();
+        const was = layers();
+        const mean = (x, y, w, h) => { E.redraw(); E.frame(performance.now()); E.finish(performance.now(), 1); const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, x, y, w, h, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data; let r = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) r[k] += d[i + k]; return r.map(v => Math.round(v / (w * h))); };
+        const bar = document.getElementById("watch"), txt = s => bar.querySelector(s).textContent;
+        // the water
+        out.bodies = JSON.parse(E.still_water()).map(b => [b.name, +b.level.toFixed(2)]);
+        out.whyFill = await W.open({ what: "fill" }); W.seek(0);
+        const herman = JSON.parse(E.still_water()).find(b => /herman/i.test(b.name));
+        out.fill = { title: txt("b"), lead: txt(".lead"), names: [...bar.querySelectorAll(".chart .name")].map(t => t.textContent), notes: JSON.parse(E.notes()).watch };
+        // a place just outside the outline, where the ground is a few feet over the water as surveyed: dry, then under it
+        let at = null;
+        for (let a = 0; a < 360 && !at; a += 5) for (let r = 100; r < 1400; r += 10) { const x = herman.at[0] + r * Math.cos(a / 57.3), y = herman.at[1] + r * Math.sin(a / 57.3), z = E.ground_at ? E.ground_at(x, y) : E.pick_ground?.(x, y); if (z > herman.level + 3.5 && z < herman.level + 5) { at = [x, y]; break; } if (z > herman.level + 5) break; }
+        out.at = at;
+        if (at) { E.fly(at[0], at[1], 0, 90, 60, 0); SBV2.kick(); await SBV2.settled(60000); const c = SBV2.canvas; const dry = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(1); const wet = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(0); out.pix = [dry, wet, mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16)]; }
+        W.seek(1); out.full = [txt(".lead"), txt(".more")];
+        // it plays by itself from the button, and stops at the hand on the scrubber
+        W.seek(0); bar.querySelector(".go").click(); await wait(1500); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
+        // the storm: the default one
+        out.whyStorm = await W.open({ what: "storm" }); const st = SBV2.storm.all().find(x => x.id === SBV2.storm.data().default);
+        W.seek(0); out.storm0 = W.state(); W.seek(1); out.storm1 = W.state(); out.rain = [st.rain?.length, st.rain?.[0], st.rain?.at(-1), st.rain?.every((v, i) => !i || v >= st.rain[i - 1])];
+        // the pit
+        out.whyCap = await W.open({ what: "cap" }); W.seek(0.4); out.cap4 = W.state(); E.frame(performance.now()); W.seek(1); out.cap1 = W.state();
+        out.sheetOn = JSON.parse(E.layers()).layers.find(l => l.id === "framework/cap_3d_surface").on;
+        bar.querySelector(".close").click();
+        out.after = [bar.hidden, layers() === was, JSON.parse(E.notes()).watch ?? null, W.state()];
+        E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+        return out;
+      });
+      check(mode, "watch: the impoundment is filled from where the survey found it, past its pipes to its rim", !seen.whyFill && /fills$/.test(seen.fill.title) && seen.fill.names.some(t => /leaves by/.test(t)) && seen.fill.names.includes("over the rim") && seen.fill.notes?.[1] >= 2 && /over the rim/.test(seen.full[1]), JSON.stringify([seen.whyFill, seen.fill, seen.full]));
+      check(mode, "watch: the bank it comes up over is under water on the view, and dry again when it goes down", !!seen.pix && Math.abs(seen.pix[0][0] - seen.pix[1][0]) + Math.abs(seen.pix[0][1] - seen.pix[1][1]) + Math.abs(seen.pix[0][2] - seen.pix[1][2]) > 12 && seen.pix[0].every((v, k) => Math.abs(v - seen.pix[2][k]) <= 3), JSON.stringify([seen.at, seen.pix]));
+      check(mode, "watch: the button runs it, a hand on the scrubber takes it", seen.ran > 0 && seen.ran < 0.5 && Math.abs(seen.held[0] - 0.5) < 1e-6 && seen.held[1] === false, JSON.stringify([seen.ran, seen.held]));
+      check(mode, "watch: a storm by the clock, all its rain fallen by the end", !seen.whyStorm && seen.storm0.lead === "0 cfs" && (([, a, b]) => a === b)(/([\d.]+) of ([\d.]+) in fallen/.exec(seen.storm1.more) ?? []) && seen.rain[1] === 0 && seen.rain[2] === 1 && seen.rain[3], JSON.stringify([seen.whyStorm, seen.storm0, seen.storm1, seen.rain]));
+      check(mode, "watch: the pit filled in lifts, then capped", !seen.whyCap && /fill to 1,\d{3} ft/.test(seen.cap4.more) && /filled and capped/.test(seen.cap1.more) && seen.sheetOn, JSON.stringify([seen.whyCap, seen.cap4, seen.cap1]));
+      check(mode, "watch: closed, everything is as it was", seen.after[0] && seen.after[1] && seen.after[2] === null && seen.after[3] === null, JSON.stringify(seen.after));
+    }
+
     // ---- the Northwest Pit cap: a concept design read from its file — its layers, its surface over the ground, the depth of the fill under it, its card, and another file in its place
     {
       const IDS = "framework/cap_", TOP = "framework/cap_3d_surface", DEEP = "framework/cap_3d_depth";

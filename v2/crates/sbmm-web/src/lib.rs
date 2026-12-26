@@ -7,6 +7,7 @@
 mod analysis;
 mod cap;
 mod columns;
+mod pipes;
 mod layers;
 mod own;
 mod light;
@@ -138,6 +139,7 @@ struct SourceUniform {
     img: [f32; 4],
     org: [f32; 4],
     pools: [f32; 16],
+    mids: [f32; 32],
     pool: [f32; 4],
     cov: [f32; 4],
     land: [f32; 4],
@@ -179,8 +181,8 @@ struct World {
     /// Where the survey has ground, for the country to tuck under.
     cover: wgpu::Texture,
     cover_at: Option<([f64; 2], [f64; 2])>,
-    /// The levels of the site's still water, and where the map of it lies (`pool_map`), as the shader takes them.
-    pools: ([f32; 16], [f32; 4]),
+    /// The site's still water: the level each body of it stands at, and the map of where it may be (`ponds`).
+    still: sbmm_core::ponds::Still,
     cover_map: Option<sbmm_core::terrain::Coverage>,
     /// chunk key -> file name
     names: HashMap<String, String>,
@@ -193,6 +195,10 @@ struct World {
 /// The land cover's layer, and its grid in the pack.
 const COVER_LAYER: &str = "framework/cover";
 const COVER_CHUNK: &str = "r/cover";
+
+/// The storm pipes' chunk, and the layers they are of.
+const PIPES_CHUNK: &str = "c/pipes";
+const PIPES: [&str; 2] = ["framework/storm_cad", "framework/storm_inferred"];
 
 /// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
 const COVER_Z: i32 = 4;
@@ -320,6 +326,8 @@ pub struct Engine {
     trench: Option<(Cut, [f64; 2])>,
     /// The holes that have a depth, standing in the ground as columns.
     holes: columns::Holes,
+    /// The storm pipes, lying in it.
+    mains: pipes::Mains,
     /// The Northwest Pit cap: the design in use, and its surface over the ground.
     cap: cap::Cap,
     /// The last pass: the scene's edges, and a view at rest gathered from several of it.
@@ -598,6 +606,7 @@ impl Engine {
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
         let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
+        let mains = pipes::Mains::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         Ok(Engine {
             reach,
             layers,
@@ -608,6 +617,7 @@ impl Engine {
             strip,
             trench: None,
             holes,
+            mains,
             cap,
             post,
             light,
@@ -725,10 +735,10 @@ impl Engine {
         });
 
         // the still water: which body each 8-ft node is in or beside
-        let (map, pools) = pool_map(&m.pools, m.extent, m.origin);
+        let still = sbmm_core::ponds::Still::new(&m.pools, m.extent, m.origin);
         let ponds = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("still water"),
-            size: wgpu::Extent3d { width: map.w as u32, height: map.h as u32, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: still.w as u32, height: still.h as u32, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -736,12 +746,7 @@ impl Engine {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &ponds, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            &map.of,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(map.w as u32), rows_per_image: Some(map.h as u32) },
-            wgpu::Extent3d { width: map.w as u32, height: map.h as u32, depth_or_array_layers: 1 },
-        );
+        meadow::write(&self.queue, &ponds, &still.of, still.w as u32, still.h as u32, 1);
 
         // no land cover until it comes: one cell that is nothing
         let land = meadow::grid(&self.device, "land cover", 1, 1, wgpu::TextureFormat::R8Uint);
@@ -774,7 +779,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, ponds, land: (land, None), cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
+        self.world = Some(World { origin, sources, ponds, land: (land, None), cover, cover_at: None, still, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
         Ok(())
     }
 
@@ -967,6 +972,10 @@ impl Engine {
         }
         if self.layers.trees().is_some_and(|t| t.1 == key) {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            return Ok(true);
+        }
+        if key == PIPES_CHUNK {
+            self.mains.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
             return Ok(true);
         }
         if self.layers.columns().is_some_and(|c| c.0 == key) {
@@ -1170,6 +1179,48 @@ impl Engine {
         self.strip.count().unwrap_or(0)
     }
 
+    /// A storm conduit as it is drawn in the ground, by its id: `{"size_ft", "size_known", "depth_known", "from_ft",
+    /// "to_ft": the inverts at its ends, "cover_ft"}`; "" for one that is not (or before the pipes have arrived).
+    pub fn pipe(&self, id: &str) -> String {
+        self.mains.table().and_then(|t| t.pipes.iter().find(|p| p.id == id)).map_or(String::new(), |p| {
+            let low = |q: Option<&[f64; 3]>| q.map(|q| q[2] - p.size_ft / 2.0);
+            serde_json::json!({ "size_ft": p.size_ft, "size_known": p.size_known, "depth_known": p.depth_known, "from_ft": low(p.pts.first()), "to_ft": low(p.pts.last()), "cover_ft": sbmm_core::pipes::COVER, "next": p.next.map(|k| self.mains.table().map(|t| t.pipes[k].id.clone())) }).to_string()
+        })
+    }
+
+    /// Water running in the storm pipes: `{"<conduit>": how full, 0 to 1, …}`; nothing, or `{}`, and they are dry.
+    pub fn run_pipes(&mut self, json: &str) -> bool {
+        let list: Vec<(String, f32)> = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json).unwrap_or_default().into_iter().filter_map(|(k, v)| Some((k, v.as_f64()? as f32))).collect();
+        self.dirty = true;
+        self.mains.run(&list)
+    }
+
+    /// The site's still water as the survey found it: `[{"name", "level", "ring": [[x, y], …], "at": [x, y]}, …]`
+    /// (`at` = the place in it furthest from its shore).
+    pub fn still_water(&self) -> String {
+        let list: Vec<serde_json::Value> = self.world.as_ref().map(|w| w.still.bodies().map(|(p, at)| serde_json::json!({ "name": p.name, "level": p.level, "ring": p.ring, "at": at })).collect()).unwrap_or_default();
+        serde_json::Value::Array(list).to_string()
+    }
+
+    /// Stand water at another level than the survey found it at: `[{"at": [x, y], "level", "rings": [[[x, y], …], …]}, …]`,
+    /// each a body of water by a place in it, the level, and how far it reaches at the most it will be raised to (so that
+    /// one level after another is only a number); an empty list, or nothing, puts all of it back. False if it cannot be read.
+    pub fn raise_water(&mut self, json: &str) -> bool {
+        let xy = |p: &serde_json::Value| Some([p[0].as_f64()?, p[1].as_f64()?]);
+        let list = if json.trim().is_empty() { serde_json::json!([]) } else { serde_json::from_str(json).unwrap_or_default() };
+        let (Some(list), Some(w)) = (list.as_array(), self.world.as_mut()) else { return false };
+        let to: Option<Vec<sbmm_core::ponds::Raised>> = list
+            .iter()
+            .map(|r| Some(sbmm_core::ponds::Raised { at: xy(&r["at"])?, level: r["level"].as_f64()?, rings: r["rings"].as_array()?.iter().map(|q| q.as_array().into_iter().flatten().filter_map(xy).collect()).collect() }))
+            .collect();
+        let Some(to) = to else { return false };
+        if w.still.raise(to) {
+            meadow::write(&self.queue, &w.ponds, &w.still.of, w.still.w as u32, w.still.h as u32, 1);
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Close the ground again. False if it was not cut.
     pub fn clear_cut(&mut self) -> bool {
         self.dirty |= self.cut.is_some();
@@ -1258,7 +1309,7 @@ impl Engine {
     /// is drawn. The page then asks for a frame at the animation's own pace;
     /// with nothing to move, a view at rest draws nothing.
     pub fn flowing(&self) -> bool {
-        self.flow && self.layers.flows()
+        (self.flow && self.layers.flows()) || self.mains.running()
     }
 
     /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
@@ -1840,6 +1891,7 @@ impl Engine {
         self.reach = make_reach(&self.device, self.config.width, self.config.height);
         self.layers.rebind(&self.device, &self.globals, &self.reach);
         self.holes.rebind(&self.device, &self.globals, &self.reach);
+        self.mains.rebind(&self.device, &self.globals, &self.reach);
         self.post.resize(&self.device, self.config.width, self.config.height, &self.reach);
         self.rig.resize(DVec2::new(css_w, css_h), scale);
         self.dirty = true;
@@ -1961,6 +2013,7 @@ impl Engine {
                     w.cover_map = Some(c);
                 }
             }
+            let water = w.still.told();
             for s in w.sources.iter_mut() {
                 // the country is the backdrop: twice as coarse on screen, and not drawn where the survey hides it
                 let sel = if s.around {
@@ -2010,8 +2063,9 @@ impl Engine {
                     hq: [gi.zmin, gi.step, gi.z_hi as f32, s.around as u32 as f32],
                     img: [pi.z_lo as f32, (pi.z_hi - pi.z_lo + 1) as f32, s.pager.table_side() as f32, sel.range0],
                     org: [org[0], org[1], s.water, 0.0],
-                    pools: w.pools.0,
-                    pool: if s.around { [0.0; 4] } else { w.pools.1 },
+                    pools: water.levels,
+                    mids: water.mids,
+                    pool: if s.around { [0.0; 4] } else { water.map },
                     cov,
                     land: w.land.1.filter(|_| !s.around).map_or([0.0; 4], |(r, n)| {
                         let a = rel([r[0], r[3]]);
@@ -2070,6 +2124,12 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
+            // the storm pipes, once the view is tilted with one of their layers on
+            if self.mains.table().is_none() && self.rig.cam.elevation < 1.45 && PIPES.iter().any(|l| self.layers.drawn(l)) {
+                if let Some(file) = w.names.get(PIPES_CHUNK) {
+                    w.wanted.push(format!("{PIPES_CHUNK} {file}"));
+                }
+            }
             // the holes' columns, once a layer that has them is on
             if let Some((key, true)) = self.layers.columns().filter(|_| self.holes.table().is_none()) {
                 if let Some(file) = w.names.get(key) {
@@ -2122,6 +2182,8 @@ impl Engine {
             // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
             let (holes, prisms) = self.holes.prepare(&self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
             self.holes.ghosted = fade > 0.0 && prisms > 0;
+            let laid = self.mains.prepare(&self.queue, |l| self.layers.find(l).filter(|_| fade > 0.0 && self.layers.drawn(l)).map(|_| layers::linear([79, 163, 247, 255])));
+            self.mains.ghosted = laid > 0;
             self.stats[18] = holes as f64;
             self.stats[19] = (prisms * self.holes.faces()) as f64;
             let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
@@ -2217,6 +2279,7 @@ impl Engine {
             self.cap.sheet.draw(&mut pass);
             self.strip.draw(&mut pass);
             self.holes.draw(&mut pass);
+            self.mains.draw(&mut pass);
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
@@ -2234,7 +2297,7 @@ impl Engine {
             pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             // what the ground hides of a hole's column: over a picture that lies on the ground (a sheet, a
             // grid of values: the hole is seen through it as through the ground), under everything else
-            self.layers.draw(&mut pass, ft_px, |pass| self.holes.draw_ghost(pass));
+            self.layers.draw(&mut pass, ft_px, |pass| { self.mains.draw_ghost(pass); self.holes.draw_ghost(pass); });
         }
         self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target);
         {
@@ -2279,49 +2342,6 @@ impl Engine {
             });
         })
     }
-}
-
-/// Which body of still water each node of an 8-ft lattice over the survey is in, or within a node or two of
-/// (the ground says where the water ends: `terrain.wgsl`): its number from 1, 0 for none.
-struct PoolMap {
-    w: usize,
-    h: usize,
-    of: Vec<u8>,
-}
-
-fn pool_map(pools: &[pack::Pool], extent: Option<[f64; 4]>, origin: [f64; 2]) -> (PoolMap, ([f32; 16], [f32; 4])) {
-    const CELL: f64 = 8.0;
-    let mut levels = [0f32; 16];
-    let (Some(e), false) = (extent, pools.is_empty()) else { return (PoolMap { w: 1, h: 1, of: vec![0] }, (levels, [0.0; 4])) };
-    let (w, h) = (((e[2] - e[0]) / CELL).ceil() as usize + 1, ((e[3] - e[1]) / CELL).ceil() as usize + 1);
-    let mut of = vec![0u8; w * h];
-    for (k, p) in pools.iter().take(16).enumerate() {
-        levels[k] = p.level as f32;
-        let b = p.ring.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, c| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[0]), b[3].max(c[1])]);
-        let at = |v: f64, lo: f64, top: usize| (((v - lo) / CELL).floor().max(0.0) as usize).min(top - 1);
-        for j in at(b[1] - 24.0, e[1], h)..=at(b[3] + 24.0, e[1], h) {
-            let y = e[1] + j as f64 * CELL;
-            for i in at(b[0] - 24.0, e[0], w)..=at(b[2] + 24.0, e[0], w) {
-                let x = e[0] + i as f64 * CELL;
-                let mut inside = false;
-                let mut near = f64::MAX;
-                let n = p.ring.len();
-                for s in 0..n {
-                    let (a, c) = (p.ring[s], p.ring[(s + 1) % n]);
-                    if (a[1] > y) != (c[1] > y) && x < (c[0] - a[0]) * (y - a[1]) / (c[1] - a[1]) + a[0] {
-                        inside = !inside;
-                    }
-                    let (dx, dy) = (c[0] - a[0], c[1] - a[1]);
-                    let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
-                    near = near.min((x - a[0] - t * dx).hypot(y - a[1] - t * dy));
-                }
-                if inside || near < 20.0 {
-                    of[j * w + i] = k as u8 + 1;
-                }
-            }
-        }
-    }
-    (PoolMap { w, h, of }, (levels, [(e[0] - origin[0]) as f32, (e[1] - origin[1]) as f32, (1.0 / CELL) as f32, 0.0]))
 }
 
 fn make_reach(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {

@@ -467,6 +467,21 @@ fn fs(i: VOut) -> FOut {
             let wet = 1.0 - smoothstep(0.12, 0.45, i.elev - level);
             // the ground a foot or so over it is damp, and darker for it
             col *= mix(1.0, 0.76, (1.0 - smoothstep(0.35, 1.7, i.elev - level)) * (1.0 - wet) * G.solid.x);
+            // water that has come up over ground the photograph has dry: the deeper, the less of the ground is seen and
+            // the more of the water's own colour, which is what the photograph has in the middle of it
+            let under = level - i.elev - 0.25;
+            if (under > 0.0) {
+                let mid2 = S.mids[(which - 1u) / 2u];
+                let mid = select(mid2.xy, mid2.zw, ((which - 1u) & 1u) == 1u) - S.org.xy;
+                let e = page(mid, clamp(4.0 - S.img.x, 0.0, S.img.y - 1.0));
+                var own = vec3<f32>(0.030, 0.052, 0.045);
+                if (e != 0u && G.misc.w > 0.5) {
+                    let uv = fract(mid / (256.0 * exp2(S.img.x + f32(e >> 16u))));
+                    own = textureSampleLevel(P, P_s, vec2<f32>(uv.x, 1.0 - uv.y), i32((e & 0xffffu) - 1u), 0.0).rgb;
+                }
+                own *= 0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0);
+                col = mix(col * mix(1.0, 0.72, smoothstep(0.0, 0.5, under)), own, 1.0 - exp(-under * 0.55));
+            }
             if (wet > 0.0) {
                 let m = mirror(i.world, ft_per_px, sunlit);
                 col = mix(col, mix(col * 0.94, m.rgb, m.a), wet);
