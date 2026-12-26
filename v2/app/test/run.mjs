@@ -3751,6 +3751,9 @@ for (const mode of modes) {
       // everything cleared; the version before it is gone back to from the panel
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(400);
       if (await S(() => document.getElementById("layers").hidden)) await page.click("#layersBtn");
+      // (the button stands in the group of what is made: open it if an earlier check left it shut)
+      await S(() => { const g = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent)); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); });
+      await page.waitForFunction(() => [...document.querySelectorAll("#layers .out.file button")].some(b => b.textContent === "Earlier…"), null, { timeout: 30000 });
       await S(() => { [...document.querySelectorAll("#layers .out.file button")].find(b => b.textContent === "Earlier…").click(); });
       await page.waitForFunction(() => document.querySelector("#layers .earlier"), null, { timeout: 5000 });
       const listed = await S(() => [...document.querySelectorAll("#layers .earlier button")].map(b => b.textContent));
