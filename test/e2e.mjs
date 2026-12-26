@@ -14133,18 +14133,28 @@ await page.click("#rsYes");
 await wait9(400);
 /* a plain navigation is NOT a reload: the copy is dropped unused, and a value
    written after it was taken stands */
-await page.evaluate(() => {
-  localStorage.setItem("sbmm_zz_keep", "A");
-  window.addEventListener("pagehide", () => { localStorage.setItem("sbmm_zz_keep", "B"); });
-});
-await page.goto(page.url().split("?")[0] + "?v60");
-await page.waitForSelector("#loading", { state: "hidden", timeout: 300000 });
-await lateSettled(page);
-const nav = await page.evaluate(() => ({ last: SBMM.keep.last, key: localStorage.getItem("sbmm_zz_keep"), used: sessionStorage.getItem("sbmm.keep.v1") === null,
-  type: (performance.getEntriesByType("navigation")[0] || {}).type }));
-console.log("a plain navigation:", JSON.stringify(nav));
-if (nav.last.reload || nav.last.restored || nav.last.removed || nav.key !== "B" || !nav.used)
-  { console.log("FAIL: a navigation that is not a reload replayed the stored copy", nav); process.exit(1); }
+/* (the browser itself now and then opens the next document on an EMPTY store,
+   a navigation as well as a reload: the comment above. Then there is no "B" to
+   find, and nothing is learnt of the app: that go is said and taken again. What
+   may never be there is "A", the value the copy holds) */
+let nav = null;
+for (let go = 1; go <= 4; go++) {
+  await page.evaluate(() => {
+    localStorage.setItem("sbmm_zz_keep", "A");
+    window.addEventListener("pagehide", () => { localStorage.setItem("sbmm_zz_keep", "B"); });
+  });
+  await page.goto(page.url().split("?")[0] + "?v60=" + go);
+  await page.waitForSelector("#loading", { state: "hidden", timeout: 300000 });
+  await lateSettled(page);
+  nav = await page.evaluate(() => ({ last: SBMM.keep.last, first: window.__zzFirst, key: localStorage.getItem("sbmm_zz_keep"), used: sessionStorage.getItem("sbmm.keep.v1") === null,
+    type: (performance.getEntriesByType("navigation")[0] || {}).type }));
+  console.log("a plain navigation:", JSON.stringify(nav));
+  if (nav.last.reload || nav.last.restored || nav.last.removed || nav.key === "A" || !nav.used)
+    { console.log("FAIL: a navigation that is not a reload replayed the stored copy", nav); process.exit(1); }
+  if (nav.first !== null) break;
+  console.log("  the browser opened that page on an empty store: once more");
+}
+if (nav.key !== "B") { console.log("FAIL: a value written as the page went was not there on the next one", nav); process.exit(1); }
 await page.evaluate(() => { localStorage.removeItem("sbmm_zz_keep"); sessionStorage.removeItem("zz_copy"); });
 if (await page.evaluate(() => !!document.querySelector(".restorebar"))) { await page.click("#rsYes"); await wait9(400); }
 await page.evaluate(() => { for (const f of SBMM.store.features.filter(f => f.name === "RELOAD-KEEP")) SBMM.store.remove(f); });
