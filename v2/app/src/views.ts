@@ -46,7 +46,7 @@ export type Views = {
   picture(): string;
 };
 
-export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { site: number[] | null; url: string | null; say(text: string, ms?: number): void }): Views {
+export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined }): Views {
   const pose = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
   // the engine opens on the whole site: that pose is "home", and the measure of what a view of this site is
   const home = pose();
@@ -224,6 +224,14 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   pngBtn.title = "Save the view as it stands as a PNG";
   pngBtn.onclick = savePicture;
   acts.append(roundBtn, pngBtn);
+  if (o.link) {
+    const linkBtn = document.createElement("button");
+    linkBtn.id = "viewLink";
+    linkBtn.textContent = "Link";
+    linkBtn.title = "Copy a link to what is on the view: where it looks from, the layers on it, the ground, and the open card";
+    linkBtn.onclick = () => void o.link!();
+    acts.append(linkBtn);
+  }
   el.append(head("Standard views"), std, head("Saved views"), saved, form, acts);
   document.body.append(el);
 

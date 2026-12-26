@@ -3,6 +3,7 @@
 // All of it is worked out in the shader from the heights that are drawn, so a
 // change is the next frame, and the sun relights it.
 
+import { asked } from "./link.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import { typingIn } from "./typing.ts";
 
@@ -101,7 +102,9 @@ export function attachGround(engine: Engine, kick: () => void, moves: boolean): 
   // what was worn last time
   try {
     const was = JSON.parse(localStorage.getItem(STORE) ?? "null") as { wear?: Wear; contours?: boolean; flow?: boolean } | null;
-    if (was && typeof was.wear === "string") engine.set_ground(was.wear, was.contours === true);
+    const link = asked(location.search).ground;
+    if (link) engine.set_ground(link.wear, link.contours);
+    else if (was && typeof was.wear === "string") engine.set_ground(was.wear, was.contours === true);
     if (was && typeof was.flow === "boolean") flow = was.flow;
   } catch { /* nothing kept */ }
   mv.checked = flow ?? moves;

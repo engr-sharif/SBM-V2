@@ -4,6 +4,7 @@
 // draw and what data it wants. This file starts it, feeds it, passes it the
 // hand, and draws a frame only when something changed.
 
+import { asked, copyText, linkTo } from "./link.ts";
 import { attachPalette, findBtn } from "./palette.ts";
 import { commandsOf, placesOf, START } from "./commands.ts";
 import init, { Engine } from "./pkg/sbmm_web.js";
@@ -244,11 +245,20 @@ async function start(): Promise<void> {
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box
   siteIs(extent && extent.length === 4 ? (extent as Box) : null);
-  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say });
+  // a link to what is on the view: a page opened from the disk has no address to give anyone
+  const lists = panel;
+  const link = __PORTABLE__ || location.protocol === "file:" ? undefined : async () => {
+    const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(), g = ground.said();
+    const on = (JSON.parse(engine.layers()) as { layers: { id: string; on: boolean }[] }).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id);
+    const url = linkTo(location.href, { view: { x, y, az, el, range }, on, wear: g.wear, contours: g.contours, open: lists.opened() });
+    tools.say((await copyText(url)) ? "A link to this view is copied." : "The browser would not copy the link.", 3000);
+  };
+  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, link });
+  const want = asked(location.search).open;
+  if (want) void lists.openAsked(want);
 
   // everything the page can find or do, from one box (Ctrl+K)
-  const lists = panel;
-  const hooks = { engine, tools, views, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists };
+  const hooks = { engine, tools, views, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
   const palette = attachPalette(engine, {
     commands: () => commandsOf(hooks), places: () => placesOf(hooks), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
     fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },

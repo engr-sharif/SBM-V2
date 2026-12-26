@@ -4,6 +4,7 @@
 // Everything here is read from the engine: the catalog declares each layer
 // once, and the panel, the chip and the card are three views of it.
 
+import { asked as linkAsks } from "./link.ts";
 import { OUTS, sendOut } from "./sendout.ts";
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
@@ -149,7 +150,7 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -173,7 +174,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     let was: Record<string, [number, number]> = {};
     // (whatever is stored: a record that is no record of layers is none)
     try { const got = JSON.parse(localStorage.getItem(STORE) ?? "{}") as unknown; if (got && typeof got === "object") was = got as typeof was; } catch { return; }
+    // a link says which layers are on, for this visit; what the user has made is not the link's to put away
+    const link = linkAsks(location.search).on;
     for (const l of tree.layers) {
+      if (link && !l.id.startsWith("mywork/")) { if (l.on !== link.has(l.id)) engine.set_layer(l.id, link.has(l.id), l.opacity); continue; }
       const w = was[l.id];
       if (Array.isArray(w) && (!!w[0] !== l.on || w[1] !== l.opacity)) engine.set_layer(l.id, !!w[0], Math.min(1, Math.max(0.05, Number(w[1]) || 1)));
     }
@@ -255,14 +259,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === layer);
     if (l) goTo({ layer, i: feature, name }, l);
   });
-  const goTo = (p: { layer: string; i: number; name: string }, l: Layer) => {
+  const goTo = (p: { layer: string; i: number; name: string }, l: Layer, stay = false) => {
     // on a phone the panel is over the place being gone to: it steps aside
     if (phone.matches && !panel.hidden) toggle.click();
     engine.set_layer(p.layer, true, l.opacity);
     kick();
-    remember();
+    if (!stay) remember();
     const arrive = (tries: number) => {
-      if (!engine.fly_to_layer(p.layer, p.i)) { if (tries > 0) setTimeout(() => arrive(tries - 1), 150); else tools.say(`${l.label.replace(/\s*\(\d+\)$/, "")} has not loaded yet.`, 4200); return; }
+      const here = stay ? !!(JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === p.layer)?.loaded : engine.fly_to_layer(p.layer, p.i);
+      if (!here) { if (tries > 0) setTimeout(() => arrive(tries - 1), 150); else tools.say(`${l.label.replace(/\s*\(\d+\)$/, "")} has not loaded yet.`, 4200); return; }
       kick();
       render();
       void show([{ layer: p.layer, label: l.label, feature: p.i, name: p.name, px: 0, inside: false, props: l.props }]);
@@ -1237,6 +1242,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (!p.length) return false;
     const [gx, gy, z, own, slope = NaN, facing = NaN] = p as unknown as [number, number, number, number, number, number];
     ++showing;
+    subject = null;
     stageOn(null);
     cutFillOff();
     earth.cardGone();
@@ -1632,7 +1638,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ...(places ?? []).flatMap(p => { const l = by.get(p.layer); return l ? [{ name: p.name, of: l.label.replace(/\s*\(\d+\)$/, ""), layer: p.layer, i: p.i }] : []; }),
     ];
   };
+  /** The project's own thing whose card is open, for a link to it. */
+  const opened = (): { layer: string; name: string } | null => (!card.hidden && subject && subject.f.id === undefined && subject.f.name && !subject.f.layer.startsWith("mywork/") ? { layer: subject.f.layer, name: subject.f.name } : null);
+  /** Open the card a link asks for, leaving the view where the link has it. */
+  const openAsked = async (o: { layer: string; name: string }) => {
+    const k = (await known()).find(p => p.layer === o.layer && p.name === o.name), l = layersOf().find(x => x.id === o.layer);
+    if (k && l) goTo({ layer: k.layer, i: k.i, name: k.name }, l, true);
+  };
+  const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, report: reportDoc, datasets, contours, known, visit, layer, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

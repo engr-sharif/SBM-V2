@@ -1310,6 +1310,12 @@ under it); a coordinate; borings after "fence"; and what the open card can do to
 thing it is of. What was done last is offered first. No row has a rule of its own: each
 does what its button or its key does (`commands.ts`).
 
+**A link to what is on the view** (`link.ts`). The views panel and the box copy an
+address that says where the view looks from, the layers on it, what the ground wears
+and whose card is open, written so that a person can read it. A page opened on one
+shows just that and leaves what the visitor's own page remembers alone; what the
+sender has made is not in it.
+
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same
 jobs in Rust, and compares value by value: volumes, contours, sections, pads, wand

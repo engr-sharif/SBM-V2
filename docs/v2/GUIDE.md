@@ -37,6 +37,8 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 
 A view that has come to rest sharpens over a moment. On a slow machine a moving view is drawn coarser, and in full once it stops.
 
+*Link*, in the views panel, copies an address that opens on what you are looking at: the view, the layers on it, the ground and the open card. What you have made does not travel with it; send that as a session file.
+
 ## Layers
 
 **Layers** (**L**) opens the panel; the button counts what is on.

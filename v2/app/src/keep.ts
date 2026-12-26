@@ -97,7 +97,7 @@ export interface Keep {
 export function keeper(o: { shelf: Shelf | null; small: Small; said: (s: State, why: string) => void; other: (text: string) => void; now?: () => number; channel?: BroadcastChannel | null }): Keep {
   const now = o.now ?? Date.now;
   let state: State = "kept", at = 0, laid = 0, was = "", busy = false;
-  let next: Kept | null = null;
+  let next: Kept | null = null, inSmall = false, last = 0;
   const change = (s: State, why = "") => { if (s !== state || s === "failed") { state = s; o.said(s, why); } };
   const writeSmall = (k: Kept): boolean => {
     // (a text it has no room for is not left there half true: an old one would be taken for the latest)
@@ -107,9 +107,8 @@ export function keeper(o: { shelf: Shelf | null; small: Small; said: (s: State, 
     if (busy) return;
     busy = true;
     while (next) {
-      const k = next;
+      const k = next, small = inSmall;
       next = null;
-      const small = writeSmall(k);
       try {
         if (!o.shelf) throw new Error("no database");
         const [before, after] = [countOf(was), countOf(k.text)];
@@ -146,7 +145,8 @@ export function keeper(o: { shelf: Shelf | null; small: Small; said: (s: State, 
     return k;
   });
   return {
-    save(text) { next = { text, at: Math.max(now(), at + 1) }; void run(); },
+    // (the small store at once: a page closed while the database is still at the last write has this one all the same)
+    save(text) { next = { text, at: Math.max(now(), at + 1, last + 1) }; last = next.at; inSmall = writeSmall(next); void run(); },
     first,
     async versions() {
       const out: Version[] = [];

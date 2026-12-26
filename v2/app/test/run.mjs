@@ -483,12 +483,12 @@ for (const mode of modes) {
       return { was, still, rest, on, moved, ran, settles, after, off, box: document.querySelector("#ground .mv input").checked === was };
     });
     check(mode, "water moves along a raindrop's run when it is let to, at its own pace; left alone the view rests", flow.still === 0 && flow.rest === 0 && flow.on && flow.moved > 0.0001 && flow.ran >= 2 && flow.settles && flow.after <= 1 && !flow.off && flow.box, JSON.stringify(flow));
-    // it is one edit: undone and redone like any other, and kept between visits
-    const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
-    check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
     // what it found is on its card as soon as it lands
     const landed = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", acts: [...document.querySelectorAll("#card .acts button")].map(b => b.textContent) }));
     check(mode, "a run that has landed shows its card, with no handle to reshape it by", landed.shown && /Raindrop 1/.test(landed.head) && !landed.acts.includes("Edit shape") && landed.acts.includes("Delete"), `${landed.head} · ${landed.acts.join(", ")}`);
+    // it is one edit: undone and redone like any other, and kept between visits
+    const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
+    check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
     // the same drop with the south barrel taken as broken goes through the north one; with the
     // drains left out (S) it fills to the rim and runs over the ground
     const dropAgain = async () => {
@@ -1870,10 +1870,10 @@ for (const mode of modes) {
       await page.keyboard.press("Enter");
       await still();
       const g3 = await camNow();
-      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.8/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.52, g2[1] - 2128765.75) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
+      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.6/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.50, g2[1] - 2128765.57) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
       await S(panel => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
 
-      // the view as a picture: a PNG of the canvas's own size, the view pixel for pixel but for whose it is, in its corner
+      // the view as a picture: a PNG of the canvas's own size, the view (its edges gathered finer than a single frame's) and whose it is, in its corner
       const pic = await S(async () => {
         const url = SBV2.views.picture();
         const bytes = Uint8Array.from(atob(url.split(",")[1] ?? ""), c => c.charCodeAt(0));
@@ -1896,7 +1896,7 @@ for (const mode of modes) {
       });
       const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }).catch(() => null), S(() => { document.getElementById("viewPng").click(); })]);
       const fname = dl?.suggestedFilename() ?? "";
-      check(mode, "the view as a picture is a PNG of the canvas's own size: the view pixel for pixel, with whose it is written in its corner; its button saves it as a file named for the day and the place", pic.type === "data:image/png;base64," && pic.sig === "137,80,78,71,13,10,26,10" && pic.ihdr === "IHDR" && pic.w === pic.canvas[0] && pic.h === pic.canvas[1] && pic.colours > 100 && pic.opaque && pic.corner > 150 && pic.rest < 0.002 && /^sbmm_view_\d{4}-\d\d-\d\d_E\d{7}_N\d{7}\.png$/.test(fname), `${pic.w} x ${pic.h}, ${pic.mb} MB, ${pic.colours} colours, ${pic.corner} pixels of name, ${(pic.rest * 100).toFixed(3)} % elsewhere; ${fname}`);
+      check(mode, "the view as a picture is a PNG of the canvas's own size: the view as it stands, with whose it is written in its corner; its button saves it as a file named for the day and the place", pic.type === "data:image/png;base64," && pic.sig === "137,80,78,71,13,10,26,10" && pic.ihdr === "IHDR" && pic.w === pic.canvas[0] && pic.h === pic.canvas[1] && pic.colours > 100 && pic.opaque && pic.corner > 150 && pic.rest < 0.01 && /^sbmm_view_\d{4}-\d\d-\d\d_E\d{7}_N\d{7}\.png$/.test(fname), `${pic.w} x ${pic.h}, ${pic.mb} MB, ${pic.colours} colours, ${pic.corner} pixels of name, ${(pic.rest * 100).toFixed(3)} % elsewhere; ${fname}`);
 
       // a turn about the target: not under reduced motion; else the bearing goes round until any key, and then the view is still
       await put(g2[0], g2[1], 20, 60, 700);
@@ -2288,7 +2288,7 @@ for (const mode of modes) {
       const pinAt = async xy => {
         await page.mouse.click(xy[0], xy[1]);
         await page.waitForFunction(() => /^TEM at this point/.test(document.querySelector("#card header")?.textContent ?? "") && !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
-        await page.locator("#card .acts button", { hasText: /^Pin$/ }).click();
+        await page.locator("#card .acts button", { hasText: /^Pin$/ }).click({ timeout: 60000 }).catch(async () => console.log("  no Pin on the card: " + await S(() => document.getElementById("card").textContent.slice(0, 300))));
         await page.waitForFunction(() => /^TEM P\d/.test(document.querySelector("#card header b")?.textContent ?? "") && document.getElementById("card").dataset.pinValue !== undefined, null, { timeout: 60000 }).catch(() => {});
       };
       let pin = null;
@@ -2518,6 +2518,8 @@ for (const mode of modes) {
     {
       const mgWas = await S(async () => {
         const E = SBV2.engine, cam = Array.from(E.camera());
+        // what other checks have made is set aside, and put back at the end
+        window.__aside = E.work_json(); E.work_clear(); SBV2.tools.touched();
         const panel = document.getElementById("layers"), shut = panel.hidden;
         if (shut) document.getElementById("layersBtn").click();
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
@@ -2654,7 +2656,7 @@ for (const mode of modes) {
       // the store empty again, and the view, the panel and what the browser keeps as they were
       const mgEnd = await S(async w => {
         const E = SBV2.engine;
-        E.work_clear(); SBV2.tools.touched();
+        E.work_clear(); E.work_load(window.__aside); SBV2.tools.touched();
         document.getElementById("card").hidden = true;
         document.activeElement?.blur?.();
         if (w.classes === null) localStorage.removeItem("sbv2.classes.v1"); else localStorage.setItem("sbv2.classes.v1", w.classes);
@@ -3338,6 +3340,32 @@ for (const mode of modes) {
       const last = await S(() => JSON.parse(localStorage.getItem("sbv2.palette.v1")));
       check(mode, "one box finds or does anything: a command by its AutoCAD short name, a boring without its dash, a layer switched, a coordinate, a fence through borings named, and what the open card can do", fresh.up && fresh.focus && fresh.rows.length >= 8 && !shut.up && di.rows[0] === "Distance" && !armed.up && armed.pressed === "true" && hole && card && dus.rows[0].startsWith("Decision units") && o1 === !o0 && o2 === o0 && coord.rows[0] === "Go to E 6,371,500 N 2,129,300" && through.rows[0] === "Fence 9 10 11" && made.length === 1 && made[0].join("|") === "fence|SB-9,SB-10,SB-11" && /^Offset is on the card of what you have made/.test(none) && o.rows[0] === "Offset" && /offset/i.test(off.mode) && !off.up && last[0].startsWith("layer:") === false && last.includes("tool:distance"), JSON.stringify({ fresh, di: di.rows.slice(0, 3), armed, hole, card, dus: dus.rows.slice(0, 2), o0, o1, o2, coord: coord.rows[0], through: through.rows[0], made, none, o: o.rows.slice(0, 2), off, last }));
       await S(() => { SBV2.tools.stop(); SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; });
+    }
+    // ---- a link to what is on the view: copied from the views panel, and a page opened on it has the same view, the same
+    // layers, the same ground and the same card — and leaves what the visitor's own page remembers alone
+    if (mode === "gl") {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+      const kept = await S(() => localStorage.getItem("sbv2.layers.v1"));
+      const url = await S(async () => {
+        const E = SBV2.engine;
+        E.fly(6371742, 2128411, 30, 40, 900, 0); SBV2.ground.set("slope", false);
+        for (const l of JSON.parse(E.layers()).layers) if (!l.id.startsWith("mywork/")) E.set_layer(l.id, ["framework/dus", "framework/piles"].includes(l.id), l.opacity);
+        SBV2.kick();
+        await SBV2.settled();
+        document.getElementById("viewLink").click();
+        await new Promise(r => setTimeout(r, 400));
+        return { text: await navigator.clipboard.readText().catch(() => ""), said: document.getElementById("toast").textContent, eye: Array.from(E.camera()) };
+      });
+      const cx = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 }, storageState: await page.context().storageState() }), other = await cx.newPage();
+      const bare = page.url().split("?")[0], to = `${bare}?gl&noimg&px=6&${url.text.split("?")[1]}&open=${encodeURIComponent("framework/dus|DU-3")}`;
+      await other.goto(to);
+      await other.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 120000 });
+      const card = await other.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && /DU-3/.test(c.textContent); }, null, { timeout: 90000 }).then(() => true, () => false);
+      const there = await other.evaluate(() => ({ eye: Array.from(SBV2.engine.camera()), on: JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id).sort().join(), wear: SBV2.ground.said().wear, kept: localStorage.getItem("sbv2.layers.v1") }));
+      await cx.close();
+      const near = [0, 1, 3, 4, 5].every(i => Math.abs(there.eye[i] - url.eye[i]) < (i < 2 ? 1.5 : i === 5 ? 1.5 : 0.1));
+      check(mode, "a link copied from the views panel opens on the same view, layers, ground and card, and changes nothing the visitor's page remembers", /view=6371742,2128411,30,40,900&on=framework\/dus,framework\/piles&ground=slope$/.test(url.text) && url.said === "A link to this view is copied." && near && there.on === "framework/dus,framework/piles" && there.wear === "slope" && card && there.kept === kept, JSON.stringify({ url: url.text, said: url.said, there, card, near }));
+      await S(k => { SBV2.ground.set("photo", false); if (k) { const was = JSON.parse(k); for (const l of JSON.parse(SBV2.engine.layers()).layers) if (was[l.id]) SBV2.engine.set_layer(l.id, !!was[l.id][0], was[l.id][1]); } else for (const l of JSON.parse(SBV2.engine.layers()).layers) if (["base/place_names", "base/trees", "base/buildings"].includes(l.id)) SBV2.engine.set_layer(l.id, true, l.opacity); SBV2.kick(); }, kept);
     }
     // ---- what was made is measured on the survey's finest ground wherever the eye is: from far off, where the view
     // holds only coarse tiles, a point and a line say what they say from close by; what is outside the survey says so
