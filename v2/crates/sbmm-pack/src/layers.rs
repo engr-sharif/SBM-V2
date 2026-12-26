@@ -30,13 +30,32 @@ use std::path::Path;
 pub use sbmm_core::layer::{col, js_num, Layer, J};
 pub(crate) use sbmm_core::layer::{class, num, obj, path, st, stroke, xy};
 
+/// Where a source of the pack is read from: a dataset that V2 has tidied (`data/v2/`, made by a script in `tools/`)
+/// is read in place of the current app's own, which is left as it is.
+pub(crate) fn source_of(repo: &Path, rel: &str) -> std::path::PathBuf {
+    rel.strip_prefix("data/datasets/").map(|f| repo.join("data/v2").join(f)).filter(|p| p.exists()).unwrap_or_else(|| repo.join(rel))
+}
+
 pub(crate) fn read(repo: &Path, rel: &str) -> R<Option<J>> {
-    let p = repo.join(rel);
+    let p = source_of(repo, rel);
     if !p.exists() {
         return Ok(None);
     }
     let s = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     serde_json::from_str(&s).map(Some).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The point datasets there are, in the order they are read: the current app's, and those only V2 has.
+fn point_files(repo: &Path) -> Vec<String> {
+    let mut files: Vec<String> = ["data/datasets", "data/v2"]
+        .iter()
+        .filter_map(|d| fs::read_dir(repo.join(d)).ok())
+        .flat_map(|rd| rd.filter_map(|e| e.ok()?.file_name().into_string().ok()))
+        .filter(|f| f.starts_with("ds_") && f.ends_with(".json"))
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// `esc()` of js/util.js.
@@ -127,7 +146,7 @@ pub fn groups() -> Vec<Group> {
 
 /// Layers whose features are named on the view: `(id, or a prefix ending in *;
 /// the coarsest scale at which the names show, feet per pixel; priority)`.
-const NAMED: [(&str, Option<f64>, f32); 9] = [
+const NAMED: [(&str, Option<f64>, f32); 10] = [
     ("framework/dus", None, 9.0),
     ("invest/site_areas", None, 8.0),
     ("framework/piles", Some(6.0), 7.0),
@@ -135,6 +154,7 @@ const NAMED: [(&str, Option<f64>, f32); 9] = [
     ("invest/monitoring_wells*", Some(3.0), 4.0),
     ("invest/soil_borings*", Some(3.0), 4.0),
     ("invest/test_pits*", Some(3.0), 3.0),
+    ("invest/surface_water_samples*", Some(3.0), 3.0),
     ("invest/samples", Some(1.6), 2.0),
     ("framework/storm_nodes", Some(1.6), 1.0),
 ];
@@ -275,6 +295,9 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     invest.extend(survey);
     invest.extend(areas);
     invest.extend(datasets);
+    // the water under the site: the table through its wells, worked out round by round (gwater.rs)
+    let (table, groundwater) = crate::gwater::build(repo, stack, origin)?.map_or((None, Vec::new()), |(l, c)| (Some(l), c));
+    invest.extend(table);
     // the geophysics: the soundings as they were measured
     invest.extend(crate::tem::layers(repo)?);
 
@@ -300,6 +323,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     if let Some(bytes) = crate::columns::build(repo, stack, origin, &mut layers)? {
         extra.push((crate::columns::KEY.to_string(), bytes));
     }
+    extra.extend(groundwater);
     // the Northwest Pit cap designs: each a file of its own, its layers declared beside the rest
     let (designs, files) = crate::cap::build(repo, stack, origin)?;
     if designs.is_empty() {
@@ -1476,14 +1500,9 @@ pub fn dataset_slug(name: &str, n: usize) -> String {
 }
 
 pub(crate) fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
-    let dir = repo.join("data/datasets");
-    let mut files: Vec<String> = match fs::read_dir(&dir) {
-        Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect(),
-        Err(_) => return Ok(Vec::new()),
-    };
     // tools/build_data.py bakes them in sorted file order, and that is the
     // order js/datasets.js registers them in
-    files.sort();
+    let files = point_files(repo);
     let mut out = Vec::new();
     for f in files {
         let Some(d) = read(repo, &format!("data/datasets/{f}"))? else { continue };
@@ -1723,7 +1742,7 @@ fn vpath(v: &serde_json::Value) -> Vec<[f64; 2]> {
     v.as_array().map(|a| a.iter().filter_map(vpt).collect()).unwrap_or_default()
 }
 fn vread(repo: &Path, rel: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(&fs::read_to_string(repo.join(rel)).ok()?).ok()
+    serde_json::from_str(&fs::read_to_string(source_of(repo, rel)).ok()?).ok()
 }
 fn vs(v: &serde_json::Value) -> String {
     match v {
@@ -1965,18 +1984,12 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
     }
     // a dataset is found by its row label in the catalog, so the slug rule is
     // not restated here: the row label is "<name> (<count>)"
-    if let Ok(rd) = fs::read_dir(repo.join("data/datasets")) {
-        for e in rd.flatten() {
-            let f = e.file_name().into_string().unwrap_or_default();
-            if !(f.starts_with("ds_") && f.ends_with(".json")) {
-                continue;
-            }
-            let Some(d) = vread(repo, &format!("data/datasets/{f}")) else { continue };
-            let pts = arr(&d["points"]);
-            let label = format!("{} ({})", vs(&d["name"]), pts.len());
-            let Some(decl) = cat.layers.iter().find(|l| l.group == "invest" && l.sub.as_deref() == Some("Datasets") && l.label == label) else { continue };
-            m.insert(decl.id.clone(), pts.iter().filter_map(|p| RefF::new(Kind::Point, 0, vs(&p["id"]), vec![(vec![[p["x"].as_f64()?, p["y"].as_f64()?]], false)])).collect());
-        }
+    for f in point_files(repo) {
+        let Some(d) = vread(repo, &format!("data/datasets/{f}")) else { continue };
+        let pts = arr(&d["points"]);
+        let label = format!("{} ({})", vs(&d["name"]), pts.len());
+        let Some(decl) = cat.layers.iter().find(|l| l.group == "invest" && l.sub.as_deref() == Some("Datasets") && l.label == label) else { continue };
+        m.insert(decl.id.clone(), pts.iter().filter_map(|p| RefF::new(Kind::Point, 0, vs(&p["id"]), vec![(vec![[p["x"].as_f64()?, p["y"].as_f64()?]], false)])).collect());
     }
     if let Some(feats) = cad {
         for decl in cat.layers.iter().filter(|l| l.id.starts_with("design/cad_")) {
@@ -2454,6 +2467,13 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     println!("{:<44} {:>14} {:>14} {:>14} {:>9}", "layer", "triangles", "rings (1/128)", "rings (raw)", "rel");
     for (id, t, l, r, rel) in &areas {
         println!("{id:<44} {t:>14.6} {l:>14.6} {r:>14.6} {rel:>9.1e}");
+    }
+    match crate::gwater::check(repo, stack, origin, &file, &cat) {
+        Ok(said) => said.iter().for_each(|s| println!("\n{s}")),
+        Err(why) => {
+            println!("\ngroundwater: FAIL: {why}");
+            ok = false;
+        }
     }
     match crate::tem::check(repo, &file, &cat) {
         Ok(Some(said)) => println!("\n{said}"),

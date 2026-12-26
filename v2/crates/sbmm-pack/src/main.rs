@@ -19,6 +19,7 @@ mod columns;
 mod drainage;
 mod isopach;
 mod rain;
+mod gwater;
 mod tem;
 mod layers;
 mod pools;

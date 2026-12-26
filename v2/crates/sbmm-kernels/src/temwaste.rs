@@ -203,7 +203,7 @@ fn break_at(g: &TemModel, x: f64, y: f64, mids: &[f64], max_ft: f64) -> f64 {
 
 /// `tiInvert`: a dense Gauss–Jordan inverse with partial pivoting; `None`
 /// when a pivot is not above 1e-10.
-fn invert(a: &[f64], n: usize) -> Option<Vec<f64>> {
+pub(crate) fn invert(a: &[f64], n: usize) -> Option<Vec<f64>> {
     let w = 2 * n;
     let mut m = vec![0f64; n * w];
     for r in 0..n {

@@ -36,6 +36,7 @@ pub mod survey;
 pub mod trees;
 pub mod terrain;
 pub mod vector;
+pub mod wells;
 pub mod work;
 
 pub use glam;

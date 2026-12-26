@@ -18,6 +18,7 @@ pub mod contour;
 pub mod discharge;
 pub mod drainmap;
 pub mod earth;
+pub mod gwater;
 pub mod shape;
 pub mod stands;
 pub mod storm;
@@ -141,6 +142,8 @@ enum Job {
     /// the conduit named, every parallel barrel beside it, and on from where
     /// the pipes let it out (discharge.rs).
     Discharge(Box<discharge::Ask>),
+    /// The water table (gwater.rs): the rounds that have the wells for one, or the surface of one of them.
+    Water { round: Option<usize> },
     /// Contours at an interval over a box or an area of one's own (contour.rs).
     Contours(contour::Ask),
     /// The fill between a cap's surface and the ground (capfill.rs).
@@ -655,6 +658,8 @@ pub struct Host {
     rain: Option<Box<rainfall::Setup>>,
     /// The canopy height model, once a job has needed it.
     canopy: Option<Box<sbmm_core::surface::Surface>>,
+    /// The wells and their levels, once a round has been asked for, and the ground at the lattice's nodes.
+    wells: Option<Box<(gwater::Wells, Surface)>>,
     jobs: HashMap<u32, Job>,
     next: u32,
 }
@@ -671,7 +676,7 @@ impl Host {
         if survey.grids.is_empty() {
             return Err("the pack names no survey grid".into());
         }
-        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, canopy: None, logs: None, jobs: HashMap::new(), next: 1 })
+        Ok(Host { survey, chunks: m.chunks.iter().map(|(k, v)| (k.clone(), v.1.clone())).collect(), asked: HashMap::new(), got: HashMap::new(), network: None, materials: Vec::new(), facts: None, soundings: None, model: None, reference: None, gridded: 0, surfaces: None, heights: HashMap::new(), drain_setup: None, origin: m.origin, rain: None, canopy: None, logs: None, wells: None, jobs: HashMap::new(), next: 1 })
     }
 
     /// Take a job on: `{"kind": "...", ...}`. Answers its handle.
@@ -705,6 +710,7 @@ impl Host {
                 let against = if matches!(base, VolBase::Design) { Some(Box::new(against::Against::from_json(&j["against"])?)) } else { None };
                 Job::Volume { ring, base, against, range: j["range"].as_bool().unwrap_or(false), map: j["map"].as_bool().unwrap_or(false) }
             }
+            Some("gwater") => Job::Water { round: j["round"].as_u64().map(|r| r as usize) },
             Some("overtop") => {
                 let ring: Vec<[f64; 2]> = j["ring"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
@@ -969,6 +975,25 @@ impl Host {
         Step::Done(json!({ "cell_ft": site.cell, "storm": net.is_some(), "broken": marked, "layers": drainmap::layers_json(&layers, self.origin) }))
     }
 
+    /// The wells, their levels and the ground at the water table's lattice: `Err` with the files to fetch first.
+    fn wells(&mut self) -> Result<(), Step> {
+        if self.wells.is_some() {
+            return Ok(());
+        }
+        if !self.chunks.contains_key(gwater::CHUNK) || !self.chunks.contains_key(gwater::GROUND) {
+            return Err(Step::Fail("this pack has no water levels".into()));
+        }
+        let missing: Vec<String> = [gwater::CHUNK, gwater::GROUND].iter().filter(|k| !self.got.contains_key(**k)).map(|k| k.to_string()).collect();
+        if !missing.is_empty() {
+            return Err(Step::Need(missing.iter().filter_map(|k| self.ask(k)).collect()));
+        }
+        let (w, g) = (self.got.remove(gwater::CHUNK).expect("here"), self.got.remove(gwater::GROUND).expect("here"));
+        let bad = |e: String| Step::Fail(format!("the water levels: {e}"));
+        let wells = gwater::Wells::from_json(std::str::from_utf8(&w).map_err(|e| bad(e.to_string()))?).map_err(bad)?;
+        self.wells = Some(Box::new((wells, Surface::decode(&g).map_err(bad)?)));
+        Ok(())
+    }
+
     /// The TEM soundings, from their chunk: `Err` with the file to fetch first.
     fn soundings(&mut self) -> Result<(), Step> {
         if self.soundings.is_some() {
@@ -1073,6 +1098,16 @@ impl Host {
                 })
             }
             Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
+            Job::Water { round } => {
+                if let Err(step) = self.wells() {
+                    return step;
+                }
+                let (w, ground) = &**self.wells.as_ref().expect("read above");
+                match round {
+                    None => Step::Done(w.rounds_json(ground)),
+                    Some(k) => w.table_json(*k, ground).map_or_else(Step::Fail, Step::Done),
+                }
+            }
             Job::Discharge(ask) => self.discharge(ask),
             Job::Catchment { x, y } => self.catchment_of(*x, *y),
             Job::Pad { ask, solved, out } => self.pad(ask, solved, out),

@@ -16,7 +16,7 @@ type Layer = { id: string; group: string; sub: string | null; label: string; on:
 type Hooks = {
   engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -76,6 +76,10 @@ export function commandsOf(h: Hooks): Command[] {
     setTimeout(() => press2(60), 200);
   }));
   if (h.panel.cap.any()) an("cap", "Northwest Pit cap — the design", ["CAP"], "nw pit cover fill concept r8 r7 parameters volume", () => h.panel.showCap());
+  if (layers.layers.some(l => l.id === "invest/water_table")) {
+    an("watertable", "Water table through time", ["GW", "WT"], "groundwater wells levels hydrograph potentiometric surface rounds play", () => h.panel.layer("invest/water_table", true));
+    an("piper", "Water types — Piper and Stiff", ["PIPER", "STIFF"], "groundwater chemistry major ions diagram wells", () => void h.panel.gwater.piper());
+  }
   an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
 
   // the view

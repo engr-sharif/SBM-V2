@@ -276,8 +276,11 @@ pub const SKETCH: &str = "mywork/sketch";
 pub const WATER: &str = "mywork/water";
 /// A layer of the engine's own that the layer tree does not list and the pick does not answer for.
 pub fn unlisted(id: &str) -> bool {
-    id == SKETCH || id == WATER
+    id == SKETCH || id == WATER || id == WELL_NAMES || id == WATER_NAMES
 }
+/// The groundwater's names, which stand at elevations of their own: a well with the level in it, a contour of the table.
+pub const WELL_NAMES: &str = "mywork/gw_wells";
+pub const WATER_NAMES: &str = "mywork/gw_contours";
 /// Pixels a second along a line of moving water. The clock is wrapped at
 /// `FLOW_WRAP_S` seconds, where the beads (45 px apart) are back where they were.
 pub const FLOW_PX: f32 = 45.0;
@@ -366,7 +369,15 @@ fn own_layers() -> Vec<LayerDecl> {
         }
         c
     };
+    // the groundwater's names have no symbol of their own: a well's stands beside the well's, a contour's on the contour, under the ground
+    let level = |id: &str, style: &str, far: f64, priority: f32| {
+        let mut c = named(class("", "#FFFFFF", 0.0, None, None, None, true), style, 0.0);
+        c.stroke = None;
+        LayerDecl { level: Some("#FFFFFF".into()), label_max_ft_per_px: Some(far), ..decl(id, "Groundwater", vec![c], priority) }
+    };
     vec![
+        level(WATER_NAMES, "contour", 12.0, 3.0),
+        level(WELL_NAMES, "level", 3.0, 5.0),
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0), class("fence swath", "#C9A7FF73", 1.0, Some("#C9A7FF0F"), None, Some([3.0, 4.0]), false), named(class("route", "#FFFFFF", 2.2, None, None, Some([10.0, 5.0]), true), "note", 0.0), named(class("proposed", "#FFD166", 2.0, None, Some(("ring", 12.0)), None, true), "note", 0.0)], 19.0),
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true), class("dimension", "#FFD166", 1.5, None, None, None, true), class("text", "#FFFFFF", 1.4, None, Some(("circle", 5.0)), None, true), class("redline", REDLINE, 3.0, None, None, None, false), class("photo", "#FFFFFF", 2.0, None, Some(("square", 12.0)), None, true)], 20.0),
         decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false), class("", REDLINE, 3.0, None, None, None, false), class("", SNAP, 2.0, None, Some(("triangle", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("cross", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("square", 12.0)), None, false), class("", SNAP, 2.0, None, Some(("diamond", 15.0)), None, false)], 0.0),
@@ -1123,7 +1134,7 @@ impl Layers {
     }
 
     /// The same for geometry whose features carry elevations of their own, one a feature.
-    fn install_at(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer, z: Vec<Option<f64>>) {
+    pub fn install_at(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer, z: Vec<Option<f64>>) {
         let index = Index::new(&vector);
         // the features that are named: their distinct names, and where each name goes
         let decl = &self.list[i].decl;
@@ -1512,9 +1523,14 @@ impl Layers {
         // every candidate, layer by layer: (layer, name index within the layer)
         let mut cands: Vec<Label> = Vec::new();
         let mut of: Vec<(usize, usize)> = Vec::new();
+        // (a well whose water is known is named with it: its own layer's name for it stands back)
+        let wells = self.list.iter().any(|l| l.decl.id == WELL_NAMES && l.loaded.as_ref().is_some_and(|x| x.atlas.is_some() && !x.named.is_empty()));
         for (li, l) in self.list.iter().enumerate() {
             let (Some(x), true) = (l.loaded.as_ref(), l.on && l.opacity > 0.0) else { continue };
             let Some((_, rects)) = x.atlas.as_ref() else { continue };
+            if wells && l.decl.id.starts_with(crate::gwater::WELLS) {
+                continue;
+            }
             if l.decl.label_max_ft_per_px.is_some_and(|m| ft_per_px > m) || l.decl.max_ft_per_px.is_some_and(|m| ft_per_px > m) {
                 continue;
             }
@@ -1536,6 +1552,7 @@ impl Layers {
                 let sym = class.and_then(|c| c.point.as_ref()).map(|p| p.size);
                 let gap = match (f.kind == sbmm_core::vector::Kind::Point, sym) {
                     (true, Some(size)) => size * 0.5 + 4.0,
+                    _ if l.decl.id == WELL_NAMES => 10.0,
                     _ => 0.0,
                 };
                 cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority + naming.map_or(0.0, |n| n.priority) });
@@ -1561,7 +1578,8 @@ impl Layers {
                 let at = cands[p.label as usize].at;
                 let d = at - eye;
                 let far = d.length();
-                ground.raycast(eye, d / far).is_none_or(|hit| (hit - eye).length() > far * 0.97 - 12.0)
+                // (a name on the water table is under the ground, and is read through it)
+                self.list[of[p.label as usize].0].decl.id == WATER_NAMES || ground.raycast(eye, d / far).is_none_or(|hit| (hit - eye).length() > far * 0.97 - 12.0)
             });
         }
         self.label_shown.iter_mut().for_each(|s| *s = false);

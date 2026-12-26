@@ -125,7 +125,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]
 /// there; and down each, every quarter of a foot, the class the source gives
 /// that depth. Answers what to print, or what is wrong.
 pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
-    let json = |rel: &str| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(repo.join(rel)).ok()?).ok() };
+    let json = |rel: &str| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(crate::layers::source_of(repo, rel)).ok()?).ok() };
     let got = Columns::from_json(std::str::from_utf8(&file(KEY)?).map_err(|e| format!("{KEY}: {e}"))?)?;
     let told: Vec<&str> = cat.layers.iter().filter(|l| l.columns.as_deref() == Some(KEY)).map(|l| l.id.as_str()).collect();
     if cat.layers.iter().any(|l| l.columns.as_ref().is_some_and(|k| k != KEY)) || told.len() != got.layers.len() || got.layers.iter().any(|l| !told.contains(&l.as_str())) {

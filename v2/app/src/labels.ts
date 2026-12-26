@@ -12,13 +12,16 @@ import type { Engine } from "./pkg/sbmm_web.js";
 const FACE = "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 /** How a name is set, by the style its class asks for (`catalog::Naming::style`):
  *  the plain names of features; the lake, spaced capitals; water, italic; the
- *  areas of the site; a note written on a drawing. */
+ *  areas of the site; a note written on a drawing; a level of the groundwater. */
 type Style = { font: string; fill: string; spacing?: number; upper?: boolean };
 export const STYLES: Record<string, Style> = {
   "": { font: `600 11.5px ${FACE}`, fill: "#f4f7f9" },
   lake: { font: `italic 500 13.5px ${FACE}`, fill: "#a8d3e2", spacing: 3, upper: true },
   water: { font: `italic 600 12px ${FACE}`, fill: "#bfe6f5" },
   area: { font: `600 12.5px ${FACE}`, fill: "#eaf1f4", spacing: 0.3 },
+  /** A contour of the water table, and the level of the water in a well. */
+  contour: { font: `600 11px ${FACE}`, fill: "#c9f1ff" },
+  level: { font: `600 11.5px ${FACE}`, fill: "#8fdcff" },
   note: { font: `500 10.5px ${FACE}`, fill: "#d5dee4" },
 };
 /** CSS pixels: the halo's reach, and the width a picture is wrapped at. */
