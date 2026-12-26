@@ -113,7 +113,7 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     if (full <= 0.01) { return nothing(); }
 
     // what the ground there is; the edge between two kinds is not a ruled line
-    let k = kind(root + (r.zw - 0.5) * 5.0);
+    let k = bed(root, root + (r.zw - 0.5) * 5.0);
     let photo = photo_at(root);
     if (photo.w < 0.5) { return nothing(); }
     let sum = photo.r + photo.g + photo.b + 1e-4;
@@ -130,6 +130,8 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let grey = 1.0 - (max(photo.r, max(photo.g, photo.b)) - min(photo.r, min(photo.g, photo.b))) / max(max(photo.r, max(photo.g, photo.b)), 1e-3);
     thick *= 1.0 - smoothstep(0.80, 0.93, grey) * smoothstep(0.16, 0.34, photo.g);
     if (r.w > thick) { return nothing(); }
+    // beside a road less will do: where a drive meets it the map of the roads has a gap, and asphalt is grey where grass is not
+    if (grey > 0.45 + 0.2 * r.w && by_road(root)) { return nothing(); }
 
     // one blade of the tuft
     let blade = dice(own, 131u + u32(v.x) * 17u);
@@ -177,7 +179,7 @@ fn vs_stone(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let r = dice(own, 53u);
     let root = (vec2<f32>(c) + r.xy) * R.a.x;
     if (distance(G.eye.xy, root) > R.a.z || in_cut(root)) { return nothing(); }
-    let k = kind(root + (r.zw - 0.5) * 5.0);
+    let k = bed(root, root + (r.zw - 0.5) * 5.0);
     var thick = 0.0;
     if (k == WASTE) { thick = 0.62; } else if (k == GRAVEL) { thick = 0.40; } else if (k == BARE) { thick = 0.30; } else if (k == GRASS || k == WOODS) { thick = 0.03; }
     // they lie in drifts
@@ -241,7 +243,7 @@ fn fs(i: MOut) -> MFrag {
     var col = i.col * clamp(now.w / max(i.then, 0.05), 0.22, 1.7) * now.rgb;
     // a blade with the sun behind it lets some through
     let v = normalize(i.world - G.eye.xyz);
-    col += i.col * vec3<f32>(0.9, 1.0, 0.35) * pow(max(dot(v, G.sun.xyz), 0.0), 4.0) * 0.8 * smoothstep(0.0, 0.5, i.root.z) * hue(1.0);
+    col += i.col * vec3<f32>(0.9, 1.0, 0.45) * pow(max(dot(v, G.sun.xyz), 0.0), 5.0) * 0.55 * smoothstep(0.0, 0.5, i.root.z) * hue(1.0);
     return finish(i, col);
 }
 

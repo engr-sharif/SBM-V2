@@ -18,59 +18,6 @@
 // `common.wgsl` and `source.wgsl` are prepended; `grain`, `speck` and `nap` are
 // the ground's (terrain.wgsl).
 
-struct Road {
-    across: f32,      // feet to the right of its middle, looking along `way`
-    half: f32,        // half its width
-    way: vec2<f32>,
-    sure: f32,        // 0 to 1: how much of the map round the place is of this road; what is drawn by it stops there by degrees
-    made: u32,        // 0 = there is no road here, or no saying which way it runs
-}
-
-const KERBED: u32 = 2u;   // paved, with a kerb
-const TRACK: u32 = 3u;    // gravel
-
-fn road_node(n: vec2<i32>) -> vec4<u32> {
-    let size = vec2<i32>(textureDimensions(WAYS));
-    if (n.x < 0 || n.y < 0 || n.x >= size.x || n.y >= size.y) { return vec4<u32>(0u); }
-    return textureLoad(WAYS, n, 0);
-}
-
-// the road at a place: mixed between the four nodes round it that are of the same road as the nearest
-fn road(xy: vec2<f32>) -> Road {
-    var r = Road(0.0, 0.0, vec2<f32>(1.0, 0.0), 0.0, 0u);
-    if (S.roads.z <= 0.0) { return r; }
-    let p = (xy - S.roads.xy) * S.roads.z;
-    let first = road_node(vec2<i32>(floor(p + 0.5)));
-    if (first.w == 0u) { return r; }
-    let a0 = f32(first.z) * 0.012271846;   // pi / 256
-    let dir = vec2<f32>(cos(a0), sin(a0));
-    let i = vec2<i32>(floor(p));
-    let f = p - floor(p);
-    var sum = vec3<f32>(0.0);
-    var way = vec2<f32>(0.0);
-    for (var k = 0; k < 4; k++) {
-        let c = vec2<i32>(k & 1, k >> 1u);
-        let b = road_node(i + c);
-        if (b.w != first.w) { continue; }
-        let a = f32(b.z) * 0.012271846;
-        let d = vec2<f32>(cos(a), sin(a));
-        let turn = dot(d, dir);
-        if (abs(turn) < 0.8) { continue; }
-        let w = mix(1.0 - f.x, f.x, f32(c.x)) * mix(1.0 - f.y, f.y, f32(c.y));
-        // (a road has no front: the same way round for all four)
-        let s = sign(turn);
-        sum += w * vec3<f32>(1.0, (f32(b.x) - 128.0) * 0.25 * s, f32(b.y) * 0.25);
-        way += w * s * d;
-    }
-    if (sum.x <= 0.001) { return r; }
-    r.across = sum.y / sum.x;
-    r.half = sum.z / sum.x;
-    r.way = normalize(way);
-    r.sure = smoothstep(0.55, 0.98, sum.x);
-    r.made = first.w;
-    return r;
-}
-
 // how much of something `len` feet across is put in: none of it where the photograph (`texel` feet a pixel) has it
 // already, and none where the view's own pixels (`px`) are too large for it
 fn fits(len: f32, px: f32, texel: f32) -> f32 {
