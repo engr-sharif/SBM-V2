@@ -145,5 +145,10 @@ export function findBtn(p: Palette): void {
   b.setAttribute("aria-label", "Find or do anything");
   b.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15 15 5 5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg><kbd>Ctrl K</kbd>`;
   b.onclick = () => p.open();
-  document.getElementById("layersBtn")!.after(b);
+  const by = document.getElementById("layersBtn")!;
+  by.after(b);
+  // (beside it whatever number of layers it says are on)
+  const place = () => { b.style.left = `${by.offsetLeft + by.offsetWidth + 8}px`; };
+  new ResizeObserver(place).observe(by, { box: "border-box" });
+  place();
 }

@@ -1058,10 +1058,10 @@ body.touch #layers .earlier button { min-height: 40px; }
 }
 
 /* ---- find or do anything (palette.ts): its button beside the layers', and the box over the view ---- */
-#findBtn { position: absolute; left: 134px; top: 60px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 9px 0 10px; color: var(--text); cursor: pointer; }
+#findBtn { position: absolute; top: 60px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 9px 0 10px; color: var(--text); cursor: pointer; }
 #findBtn:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 #findBtn kbd { font: 500 10.5px/1 var(--mono); color: var(--dim); border: 0; background: none; padding: 0; }
-body.touch #findBtn { height: 40px; min-width: 44px; justify-content: center; left: 146px; }
+body.touch #findBtn { height: 40px; min-width: 44px; justify-content: center; }
 body.touch #findBtn kbd { display: none; }
 #palette { position: fixed; inset: 0; z-index: 7000; display: flex; justify-content: center; align-items: flex-start; padding: min(15vh, 130px) 14px 14px; background: rgba(6, 10, 12, 0.34); }
 #palette[hidden] { display: none; }
