@@ -1413,8 +1413,9 @@ for (const mode of modes) {
       await S(() => { SBV2.engine.home(); SBV2.kick(); SBV2.ground.set("photo", false); });
       await S(() => SBV2.settled());
       const grab = () => S(() => { const c = document.createElement("canvas"); c.width = 480; c.height = 300; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 480, 300); return Array.from(g.getImageData(0, 0, 480, 300).data); });
-      // how unlike two views are over a part of the view (parts of its width), and how colourful the first is there
-      const unlike = (a, b, x0 = 0.3, x1 = 0.7) => { let d = 0, c = 0, n = 0; for (let y = 60; y < 200; y++) for (let x = Math.round(480 * x0); x < 480 * x1; x++) { const i = (y * 480 + x) * 4; d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c += Math.max(a[i], a[i + 1], a[i + 2]) - Math.min(a[i], a[i + 1], a[i + 2]); n++; } return { d: d / n / 3, c: c / n }; };
+      // how unlike two views are over a part of the view (parts of its width), and how colourful the first is there: its
+      // middle pixel, since what earlier blocks drew lies on the ground in its own colours
+      const unlike = (a, b, x0 = 0.3, x1 = 0.7) => { let d = 0, n = 0; const c = []; for (let y = 60; y < 200; y++) for (let x = Math.round(480 * x0); x < 480 * x1; x++) { const i = (y * 480 + x) * 4; d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c.push(Math.max(a[i], a[i + 1], a[i + 2]) - Math.min(a[i], a[i + 1], a[i + 2])); n++; } return { d: d / n / 3, c: c.sort((p, q) => p - q)[n >> 1] }; };
       const now = await grab();
       const files = await S(() => ({ past: SBV2.engine.past(), keys: SBV2.engine.chunk_name("past1958/6/0/0"), list: SBV2.engine.chunk_name("past") }));
       const got = name => requests.some(r => r.includes(name));
@@ -1433,7 +1434,7 @@ for (const mode of modes) {
       check(mode, "through time: the view of 1958 comes to rest with nothing more wanted", await S(() => SBV2.settled()));
       const old = await grab(), dOld = unlike(old, now);
       const said58 = await S(() => ({ b: document.querySelector("#past header b").textContent, what: document.querySelector("#past .what").textContent, net: SBV2.engine.past() }));
-      check(mode, "through time: a press on 1958 lays the photograph of 26 August 1958 on the ground, grey as its film is, and says its day, its kind and whose it is", dOld.d > 25 && dOld.c < 11 && unlike(now, now).c > 18 && said58.b === "1958" && /26 August 1958 · USDA · black-and-white film.*within \d/.test(said58.what), JSON.stringify({ ...dOld, ...said58 }));
+      check(mode, "through time: a press on 1958 lays the photograph of 26 August 1958 on the ground, grey as its film is, and says its day, its kind and whose it is", dOld.d > 25 && dOld.c < 11 && unlike(now, now).c > 18 && said58.b === "1958" && /26 August 1958 · USDA · black-and-white film.*within \d/.test(said58.what), JSON.stringify({ ...dOld, now: unlike(now, now).c, ...said58 }));
       await page.screenshot({ path: path.join(SHOTS, `${mode}-past-1958.png`) });
       const ground58 = await S(() => { return { z: SBV2.engine.pick(700, 400), on: SBV2.engine.ground() }; });
       await page.keyboard.press("ArrowRight");
@@ -1675,7 +1676,7 @@ for (const mode of modes) {
       await page.selectOption("#card .vol select", "ea:eg_ea");
       await until(() => [...document.querySelectorAll("#card dd")].some(d => d.textContent === "EA: existing ground (Civil 3D TIN)"));
       const tin = { rows: await cardRows(), note: await S(() => document.querySelector("#card > .note")?.textContent ?? "") };
-      check(mode, "a volume is taken against a pad from the base chooser: over all the pad disturbs it is the pad's own cut and fill, the map says design less ground, and a pad moved elsewhere is followed", offered.length === 2 && offered[0][1].includes("a pad: Laydown 1") && offered[1][1].includes("EA: existing ground (Civil 3D TIN)") && against["Cut to the pad on Laydown 1"] === even.rows["Cut"] && against["Fill to the pad on Laydown 1"] === even.rows["Fill"] && /^pad on Laydown 1 at 1,38\d\.\d ft$/.test(against["Base"] ?? "") && mapped && read?.unit === "ft, design less ground" && Math.abs(read.value) < 20 && moved["Base"] === "pad on Laydown 1 at 1,390.0 ft" && moved["Fill to the pad on Laydown 1"] !== against["Fill to the pad on Laydown 1"], JSON.stringify({ offered, against, read, moved }));
+      check(mode, "a volume is taken against a pad from the base chooser: over all the pad disturbs it is the pad's own cut and fill, the map says design less ground, and a pad moved elsewhere is followed", offered.map(g => g[0]).join() === "A pad,EA,In the ground" && offered[0][1].includes("a pad: Laydown 1") && offered[1][1].includes("EA: existing ground (Civil 3D TIN)") && against["Cut to the pad on Laydown 1"] === even.rows["Cut"] && against["Fill to the pad on Laydown 1"] === even.rows["Fill"] && /^pad on Laydown 1 at 1,38\d\.\d ft$/.test(against["Base"] ?? "") && mapped && read?.unit === "ft, design less ground" && Math.abs(read.value) < 20 && moved["Base"] === "pad on Laydown 1 at 1,390.0 ft" && moved["Fill to the pad on Laydown 1"] !== against["Fill to the pad on Laydown 1"], JSON.stringify({ offered, against, read, moved }));
       check(mode, "against EA's own survey of the ground it is a check: how far the two stand apart, and nothing dug or placed", /^(the two agree|the lidar is 0\.\d\d ft (above|below) it)$/.test(tin.rows["On the whole"] ?? "") && "Lidar standing above it" in tin.rows && !Object.keys(tin.rows).some(k => /^Cut to|^Fill to/.test(k)) && /a check, not a quantity/.test(tin.note), JSON.stringify(tin));
 
       // sections across the pad, asked for in the drawer
