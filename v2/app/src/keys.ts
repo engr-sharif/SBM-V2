@@ -19,6 +19,7 @@ const ROWS: [string, [string, string][]][] = [
     ["one finger · two", "move · zoom and turn"],
   ]],
   ["Find", [
+    ["Ctrl+K", "find or do anything: a command, a layer, a boring, a coordinate"],
     ["/", "a layer or a place by name"],
     ["E, N · lat, long", "typed there: go to a coordinate"],
     ["L", "the layers"],

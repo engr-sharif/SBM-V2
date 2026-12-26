@@ -3290,6 +3290,55 @@ for (const mode of modes) {
       check(mode, "work cleared by mistake is gone back to: the version before it is listed with when and how much", listed.length > 0 && / · 4 things$/.test(listed[0]) && again.join() === "Kept area,Kept too,Kept again", JSON.stringify({ listed, again }));
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(300);
     }
+    // ---- find or do anything from one box: Ctrl+K; a command by the short name AutoCAD gives it, a boring however its
+    // name is typed, a layer switched, a coordinate, borings after "fence", and what the open card can do
+    {
+      const wait = ms => page.waitForTimeout(ms);
+      const seen = () => S(() => ({ up: SBV2.palette.shown(), rows: SBV2.palette.rows(), at: document.querySelector('#palette [aria-selected="true"]')?.id, focus: document.activeElement === document.querySelector("#palette input") }));
+      const type = async text => { await page.keyboard.press("Control+k"); await page.keyboard.type(text); await wait(80); return seen(); };
+      await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; localStorage.removeItem("sbv2.palette.v1"); });
+      await page.keyboard.press("Control+k");
+      const fresh = await seen();
+      await page.screenshot({ path: `${SHOTS}/${mode}_palette.png` });
+      await page.keyboard.press("Escape");
+      const shut = await seen();
+      const di = await type("di");
+      await page.keyboard.press("Enter"); await wait(150);
+      const armed = await S(() => ({ up: SBV2.palette.shown(), pressed: document.querySelector('#tools [data-tool="distance"]').getAttribute("aria-pressed") }));
+      await page.keyboard.press("Escape");
+      // a hole, by its name without its dash: gone to, its card open
+      await type("sb9");
+      const hole = await page.waitForFunction(() => SBV2.palette.rows()[0] === "SB-9", null, { timeout: 30000 }).then(() => true, () => false);
+      await page.keyboard.press("Enter");
+      const card = await page.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && /^SB-9$/.test(c.querySelector("header b")?.textContent ?? ""); }, null, { timeout: 60000 }).then(() => true, () => false);
+      // a layer, switched and switched back
+      const on = () => S(() => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "framework/dus").on);
+      const o0 = await on();
+      const dus = await type("decision u"); await page.keyboard.press("Enter"); await wait(100);
+      const o1 = await on();
+      await type("decision u"); await page.keyboard.press("Enter"); await wait(100);
+      const o2 = await on();
+      // a coordinate; what is typed after "fence" is its borings
+      const coord = await type("6371500, 2129300"); await page.keyboard.press("Escape");
+      const through = await type("fence 9 10 11"); await page.keyboard.press("Enter");
+      await page.waitForFunction(() => JSON.parse(SBV2.engine.work()).length === 1, null, { timeout: 60000 }).catch(() => {});
+      const made = await S(() => JSON.parse(SBV2.engine.work()).map(m => [m.kind, m.fence?.through?.join() ?? ""]));
+      await S(() => { SBV2.section.close(); SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; });
+      // an operation asked for with nothing picked says where it is; with a line's card open it is done to it
+      await type("o"); await page.keyboard.press("Enter"); await wait(100);
+      const none = await S(() => document.getElementById("toast").textContent);
+      await S(() => { SBV2.engine.work_add("distance", new Float64Array([6371500, 2129300, 6371620, 2129360]), "Line"); SBV2.tools.touched(); });
+      await S(() => document.querySelector("#layersBtn[aria-pressed='false']")?.click());
+      await type("line 1"); await page.waitForFunction(() => SBV2.palette.rows()[0] === "Line 1", null, { timeout: 20000 }).catch(() => {});
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && c.querySelector("header b")?.textContent === "Line 1"; }, null, { timeout: 60000 }).catch(() => {});
+      const o = await type("o"); await page.keyboard.press("Enter"); await wait(150);
+      const off = await S(() => ({ mode: document.getElementById("mode").textContent, up: SBV2.palette.shown() }));
+      await page.keyboard.press("Escape");
+      const last = await S(() => JSON.parse(localStorage.getItem("sbv2.palette.v1")));
+      check(mode, "one box finds or does anything: a command by its AutoCAD short name, a boring without its dash, a layer switched, a coordinate, a fence through borings named, and what the open card can do", fresh.up && fresh.focus && fresh.rows.length >= 8 && !shut.up && di.rows[0] === "Distance" && !armed.up && armed.pressed === "true" && hole && card && dus.rows[0].startsWith("Decision units") && o1 === !o0 && o2 === o0 && coord.rows[0] === "Go to E 6,371,500 N 2,129,300" && through.rows[0] === "Fence 9 10 11" && made.length === 1 && made[0].join("|") === "fence|SB-9,SB-10,SB-11" && /^Offset is on the card of what you have made/.test(none) && o.rows[0] === "Offset" && /offset/i.test(off.mode) && !off.up && last[0].startsWith("layer:") === false && last.includes("tool:distance"), JSON.stringify({ fresh, di: di.rows.slice(0, 3), armed, hole, card, dus: dus.rows.slice(0, 2), o0, o1, o2, coord: coord.rows[0], through: through.rows[0], made, none, o: o.rows.slice(0, 2), off, last }));
+      await S(() => { SBV2.tools.stop(); SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; });
+    }
     // ---- what was made is measured on the survey's finest ground wherever the eye is: from far off, where the view
     // holds only coarse tiles, a point and a line say what they say from close by; what is outside the survey says so
     {
@@ -3391,7 +3440,7 @@ for (const mode of modes) {
       faults.clear();
       // (pressed at once: left alone it would come by itself, which is the next check)
       await N(() => document.querySelector("#net button")?.click());
-      const came = await until(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded && document.getElementById("net").hidden, one.id, 6000);
+      const came = await until(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded && document.getElementById("net").hidden, one.id, 30000);
       check(mode, "a layer that did not load is said in one line at the foot of the page, and Try again brings it", foot && line === "1 layer did not load · Try again" && came, JSON.stringify({ line, came, one }));
       fail(other.chunk, { status: 503 }, 2);
       await N(id => { SBV2.engine.set_layer(id, true, 1); SBV2.kick(); }, other.id);

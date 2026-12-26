@@ -4,6 +4,8 @@
 // draw and what data it wants. This file starts it, feeds it, passes it the
 // hand, and draws a frame only when something changed.
 
+import { attachPalette, findBtn } from "./palette.ts";
+import { commandsOf, placesOf, START } from "./commands.ts";
 import init, { Engine } from "./pkg/sbmm_web.js";
 import wasmUrl from "./pkg/sbmm_web_bg.wasm?url";
 import { causeOf, fetchInto, insist, LoadError, NoGraphics, settingsOf, sumOf, thisIs } from "./load.ts";
@@ -244,8 +246,17 @@ async function start(): Promise<void> {
   siteIs(extent && extent.length === 4 ? (extent as Box) : null);
   const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say });
 
+  // everything the page can find or do, from one box (Ctrl+K)
+  const lists = panel;
+  const hooks = { engine, tools, views, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists };
+  const palette = attachPalette(engine, {
+    commands: () => commandsOf(hooks), places: () => placesOf(hooks), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
+    fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
+  });
+  findBtn(palette);
+
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -301,7 +312,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },

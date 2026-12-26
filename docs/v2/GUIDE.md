@@ -13,6 +13,10 @@ Two builds, one app.
 
 `?gl` in the address forces WebGL2; `` ` `` shows frame times.
 
+## Find or do anything
+
+**Ctrl+K**, or the magnifier beside *Layers*. Type a command (its AutoCAD short name works: `DI`, `AA`, `O`, `ZE`), a layer to switch it, a boring, a well or a lot to go to it, or a coordinate. `fence 9 10 11` cuts the section through SB-9, SB-10 and SB-11. With a card open, what can be done to that thing is there too: `O` offsets the line it is of.
+
 ## Moving about
 
 The view, and the buttons at its right edge. Plan and 3D are one camera.

@@ -1,0 +1,135 @@
+// Everything the page can do, by name (palette.ts): each does what its button or its key does.
+//
+// The short names are the ones the current app's command line and AutoCAD give
+// the same thing (js/cmdline.js), so a hand that types DI, O or ZE need not learn others.
+
+import type { Engine } from "./pkg/sbmm_web.js";
+import type { Command } from "./palette.ts";
+import type { Ground, Wear } from "./ground.ts";
+import type { Known } from "./layers.ts";
+import type { StormDrawer } from "./storm.ts";
+import type { Tools } from "./tools.ts";
+import type { Views } from "./views.ts";
+import { OUTS, sendOut } from "./sendout.ts";
+
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean };
+type Hooks = {
+  engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
+  lock(): void; keys(): void; locate(): void; photo(): void;
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+};
+
+/** What the open card's buttons are to a hand that knows AutoCAD. */
+const CARD: Record<string, [string[], string]> = {
+  Offset: [["O"], "parallel copy"], Move: [["M"], ""], Copy: [["CO", "CP"], ""], Rotate: [["RO"], "turn"], Mirror: [["MI"], ""], Explode: [["X"], "take apart"], Join: [["J"], ""],
+  Delete: [["E", "DEL", "ERASE"], "remove"], Rename: [["REN"], "name"], "Edit shape": [["PE", "PEDIT"], "vertex grips points"], "Zoom to": [["ZO"], ""],
+  Volume: [["VOL"], "cut fill cubic yards base"], Pad: [["PAD", "GRADING"], "graded design balance"], Stands: [["STANDS"], "canopy trees clearing"], Sections: [["XS", "SEC"], "cross-sections stations"],
+};
+const OPS = ["Offset", "Move", "Copy", "Rotate", "Mirror", "Explode", "Join", "Volume", "Pad", "Sections"];
+
+const press = (sel: string) => document.querySelector<HTMLButtonElement>(sel)?.click();
+
+export function commandsOf(h: Hooks): Command[] {
+  const out: Command[] = [];
+  const tool = (what: string, name: string, short: string[], key: string, words = "", more: Partial<Command> = {}) =>
+    out.push({ id: `tool:${what}`, name, short, key, words, of: "Tool", lift: 3, run: () => press(`#tools [data-tool="${what}"]`), ...more });
+
+  // what the open card can do to the thing it is of
+  const card = document.getElementById("card")!;
+  const has = new Set<string>();
+  if (!card.hidden) {
+    const of = card.querySelector("header b")?.textContent ?? "";
+    for (const b of card.querySelectorAll<HTMLButtonElement>("header .go, .acts button, footer button")) {
+      const label = b.textContent?.trim() ?? "";
+      if (!label || b.disabled || !b.offsetParent || has.has(label)) continue;
+      has.add(label);
+      const [short, words] = CARD[label] ?? [[], ""];
+      out.push({ id: `card:${label}`, name: label, short, words: `${words} ${of}`, of, lift: 8, run: () => { if (b.isConnected) b.click(); } });
+    }
+  }
+  for (const label of OPS) if (!has.has(label)) {
+    const [short, words] = CARD[label]!;
+    out.push({ id: `pick:${label}`, name: label, short, words, of: label === "Volume" || label === "Pad" ? "an area's card" : label === "Sections" ? "a line's card" : "on what you have made", run: () => h.tools.say(`${label} is on the card of ${label === "Volume" || label === "Pad" ? "an area" : label === "Sections" ? "a line" : "what you have made"}: pick one first.`, 4200) });
+  }
+
+  tool("distance", "Distance", ["DI", "DIST", "L", "PL", "LINE"], "D", "measure length polyline profile");
+  tool("area", "Area", ["AA", "AREA", "POLY"], "A", "measure polygon acres volume");
+  tool("point", "Point", ["ID", "PO", "SPOT"], "P", "elevation spot marker");
+  tool("raindrop", "Raindrop", ["DROP", "FLOW"], "R", "water runs downhill drainage path");
+  tool("fence", "Fence", ["FENCE", "GEOSECTION"], "F", "section through borings subsurface fence diagram", { takes: "borings", run: rest => { if (rest) h.tools.fenceThrough(rest); else press('#tools [data-tool="fence"]'); } });
+  tool("boundary", "Trace a boundary", ["WAND", "CB", "TOE"], "B", "pile edge contour toe crest smart");
+  tool("dimension", "Dimension", ["DIM", "DAL"], "M", "annotate");
+  tool("text", "Text", ["DT", "MT", "TEXT"], "T", "label annotate note");
+  tool("redline", "Redline", ["INK", "MARKUP", "REVCLOUD"], "", "freehand sketch pencil");
+  out.push({ id: "photo", name: "Photograph", words: "picture camera gps field", of: "Tool", run: h.photo });
+  out.push({ id: "undo", name: "Undo", short: ["U"], key: "Ctrl+Z", of: "Edit", run: () => press("#undo") }, { id: "redo", name: "Redo", key: "Ctrl+Y", of: "Edit", run: () => press("#redo") });
+
+  // the analyses
+  const an = (id: string, name: string, short: string[], words: string, run: () => void, on?: boolean) => out.push({ id, name, short, words, of: "Analysis", lift: 2, run, ...(on === undefined ? {} : { on }) });
+  const layers = (JSON.parse(h.engine.layers()) as { groups: { id: string; label: string }[]; layers: Layer[] });
+  an("storm", "Design storm", ["RAIN", "RUNOFF"], "rainfall hydrology peak flow ponds curve number 25-year", () => void h.storm.open());
+  an("overtop", "Overtopping — Herman Impoundment", ["OVERTOP", "SPILL"], "freeboard water level stage storage pond", () => void h.panel.known().then(all => {
+    const k = all.find(p => p.name === "Herman Impoundment");
+    if (!k) return;
+    h.panel.visit(k);
+    const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
+    setTimeout(() => press2(60), 200);
+  }));
+  an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
+
+  // the view
+  const view = (id: string, name: string, key: string, words = "", short: string[] = []) => out.push({ id: `view:${id}`, name, key, words: `view ${words}`, short, of: "View", run: () => void h.views.standard(id) });
+  out.push({ id: "view:home", name: "Zoom to the whole site", short: ["ZE", "Z", "ZA"], key: "H", words: "extents home view fit", of: "View", lift: 1, run: () => press("#home") });
+  view("top", "Top: plan, north up", "1", "2D map straight down", ["PLAN"]);
+  view("iso", "Isometric", "6", "3D south-west", ["ISO"]);
+  view("n", "Looking north", "2"); view("e", "Looking east", "4"); view("s", "Looking south", "Shift+3"); view("w", "Looking west", "5");
+  out.push({ id: "view:tilt", name: "Plan or 3D", key: "3", words: "view tilt", of: "View", run: () => press("#tilt") });
+  out.push({ id: "view:round", name: "Fly around", words: "turn orbit view tour", of: "View", on: h.views.turning(), run: () => void h.views.round() });
+  out.push({ id: "view:locate", name: "Where I am", words: "position gps location device field", of: "View", run: h.locate });
+  for (const v of h.views.list()) out.push({ id: `saved:${v.name}`, name: v.name, words: "saved view", of: "Saved view", run: () => void h.views.go(v.name) });
+
+  // what the ground wears
+  const g = h.ground.said();
+  const WEARS: [Wear, string, string][] = [["photo", "Photograph", "orthophoto aerial imagery satellite"], ["relief", "Relief", "hillshade lidar shaded"], ["slope", "Slope", "steepness grade degrees"], ["aspect", "Facing", "aspect direction"], ["elevation", "Elevation", "height tint hypsometric"]];
+  for (const [w, name, words] of WEARS) out.push({ id: `wear:${w}`, name: `Ground: ${name.toLowerCase()}`, words, of: "Ground", on: g.wear === w, run: () => h.ground.set(w, h.ground.said().contours) });
+  out.push({ id: "wear:contours", name: "Contours on the ground", key: "C", words: "elevation lines", of: "Ground", on: g.contours, run: () => { const s = h.ground.said(); h.ground.set(s.wear, !s.contours); } });
+
+  // files
+  const file = (id: string, name: string, words: string, run: () => void, short: string[] = []) => out.push({ id: `file:${id}`, name, words, short, of: "File", run });
+  file("save", "Save what is here as a file", "session keep backup", () => h.tools.saveFile(), ["SAVE", "QSAVE"]);
+  const choose = (accept: string, then: (text: string, name: string) => void) => () => {
+    const pick = document.createElement("input");
+    pick.type = "file";
+    pick.accept = accept;
+    pick.onchange = () => { const f = pick.files?.[0]; if (f) void f.text().then(t => then(t, f.name)); };
+    pick.click();
+  };
+  file("open", "Open a file", "session dxf csv import load bring in", choose(".json,.dxf,.csv,application/json,text/csv", (t, name) => h.tools.open(t, name)), ["OPEN", "IMPORT"]);
+  file("table", "Bring in a table as a layer", "csv dataset points import coordinates", choose(".csv,.txt,text/csv", (t, name) => h.panel.datasets.open(t, name)));
+  file("report", "Report", "print pdf sheet", () => h.panel.print(), ["RPT", "PLOT", "PRINT"]);
+  for (const [what, label, , , tip] of OUTS) file(`out-${what}`, `Export ${label}`, `${tip} save out`, () => void sendOut(h.engine, h.kick, h.tools.say, what).then(did => { if (!did) h.tools.say("Nothing has been made yet to export."); }));
+
+  // the app
+  const app = (id: string, name: string, words: string, run: () => void, key = "", short: string[] = []) => out.push({ id: `app:${id}`, name, words, short, of: "App", run, ...(key ? { key } : {}) });
+  app("layers", "Layers", "panel legend", () => press("#layersBtn"), "L", ["LA"]);
+  app("keys", "Keys, gestures and settings", "help shortcuts offline idle lock", h.keys, "?", ["HELP"]);
+  app("lock", "Lock", "password sign out", h.lock, "", ["LOCK"]);
+
+  // every layer, switched here
+  for (const l of layers.layers) {
+    if (l.id.startsWith("mywork/")) continue;
+    const group = layers.groups.find(x => x.id === l.group)?.label ?? "";
+    out.push({ id: `layer:${l.id}`, name: l.label.replace(/\s*\(\d+\)$/, ""), words: `layer ${l.sub ?? ""} ${group}`, of: l.sub ?? group, on: l.on, lift: 1, run: () => {
+      h.panel.layer(l.id, !l.on);
+      h.tools.say(`${l.label.replace(/\s*\(\d+\)$/, "")} ${l.on ? "off" : "on"}`, 1600);
+    } });
+  }
+  return out;
+}
+
+/** Everything named, as rows to go to. */
+export const placesOf = async (h: Pick<Hooks, "panel">): Promise<Command[]> =>
+  (await h.panel.known()).map(k => ({ id: `place:${k.layer}|${k.i}`, name: k.name, of: k.of, words: k.of, run: () => h.panel.visit(k) }));
+
+/** What the box offers before anything has been done with it. */
+export const START = ["tool:distance", "tool:area", "tool:fence", "storm", "overtop", "wear:slope", "view:iso", "view:round", "file:open", "app:keys"];

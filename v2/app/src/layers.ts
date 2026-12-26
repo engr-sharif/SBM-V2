@@ -4,6 +4,7 @@
 // Everything here is read from the engine: the catalog declares each layer
 // once, and the panel, the chip and the card are three views of it.
 
+import { OUTS, sendOut } from "./sendout.ts";
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
@@ -145,7 +146,10 @@ const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_sf$/, "sq ft"], [/_yd3
 /** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
 const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "handles", "outfall"]);
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours } {
+/** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
+export type Known = { name: string; of: string; layer: string; i: number };
+
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -202,18 +206,17 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // fetched the first time something is searched for — so a well can be found in a layer that
   // has never been switched on
   let places: { layer: string; i: number; name: string; low: string }[] | null = null;
-  let asking = false;
   /** Why the places could not be read, when they could not. */
   let noPlaces = "";
-  const learnPlaces = async () => {
-    if (places || asking || noPlaces) return;
-    asking = true;
-    const got = await tried(stream.json<Record<string, string[]>>("names"));
-    asking = false;
-    if (!got.v) { noPlaces = got.why; if (noPlaces) render(); return; }
-    const by = got.v;
-    places = Object.entries(by).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
-    render();
+  let asking: Promise<void> | null = null;
+  const learnPlaces = (): Promise<void> => {
+    if (places || noPlaces) return Promise.resolve();
+    return (asking ??= tried(stream.json<Record<string, string[]>>("names")).then(got => {
+      asking = null;
+      if (!got.v) { noPlaces = got.why; if (noPlaces) render(); return; }
+      places = Object.entries(got.v).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
+      render();
+    }));
   };
   /** The storm network's own names for its conduits, by what a run calls them (a conduit's id, spaced): each one's
    *  name in the storm layers. Read once, from the two chunks a search and a conduit's card already read. */
@@ -435,21 +438,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               // out of the app: the same features, for a GIS, for CAD's neighbours, for a spreadsheet
               const out = el("div", "out");
               out.append(el("span", "", "Export"));
-              for (const [what, label, file, mime] of [["geojson", "GeoJSON", "sbmm_features_wgs84.geojson", "application/geo+json"], ["geojson-6418", "State Plane", "sbmm_features_stateplane_6418.geojson", "application/geo+json"], ["csv", "CSV", "sbmm_measurements.csv", "text/csv"], ["dxf", "DXF", "sbmm_features_stateplane.dxf", "application/dxf"]] as const) {
+              for (const [what, label, , , tip] of OUTS) {
                 const b = el("button", "", label);
-                b.title = what === "geojson" ? "GeoJSON in longitude and latitude (WGS84)" : what === "csv" ? "A table of what each measures" : what === "dxf" ? "A drawing (DXF R12) in State Plane feet, for AutoCAD or Civil 3D" : "GeoJSON in State Plane feet, EPSG:6418";
-                b.onclick = async () => {
-                  // a file's elevations are the survey's finest, whatever the view is looking at: what is still coming is waited for
-                  if (!engine.work_sure()) { b.disabled = true; await groundIn(); b.disabled = false; }
-                  if (!engine.work_sure()) tools.say("The finest ground under some of these did not load: their elevations are from a coarser grid.");
-                  const text = engine.work_export(what);
-                  if (!text) return;
-                  const a = el("a");
-                  a.href = URL.createObjectURL(new Blob([text], { type: mime }));
-                  a.download = file;
-                  a.click();
-                  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-                };
+                b.title = tip;
+                b.onclick = async () => { b.disabled = true; await sendOut(engine, kick, tools.say, what); b.disabled = false; };
                 out.append(b);
               }
               // and as a table here: a row a feature, with what it measures and what it carries (a CSV's own columns)
@@ -661,8 +653,6 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let subject: { f: Found; sig: string; pad: { holds(p: Made["pad"]): boolean } | null; again: () => void } | null = null;
   /** What of a made thing a card is drawn from, that somebody can change (not what the ground under it reads, which sharpens by itself; a pad is the card's own to change, and is asked of it). */
   const sigOf = (m: Made, f: Found): string => JSON.stringify([m.kind, m.name, m.at, m.pts, (m as { fence?: unknown }).fence, m.kind === "point" ? "" : m.text, m.kind === "text" ? m.rows : "", m.kind === "area" ? ringNow(f) : ""]);
-  /** The finest ground under what has been made, all in; or not, after a while. */
-  const groundIn = async () => { for (const t = performance.now(); !engine.work_sure() && performance.now() - t < 20_000;) { kick(); await new Promise(r => setTimeout(r, 80)); } };
   const follow = (ground = false) => {
     const s = subject;
     if (!s || card.hidden) return;
@@ -1632,5 +1622,17 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render, follow, table, tem, report: reportDoc, datasets, contours };
+  /** Every named place of the site and what the user has made, for a search outside this panel; and going to one. */
+  const known = async (): Promise<Known[]> => {
+    noPlaces = "";
+    await learnPlaces();
+    const by = new Map((JSON.parse(engine.layers()) as Tree).layers.map(l => [l.id, l]));
+    return [
+      ...tools.made().map((m, i) => ({ name: m.name, of: "yours", layer: WORK, i })),
+      ...(places ?? []).flatMap(p => { const l = by.get(p.layer); return l ? [{ name: p.name, of: l.label.replace(/\s*\(\d+\)$/, ""), layer: p.layer, i: p.i }] : []; }),
+    ];
+  };
+  const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
+  const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours, known, visit, layer, print: () => printDoc(reportDoc()) };
 }

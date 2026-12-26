@@ -1302,6 +1302,14 @@ network is silent for four seconds, and is never half of one build and half of
 another. The idle lock counts every tab, and the password works on a plain http
 address.
 
+**Find or do anything.** Ctrl+K, or the glass beside the layers' button: a command
+by its name, by the short name AutoCAD and the current app's command line give it, or
+by what an engineer would call it (`rank.ts`); a layer, switched there; anything named,
+gone to, however its name is typed ("sb9" is SB-9, and SB-09, another hole, is offered
+under it); a coordinate; borings after "fence"; and what the open card can do to the
+thing it is of. What was done last is offered first. No row has a rule of its own: each
+does what its button or its key does (`commands.ts`).
+
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same
 jobs in Rust, and compares value by value: volumes, contours, sections, pads, wand
