@@ -34,16 +34,16 @@ fn streaks(d: vec3<f32>, r: f32, apart: f32, px: f32) -> f32 {
     let u = (atan2(d.y, d.x) / 6.2831853 + 0.5) * round + up * 0.10 / apart;
     let col = floor(u);
     let own = toss(vec2<f32>(col, r * 17.0));
-    let long = 5.5;
-    let v = up / long + own.x * 9.0 + G.rain.y * (4.6 + 1.6 * own.y);
+    let long = 3.2;
+    let v = up / long + own.x * 9.0 + G.rain.y * (7.5 + 2.5 * own.y);
     let drop = toss(vec2<f32>(col + 311.0 * r, floor(v)));
     if (drop.x > G.rain.x) { return 0.0; }
     // a drop is thin, and falls a foot or two while it is looked at
-    let half = 0.011 * (0.7 + 0.6 * drop.y);
+    let half = 0.006 * (0.6 + 0.6 * drop.y);
     let wide = max(half, px * r * 0.75);
     let x = (u - col - 0.25 - 0.5 * drop.z) * apart;
     let y = (fract(v) - 0.5) * long / (0.6 + 0.8 * drop.y);
-    return min(half / wide, 1.0) * (1.0 - smoothstep(0.35, 1.0, abs(x) / wide)) * (1.0 - smoothstep(0.35, 1.15, abs(y)));
+    return min(half / wide, 1.0) * (1.0 - smoothstep(0.35, 1.0, abs(x) / wide)) * (1.0 - smoothstep(0.35, 1.15, abs(y))) * (0.45 + 0.55 * drop.z);
 }
 
 @fragment
@@ -56,12 +56,12 @@ fn fs(i: RainOut) -> @location(0) vec4<f32> {
     let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
     let px = 2.0 * length(G.cam_u.xyz) / G.fog.w;
     var clear = 1.0;
-    var r = 5.0;
-    for (var k = 0; k < 5; k++) {
+    var r = 8.0;
+    for (var k = 0; k < 6; k++) {
         if (ground <= 0.0 || r / max(level, 0.05) * ahead < ground) {
-            clear *= 1.0 - streaks(d, r, 0.10 + 0.05 * r, px) * 0.62;
+            clear *= 1.0 - streaks(d, r, 0.22 + 0.022 * r, px) * 0.75;
         }
-        r *= 1.75;
+        r *= 1.7;
     }
     // (looked straight down on, they come together to a point: they are let go before that)
     let a = (1.0 - clear) * smoothstep(0.12, 0.45, level) * G.rain.w;

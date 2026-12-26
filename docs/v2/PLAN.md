@@ -1415,7 +1415,7 @@ is a map. A renderer in software starts with a clear sky.
 **Rain** (`rain.rs`) is the fourth sky, and comes by itself with a storm being watched,
 as hard as it fell at that hour against its hardest: the sky closes over, the photograph
 goes dark with wet, distance is lost sooner, water shows rings from near, and streaks
-fall on five cylinders round the eye, each hidden by what stands nearer than it. No
+fall on six cylinders round the eye, each hidden by what stands nearer than it. No
 depth is read off it.
 
 **Water that stands is a level, not a mesh** (`ponds.rs`). A pixel of ground under the
