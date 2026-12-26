@@ -30,7 +30,7 @@ type Series = { step_h: number | null; q: (number | null)[] | null };
 type Catchment = Series & { id: string; name: string; kind: string | null; area_ac: number; cn: number; c: number; q_in: number; volume_acft: number; tc_min: number; path_ft: number; rational_cfs: number | null; i_inhr: number | null; peak_cfs: number; t_peak_h: number; tc: { kind: string; length_ft: number; slope_pct: number; t_min: number; cover: string | null }[] };
 /** `catchment_ac`: the ground whose water meets this pond before any other that is routed; `above`: the routed ponds that send it theirs. */
 type Pond = { name: string; catchment_ac: number; own_acft: number; above_acft: number; above: string[]; held_acft: number; out_acft: number; rim_into: string | null; needs: { cfs: number; in: number; said: string } | null; inflow_acft: number; inflow_peak_cfs: number; start_ft: number; peak_ft: number; peak_t_h: number; rise_ft: number; rim_ft: number; conduit_ft: number | null; conduit: string | null; overtops: boolean; through_conduit: boolean; peak_out_cfs: number; balance_pct: number; into: string | null; step_h: number; level: number[] };
-type Run = { id: string; name: string; ari: number; hours: number; p_in: number; site: Series & { area_ac: number; cn: number; volume_acft: number; peak_cfs: number; t_peak_h: number }; catchments: Catchment[]; ponds: Pond[]; goes: { class: string; name: string; acres: number; volume_acft: number }[]; /** The site's peak were the same rain to fall otherwise in time. */ peaks: { dist: string; peak_cfs: number; t_peak_h: number; table_h?: [number, number] }[] };
+type Run = { id: string; name: string; ari: number; hours: number; p_in: number; /** The share of the rain fallen at even steps of its length. */ rain?: number[]; site: Series & { area_ac: number; cn: number; volume_acft: number; peak_cfs: number; t_peak_h: number }; catchments: Catchment[]; ponds: Pond[]; goes: { class: string; name: string; acres: number; volume_acft: number }[]; /** The site's peak were the same rain to fall otherwise in time. */ peaks: { dist: string; peak_cfs: number; t_peak_h: number; table_h?: [number, number] }[] };
 export type Storms = { provisional: boolean; source: string; distribution: string; default: string; drains: boolean; grid_ft: number; labels_ft: number; assumptions: Record<string, number | string | null>; cover: { key: string; name: string; acres: number; cn: number | null; hsg: string | null; c: number | null }[]; storms: Run[] };
 /** How the rain of a storm of one's own falls in time, and what its soils are taken as: the job's own words for them, and ours. */
 export const DISTS: [string, string][] = [["IA", "Type IA"], ["I", "Type I"], ["nested", "nested"], ["uniform", "uniform"]];
@@ -58,7 +58,7 @@ export function compare(runs: Run[]): { head: string[]; rows: string[][] } {
   };
 }
 
-export type StormDrawer = { open(id?: string): Promise<void>; close(): void; shown(): string | null; data(): Storms | null; /** Run a storm of one's own and show it; the reason, in words, when it cannot be. */ own(o: Own): Promise<string>; /** Every storm there is to show: the pack's, then one's own. */ all(): Run[]; compare(on: boolean): void };
+export type StormDrawer = { open(id?: string): Promise<void>; close(): void; /** The storms fetched, without the drawer: "", or why there are none. */ load(): Promise<string>; shown(): string | null; data(): Storms | null; /** Run a storm of one's own and show it; the reason, in words, when it cannot be. */ own(o: Own): Promise<string>; /** Every storm there is to show: the pack's, then one's own. */ all(): Run[]; compare(on: boolean): void };
 
 const f = (v: number | null | undefined, d: number): string => (v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const esc = (s: string): string => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -168,7 +168,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     `<select class="dist" aria-label="How the rain falls in time" title="How the rain falls in time">${DISTS.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select>` +
     `<select class="soil" aria-label="Soil group" title="The hydrologic soil group the curve numbers are read for">${SOILS.map(([v, n]) => `<option value="${v}">${n}</option>`).join("")}</select>` +
     `<button class="run" type="submit" title="Run this storm over the same catchments, cover and ponds">Run</button></form>` +
-    `<span class="what"></span><button class="cmp" aria-pressed="false" title="Every storm side by side: what runs off, the peak, and how high each pond comes">Compare</button>` +
+    `<span class="what"></span><button class="watch" title="This storm over the site, by the clock: the rain, what runs off, the ponds coming up">Watch</button><button class="cmp" aria-pressed="false" title="Every storm side by side: what runs off, the peak, and how high each pond comes">Compare</button>` +
     `<button class="csv" title="This storm as a table">CSV</button><button class="close" title="Close" aria-label="Close">×</button></header><div class="body"></div>`;
   document.body.append(el);
   const [pick, what, body] = [el.querySelector<HTMLSelectElement>("select.which")!, el.querySelector<HTMLElement>(".what")!, el.querySelector<HTMLElement>(".body")!];
@@ -219,6 +219,15 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     if (el.hidden) return;
     el.hidden = true;
     document.body.classList.remove("sectioned");
+  };
+  /** The storms, fetched once without the drawer; "" or why there are none. */
+  const load = async (): Promise<string> => {
+    if (!data) {
+      const got = await tried(stream.json<Storms>(KEY));
+      data = got.v;
+      why = data ? "" : got.why || "No design storm in this pack.";
+    }
+    return why;
   };
   const open = async (id?: string): Promise<void> => {
     document.dispatchEvent(new CustomEvent(DRAWER, { detail: "storm" }));
@@ -280,6 +289,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   };
   const setCompare = (on: boolean) => { comparing = on; cmp.setAttribute("aria-pressed", String(on)); paint(); };
   cmp.onclick = () => setCompare(!comparing);
+  el.querySelector<HTMLElement>(".watch")!.onclick = () => { if (cur) document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "storm", id: cur.id } })); };
   el.querySelector<HTMLElement>(".close")!.onclick = close;
   el.querySelector<HTMLElement>(".csv")!.onclick = () => {
     if (!data || !cur) return;
@@ -293,5 +303,5 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   document.addEventListener(STORM, () => { if (el.hidden) void open(); else close(); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) { close(); e.stopPropagation(); } }, true);
   addEventListener("resize", () => { if (!el.hidden) paint(); });
-  return { open, close, shown: () => (el.hidden ? null : cur?.id ?? null), data: () => data, own, all, compare: setCompare };
+  return { open, close, load, shown: () => (el.hidden ? null : cur?.id ?? null), data: () => data, own, all, compare: setCompare };
 }

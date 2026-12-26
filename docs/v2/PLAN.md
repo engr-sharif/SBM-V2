@@ -317,8 +317,8 @@ builder: the ground each tree stands on, read from the survey's own grids, so
 the view stands a tree up without asking the ground for anything (12 trees
 have no surveyed ground under them and are left out; `--verify` reads every
 tree back against the table and its ground against the grids, to 0.02 ft).
-A tree is one instance of one of nine small meshes — three forms at three
-levels of detail, generated, at most 90 triangles — in a buffer written once,
+A tree is one instance of one of twelve small meshes — three forms at four
+levels of detail, generated — in a buffer written once,
 in the order of 512-ft cells of ground; a frame picks a level for each cell in
 view by its distance and draws that cell's trees of each form: a few hundred
 small draws and nothing uploaded. The colour is the current app's one rule,
@@ -391,9 +391,33 @@ kernel traces from the furthest cell down to the outlet. It is one number in
 the catalog and a clock in the frame's globals: nothing is uploaded and no
 geometry is made, where the current app keeps a particle buffer per route.
 The view asks for a frame every other refresh only while such a line is
-drawn and *Moving water* is on; it is off where the renderer is software or
+drawn and *Wind and moving water* is on; it is off where the renderer is software or
 the system asks for less motion, and then each is the still line it was, to
 the pixel. With it off, or nothing to move, a view at rest draws nothing.
+
+**Close to the ground.** A photograph runs out a few hundred feet up; under
+that the ground used to be a blur painted on a hill. Three things take over,
+and none of them is surveyed, offered under the pointer, or in a plan view.
+*The grain*: the shader puts back the sizes of lump the photograph has no room
+for — from a few of its pixels down to a few of the view's — by the kind of
+ground the land cover says it is (tufts on grass, lumps lit from the
+photograph's sun on soil, waste and gravel, next to nothing on a road), as a
+factor about one, so the ground is no lighter for it. *What grows*: grass,
+weeds and small stones, planted on lattices fixed to the world in three rings
+about the eye out to 330 ft (`sbmm-core/src/meadow.rs`, `meadow.wgsl`). An
+instance is a cell and everything about it is worked out in the vertex shader
+from the cell's own number — what grows there, how tall, which way it leans —
+in the photograph's own colour at its root, so a hillside of it is the
+photograph's hillside with a nap; all that is uploaded is a map of the ground
+round the eye, and of that only the strip the eye has moved into. Lines and
+symbols are laid over the grass as over the ground. *Trees from beside them*:
+a fourth level of detail with a forked trunk, limbs, and masses of leaf with
+sky between; every crown is pushed about by waves of its own, so no two are
+alike, and leaves a few feet from the eye are let through when it stands in
+one. A wind stirs trees and grass while the view is in use and dies down
+nine seconds after: a view left alone is drawn to its last sample and rests.
+The shapes are designed in a native previewer and every shader is read,
+checked and translated to WebGL2 natively before a browser sees it.
 
 **The sun.** A small dome in the layers panel is the sky seen from above,
 north up, with the sun as a dot to drag (or to turn and raise with the arrow
@@ -1265,7 +1289,11 @@ shell of leaf clusters, each a small card cut from one picture made at start-up
 from numbers; a renderer in software draws the plain shapes. Still water has the
 sky in it: ten bodies EA mapped, each at the lidar's own flat return (the pack
 carries outline and level), the shore where the ground rises through that level,
-the photograph's colour under it. Nearer than the photograph was taken from, it is
+the photograph's colour under it. It mirrors the site too: a ray off the water is
+walked over a map of the survey's 16-ft ground and the crowns that stand on it,
+and what it meets is seen in the photograph's own colour, the hill first and the
+tree on it. The wind lies on it in patches, ruffled here and still there; the
+ground a foot over it is damp; and Clear Lake is greener towards the shore. Nearer than the photograph was taken from, it is
 read by a cubic rather than a straight line; where one level of it gives way to
 the next the two are mixed.
 

@@ -5,6 +5,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Command } from "./palette.ts";
+import type { Past } from "./past.ts";
 import type { Ground, Wear } from "./ground.ts";
 import type { Known } from "./layers.ts";
 import type { StormDrawer } from "./storm.ts";
@@ -14,7 +15,7 @@ import { OUTS, sendOut } from "./sendout.ts";
 
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean };
 type Hooks = {
-  engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
+  engine: Engine; tools: Tools; views: Views; ground: Ground; past: Past; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
   panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
 };
@@ -75,6 +76,10 @@ export function commandsOf(h: Hooks): Command[] {
     const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
     setTimeout(() => press2(60), 200);
   }));
+  const see = (id: string, name: string, words: string, what: string) => an(id, name, [], `watch animation play movie ${words}`, () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what } })));
+  see("watch:fill", "Watch — the impoundment fills", "herman overtopping water level rising spill", "fill");
+  see("watch:storm", "Watch — a storm over the site", "rain runoff ponds hydrograph", "storm");
+  if (h.panel.cap.any()) see("watch:cap", "Watch — the Northwest Pit filled and capped", "lifts construction sequence fill volume nw pit", "cap");
   if (h.panel.cap.any()) an("cap", "Northwest Pit cap — the design", ["CAP"], "nw pit cover fill concept r8 r7 parameters volume", () => h.panel.showCap());
   an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
 
@@ -95,6 +100,11 @@ export function commandsOf(h: Hooks): Command[] {
   const WEARS: [Wear, string, string][] = [["photo", "Photograph", "orthophoto aerial imagery satellite"], ["relief", "Relief", "hillshade lidar shaded"], ["slope", "Slope", "steepness grade degrees"], ["aspect", "Facing", "aspect direction"], ["elevation", "Elevation", "height tint hypsometric"]];
   for (const [w, name, words] of WEARS) out.push({ id: `wear:${w}`, name: `Ground: ${name.toLowerCase()}`, words, of: "Ground", on: g.wear === w, run: () => h.ground.set(w, h.ground.said().contours) });
   out.push({ id: "wear:contours", name: "Contours on the ground", key: "C", words: "elevation lines", of: "Ground", on: g.contours, run: () => { const s = h.ground.said(); h.ground.set(s.wear, !s.contours); } });
+
+  if (h.past.any()) {
+    out.push({ id: "past", name: "The site through time", short: ["TIME", "YEARS", "HISTORY"], key: "Y", words: "earlier historic aerial photographs 1958 past years naip compare swipe", of: "Ground", lift: 1, on: h.past.isOpen(), run: () => h.past.toggle() });
+    out.push({ id: "past:compare", name: "Compare two photographs", short: ["SWIPE"], words: "past years split line then and now before after", of: "Ground", run: () => void h.past.open().then(ok => { if (ok) h.past.compare(true); }) });
+  }
 
   // files
   const file = (id: string, name: string, words: string, run: () => void, short: string[] = []) => out.push({ id: `file:${id}`, name, words, short, of: "File", run });

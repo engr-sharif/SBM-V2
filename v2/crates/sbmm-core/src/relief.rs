@@ -23,6 +23,34 @@ pub struct Relief {
     pub z: Vec<f32>,
 }
 
+/// What water mirrors is held as feet over this, so that a half float has it to a quarter of a foot; and what a place
+/// with no ground is given.
+pub const MIRROR_ZERO: f32 = 1700.0;
+pub const MIRROR_NONE: f32 = -20_000.0;
+
+impl Relief {
+    /// What water mirrors: at each node the ground, and the top of what stands there — a crown is a dome over its
+    /// tree's radius — both as feet over `MIRROR_ZERO`.
+    pub fn mirror(&self, trees: &[crate::trees::Tree]) -> Vec<[f32; 2]> {
+        let mut out: Vec<[f32; 2]> = self.z.iter().map(|z| if z.is_nan() { [MIRROR_NONE; 2] } else { [z - MIRROR_ZERO; 2] }).collect();
+        for t in trees {
+            let (i, j) = ((t.x - self.origin[0]) / self.cell, (t.y - self.origin[1]) / self.cell);
+            // (a crown narrower than a cell still stands in the one it is in)
+            let r = (t.r as f64 / self.cell).max(0.71);
+            for y in (j - r).ceil().max(0.0) as usize..=((j + r).floor().max(0.0) as usize).min(self.h - 1) {
+                for x in (i - r).ceil().max(0.0) as usize..=((i + r).floor().max(0.0) as usize).min(self.w - 1) {
+                    let d = ((x as f64 - i).powi(2) + (y as f64 - j).powi(2)).sqrt() / r;
+                    let m = &mut out[y * self.w + x];
+                    if d < 1.0 && m[0] > MIRROR_NONE {
+                        m[1] = m[1].max(m[0] + t.h * (1.0 - 0.45 * (d * d) as f32));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Far under any ground: what a place no shadow reaches is given.
 const NONE: f32 = -1.0e6;
 
@@ -283,5 +311,19 @@ mod tests {
             let back = if e == 0 { 0.0 } else { (1.0 + m / 1024.0) * 2.0f32.powi(e - 15) } * if s == 1 { -1.0 } else { 1.0 };
             assert!((back - v).abs() <= v.abs() * 0.001, "{v} -> {back}");
         }
+    }
+
+    #[test]
+    fn water_mirrors_the_ground_and_the_trees_that_stand_on_it() {
+        let mut r = Relief { origin: [1000.0, 2000.0], cell: 16.0, w: 9, h: 7, z: vec![1400.0; 63] };
+        r.z[0] = f32::NAN;
+        let tree = |x, y, h, rad| crate::trees::Tree { x, y, z: 1400.0, h, r: rad, form: 0, tint: [0; 3], src: 0, id: 1 };
+        let m = r.mirror(&[tree(1064.0, 2048.0, 60.0, 20.0), tree(1100.0, 2010.0, 30.0, 3.0), tree(1.0, 1.0, 50.0, 10.0), tree(1000.0, 2000.0, 50.0, 10.0)]);
+        assert_eq!(m[0], [MIRROR_NONE; 2], "nothing stands where there is no ground");
+        assert_eq!(m[3 * 9 + 4], [-300.0, -240.0], "over its stem, the tree's own height");
+        let beside = m[3 * 9 + 5];
+        assert!(beside[0] == -300.0 && beside[1] > -275.0 && beside[1] < -250.0, "a crown is a dome: {beside:?}");
+        assert_eq!(m[3 * 9 + 6], [-300.0; 2], "and ends");
+        assert_eq!(m.iter().filter(|m| m[1] > m[0]).count(), 7, "five nodes under the one crown and two under the other");
     }
 }

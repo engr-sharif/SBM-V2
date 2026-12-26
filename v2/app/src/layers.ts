@@ -14,6 +14,7 @@ import { askOf, boxOf, byName as isByName, choices, fillChoices, capNow, padsNow
 import type { Sheets } from "./sheets.ts";
 import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
+import { pastSaid, signPast } from "./past.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
@@ -932,6 +933,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       g.fillText("Mo Sharif - Jacobs 2026", c.width - 9, c.height - 9);
       g.fillStyle = "rgba(255,255,255,0.8)";
       g.fillText("Mo Sharif - Jacobs 2026", c.width - 10, c.height - 10);
+      signPast(g, c.width, c.height, 1);
       figure = c.toDataURL("image/jpeg", 0.88);
     } catch { /* a view that cannot be read is left off the sheet */ }
     const cam = engine.camera();
@@ -948,7 +950,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (design) says.push(design);
     return reportHtml({
       title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
-      caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,
+      caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet${pastSaid() ? ` · ${pastSaid()}` : ""}`,
       items, says,
     });
   };
@@ -1041,6 +1043,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         stageOn(got, s);
       };
       range.oninput = paint;
+      const fill = el("button", "", "Watch it fill");
+      fill.title = "The water rising on the view from where it stands to its first way out and its rim";
+      fill.onclick = () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "fill", ring, name: water } }));
+      acts.append(fill);
       const lift = el("div", "stage");
       lift.append(range, said);
       // the stage table as a chart: storage and area against the level, the ways out and the surveyed levels marked,
@@ -1729,6 +1735,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       b.onclick = () => { tools.setBroken(id, !tools.water().broken.includes(id)); paint(); };
       paint();
       table.append(el("dt", "", "For a raindrop"), said);
+      // how it lies in the ground, and which of that was measured
+      const lies = engine.pipe(id);
+      if (lies) {
+        const q = JSON.parse(lies) as { size_ft: number; size_known: boolean; depth_known: boolean; from_ft: number; to_ft: number; cover_ft: number };
+        table.append(el("dt", "", "Invert, in to out"), el("dd", "", `${n2(q.from_ft)} to ${n2(q.to_ft)} ft${q.depth_known ? "" : " · not surveyed"}`));
+        if (!q.depth_known || !q.size_known) table.append(el("dt", "", "Drawn in 3D"), el("dd", "", [q.depth_known ? "" : `under ${q.cover_ft} ft of cover, falling all the way`, q.size_known ? "" : `${Math.round(q.size_ft * 12)} in across`].filter(Boolean).join(" · ") + ", assumed"));
+      }
       // what it can carry flowing full, or what is not yet surveyed that would say
       const carries = (): Promise<void> => pipes().then(all => {
         const c = all.conduits.find(c => c.id === id);

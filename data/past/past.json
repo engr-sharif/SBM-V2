@@ -1,0 +1,640 @@
+{
+ "what": "Earlier photographs of the site, on its own lattice (EPSG:6418, US survey feet, origin 6368100, 2122800). Made by tools/past/build_past.py; the pack carries the tiles as they are.",
+ "tile_px": 512,
+ "top_level": 6,
+ "tiles": "<id>.sbpk: the pack's bundle format; key z/x/y, a tile of 256 * 2^z ft from the lattice's south-west corner, 512 pixels a side",
+ "photographs": [
+  {
+   "id": "past1958",
+   "label": "1958",
+   "date": "1958-08-26",
+   "what": "black-and-white film, 1:20,000",
+   "source": "U.S. Department of Agriculture aerial survey of Lake County (flight CVM), frame 9V-51",
+   "by": "USDA",
+   "via": "film scanned at 600 dpi and offered for free download by the UCSB Library, Geospatial Collection",
+   "licence": "Public domain: a work of the United States government",
+   "native": "2.8 ft a scan pixel",
+   "urls": [
+    "https://mil.library.ucsb.edu/ap_images/cvm-1958/cvm-1958_9v-51.tif"
+   ],
+   "frames": [
+    "cvm-1958_9v-51"
+   ],
+   "camera": [
+    {
+     "frame": "cvm-1958_9v-51",
+     "places": 1072,
+     "median_ft": 2.8,
+     "p90_ft": 6.2,
+     "warp_places": 1054,
+     "warp_ft": 4.3,
+     "after_median_ft": 2.3,
+     "after_p90_ft": 5.3
+    }
+   ],
+   "within_ft": 5.5,
+   "placed": "laid on the lidar ground through its camera (1,054 places, nine in ten within 5.5 ft), then moved +2.3 ft east, +2.4 ft north by what is flat on the ground",
+   "registration": {
+    "against": "NAIP 2022 as placed, on open ground, 72-pixel places",
+    "as_solved": {
+     "places": 559,
+     "together": 94,
+     "east_ft": -2.3,
+     "north_ft": -2.4
+    },
+    "done": "moved +2.3 ft east, +2.4 ft north",
+    "as_shown": {
+     "places": 550,
+     "together": 91,
+     "east_ft": 0.1,
+     "north_ft": -0.2
+    }
+   },
+   "tone": "each band's darkest and lightest half per cent of the site taken to near black and white",
+   "ground_without_picture_pct": 0.0,
+   "file": "past1958.sbpk",
+   "tiles": 87,
+   "bytes": 2047852,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past1987",
+   "label": "1987",
+   "date": "1987-07-12",
+   "what": "colour-infrared film, 1:40,000: living leaves are red",
+   "source": "National Aerial Photography Program (NAPP), U.S. Geological Survey, frame 523-97",
+   "by": "USGS",
+   "via": "film scanned at 300 dpi and offered for free download by the UCSB Library, Geospatial Collection",
+   "licence": "Public domain: a work of the United States government",
+   "native": "11 ft a scan pixel",
+   "urls": [
+    "https://mil.library.ucsb.edu/ap_images/napp/napp_523-97.tif"
+   ],
+   "frames": [
+    "napp_523-97"
+   ],
+   "camera": [
+    {
+     "frame": "napp_523-97",
+     "places": 1989,
+     "median_ft": 3.5,
+     "p90_ft": 7.8,
+     "warp_places": 4197,
+     "warp_ft": 15.7,
+     "after_median_ft": 3.7,
+     "after_p90_ft": 8.2
+    }
+   ],
+   "within_ft": 8.5,
+   "placed": "laid on the lidar ground through its camera (4,197 places, nine in ten within 8.5 ft), then moved -1.8 ft east, -0.5 ft north by what is flat on the ground",
+   "registration": {
+    "against": "NAIP 2022 as placed, on open ground, 72-pixel places",
+    "as_solved": {
+     "places": 620,
+     "together": 73,
+     "east_ft": 1.8,
+     "north_ft": 0.5
+    },
+    "done": "moved -1.8 ft east, -0.5 ft north",
+    "as_shown": {
+     "places": 601,
+     "together": 71,
+     "east_ft": -0.0,
+     "north_ft": 0.1
+    }
+   },
+   "tone": "each band's darkest and lightest half per cent of the site taken to near black and white",
+   "ground_without_picture_pct": 0.0,
+   "file": "past1987.sbpk",
+   "tiles": 29,
+   "bytes": 514607,
+   "pixel_ft": 4.0
+  },
+  {
+   "id": "past1993",
+   "label": "1993",
+   "date": "1993-07-10",
+   "what": "black-and-white film, 1:40,000",
+   "source": "National Aerial Photography Program (NAPP), U.S. Geological Survey, frames 6361-51 and 6361-49",
+   "by": "USGS",
+   "via": "film scanned at 600 dpi and offered for free download by the UCSB Library, Geospatial Collection",
+   "licence": "Public domain: a work of the United States government",
+   "native": "5.6 ft a scan pixel",
+   "urls": [
+    "https://mil.library.ucsb.edu/ap_images/napp-2c/napp-2c_6361-51.tif",
+    "https://mil.library.ucsb.edu/ap_images/napp-2c/napp-2c_6361-49.tif"
+   ],
+   "frames": [
+    "napp-2c_6361-51",
+    "napp-2c_6361-49"
+   ],
+   "camera": [
+    {
+     "frame": "napp-2c_6361-51",
+     "places": 1372,
+     "median_ft": 6.5,
+     "p90_ft": 15.7,
+     "warp_places": 2088,
+     "warp_ft": 18.1,
+     "after_median_ft": 6.0,
+     "after_p90_ft": 15.4
+    },
+    {
+     "frame": "napp-2c_6361-49",
+     "places": 1087,
+     "median_ft": 4.5,
+     "p90_ft": 11.1,
+     "warp_places": 2096,
+     "warp_ft": 25.7,
+     "after_median_ft": 4.4,
+     "after_p90_ft": 13.2
+    }
+   ],
+   "within_ft": 15.5,
+   "placed": "laid on the lidar ground through its camera (2,088 places, nine in ten within 15.5 ft), then moved +19.5 ft east, -4.6 ft north by what is flat on the ground",
+   "registration": {
+    "against": "NAIP 2022 as placed, on open ground, 72-pixel places",
+    "as_solved": {
+     "places": 1100,
+     "together": 267,
+     "east_ft": -19.5,
+     "north_ft": 4.6
+    },
+    "done": "moved +19.5 ft east, -4.6 ft north",
+    "as_shown": {
+     "places": 1074,
+     "together": 260,
+     "east_ft": -0.1,
+     "north_ft": -0.1
+    }
+   },
+   "tone": "each band's darkest and lightest half per cent of the site taken to near black and white",
+   "ground_without_picture_pct": 0.0,
+   "file": "past1993.sbpk",
+   "tiles": 29,
+   "bytes": 632672,
+   "pixel_ft": 4.0
+  },
+  {
+   "id": "past1998",
+   "label": "1998",
+   "date": "1998-08-26",
+   "what": "black-and-white film, 1:40,000",
+   "source": "National Aerial Photography Program (NAPP), U.S. Geological Survey, frames 10530-116 and 10530-118",
+   "by": "USGS",
+   "via": "film scanned at 600 dpi and offered for free download by the UCSB Library, Geospatial Collection",
+   "licence": "Public domain: a work of the United States government",
+   "native": "5.4 ft a scan pixel",
+   "urls": [
+    "https://mil.library.ucsb.edu/ap_images/napp-3c/napp-3c_10530-116.tif",
+    "https://mil.library.ucsb.edu/ap_images/napp-3c/napp-3c_10530-118.tif"
+   ],
+   "frames": [
+    "napp-3c_10530-116",
+    "napp-3c_10530-118"
+   ],
+   "camera": [
+    {
+     "frame": "napp-3c_10530-116",
+     "places": 2361,
+     "median_ft": 4.3,
+     "p90_ft": 7.9,
+     "warp_places": 3516,
+     "warp_ft": 9.7,
+     "after_median_ft": 3.4,
+     "after_p90_ft": 6.9
+    },
+    {
+     "frame": "napp-3c_10530-118",
+     "places": 2158,
+     "median_ft": 3.6,
+     "p90_ft": 7.8,
+     "warp_places": 3478,
+     "warp_ft": 11.4,
+     "after_median_ft": 3.2,
+     "after_p90_ft": 7.1
+    }
+   ],
+   "within_ft": 7.5,
+   "placed": "laid on the lidar ground through its camera (3,516 places, nine in ten within 7.5 ft), then moved +5.7 ft east, +2.6 ft north by what is flat on the ground",
+   "registration": {
+    "against": "NAIP 2022 as placed, on open ground, 72-pixel places",
+    "as_solved": {
+     "places": 1832,
+     "together": 894,
+     "east_ft": -5.7,
+     "north_ft": -2.6
+    },
+    "done": "moved +5.7 ft east, +2.6 ft north",
+    "as_shown": {
+     "places": 1831,
+     "together": 895,
+     "east_ft": -0.1,
+     "north_ft": 0.1
+    }
+   },
+   "tone": "each band's darkest and lightest half per cent of the site taken to near black and white",
+   "ground_without_picture_pct": 0.0,
+   "file": "past1998.sbpk",
+   "tiles": 29,
+   "bytes": 680667,
+   "pixel_ft": 4.0
+  },
+  {
+   "id": "past2005",
+   "label": "2005",
+   "date": "2005-06-22",
+   "what": "natural colour, 1 m",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "California Department of Fish and Wildlife image service (the pixels it holds, unresampled)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "1 m",
+   "files": [
+    "n_3912259_se_10_1_20050622.tif"
+   ],
+   "urls": [
+    "https://gis.wildlife.ca.gov/images/rest/services/Base_Remote_Sensing/NAIP_2005/ImageServer"
+   ],
+   "within_ft": 7.0,
+   "placed": "moved -5.4 ft east, +3.5 ft north at the middle of the site, and evenly more or less across it (+4.6, -4.1 per 4,850 ft east; +4.0, -7.4 per 4,450 ft north); of 118 places on open ground compared with the survey's photograph, nine in ten within 7 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 122,
+     "east_ft": 7.79,
+     "north_ft": -7.57,
+     "spread_ft": [
+      3.59,
+      4.73
+     ],
+     "within_5ft": 0.58
+    },
+    "done": "moved -5.4 ft east, +3.5 ft north at the middle of the site, and evenly more or less across it (+4.6, -4.1 per 4,850 ft east; +4.0, -7.4 per 4,450 ft north)",
+    "as_shown": {
+     "places": 118,
+     "east_ft": -0.16,
+     "north_ft": 0.18,
+     "spread_ft": [
+      3.37,
+      2.54
+     ],
+     "within_5ft": 0.75
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2005.sbpk",
+   "tiles": 87,
+   "bytes": 1290908,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2009",
+   "label": "2009",
+   "date": "2009-06-27",
+   "what": "natural colour, 1 m",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "California Department of Fish and Wildlife image service (the pixels it holds, unresampled)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "1 m",
+   "files": [
+    "m_3912259_se_10_1_20090627.tif"
+   ],
+   "urls": [
+    "https://gis.wildlife.ca.gov/images/rest/services/Base_Remote_Sensing/NAIP_2009/ImageServer"
+   ],
+   "within_ft": 4.5,
+   "placed": "moved +2.0 ft east, +4.7 ft north; of 196 places on open ground compared with the survey's photograph, nine in ten within 4.5 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 192,
+     "east_ft": -2.05,
+     "north_ft": -4.65,
+     "spread_ft": [
+      2.12,
+      1.86
+     ],
+     "within_5ft": 0.92
+    },
+    "done": "moved +2.0 ft east, +4.7 ft north",
+    "as_shown": {
+     "places": 196,
+     "east_ft": -0.01,
+     "north_ft": -0.03,
+     "spread_ft": [
+      2.06,
+      1.87
+     ],
+     "within_5ft": 0.92
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2009.sbpk",
+   "tiles": 87,
+   "bytes": 1243959,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2012",
+   "label": "2012",
+   "date": "2012-05-23",
+   "what": "natural colour, 1 m",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "1 m",
+   "files": [
+    "m_3912259_se_10_1_20120523.tif",
+    "m_3812203_ne_10_1_20120523.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2012/ca_100cm_2012/39122/m_3912259_se_10_1_20120523.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2012/ca_100cm_2012/38122/m_3812203_ne_10_1_20120523.tif"
+   ],
+   "within_ft": 5.0,
+   "placed": "moved -2.4 ft east, +4.8 ft north; of 228 places on open ground compared with the survey's photograph, nine in ten within 5 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 223,
+     "east_ft": 2.37,
+     "north_ft": -4.78,
+     "spread_ft": [
+      2.45,
+      1.14
+     ],
+     "within_5ft": 0.92
+    },
+    "done": "moved -2.4 ft east, +4.8 ft north",
+    "as_shown": {
+     "places": 228,
+     "east_ft": 0.16,
+     "north_ft": -0.04,
+     "spread_ft": [
+      2.54,
+      1.11
+     ],
+     "within_5ft": 0.92
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2012.sbpk",
+   "tiles": 87,
+   "bytes": 1387414,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2014",
+   "label": "2014",
+   "date": "2014-06-04",
+   "what": "natural colour, 1 m",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "1 m",
+   "files": [
+    "m_3912259_se_10_1_20140604.tif",
+    "m_3812203_ne_10_1_20140604.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2014/ca_100cm_2014/39122/m_3912259_se_10_1_20140604.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2014/ca_100cm_2014/38122/m_3812203_ne_10_1_20140604.tif"
+   ],
+   "within_ft": 8.5,
+   "placed": "moved +5.6 ft east, +2.0 ft north; of 158 places on open ground compared with the survey's photograph, nine in ten within 8.5 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 160,
+     "east_ft": -5.57,
+     "north_ft": -1.96,
+     "spread_ft": [
+      3.63,
+      1.21
+     ],
+     "within_5ft": 0.74
+    },
+    "done": "moved +5.6 ft east, +2.0 ft north",
+    "as_shown": {
+     "places": 158,
+     "east_ft": 0.03,
+     "north_ft": 0.01,
+     "spread_ft": [
+      3.58,
+      1.28
+     ],
+     "within_5ft": 0.75
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2014.sbpk",
+   "tiles": 87,
+   "bytes": 1644939,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2016",
+   "label": "2016",
+   "date": "2016-05-31",
+   "what": "natural colour, 60 cm",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "0.6 m",
+   "files": [
+    "m_3912259_se_10_h_20160531.tif",
+    "m_3812203_ne_10_h_20160531.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2016/ca_060cm_2016/39122/m_3912259_se_10_h_20160531.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2016/ca_060cm_2016/38122/m_3812203_ne_10_h_20160531.tif"
+   ],
+   "within_ft": 6.0,
+   "placed": "moved +3.0 ft east, +1.8 ft north; of 194 places on open ground compared with the survey's photograph, nine in ten within 6 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 192,
+     "east_ft": -2.98,
+     "north_ft": -1.84,
+     "spread_ft": [
+      2.13,
+      2.07
+     ],
+     "within_5ft": 0.86
+    },
+    "done": "moved +3.0 ft east, +1.8 ft north",
+    "as_shown": {
+     "places": 194,
+     "east_ft": 0.12,
+     "north_ft": 0.04,
+     "spread_ft": [
+      2.26,
+      2.06
+     ],
+     "within_5ft": 0.87
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2016.sbpk",
+   "tiles": 87,
+   "bytes": 1389897,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2018",
+   "label": "2018",
+   "date": "2018-07-18",
+   "what": "natural colour, 60 cm",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "0.6 m",
+   "files": [
+    "m_3912259_se_10_060_20180718_20190210.tif",
+    "m_3812203_ne_10_060_20180718_20190210.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/39122/m_3912259_se_10_060_20180718_20190210.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2018/ca_060cm_2018/38122/m_3812203_ne_10_060_20180718_20190210.tif"
+   ],
+   "within_ft": 4.0,
+   "placed": "moved +0.2 ft east, +2.3 ft north; of 216 places on open ground compared with the survey's photograph, nine in ten within 4 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 215,
+     "east_ft": -0.19,
+     "north_ft": -2.33,
+     "spread_ft": [
+      0.71,
+      1.46
+     ],
+     "within_5ft": 0.94
+    },
+    "done": "moved +0.2 ft east, +2.3 ft north",
+    "as_shown": {
+     "places": 216,
+     "east_ft": -0.02,
+     "north_ft": -0.03,
+     "spread_ft": [
+      0.66,
+      1.3
+     ],
+     "within_5ft": 0.94
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2018.sbpk",
+   "tiles": 87,
+   "bytes": 1382002,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2020",
+   "label": "2020",
+   "date": "2020-06-02",
+   "what": "natural colour, 60 cm",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "0.6 m",
+   "files": [
+    "m_3912259_se_10_060_20200602.tif",
+    "m_3812203_ne_10_060_20200602.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2020/ca_060cm_2020/39122/m_3912259_se_10_060_20200602.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2020/ca_060cm_2020/38122/m_3812203_ne_10_060_20200602.tif"
+   ],
+   "within_ft": 3.5,
+   "placed": "moved +0.8 ft east, +0.8 ft north; of 298 places on open ground compared with the survey's photograph, nine in ten within 3.5 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 298,
+     "east_ft": -0.77,
+     "north_ft": -0.84,
+     "spread_ft": [
+      0.5,
+      1.21
+     ],
+     "within_5ft": 0.96
+    },
+    "done": "moved +0.8 ft east, +0.8 ft north",
+    "as_shown": {
+     "places": 298,
+     "east_ft": -0.05,
+     "north_ft": -0.02,
+     "spread_ft": [
+      0.45,
+      1.09
+     ],
+     "within_5ft": 0.96
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2020.sbpk",
+   "tiles": 87,
+   "bytes": 1708746,
+   "pixel_ft": 2.0
+  },
+  {
+   "id": "past2022",
+   "label": "2022",
+   "date": "2022-05-24",
+   "what": "natural colour, 60 cm",
+   "source": "National Agriculture Imagery Program (NAIP), U.S. Department of Agriculture, Farm Service Agency",
+   "by": "USDA",
+   "via": "Microsoft Planetary Computer (the cloud-optimised originals, read in windows)",
+   "licence": "Public domain: a work of the United States government",
+   "native": "0.6 m",
+   "files": [
+    "m_3912259_se_10_060_20220524.tif",
+    "m_3812203_ne_10_060_20220524.tif"
+   ],
+   "urls": [
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2022/ca_060cm_2022/39122/m_3912259_se_10_060_20220524.tif",
+    "https://naipeuwest.blob.core.windows.net/naip/v002/ca/2022/ca_060cm_2022/38122/m_3812203_ne_10_060_20220524.tif"
+   ],
+   "within_ft": 3.5,
+   "placed": "moved -0.1 ft east, +1.7 ft north; of 325 places on open ground compared with the survey's photograph, nine in ten within 3.5 ft",
+   "registration": {
+    "against": "data/ortho_site.jpg on open ground, 96-pixel places",
+    "as_delivered": {
+     "places": 327,
+     "east_ft": 0.11,
+     "north_ft": -1.69,
+     "spread_ft": [
+      0.77,
+      1.17
+     ],
+     "within_5ft": 0.97
+    },
+    "done": "moved -0.1 ft east, +1.7 ft north",
+    "as_shown": {
+     "places": 325,
+     "east_ft": 0.01,
+     "north_ft": 0.02,
+     "spread_ft": [
+      0.77,
+      1.15
+     ],
+     "within_5ft": 0.97
+    }
+   },
+   "ground_without_picture_pct": 0.0,
+   "file": "past2022.sbpk",
+   "tiles": 87,
+   "bytes": 1331685,
+   "pixel_ft": 2.0
+  }
+ ]
+}

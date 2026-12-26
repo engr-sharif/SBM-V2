@@ -151,6 +151,7 @@ jobs:
             js/gate.js
             test/fixtures
             data/affine.json
+            data/cap_design.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:

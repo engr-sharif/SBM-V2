@@ -17,8 +17,8 @@
 // `common.wgsl` and `light.wgsl` are prepended.
 
 struct Sheet {
-    tint: vec4<f32>,  // its colour, linear
-    how: vec4<f32>,   // x = how much of it is drawn, 0 to 1; y = 1 when it wears the values at its nodes (how deep the fill is)
+    tint: vec4<f32>,  // its colour, linear; w = feet of the design still to be laid over what is built (the cap's own layers, over the fill)
+    how: vec4<f32>,   // x = how much of it is drawn, 0 to 1; y = 1 when it wears the values at its nodes (how deep the fill is); z = 1 while it is being built, up to w, an elevation
 }
 
 @group(0) @binding(1) var<uniform> P: Sheet;
@@ -29,19 +29,23 @@ struct TOut {
     @location(1) n: vec3<f32>,
     @location(2) up: f32,         // feet over the ground there
     @location(3) worn: vec4<f32>,
+    @location(4) top: f32,        // feet still to be built there
 }
 
 const UP: f32 = 256.0;   // feet over the ground that a corner's fourth byte is a share of (sheet.rs)
 
 @vertex
 fn vs(@location(0) p: vec3<f32>, @location(1) n: vec4<f32>, @location(2) worn: vec4<f32>) -> TOut {
-    let world = vec3<f32>(p.xy, p.z * G.hq.w);
+    var z = p.z;
+    if (P.how.z > 0.5) { z = min(z - P.tint.w, P.how.w); }
+    let world = vec3<f32>(p.xy, z * G.hq.w);
     var o: TOut;
     o.pos = G.view_proj * vec4<f32>(world, 1.0);
     o.world = world;
     // a direction on a shape made taller: divided by the stretch
     o.n = normalize(vec3<f32>(n.xy, n.z / G.hq.w));
-    o.up = n.w * UP;
+    o.up = max(n.w * UP - (p.z - z), 0.0);
+    o.top = max(p.z - P.tint.w - z, 0.0);
     o.worn = vec4<f32>(pow(worn.rgb, vec3<f32>(2.2)), worn.a);
     return o;
 }
@@ -56,6 +60,9 @@ struct TFrag {
 fn fs(i: TOut) -> TFrag {
     if (screen(i.pos.xy) >= P.how.x || in_cut(i.world.xy)) { discard; }
     var n = normalize(i.n);
+    // while it is being built, what is still to come up is a level working surface of fill, tracked by what spreads it
+    let working = select(0.0, smoothstep(0.02, 0.4, i.top), P.how.z > 0.5);
+    n = normalize(mix(n, vec3<f32>(0.0, 0.0, 1.0), working));
     // seen from under it (from down in the pit it covers) it is the same sheet, and darker
     var under = 1.0;
     if (dot(n, G.eye.xyz - i.world) < 0.0) { n = -n; under = 0.7; }
@@ -63,8 +70,11 @@ fn fs(i: TOut) -> TFrag {
     let stands = light_at(i.world.xy);
     let sun = past_hills(stands, i.up) * past_things(i.world + n, i.pos.xy);
     let now = (amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15)) * under;
-    var col = P.tint.rgb * clamp(now, 0.2, 1.4);
-    if (P.how.y > 0.5) {
+    let track = 0.5 + 0.5 * sin((i.world.x * 0.96 + i.world.y * 0.28) * 0.52);
+    let fill = vec3<f32>(0.205, 0.150, 0.098) * mix(0.90, 1.08, track);
+    let bare = max(working, select(0.0, smoothstep(0.0, 0.6, P.tint.w), P.how.z > 0.5));
+    var col = mix(P.tint.rgb, fill, bare) * clamp(now, 0.2, 1.4);
+    if (P.how.y > 0.5 && bare < 0.5) {
         // a colour that means a value takes the relief lightly, as the ground's does
         col = mix(col, i.worn.rgb * mix(1.0, clamp(now, 0.42, 1.28), 0.5), i.worn.a);
     }

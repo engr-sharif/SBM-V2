@@ -324,6 +324,10 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     if let Some(bytes) = crate::columns::build(repo, stack, origin, &mut layers)? {
         extra.push((crate::columns::KEY.to_string(), bytes));
     }
+    // the storm network as pipes in the ground
+    if let Some(bytes) = crate::pipes::build(repo, stack, origin)? {
+        extra.push((crate::pipes::KEY.to_string(), bytes));
+    }
     // the Northwest Pit cap designs: each a file of its own, its layers declared beside the rest
     let (designs, files) = crate::cap::build(repo, stack, origin)?;
     if designs.is_empty() {
@@ -2433,6 +2437,15 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         Err(why) => {
             ok = false;
             println!("cap designs: FAIL {why}");
+        }
+    }
+    if let Ok(bytes) = file(crate::pipes::KEY) {
+        match crate::pipes::verify(repo, stack, origin, &bytes) {
+            Ok(said) => println!("pipes: {said}"),
+            Err(why) => {
+                ok = false;
+                println!("pipes: FAIL {why}");
+            }
         }
     }
     // the holes as columns: each against the dataset, the log or the laboratory table it was read from
