@@ -28,6 +28,15 @@ fn every_shader_the_engine_makes_is_one_both_graphics_take() {
             modules.push((names, src));
         }
     }
+    // the ground's is made without its parts as well, for a renderer in software: with each left out, and with all of them
+    let (names, whole) = modules.iter().find(|m| m.0.last().is_some_and(|n| n == "terrain.wgsl")).cloned().expect("the ground's shader");
+    let parts: Vec<&str> = whole.lines().filter_map(|l| l.strip_prefix("const ")?.split_once(": bool = true;").map(|p| p.0)).collect();
+    assert_eq!(parts, ["FINE", "SKIES", "YEARS", "RAINS", "CASTS", "CUTS", "READS"]);
+    let off = |src: String, p: &str| src.replace(&format!("const {p}: bool = true;"), &format!("const {p}: bool = false;"));
+    for p in &parts {
+        modules.push(([names.clone(), vec![format!("(no {p})")]].concat(), off(whole.clone(), p)));
+    }
+    modules.push(([names, vec!["(bare)".into()]].concat(), parts.iter().fold(whole.clone(), |s, p| off(s, p))));
     for (names, src) in modules {
         used.extend(names.iter().cloned());
         let label = names.join(" + ");

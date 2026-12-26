@@ -81,6 +81,8 @@ for (const mode of modes) {
     await cold.close();
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // (a long piece of work inside the page says how far it has got: that is not nothing)
+  await page.exposeFunction("__doing", t => { said = Date.now(); doing(t); });
   // A click is sent whole. Playwright's own sends the press, waits for the page to answer it, then sends the
   // lift — so a slow frame between the two (one software-GL frame can be half a second on a shared runner)
   // makes the lift late by the events' own clock, and the app, which tells a click from a hold by that clock,
@@ -266,7 +268,7 @@ for (const mode of modes) {
     await page.keyboard.type("W01");
     await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => !!document.querySelector("#card dd.metals table"), null, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => /^W01/.test(document.querySelector("#card header b")?.textContent ?? "") && !!document.querySelector("#card dd.metals table"), null, { timeout: 60000 }).catch(() => {});   // (its own: the card before it may have one as well)
     const lab = await S(() => {
       const c = document.getElementById("card"), m = c.querySelector("dd.metals");
       const cells = m ? [...m.querySelectorAll("tr")].map(r => [...r.children].map(td => td.textContent + (td.classList.contains("lmrod") ? "!" : td.classList.contains("lmpmb") ? "~" : ""))) : [];
@@ -504,8 +506,12 @@ for (const mode of modes) {
         const shot = () => { const c = document.createElement("canvas"); c.width = 360; c.height = 225; const g = c.getContext("2d", { willReadFrequently: true }); E.redraw(); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 360, 225); return g.getImageData(0, 0, 360, 225).data; };
         const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 12) n++; return +(n / (a.length / 4)).toFixed(3); };
         const mean = a => { let s = 0; for (let i = 0; i < a.length; i += 4) s += a[i] + a[i + 1] + a[i + 2]; return s / (a.length / 4 * 3); };
-        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const wait = ms => new Promise(r => setTimeout(r, ms)), at = t => globalThis.__doing?.(t);
+        // (at six tenths of its size: what is close to the eye is the dearest thing there is to draw in software)
+        const size = k => { const c = SBV2.canvas, r = devicePixelRatio * k; c.width = Math.round(c.clientWidth * r); c.height = Math.round(c.clientHeight * r); E.resize(c.clientWidth, c.clientHeight, r); };
+        size(0.6);
         // open grass on the north side, from a few feet over it
+        at("the bare ground");
         G.setFlow(false); G.setGrass(false);
         E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000);
         // (read finely once first: the finer pictures that asks for are then in memory for every shot, and no shot differs by them)
@@ -514,24 +520,29 @@ for (const mode of modes) {
         // (a picture that comes out twice: a machine that is late with the photograph is waited for)
         const sure = async () => { let last = shot(); for (let k = 0; k < 6; k++) { await wait(1500); await SBV2.settled(60000); const now = shot(); if (differ(last, now) === 0) break; last = now; } return last; };
         const bare = await sure(), none = q().grown;
+        at("its grain");
         // the grain is the photograph's own light: finer, and no lighter
         E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
         const nap = shot(); E.set_anisotropy(1);
         const back = differ(bare, shot());
+        at("the grass");
         G.setGrass(true); await wait(300); await SBV2.settled(60000);
         const grown = shot(), n = q().grown, on = SBV2.engine.pick_features(450, 500);
         const f0 = SBV2.frames; await wait(1200); const rest = SBV2.frames - f0;
+        at("the wind");
         // the wind: it blows while the view is in use, dies down, and the picture is the still one again
         E.set_life(true, true); E.fly(6374060, 2130278, 250, 14, 60, 0); E.frame(performance.now()); E.fly(6374058, 2130278, 250, 14, 60, 0.6);
         const t0 = performance.now(); let up = 0;
         for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
         E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());
+        at("nothing over contours, a slope or a map");
         // contours are read off the ground, a slope is a reading of it: nothing grows over either; nor over a map
         G.set("photo", true); shot(); const lines = q().grown;
         G.set("slope", false); shot(); const slope = q().grown;
         G.set("photo", false);
         E.fly(6374058, 2130278, 0, 90, 300, 0); SBV2.kick(); await SBV2.settled(60000);
         const mapOn = shot(), plan = q().grown; G.setGrass(false); const map = differ(mapOn, shot());
+        at("the roads");
         // and a road from beside it: a paved street and a gravel haul road, each with its own look, and as light as the photograph has it
         const roads = [];
         for (const at of [[6370710, 2129880, 28, 9, 30, 0], [6371272, 2128330, 5, 9, 45, 0]]) {
@@ -539,7 +550,7 @@ for (const mode of modes) {
           E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000); const own = shot();
           roads.push([differ(flat, own), +(mean(own) / mean(flat)).toFixed(3)]);
         }
-        E.set_anisotropy(1);
+        E.set_anisotropy(1); size(1);
         G.setGrass(was.grass); G.setFlow(was.flow);
         E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
         return { roads, none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };

@@ -444,6 +444,68 @@ impl Poles {
     }
 }
 
+/// What stands, by blocks of ground: a run of a list each, and the box (feet from the pack's origin) all of the run is in.
+/// Thin things are drawn only where they can be made out, and that is the few blocks about the eye.
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    pub run: std::ops::Range<u32>,
+}
+
+/// Feet along a block's side.
+const BLOCK_FT: f32 = 400.0;
+
+/// Put a list in the order of its blocks. `ends` gives the two ends of one of its things.
+pub fn blocks<T: Copy>(list: &mut Vec<T>, ends: impl Fn(&T) -> [[f32; 3]; 2]) -> Vec<Block> {
+    let of = |t: &T| { let [a, b] = ends(t); (((a[1] + b[1]) * 0.5 / BLOCK_FT).floor() as i32, ((a[0] + b[0]) * 0.5 / BLOCK_FT).floor() as i32) };
+    list.sort_by_key(of);
+    let mut out: Vec<(Block, (i32, i32))> = Vec::new();
+    for (k, t) in list.iter().enumerate() {
+        let [a, b] = ends(t);
+        let at = of(t);
+        if out.last().is_none_or(|l| l.1 != at) {
+            out.push((Block { lo: [f32::MAX; 3], hi: [f32::MIN; 3], run: k as u32..k as u32 }, at));
+        }
+        let l = &mut out.last_mut().expect("just pushed").0;
+        l.run.end = k as u32 + 1;
+        for i in 0..3 {
+            l.lo[i] = l.lo[i].min(a[i]).min(b[i]) - if i < 2 { 0.0 } else { 0.5 };
+            l.hi[i] = l.hi[i].max(a[i]).max(b[i]);
+        }
+    }
+    out.into_iter().map(|b| b.0).collect()
+}
+
+/// The runs to draw: of the blocks in view (or, for what throws a shadow into it, wherever they are), those with any part
+/// where a pixel is no more than `most` feet across. `z` is how much taller than life the view is, `h` its height in pixels.
+pub fn runs(list: &[Block], view: &crate::camera::View, z: f32, h: f32, most: f32, anywhere: bool, out: &mut Vec<std::ops::Range<u32>>) {
+    use glam::Vec3;
+    out.clear();
+    let f = view.basis[2].as_vec3();
+    let px = 2.0 * view.tan_half as f32 / h;
+    for b in list {
+        // (a pole's height over its foot is in the box; a little is left for what is as wide as it is drawn)
+        let (lo, hi) = (Vec3::new(b.lo[0] - 2.0, b.lo[1] - 2.0, b.lo[2] * z - 1.0), Vec3::new(b.hi[0] + 2.0, b.hi[1] + 2.0, b.hi[2] * z + 1.0));
+        let near = if anywhere {
+            (lo - view.eye_rel).max(view.eye_rel - hi).max(Vec3::ZERO).length()
+        } else {
+            if view.culls_aabb(lo, hi) {
+                continue;
+            }
+            // how far along the view its nearest corner is: what a pixel's width goes by
+            Vec3::new(if f.x > 0.0 { lo.x } else { hi.x }, if f.y > 0.0 { lo.y } else { hi.y }, if f.z > 0.0 { lo.z } else { hi.z }).dot(f) - view.eye_rel.dot(f)
+        };
+        if near * px > most {
+            continue;
+        }
+        match out.last_mut() {
+            Some(l) if l.end == b.run.start => l.end = b.run.end,
+            _ => out.push(b.run.clone()),
+        }
+    }
+}
+
 /// Where a ray from `o` along the unit `d` comes nearest the segment `a`–`b`: how far along the ray, how near, and how much of the segment along.
 fn nearest(o: [f64; 3], d: [f64; 3], a: [f64; 3], b: [f64; 3]) -> (f64, f64, f64) {
     let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
@@ -587,6 +649,37 @@ pub fn pole_mesh() -> Vec<[f32; 7]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_can_be_made_out_is_in_a_run_that_is_drawn() {
+        use crate::camera::Camera;
+        use glam::DVec3;
+        // things all over a square mile, on rolling ground
+        let mut list: Vec<[f32; 3]> = (0..4000).map(|k| { let (x, y) = ((k * 7919 % 5280) as f32, (k * 104_729 % 5280) as f32); [x, y, 1350.0 + 40.0 * (x / 900.0).sin()] }).collect();
+        let was = list.len();
+        let b = blocks(&mut list, |p| [*p, [p[0], p[1], p[2] + 5.0]]);
+        assert_eq!(b.iter().map(|b| b.run.len()).sum::<usize>(), was);
+        assert!(b.windows(2).all(|w| w[0].run.end == w[1].run.start));
+        let mut out = Vec::new();
+        for (az, el, range) in [(0.3, 0.15, 300.0), (2.0, 0.5, 900.0), (4.0, 1.5, 2000.0), (5.0, 0.05, 80.0)] {
+            let cam = Camera { target: DVec3::new(2600.0, 2500.0, 1360.0 * 1.5), azimuth: az, elevation: el, range, aspect: 1.6, viewport_h: 900.0 };
+            let v = cam.view(DVec3::ZERO);
+            let (z, most) = (1.5f32, 0.8f32);
+            runs(&b, &v, z, 900.0, most, false, &mut out);
+            let drawn = |k: u32| out.iter().any(|r| r.contains(&k));
+            let mut seen = 0;
+            for (k, p) in list.iter().enumerate() {
+                let at = glam::Vec4::new(p[0], p[1], p[2] * z, 1.0);
+                let depth = (at.truncate() - v.eye_rel).dot(v.basis[2].as_vec3());
+                if v.planes.iter().all(|q| q.dot(at) > 0.0) && depth * 2.0 * v.tan_half as f32 / 900.0 < most {
+                    seen += 1;
+                    assert!(drawn(k as u32), "{k} is in view and not drawn");
+                }
+            }
+            assert!(seen > 0 || range > 1500.0, "{range}");
+            assert!((out.iter().map(|r| r.len()).sum::<usize>()) < was, "all of it is drawn from {range} ft");
+        }
+    }
+
     use super::*;
 
     #[test]

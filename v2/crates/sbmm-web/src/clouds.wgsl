@@ -90,9 +90,11 @@ fn overcast(d: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
 // the sky along a direction (unit vector, z up)
 fn sky(d: vec3<f32>) -> vec3<f32> {
     var c = clear_sky(d);
-    if (d.z > 0.0) {
-        if (G.horizon.w > 0.0) { c = overcast(d, c); }
-        if (G.zenith.w > 0.0) { c = fair(d, c); }
+    if (SKIES) {
+        if (d.z > 0.0) {
+            if (G.horizon.w > 0.0) { c = overcast(d, c); }
+            if (G.zenith.w > 0.0) { c = fair(d, c); }
+        }
     }
     return beyond(c, d);
 }

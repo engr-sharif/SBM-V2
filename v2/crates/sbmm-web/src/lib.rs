@@ -8,6 +8,7 @@ mod analysis;
 mod cap;
 mod columns;
 mod pipes;
+mod ground;
 mod gwater;
 mod layers;
 mod own;
@@ -304,7 +305,7 @@ pub struct Engine {
     adapter_name: String,
     srgb_target: bool,
 
-    pipeline: wgpu::RenderPipeline,
+    pipeline: ground::Ground,
     layout: wgpu::BindGroupLayout,
     sky: wgpu::RenderPipeline,
     sky_bind: wgpu::BindGroup,
@@ -542,7 +543,6 @@ impl Engine {
         let mut post = post::Post::new(&device, &adapter, format);
         post.resize(&device, config.width, config.height, &reach);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("source.wgsl"), include_str!("past.wgsl"), include_str!("roads.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -594,40 +594,7 @@ impl Engine {
         });
         let past = past::Past::new(&device, &sampler);
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&light.layout), Some(&volume_layout), Some(&past.layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Patch>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Uint32x4],
-                    }),
-                ],
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual), // reverse-Z
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: GROUND_DEPTH, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = ground::Ground::new(pl, format);
 
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -2287,6 +2254,14 @@ impl Engine {
         let few = if self.clouds == Clouds::Few { fade - shut } else { 0.0 };
         let air = Air::of(self.heaven, self.sun0, cover);
         let low = |a: f32, b: f32| ((self.heaven.z - b) / (a - b)).clamp(0.0, 1.0);
+        // what the ground's shader is made with: all of it on a graphics card, what is on the view in software (ground.rs)
+        let parts = if self.aniso > 1.5 {
+            ground::ALL
+        } else {
+            let on = [false, few > 0.0 || cover > 0.0, self.past.shown.any(), rain > 0.0, standing, shown.is_some(), self.wear != 0 || self.contours];
+            on.iter().enumerate().fold(0, |b, (k, on)| b | (*on as u8) << k)
+        };
+        self.pipeline.ready(&self.device, parts);
         let g = Globals {
             view_proj: shifted.to_cols_array(),
             eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, 0.0],
@@ -2525,6 +2500,7 @@ impl Engine {
             self.upright.poles_shown = on(POLES);
             self.upright.fences_shown = on(FENCES);
             self.upright.feet_shown = self.built.shown;
+            self.upright.prepare(&view, self.cfg.z_scale, h);
             // (a fence that stands is not drawn a second time as a line at its own foot)
             let fenced = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
             self.layers.stood = fenced.then(|| self.layers.find("design/gis_fence")).flatten();
@@ -2648,7 +2624,7 @@ impl Engine {
             pass.set_bind_group(1, &self.light.bind, &[]);
             pass.set_bind_group(3, &self.past.bind, &[]);
             if let Some(w) = self.world.as_ref() {
-                pass.set_pipeline(&self.pipeline);
+                pass.set_pipeline(self.pipeline.with(parts));
                 pass.set_bind_group(2, &self.volume_bind, &[]);
                 pass.set_vertex_buffer(0, self.grid_vb.slice(..));
                 pass.set_index_buffer(self.grid_ib.slice(..), wgpu::IndexFormat::Uint16);

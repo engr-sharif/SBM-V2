@@ -157,7 +157,9 @@ fn covers(x: f32, w: f32, lo: f32, hi: f32) -> f32 {
 
 @fragment
 fn fs_far(i: ROut) -> @location(0) vec4<f32> {
-    let a = covers(i.q.x, i.q.w, -i.q.y, i.q.y) * G.solid.x;
+    var a = covers(i.q.x, i.q.w, -i.q.y, i.q.y) * G.solid.x;
+    // (a fence's posts go as its wire does: what is past that is not sent here, standing.rs)
+    if (i.k.y < 0.5) { a *= 1.0 - smoothstep(3.0, WASHED.y, i.q.w); }
     if (a < 0.004 || hidden(i.pos.xy, i.k.x)) { discard; }
     return vec4<f32>(encode(rounded(i)) * a, a);   // premultiplied
 }

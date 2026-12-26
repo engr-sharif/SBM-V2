@@ -5,14 +5,54 @@
 //! rods as well, in short pieces.
 
 use bytemuck::cast_slice;
-use sbmm_core::standing::{self, Fences, Hung, Met, Poles, Rod};
+use sbmm_core::camera::View;
+use sbmm_core::standing::{self, Block, Fences, Hung, Met, Poles, Rod};
+use std::ops::Range;
+
+/// Feet across a pixel past which a thing cannot be made out: a fence's rods and its wire (`WASHED` in the shader), what
+/// is wide enough to be a shape, a pole and the wires between them, the dark at the foot of a wall; and what is too far
+/// for its shadow to be.
+const FENCE_PX: f32 = 5.0;
+const SHAPE_PX: f32 = 0.09;
+const POLE_PX: f32 = 40.0;
+const FOOT_PX: f32 = 1.5;
+const CAST_PX: f32 = 1.5;
+
+/// A list on the GPU, by blocks of ground, and the runs of it that this frame draws.
+struct Many {
+    buf: wgpu::Buffer,
+    stride: u64,
+    blocks: Vec<Block>,
+    drawn: Vec<Range<u32>>,
+    near: Vec<Range<u32>>,
+    cast: Vec<Range<u32>>,
+}
+
+impl Many {
+    fn new<T: Copy, F: bytemuck::Pod>(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, mut list: Vec<T>, ends: impl Fn(&T) -> [[f32; 3]; 2], as_drawn: impl Fn(&T) -> F) -> Many {
+        let blocks = standing::blocks(&mut list, ends);
+        let v: Vec<F> = list.iter().map(as_drawn).collect();
+        Many { buf: buffer(device, queue, label, cast_slice(&v)), stride: std::mem::size_of::<F>() as u64, blocks, drawn: Vec::new(), near: Vec::new(), cast: Vec::new() }
+    }
+
+    fn rods(device: &wgpu::Device, queue: &wgpu::Queue, list: Vec<Rod>) -> Many {
+        Many::new(device, queue, "rods", list, |r| [r.a, r.b], Rod::floats)
+    }
+
+    /// Draw some runs of it, `corners` vertices to a thing. It is bound at `slot`, from where each run begins.
+    fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, slot: u32, corners: u32, runs: &[Range<u32>]) {
+        for r in runs {
+            pass.set_vertex_buffer(slot, self.buf.slice(r.start as u64 * self.stride..r.end as u64 * self.stride));
+            pass.draw(0..corners, 0..r.len() as u32);
+        }
+    }
+}
 
 /// One of the two layers' things, on the GPU.
 struct Set {
-    /// Its rods, a place in a buffer each: `(buffer, how many)`.
-    rods: (wgpu::Buffer, u32),
+    rods: Many,
     /// A fence's wire, a bay each; the poles, where each stands.
-    own: (wgpu::Buffer, u32),
+    own: Many,
 }
 
 pub struct Standing {
@@ -23,7 +63,7 @@ pub struct Standing {
     casts: wgpu::RenderPipeline,
     /// The ground at the foot of the buildings' walls, and where those are.
     foot: wgpu::RenderPipeline,
-    feet: Option<(wgpu::Buffer, u32)>,
+    feet: Option<Many>,
     bind: wgpu::BindGroup,
     /// What is drawn over the picture asks how far the ground is at its pixel, as the layers do.
     over_layout: wgpu::BindGroupLayout,
@@ -139,8 +179,8 @@ impl Standing {
     /// The fences have arrived. `origin` is the pack's. Answers how many posts there are.
     pub fn put_fences(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], origin: [f64; 2]) -> Result<usize, String> {
         let f = Fences::from_bytes(bytes).map_err(|e| format!("fences: {e}"))?;
-        let wire = f.wire(origin);
-        let set = Set { rods: rods(device, queue, &f.rods(origin)), own: (buffer(device, queue, "wire", cast_slice(&wire)), wire.len() as u32) };
+        let up = standing::FENCE_FT as f32;
+        let set = Set { rods: Many::rods(device, queue, f.rods(origin)), own: Many::new(device, queue, "wire", f.wire(origin), |w| [[w[0], w[1], w[2]], [w[4], w[5], w[6] + up]], |w| *w) };
         let n = f.posts.len();
         self.fences = Some((set, f));
         Ok(n)
@@ -148,14 +188,14 @@ impl Standing {
 
     /// The buildings have arrived: where their walls come to the ground.
     pub fn put_feet(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, feet: &[[f32; 8]]) {
-        self.feet = (!feet.is_empty()).then(|| (buffer(device, queue, "feet", cast_slice(feet)), feet.len() as u32));
+        self.feet = (!feet.is_empty()).then(|| Many::new(device, queue, "feet", feet.to_vec(), |w| [[w[0], w[1], w[4] - 1.0], [w[2], w[3], w[5] + 2.0]], |w| *w));
     }
 
     /// The poles have arrived. Answers how many.
     pub fn put_poles(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], origin: [f64; 2]) -> Result<usize, String> {
         let p = Poles::from_bytes(bytes).map_err(|e| format!("poles: {e}"))?;
         let at: Vec<[f32; 5]> = p.list.iter().map(|q| [(q.p[0] - origin[0]) as f32, (q.p[1] - origin[1]) as f32, q.p[2] as f32, q.turn as f32, q.h]).collect();
-        let set = Set { rods: rods(device, queue, &[p.rods(origin), p.wire_rods(origin)].concat()), own: (buffer(device, queue, "poles", cast_slice(&at)), at.len() as u32) };
+        let set = Set { rods: Many::rods(device, queue, [p.rods(origin), p.wire_rods(origin)].concat()), own: Many::new(device, queue, "poles", at, |p| [[p[0], p[1], p[2] - 1.0], [p[0], p[1], p[2] + p[4] + 2.0]], |p| *p) };
         let n = p.list.len();
         self.poles = Some((set, p));
         Ok(n)
@@ -182,46 +222,67 @@ impl Standing {
         [self.fences.as_ref().filter(|_| self.fences_shown).map(|f| &f.0), self.poles.as_ref().filter(|_| self.poles_shown).map(|p| &p.0)]
     }
 
+    /// Which of them this frame draws. `h`: the view's height in pixels as it is drawn; `z`: how much taller than life it is.
+    pub fn prepare(&mut self, view: &View, z: f32, h: f32) {
+        let set = |m: &mut Many, most: f32, near: f32| {
+            standing::runs(&m.blocks, view, z, h, most, false, &mut m.drawn);
+            standing::runs(&m.blocks, view, z, h, near, false, &mut m.near);
+            standing::runs(&m.blocks, view, z, h, CAST_PX.min(most), true, &mut m.cast);
+        };
+        if let Some((s, _)) = self.fences.as_mut().filter(|_| self.fences_shown) {
+            set(&mut s.rods, FENCE_PX, SHAPE_PX);
+            set(&mut s.own, FENCE_PX, SHAPE_PX);
+        }
+        if let Some((s, _)) = self.poles.as_mut().filter(|_| self.poles_shown) {
+            set(&mut s.rods, POLE_PX, SHAPE_PX);
+            // (a pole is a shape of its own while it is three pixels wide)
+            set(&mut s.own, 0.30, SHAPE_PX);
+        }
+        if let Some(m) = self.feet.as_mut().filter(|_| self.feet_shown) {
+            set(m, FOOT_PX, SHAPE_PX);
+        }
+    }
+
     /// With the ground, against its depth: what is near enough to have a shape.
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         let [fences, poles] = self.shown();
-        if let Some(s) = fences {
+        if let Some(s) = fences.filter(|s| !s.rods.near.is_empty()) {
             pass.set_pipeline(&self.near);
             pass.set_bind_group(0, &self.bind, &[]);
-            self.strips(pass, &s.rods);
+            pass.set_vertex_buffer(0, self.strip.slice(..));
+            s.rods.draw(pass, 1, 6, &s.rods.near);
         }
-        if let Some(s) = poles {
+        if let Some(s) = poles.filter(|s| !s.own.drawn.is_empty()) {
             pass.set_pipeline(&self.pole);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, self.shape.0.slice(..));
-            pass.set_vertex_buffer(1, s.own.0.slice(..));
-            pass.draw(0..self.shape.1, 0..s.own.1);
+            s.own.draw(pass, 1, self.shape.1, &s.own.drawn);
         }
     }
 
     /// Over the picture: the ground at the foot of the walls, the wire, and what is too thin to be a shape.
     pub fn draw_over<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, light: &'a wgpu::BindGroup) {
-        if let Some((b, n)) = self.feet.as_ref().filter(|_| self.feet_shown) {
+        if let Some(m) = self.feet.as_ref().filter(|m| self.feet_shown && !m.drawn.is_empty()) {
             pass.set_pipeline(&self.foot);
             pass.set_bind_group(0, &self.over, &[]);
             pass.set_bind_group(1, light, &[]);
-            pass.set_vertex_buffer(0, b.slice(..));
-            pass.draw(0..36, 0..*n);
+            m.draw(pass, 0, 36, &m.drawn);
         }
         let sets = self.shown();
-        if sets.iter().all(|s| s.is_none()) {
+        if sets.iter().flatten().all(|s| s.rods.drawn.is_empty()) {
             return;
         }
         pass.set_bind_group(1, light, &[]);
+        pass.set_vertex_buffer(0, self.strip.slice(..));
         if let Some(s) = sets[0] {
             pass.set_pipeline(&self.wire);
             pass.set_bind_group(0, &self.over, &[]);
-            self.strips(pass, &s.own);
+            s.own.draw(pass, 1, 6, &s.own.drawn);
         }
         pass.set_pipeline(&self.far);
         pass.set_bind_group(0, &self.over, &[]);
         for s in sets.into_iter().flatten() {
-            self.strips(pass, &s.rods);
+            s.rods.draw(pass, 1, 6, &s.rods.drawn);
         }
     }
 
@@ -230,14 +291,9 @@ impl Standing {
         for s in self.shown().into_iter().flatten() {
             pass.set_pipeline(&self.casts);
             pass.set_bind_group(0, &self.bind, &[]);
-            self.strips(pass, &s.rods);
+            pass.set_vertex_buffer(0, self.strip.slice(..));
+            s.rods.draw(pass, 1, 6, &s.rods.cast);
         }
-    }
-
-    fn strips<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, (buf, n): &'a (wgpu::Buffer, u32)) {
-        pass.set_vertex_buffer(0, self.strip.slice(..));
-        pass.set_vertex_buffer(1, buf.slice(..));
-        pass.draw(0..6, 0..*n);
     }
 }
 
@@ -247,11 +303,6 @@ fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, bytes: &[u8])
         queue.write_buffer(&b, 0, bytes);
     }
     b
-}
-
-fn rods(device: &wgpu::Device, queue: &wgpu::Queue, list: &[Rod]) -> (wgpu::Buffer, u32) {
-    let floats: Vec<[f32; 11]> = list.iter().map(Rod::floats).collect();
-    (buffer(device, queue, "rods", cast_slice(&floats)), list.len() as u32)
 }
 
 fn over_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, reach: &wgpu::TextureView) -> wgpu::BindGroup {

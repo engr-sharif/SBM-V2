@@ -1441,8 +1441,10 @@ picture taken of it; nothing of them is fetched until the strip is opened.
 **Fences and poles stand** (`standing.rs`) where EA has them. How tall they are is not
 surveyed: a fence has a common height, a pole the one the lidar has of it (66 of 86) or
 the common 34 ft, and each card says which. A thing thinner than a pixel is drawn as the
-share of the pixel it covers, so a chain-link fence is there from a mile and does not
-crawl. **Wires, and trees that were none.** EA drew no conductors, but the site's lidar
+share of the pixel it covers, so a chain-link fence is there from afar and does not
+crawl. Every list of them is kept by blocks of ground 400 ft on a side, and a frame draws
+the runs of the blocks that are in view and near enough to be made out (`standing::runs`).
+**Wires, and trees that were none.** EA drew no conductors, but the site's lidar
 of January 2024 saw them: in its canopy model the way between two poles is a ridge a few
 feet wide on one sag. A wire is drawn only where the model's tops lie on such a sag from
 pole to pole: 16 spans, 3,609 ft, at the heights measured. `--verify` looks for the same
@@ -1490,6 +1492,13 @@ turning once, picture by picture at 30 a second, encodes it with WebCodecs into 
 WebM written by the page (`video.ts`, `mux.ts`), or records it as it plays where there is
 no encoder, and signs every picture as the saved pictures are. At rest nothing is drawn,
 and under reduced motion flights are jumps.
+
+**The ground's shader has only what the view asks for** (`ground.rs`). A renderer in
+software works out both sides of every branch, so what is off cost as much as what is on:
+the ground's shader is made with its parts (close-up ground, sky, earlier years, rain,
+cast shadows, cuts, values) in or out by switches, one pipeline to each set that is used.
+With that and the blocks above, the site with all of this on it costs a tenth to a fifth
+more a frame than it did with none of it.
 
 **Every shader is checked before a browser sees it** (`sbmm-core/tests/shaders.rs`): each
 module the engine makes is put together as it puts it, read, checked and turned into what

@@ -75,8 +75,12 @@ fn old_or(which: vec4<f32>, now: vec3<f32>, at: vec2<f32>, wdx: vec2<f32>, wdy: 
 
 // how much of what is seen at a pixel across the view is an earlier photograph: 0 where the ground wears the survey's own
 fn old_here(x: f32) -> f32 {
-    if (O.how.z >= 0.0) { return select(O.b.z, O.a.z, x < O.how.z * G.fog.z); }
-    return mix(O.a.z, O.b.z, O.how.y);
+    var old = 0.0;
+    if (YEARS) {
+        old = mix(O.a.z, O.b.z, O.how.y);
+        if (O.how.z >= 0.0) { old = select(O.b.z, O.a.z, x < O.how.z * G.fog.z); }
+    }
+    return old;
 }
 
 // The country around the survey is a photograph of 2022 whatever year is on the site: beside an earlier one it is

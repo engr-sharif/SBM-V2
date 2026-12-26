@@ -25,10 +25,15 @@ const CLOUD_LEAST: f32 = 0.57;   // where there is this much in the picture, or 
 
 // the share of the sun a place has past the clouds, whose shadows are soft and do not move
 fn past_clouds(world: vec3<f32>) -> f32 {
-    if (G.glow.w <= 0.0) { return 1.0; }
-    let p = world.xy + G.sun.xy / max(G.sun.z, 0.2) * CLOUD_UP;
-    let m = textureSampleLevel(Y, Y_s, p / CLOUD_WIDE, 1.0).r;
-    return 1.0 - G.glow.w * smoothstep(CLOUD_LEAST - 0.03, CLOUD_LEAST + 0.14, m);
+    var s = 1.0;
+    if (SKIES) {
+        if (G.glow.w > 0.0) {
+            let p = world.xy + G.sun.xy / max(G.sun.z, 0.2) * CLOUD_UP;
+            let m = textureSampleLevel(Y, Y_s, p / CLOUD_WIDE, 1.0).r;
+            s = 1.0 - G.glow.w * smoothstep(CLOUD_LEAST - 0.03, CLOUD_LEAST + 0.14, m);
+        }
+    }
+    return s;
 }
 
 // how the ground stands to the light: x = feet of shadow over it, y = the share of the sky it sees
@@ -45,7 +50,9 @@ fn past_hills(at: vec2<f32>, up: f32) -> f32 {
 
 // and past the clouds and what stands on it
 fn past_things(world: vec3<f32>, frag: vec2<f32>) -> f32 {
-    return past_clouds(world) * past_standing(world, frag);
+    var s = past_clouds(world);
+    if (CASTS) { s *= past_standing(world, frag); }
+    return s;
 }
 
 // Four reads about the place, turned a different way at every pixel (and

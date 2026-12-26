@@ -203,7 +203,9 @@ fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
     // the wind comes down on it in patches: ruffled here, all but still there, and they drift
     let paw = grain(xy / 210.0 - vec2<f32>(0.9, 0.44) * t * 0.012).z + 0.5 * grain(xy / 67.0 + 31.0 - vec2<f32>(0.9, 0.44) * t * 0.03).z;
     s *= mix(0.30, 1.65, smoothstep(-0.22, 0.30, paw));
-    if (G.rain.x > 0.0) { s += drops(xy, px); }
+    if (RAINS) {
+        if (G.rain.x > 0.0) { s += drops(xy, px); }
+    }
     return s;
 }
 
@@ -269,7 +271,8 @@ fn mirror(world: vec3<f32>, px: f32, sunlit: f32) -> vec4<f32> {
     var r = reflect(v, n);
     r.z = abs(r.z);
     let glint = pow(max(dot(r, G.heaven.xyz), 0.0), 420.0) * 3.0 * sunlit;
-    let there = across(world, normalize(r));
+    var there = vec4<f32>(0.0);
+    if (FINE) { there = across(world, normalize(r)); }
     return vec4<f32>(mix(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * hue(1.0) * glint, there.rgb, there.a), fresnel);
 }
 
@@ -344,11 +347,17 @@ fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
 // made smaller; where it is being made LARGER — the eye is nearer than the camera was — by the curve
 // through four of them each way (Catmull-Rom), which keeps an edge an edge where the even way smears it.
 fn picture(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
+    if (FINE) {
+        if (G.img.w >= 1.5) { return finely(e, at, wdx, wdy); }
+    }
+    let uv = fract(at / (256.0 * exp2(S.img.x + f32(e >> 16u))));
+    return textureSampleLevel(P, P_s, vec2<f32>(uv.x, 1.0 - uv.y), i32((e & 0xffffu) - 1u), 0.0).rgb;
+}
+fn finely(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
     let psize = 256.0 * exp2(S.img.x + f32(e >> 16u));
     let uv = fract(at / psize);
     let pl = i32((e & 0xffffu) - 1u);
     let puv = vec2<f32>(uv.x, 1.0 - uv.y);
-    if (G.img.w < 1.5) { return textureSampleLevel(P, P_s, puv, pl, 0.0).rgb; }
     let long = max(length(wdx), length(wdy)) * 256.0 / psize;   // the page's pixels across one of the view's
     if (long > 0.75) {
         return textureSampleGrad(P, P_s, puv, pl, vec2<f32>(wdx.x, -wdx.y) / psize, vec2<f32>(wdy.x, -wdy.y) / psize).rgb;
@@ -373,6 +382,19 @@ fn picture(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
     let all = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     let sharp = max(sum / all, vec3<f32>(0.0));
     return mix(sharp, textureSampleLevel(P, P_s, puv, pl, 0.0).rgb, smoothstep(0.5, 0.75, long));
+}
+
+// the ground in one of its readings: 1 relief, 2 slope, 3 the way it faces, 4 elevation
+fn reading(wear: i32, g: vec2<f32>, now: f32, shade: f32, elev: f32) -> vec3<f32> {
+    if (wear == 1) { return vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9); }
+    if (wear == 2) { return scale(0, degrees(atan(length(g))) / 45.0) * shade; }
+    if (wear == 3) {
+        // the way the ground falls: 0 north, 90 east. Ground within a degree of level has no facing worth
+        // a colour (on a 1-ft survey it is the survey's own noise), and takes one by three degrees
+        let facing = degrees(atan2(-g.x, -g.y));
+        return mix(vec3<f32>(0.22), wheel(facing + 360.0), smoothstep(0.0175, 0.052, length(g))) * shade;
+    }
+    return scale(1, (elev - G.wear.z) / max(G.wear.w - G.wear.z, 1.0)) * shade;
 }
 
 @fragment
@@ -436,17 +458,8 @@ fn fs(i: VOut) -> FOut {
     let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
         col = water(i.world, ft_per_px);
-    } else if (wear == 1) {
-        col = vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9);
-    } else if (wear == 2) {
-        col = scale(0, degrees(atan(length(g))) / 45.0) * shade;
-    } else if (wear == 3) {
-        // the way the ground falls: 0 north, 90 east. Ground within a degree of level has no facing worth
-        // a colour (on a 1-ft survey it is the survey's own noise), and takes one by three degrees
-        let facing = degrees(atan2(-g.x, -g.y));
-        col = mix(vec3<f32>(0.22), wheel(facing + 360.0), smoothstep(0.0175, 0.052, length(g))) * shade;
-    } else if (wear == 4) {
-        col = scale(1, (i.elev - G.wear.z) / max(G.wear.w - G.wear.z, 1.0)) * shade;
+    } else if (wear != 0) {
+        if (READS) { col = reading(wear, g, now, shade, i.elev); }
     } else if (G.misc.w > 0.5) {
         let at = i.world.xy - S.org.xy;
         // The level this pixel should be sampled at, and the page the table has for it: its own,
@@ -467,20 +480,26 @@ fn fs(i: VOut) -> FOut {
             // The level changes where a pixel has grown to the next one's: over the last third of the way there
             // the two are mixed, so no line runs across the ground where one picture gives way to the other. (A view
             // at rest, drawn many times over, reads the finer one all the way: it has the samples for it.)
-            let t = smoothstep(0.66, 1.0, want - li) * G.jit.w;
-            if (t > 0.0 && G.img.w > 1.5 && f32(e >> 16u) <= li && li + 1.0 < S.img.y) {
-                let next = page(at, li + 1.0);
-                if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
+            if (FINE) {
+                let t = smoothstep(0.66, 1.0, want - li) * G.jit.w;
+                if (t > 0.0 && G.img.w > 1.5 && f32(e >> 16u) <= li && li + 1.0 < S.img.y) {
+                    let next = page(at, li + 1.0);
+                    if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
+                }
             }
             // an earlier photograph in its place, where one is shown (past.wgsl)
-            if (O.how.x > 0.5) {
-                if (S.hq.w < 0.5) { photo = through_time(photo, at, wdx, wdy, ft_per_px, i.pos.x); } else { photo = beside_time(photo, i.pos.x); }
+            if (YEARS) {
+                if (O.how.x > 0.5) {
+                    if (S.hq.w < 0.5) { photo = through_time(photo, at, wdx, wdy, ft_per_px, i.pos.x); } else { photo = beside_time(photo, i.pos.x); }
+                }
             }
             // nearer than the photograph was taken from there is nothing more in it, and it reads as a blur: the grain
             // ground of that kind has is put back, in the sizes the photograph has no room for and no others
-            if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
-                // (straight down it is a map, and the photograph is left as it is)
-                photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u)), photo), G.solid.x * (1.0 - old_here(i.pos.x)));
+            if (FINE) {
+                if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
+                    // (straight down it is a map, and the photograph is left as it is)
+                    photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u)), photo), G.solid.x * (1.0 - old_here(i.pos.x)));
+                }
             }
             col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w) * day * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.68, 0.72), G.rain.z);   // (wet, it is darker)
         }
@@ -516,39 +535,43 @@ fn fs(i: VOut) -> FOut {
             }
         }
     }
-    if (G.wear.y > 0.0 && i.elev > S.org.z) {
-        // contours: a line where the height crosses a multiple of the interval, a pixel wide whatever
-        // the slope, every fifth one heavier; they thin out where they would run together, and level
-        // ground that happens to sit ON a multiple is not a line
-        let iv = G.wear.y;
-        let per = ew / iv;                                              // intervals crossed in a pixel
-        let d1 = abs(fract(i.elev / iv + 0.5) - 0.5) / max(per, 1e-6);  // pixels to the nearest line
-        let d5 = abs(fract(i.elev / (iv * 5.0) + 0.5) - 0.5) / max(per * 0.2, 1e-6);
-        let real = smoothstep(0.0004, 0.002, per);
-        let a1 = (1.0 - smoothstep(0.35, 1.05, d1)) * (1.0 - smoothstep(0.10, 0.30, per)) * 0.42;
-        let a5 = (1.0 - smoothstep(0.75, 1.55, d5)) * (1.0 - smoothstep(0.50, 1.50, per)) * 0.72;
-        var ink = vec3<f32>(0.035, 0.025, 0.015);
-        if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
-        col = mix(col, ink, max(a1, a5) * real);
+    if (READS) {
+        if (G.wear.y > 0.0 && i.elev > S.org.z) {
+            // contours: a line where the height crosses a multiple of the interval, a pixel wide whatever
+            // the slope, every fifth one heavier; they thin out where they would run together, and level
+            // ground that happens to sit ON a multiple is not a line
+            let iv = G.wear.y;
+            let per = ew / iv;                                              // intervals crossed in a pixel
+            let d1 = abs(fract(i.elev / iv + 0.5) - 0.5) / max(per, 1e-6);  // pixels to the nearest line
+            let d5 = abs(fract(i.elev / (iv * 5.0) + 0.5) - 0.5) / max(per * 0.2, 1e-6);
+            let real = smoothstep(0.0004, 0.002, per);
+            let a1 = (1.0 - smoothstep(0.35, 1.05, d1)) * (1.0 - smoothstep(0.10, 0.30, per)) * 0.42;
+            let a5 = (1.0 - smoothstep(0.75, 1.55, d5)) * (1.0 - smoothstep(0.50, 1.50, per)) * 0.72;
+            var ink = vec3<f32>(0.035, 0.025, 0.015);
+            if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
+            col = mix(col, ink, max(a1, a5) * real);
+        }
     }
     var cut = false;
-    if (i.down > 0.02) {
-        // lowered ground wears what is there: the model at this depth, or soil where the model does not reach
-        cut = true;
-        let full = max(select(max(i.elev - G.cut2.x, 0.0), G.cut2.x, G.cut2.y < 1.5), 0.02);
-        let uvw = vec3<f32>((i.world.xy - G.vol.xy) / max(G.vol.zw - G.vol.xy, vec2<f32>(1.0)), i.down / max(G.cut2.z, 1.0));
-        var m = vec4<f32>(0.0);
-        if (uvw.x > 0.0 && uvw.y > 0.0 && uvw.x < 1.0 && uvw.y < 1.0 && uvw.z < 1.0) {
-            m = textureSampleLevel(V, V_s, vec3<f32>(uvw.x, 1.0 - uvw.y, uvw.z), 0.0);
+    if (CUTS) {
+        if (i.down > 0.02) {
+            // lowered ground wears what is there: the model at this depth, or soil where the model does not reach
+            cut = true;
+            let full = max(select(max(i.elev - G.cut2.x, 0.0), G.cut2.x, G.cut2.y < 1.5), 0.02);
+            let uvw = vec3<f32>((i.world.xy - G.vol.xy) / max(G.vol.zw - G.vol.xy, vec2<f32>(1.0)), i.down / max(G.cut2.z, 1.0));
+            var m = vec4<f32>(0.0);
+            if (uvw.x > 0.0 && uvw.y > 0.0 && uvw.x < 1.0 && uvw.y < 1.0 && uvw.z < 1.0) {
+                m = textureSampleLevel(V, V_s, vec3<f32>(uvw.x, 1.0 - uvw.y, uvw.z), 0.0);
+            }
+            let soil = mix(vec3<f32>(0.205, 0.160, 0.115), vec3<f32>(0.080, 0.064, 0.050), clamp(i.down / 240.0, 0.0, 1.0));
+            var body = soil;
+            if (m.a > 0.004) { body = mix(soil, pow(m.rgb / m.a, vec3<f32>(2.2)), m.a); }
+            // a side is a little darker than the floor, and ruled every 50 ft down, so the two read as two faces
+            let side = 1.0 - smoothstep(0.93, 0.99, i.down / full);
+            let per = max(dw, 1e-4);
+            let rule = (1.0 - smoothstep(0.6, 1.6, abs(fract(i.down / 50.0 + 0.5) - 0.5) * 50.0 / per)) * side * (1.0 - smoothstep(4.0, 12.0, per));
+            col = mix(body * mix(1.0, 0.80, side), vec3<f32>(0.0), rule * 0.45);
         }
-        let soil = mix(vec3<f32>(0.205, 0.160, 0.115), vec3<f32>(0.080, 0.064, 0.050), clamp(i.down / 240.0, 0.0, 1.0));
-        var body = soil;
-        if (m.a > 0.004) { body = mix(soil, pow(m.rgb / m.a, vec3<f32>(2.2)), m.a); }
-        // a side is a little darker than the floor, and ruled every 50 ft down, so the two read as two faces
-        let side = 1.0 - smoothstep(0.93, 0.99, i.down / full);
-        let per = max(dw, 1e-4);
-        let rule = (1.0 - smoothstep(0.6, 1.6, abs(fract(i.down / 50.0 + 0.5) - 0.5) * 50.0 / per)) * side * (1.0 - smoothstep(4.0, 12.0, per));
-        col = mix(body * mix(1.0, 0.80, side), vec3<f32>(0.0), rule * 0.45);
     }
     if (G.misc.z > 0.5) {
         let t = fract((f32(level) + i.morph) * 0.5);

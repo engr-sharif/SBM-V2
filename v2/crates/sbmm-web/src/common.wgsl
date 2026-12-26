@@ -37,6 +37,16 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> G: Globals;
 
+// WHAT A SHADER IS MADE WITH. A graphics card passes over what a branch does not take; a renderer in software goes through
+// all of it at every pixel. There the ground's shader is made without what is not on the view (ground.rs), by these.
+const FINE: bool = true;     // the photograph read as finely as it can be, the grain put back in it, what water mirrors
+const SKIES: bool = true;    // clouds: seen in water, and their shadows
+const YEARS: bool = true;    // an earlier photograph
+const RAINS: bool = true;    // rain on water
+const CASTS: bool = true;    // the shadows of what stands
+const CUTS: bool = true;     // the ground cut open
+const READS: bool = true;    // a reading of the ground in place of the photograph, and contours
+
 const DEEP: vec3<f32> = vec3<f32>(0.030, 0.043, 0.058);
 
 // Is a point of the plan inside the cut? What stands there (a tree, a roof) is taken away with the ground.
