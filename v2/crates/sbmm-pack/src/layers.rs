@@ -294,7 +294,11 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             }
         }
     }
-    let extra = metals(repo, &mut layers)?;
+    let mut extra = metals(repo, &mut layers)?;
+    // the holes that have a depth, as columns standing in the ground (js/overlays3d.js: the depth sticks)
+    if let Some(bytes) = crate::columns::build(repo, stack, origin, &mut layers)? {
+        extra.push((crate::columns::KEY.to_string(), bytes));
+    }
     let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
     catalog.check()?;
     let mut names = HashSet::new();
@@ -1464,7 +1468,7 @@ pub fn dataset_slug(name: &str, n: usize) -> String {
     slug(&format!("{} ({n})", esc(name)))
 }
 
-fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
+pub(crate) fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
     let dir = repo.join("data/datasets");
     let mut files: Vec<String> = match fs::read_dir(&dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect(),
@@ -1529,7 +1533,7 @@ fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
 /// The laboratory's metals, where they are read from, and the two tables they
 /// travel as: by hole (the 2025 borings' and test pits' intervals) and by
 /// sample location (the validated suites).
-const METALS_SRC: &str = "data/lab_metals.json";
+pub(crate) const METALS_SRC: &str = "data/lab_metals.json";
 pub const METALS: [(&str, &str); 2] = [("m/holes", "holes"), ("m/samples", "samples")];
 
 /// The lab metals as two chunks, and each layer whose features are in one told
@@ -1587,8 +1591,8 @@ fn verify_metals(repo: &Path, cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>, 
 
 /// The key prefix of a boring's log, the dataset whose points have them, and where they are read from.
 pub const LOGS: &str = "l/";
-const LOGS_OF: &str = "borings2025";
-const LOGS_SRC: &str = "data/borings_logs.json";
+pub(crate) const LOGS_OF: &str = "borings2025";
+pub(crate) const LOGS_SRC: &str = "data/borings_logs.json";
 
 /// The packed boring logs against their source: every hole of the source is a
 /// chunk that reads back as the same JSON, and is a named point of its layer.
@@ -2375,6 +2379,16 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         Err(why) => {
             ok = false;
             println!("lab metals: FAIL {why}");
+        }
+    }
+    // the holes as columns: each against the dataset, the log or the laboratory table it was read from
+    if cat.layers.iter().any(|l| l.columns.is_some()) {
+        match crate::columns::verify(repo, stack, origin, &cat, &file) {
+            Ok(said) => println!("columns: {said}"),
+            Err(why) => {
+                ok = false;
+                println!("columns: FAIL {why}");
+            }
         }
     }
     // EA's CAD: the count each layer must carry, from the payload the app reads and

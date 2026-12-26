@@ -236,6 +236,7 @@ impl Layer {
                 solids: None,
                 logs: None,
                 metals: None,
+                columns: None,
                 values: None,
                 model: None,
                 worked: None,

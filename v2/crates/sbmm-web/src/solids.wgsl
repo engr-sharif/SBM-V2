@@ -42,6 +42,7 @@ fn fs(i: SOut) -> SFrag {
     col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
     var o: SFrag;
     o.color = vec4<f32>(encode(col), 1.0);
-    o.depth = vec4<f32>(0.0);
+    // (how far it is, below zero: no layer is laid on it, and a hole's column behind it is seen through it)
+    o.depth = vec4<f32>(-dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
     return o;
 }

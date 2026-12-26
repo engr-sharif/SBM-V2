@@ -1950,6 +1950,120 @@ for (const mode of modes) {
       check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.popover && !end.turning && end.made && end.typed === "", JSON.stringify({ ...end, cam: undefined }));
     }
 
+    // ---- the holes standing in the ground: a column down each of the 44 borings while their row is on, coloured by
+    // the logged contacts. What the ground hides of one is drawn over it, faint, once the view is tilted; where the
+    // ground is cut open it stands solid; it is pointed at like anything else and opens its hole's own card, with how
+    // far down the hole the pointer is; and a hole a standing section draws on its wall is not drawn twice
+    {
+      const first = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        const rows = () => JSON.parse(E.layers()).layers;
+        const row = () => rows().find(l => l.id.startsWith("invest/soil_borings_2025"));
+        const cols = () => JSON.parse(E.columns());
+        const was = { cam: Array.from(E.camera()), rows: rows().filter(l => l.columns !== null).map(l => [l.id, l.on, l.opacity]), cut: JSON.parse(E.cut()).cut, card: document.getElementById("card").hidden, made: SBV2.tools.made().length };
+        globalThis.__colWas = was;
+        // the borings' row alone: any other row whose holes stand is put off for the count
+        for (const [id] of was.rows) E.set_layer(id, false, 1);
+        SBV2.kick(); await SBV2.settled(60000);
+        const off = cols();
+        E.set_layer(row().id, true, 1); SBV2.kick();
+        for (let k = 0; k < 400 && !(row().loaded && cols().arrived); k++) await wait(50);
+        // straight down a hole is a dot under its own symbol: nothing is drawn over the ground
+        E.fly(NaN, NaN, NaN, 90, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        const plan = cols();
+        // SB-9, from the south, looking down at forty degrees
+        const names = JSON.parse(E.feature_names(row().id)), xy = E.feature_points(row().id), i = names.indexOf("SB-9");
+        const [x, y] = [xy[i * 2], xy[i * 2 + 1]];
+        E.fly(x, y, 0, 40, 240, 0); SBV2.kick(); await SBV2.settled(60000);
+        const z = E.ground_at(x, y);
+        const px = d => { const s = E.screen_of(x, y, z - d); const c = document.createElement("canvas"); c.width = c.height = 1; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, s[0] * SBV2.canvas.width / SBV2.canvas.clientWidth, s[1] * SBV2.canvas.height / SBV2.canvas.clientHeight, 1, 1, 0, 0, 1, 1); return Array.from(g.getImageData(0, 0, 1, 1).data).slice(0, 3); };
+        globalThis.__colAt = { x, y, z, px, row: row().id };
+        const tilted = cols();
+        // forty feet down SB-9 the ground is in front of its column: it is drawn over the ground, faint
+        const ghost = px(40);
+        E.set_layer(row().id, false, 1);
+        const bare = px(40), none = cols();
+        E.set_layer(row().id, true, 1);
+        // at rest, with the ghost on the view, nothing is drawn
+        SBV2.kick(); await SBV2.settled(60000);
+        const f0 = SBV2.frames; await wait(700); const rest = SBV2.frames - f0;
+        // what a frame costs with the row on and with it off: the same view drawn and read back (which waits for it), turn about
+        let faces = 0;
+        const c1 = document.createElement("canvas"); c1.width = c1.height = 1; const g1 = c1.getContext("2d", { willReadFrequently: true });
+        const drawn = on => { E.set_layer(row().id, on, 1); E.set_sun(180, 33); const t0 = performance.now(); const st = E.frame(t0); g1.drawImage(SBV2.canvas, 0, 0, 1, 1, 0, 0, 1, 1); g1.getImageData(0, 0, 1, 1); if (on) faces = st[19]; return performance.now() - t0; };
+        const took = { true: [], false: [] };
+        for (let k = 0; k < 10; k++) took[k % 2 === 0].push(drawn(k % 2 === 0));
+        const mid = a => +a.sort((p, q) => p - q)[a.length >> 1].toFixed(1);
+        const withThem = mid(took.true), without = mid(took.false);
+        E.set_layer(row().id, true, 1); SBV2.kick(); await SBV2.settled(60000);
+        const s = E.screen_of(x, y, z - 40);
+        return { off, plan, rowCount: row().columns, tilted, none, ghost, bare, rest, cost: [withThem, without], tris: faces, at: [s[0], s[1]], cam: Array.from(E.camera()) };
+      });
+      const box = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left, r.top]; });
+      const card = () => S(() => { const c = document.getElementById("card"); return { open: !c.hidden, name: c.querySelector("header b")?.textContent ?? "", at: c.querySelector("dd.downhole")?.previousElementSibling?.textContent ?? "", what: c.querySelector("dd.downhole")?.textContent ?? "", log: !!c.querySelector("dd.log"), marked: Array.from(SBV2.engine.marked()) }; });
+      // a pointer on the ghost names the hole, and a click opens the hole's own card: its log, and "at 40 ft"
+      await page.mouse.move(box[0] + first.at[0], box[1] + first.at[1]);
+      await page.waitForTimeout(250);
+      const named = await S(() => SBV2.canvas.classList.contains("over"));
+      await page.mouse.click(box[0] + first.at[0], box[1] + first.at[1]);
+      for (let k = 0; k < 100 && !(await card()).log; k++) await page.waitForTimeout(100);
+      const onGhost = await card();
+      // the ground cut open round the hole, fifty feet down: the column stands in the cut, solid; and below the cut's
+      // floor it goes on, drawn over the floor
+      const cut = await S(async () => {
+        const E = SBV2.engine, { x, y, px, row } = globalThis.__colAt;
+        document.getElementById("card").hidden = true;
+        E.set_cut(x - 70, y - 110, x + 70, y + 50, false, 50); SBV2.kick(); await SBV2.settled(60000);
+        const solid = px(30), under = px(70);
+        E.set_layer(row, false, 1);
+        const pit = px(30), floor = px(70);
+        E.set_layer(row, true, 1); SBV2.kick(); await SBV2.settled(60000);
+        const s = E.screen_of(x, y, globalThis.__colAt.z - 70);
+        return { solid, under, pit, floor, at: [s[0], s[1]], cols: JSON.parse(E.columns()) };
+      });
+      await page.mouse.click(box[0] + cut.at[0], box[1] + cut.at[1]);
+      for (let k = 0; k < 100 && !(await card()).log; k++) await page.waitForTimeout(100);
+      const inCut = await card();
+      // a section standing through SB-9, SB-10 and SB-11 draws those three on its wall: their columns are not drawn
+      // while it stands, and are again when it lies down
+      const stood = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), was = globalThis.__colWas, cols = () => JSON.parse(E.columns());
+        document.getElementById("card").hidden = true;
+        E.clear_cut();
+        const id = SBV2.tools.fenceThrough("SB-9 SB-10 SB-11");
+        await SBV2.section.open(id);
+        for (let k = 0; k < 300 && !SBV2.section.said(); k++) await wait(100);
+        await SBV2.settled(60000);
+        const lying = cols();
+        const btn = document.querySelector("#section .stand");
+        btn.click();
+        for (let k = 0; k < 100 && !SBV2.section.standing(); k++) await wait(50);
+        await SBV2.settled(60000);
+        const up = cols();
+        btn.click();
+        await wait(200); await SBV2.settled(60000);
+        const down = cols(), late = E.set_strip_holes(new Float64Array([globalThis.__colAt.x, globalThis.__colAt.y]));
+        SBV2.section.close();
+        for (let k = 0; k < 3 && SBV2.tools.made().length > was.made; k++) E.work_undo();
+        SBV2.tools.touched();
+        // as it was found: the rows, the ground whole (or cut as it was), the card, the view
+        for (const [id, on, opacity] of was.rows) E.set_layer(id, on, opacity);
+        if (was.cut) E.set_cut(was.cut.rect[0], was.cut.rect[1], was.cut.rect[2], was.cut.rect[3], was.cut.level, was.cut.value);
+        document.getElementById("card").hidden = was.card;
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        delete globalThis.__colAt; delete globalThis.__colWas;
+        return { lying, up, down, late, left: SBV2.tools.made().length - was.made, rows: JSON.parse(E.layers()).layers.filter(l => l.columns !== null).map(l => [l.id, l.on, l.opacity]), was: was.rows, cut: JSON.stringify(JSON.parse(E.cut()).cut) === JSON.stringify(was.cut) };
+      });
+      const far = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+      const green = p => p[1] > p[0] + 12 && p[1] > p[2] + 12;
+      check(mode, "a column stands down each of the 44 borings while their row is on, and none when it is off", first.off.drawn === 0 && first.off.prisms === 0 && first.rowCount === 44 && first.plan.drawn === 44 && first.plan.prisms > 88 && first.plan.layers[Object.keys(first.plan.layers).find(k => /soil_borings_2025/.test(k))] === 44 && first.none.drawn === 0, `${first.plan.drawn} holes in ${first.plan.prisms} prisms of ${first.plan.holes} in the pack; off ${first.off.drawn}`);
+      check(mode, "what the ground hides of a column is drawn over it, faint, once the view is tilted — and not straight down", first.plan.ghost === false && first.tilted.ghost === true && far(first.ghost, first.bare) > 30 && first.ghost[1] - first.bare[1] > first.ghost[0] - first.bare[0], `40 ft down SB-9: ${first.ghost} over ${first.bare}`);
+      check(mode, "a pointer on a column names its hole, and a click opens the hole's own card with how far down the pointer is", named && onGhost.open && onGhost.name === "SB-9" && onGhost.log && /^At (39|40|41)\.\d ft$/.test(onGhost.at) && onGhost.what === "native soil" && onGhost.marked.some(n => n > 0), JSON.stringify(onGhost));
+      check(mode, "where the ground is cut open the column stands in the cut, solid, in its class's colour; below the cut's floor it is drawn over the floor", green(cut.solid) && far(cut.solid, cut.pit) > 60 && far(cut.under, cut.floor) > 20 && inCut.open && inCut.name === "SB-9" && /^At (69|70|71)\.\d ft$/.test(inCut.at) && inCut.what === "bedrock" && cut.cols.drawn === 44, `30 ft down, in the cut: ${cut.solid} for ${cut.pit}; 70 ft down, under its floor: ${cut.under} over ${cut.floor}; ${inCut.at} ${inCut.what}`);
+      check(mode, "a hole a standing section draws on its wall is not drawn twice: its column is away while the section stands", stood.lying.drawn === 44 && stood.lying.away === 0 && stood.up.away === 3 && stood.up.drawn === 41 && stood.down.drawn === 44 && stood.down.away === 0 && stood.late === false, JSON.stringify({ lying: stood.lying.drawn, up: [stood.up.drawn, stood.up.away], down: [stood.down.drawn, stood.down.away] }));
+      check(mode, "with the columns on the view, at rest, no frame is drawn; and the page is left as it was found", first.rest === 0 && stood.left === 0 && JSON.stringify(stood.rows) === JSON.stringify(stood.was) && stood.cut === true, `${first.rest} frames in 0.7 s; a frame ${first.cost[0]} ms with the row on (${first.tris} triangles of columns), ${first.cost[1]} ms with it off`);
+    }
+
     // ---- a fence standing in the ground: the section on a wall along its line, from the ground down to its datum,
     // the ground beside it cut open on the side it is looked at from; lying down again, the ground is whole
     {

@@ -5,6 +5,7 @@
 //! browser has it, WebGL2 where it does not. The same shaders run on both.
 
 mod analysis;
+mod columns;
 mod layers;
 mod own;
 mod solids;
@@ -239,6 +240,8 @@ pub struct Engine {
     /// and while a section stands its trench is the one the ground shows.
     strip: strip::Strip,
     trench: Option<(Cut, [f64; 2])>,
+    /// The holes that have a depth, standing in the ground as columns.
+    holes: columns::Holes,
     /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
     wear: u32,
     contours: bool,
@@ -251,7 +254,7 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
-    stats: [f64; 18],
+    stats: [f64; 20],
 }
 
 fn js_err<E: std::fmt::Display>(e: E) -> JsValue {
@@ -473,6 +476,7 @@ impl Engine {
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
+        let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         Ok(Engine {
             reach,
             layers,
@@ -480,6 +484,7 @@ impl Engine {
             built,
             strip,
             trench: None,
+            holes,
             work: Default::default(),
             tool: None,
             marker: None,
@@ -539,7 +544,7 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
-            stats: [0.0; 18],
+            stats: [0.0; 20],
         })
     }
 
@@ -767,6 +772,10 @@ impl Engine {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
             return Ok(true);
         }
+        if self.layers.columns().is_some_and(|c| c.0 == key) {
+            self.holes.put(&self.device, bytes).map_err(js_err)?;
+            return Ok(true);
+        }
         if key.starts_with("r/") {
             return self.layers.put_values(&self.device, &self.queue, &self.globals, &self.reach, key, bytes).map_err(js_err);
         }
@@ -906,7 +915,41 @@ impl Engine {
             self.trench = None;
             self.dirty = true;
         }
+        // the holes its wall drew have their columns again
+        self.holes.set_away(&[]);
         stood
+    }
+
+    /// The holes a standing section draws on its wall, by where they are
+    /// (`x, y` pairs, world feet). A hole is drawn once: while the section
+    /// stands those are on its wall, at their stations, and their columns are
+    /// not drawn; every other hole keeps its column. False if no section stands.
+    pub fn set_strip_holes(&mut self, xy: &[f64]) -> bool {
+        if self.strip.count().is_none() {
+            return false;
+        }
+        self.holes.set_away(xy);
+        self.dirty = true;
+        true
+    }
+
+    /// The holes standing in the ground as columns: `{"arrived", "holes": how
+    /// many the pack has, "layers": {layer: how many of them are its},
+    /// "drawn": how many are drawn now, "prisms": in how many prisms (a band
+    /// each, and the collars), "away": how many a standing section has taken
+    /// onto its wall, "ghost": whether what the ground hides of them is drawn
+    /// over it (the view is tilted)}`.
+    pub fn columns(&self) -> String {
+        let (drawn, prisms, away) = self.holes.count();
+        let layers: serde_json::Map<String, serde_json::Value> = self.holes.table().map(|c| c.layers.iter().enumerate().map(|(i, l)| (l.clone(), serde_json::json!(c.holes.iter().filter(|h| h.layer as usize == i).count()))).collect()).unwrap_or_default();
+        serde_json::json!({ "arrived": self.holes.table().is_some(), "holes": self.holes.table().map_or(0, |c| c.holes.len()), "layers": layers, "drawn": drawn, "prisms": prisms, "away": away, "ghost": self.holes.ghosted && prisms > 0 }).to_string()
+    }
+
+    /// Where a point of the world is on the view: `[x, y]` in pointer pixels
+    /// (`z` an elevation, feet), then 1 when it is in front of the eye.
+    pub fn screen_of(&self, x: f64, y: f64, z: f64) -> Vec<f64> {
+        let (at, front) = self.rig.cam.project(DVec3::new(x, y, z * self.cfg.z_scale as f64), self.rig.size());
+        vec![at.x, at.y, front as u32 as f64]
     }
 
     /// The standing section: how many corners its wall has, 0 when none stands.
@@ -1078,6 +1121,7 @@ impl Engine {
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,
+                    "columns": l.decl.columns.as_ref().map(|_| self.holes.table().map_or(-1, |c| c.holes.iter().filter(|h| c.layers[h.layer as usize] == l.decl.id).count() as i64)),
                     "classes": l.decl.classes,
                     "away": (0..l.decl.classes.len().min(16)).filter(|c| l.away >> c & 1 == 1).collect::<Vec<_>>(),
                     "tints": l.tints,
@@ -1170,6 +1214,27 @@ impl Engine {
             }
         }
         standing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // a hole's COLUMN, once the view is tilted. It is seen through the ground, and through a tree or a roof
+        // in front of it, so none of them hides it from the pointer either. It is its hole — the feature its
+        // symbol on the ground is — with how far down the hole the pointer is, and what the hole is there;
+        // and being a thin thing pointed at on purpose, it is offered like linework: by how near the pointer is.
+        if self.tree_fade() > 0.0 {
+            let fwd = cam.basis()[2];
+            let px_ft = 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+            if let Some((hit, h, layer)) = self.holes.pick(ro, rd, [fwd.x, fwd.y, fwd.z], zs, px_ft, COLUMN_REACH_PX, f64::INFINITY) {
+                if let Some(l) = self.layers.find(layer).map(|i| &self.layers.list[i].decl) {
+                    let (key, word, rgb) = sbmm_core::columns::CLASSES[hit.class as usize];
+                    let entry = serde_json::json!({
+                        "layer": l.id, "label": l.label, "feature": h.feature, "name": h.name, "px": hit.px, "inside": false, "props": l.props,
+                        "column": { "x": h.x, "y": h.y, "ground_ft": h.z, "depth_ft": h.depth, "at_ft": hit.depth, "class": key, "word": word, "colour": format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]) },
+                    });
+                    // (its symbol, if that was under the pointer too, is the same thing: said once)
+                    out.retain(|f| !(f["layer"] == l.id.as_str() && f["feature"] == h.feature));
+                    let at = out.iter().position(|f| f["px"].as_f64().is_none_or(|px| px > hit.px)).unwrap_or(out.len());
+                    out.insert(at, entry);
+                }
+            }
+        }
         out.extend(standing.into_iter().map(|s| s.1));
         serde_json::Value::Array(out).to_string()
     }
@@ -1464,13 +1529,16 @@ impl Engine {
         self.depth = make_depth(&self.device, self.config.width, self.config.height);
         self.reach = make_reach(&self.device, self.config.width, self.config.height);
         self.layers.rebind(&self.device, &self.globals, &self.reach);
+        self.holes.rebind(&self.device, &self.globals, &self.reach);
         self.rig.resize(DVec2::new(css_w, css_h), scale);
         self.dirty = true;
     }
 
     /// Advance to `t_ms` and draw if anything changed. Returns `[patches,
     /// triangles, select ms, frame cpu ms, visited, culled, height tiles
-    /// resident, image tiles resident, wanted, range0, moving, drew]`. An idle
+    /// resident, image tiles resident, wanted, range0, moving, drew]`, and
+    /// further on what stands: `[16]` trees and `[17]` their triangles, `[18]`
+    /// holes drawn as columns and `[19]` their triangles. An idle
     /// engine (`moving` 0, nothing new) draws nothing and costs nothing.
     pub fn frame(&mut self, t_ms: f64) -> Result<Vec<f64>, JsValue> {
         let t0 = now();
@@ -1617,6 +1685,12 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
+            // the holes' columns, once a layer that has them is on
+            if let Some((key, true)) = self.layers.columns().filter(|_| self.holes.table().is_none()) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
             for (name, list) in wanted_h.iter().chain(wanted_i.iter()) {
                 for id in list {
                     let key = pack::tile_key(name, id.z, id.x, id.y);
@@ -1644,6 +1718,12 @@ impl Engine {
             self.built.shown = fade > 0.0 && self.layers.solids().is_some_and(|t| t.2);
             self.stats[16] = stood as f64;
             self.stats[17] = faces as f64;
+            // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
+            // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
+            let (holes, prisms) = self.holes.prepare(&self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
+            self.holes.ghosted = fade > 0.0 && prisms > 0;
+            self.stats[18] = holes as f64;
+            self.stats[19] = (prisms * self.holes.faces()) as f64;
             let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
             self.stats[13] = drawn as f64;
             self.stats[14] = now() - t;
@@ -1711,6 +1791,7 @@ impl Engine {
             self.forest.draw(&mut pass);
             self.built.draw(&mut pass);
             self.strip.draw(&mut pass);
+            self.holes.draw(&mut pass);
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
@@ -1725,7 +1806,9 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.layers.draw(&mut pass, ft_px);
+            // what the ground hides of a hole's column: over a picture that lies on the ground (a sheet, a
+            // grid of values: the hole is seen through it as through the ground), under everything else
+            self.layers.draw(&mut pass, ft_px, |pass| self.holes.draw_ghost(pass));
             self.layers.draw_labels(&mut pass);
         }
         self.queue.submit([enc.finish()]);
@@ -1851,6 +1934,8 @@ fn make_grid(device: &wgpu::Device, queue: &wgpu::Queue, q: u32) -> (wgpu::Buffe
     (vb, ib, ix.len() as u32)
 }
 
+/// How near a hole's column a pointer must come to be on it, pointer pixels.
+const COLUMN_REACH_PX: f64 = 6.0;
 /// Milliseconds a frame may spend laying layer instances on the ground.
 const LAY_MS: f64 = 4.0;
 /// A view that has been moving this long without a rest is given its heavy

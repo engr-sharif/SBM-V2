@@ -223,6 +223,8 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     }
     // (the trench reaches far enough from the wall that its foot is in sight from where the view looks down at it)
     const ok = engine.set_strip(bmp, new Float64Array(pts.flat()), d.xOf(0) / d.w, d.xOf(f.total) / d.w, f.zTop, d.yOf(f.zTop) / d.h, f.zBot, d.yOf(f.zBot) / d.h, Math.max(80, Math.min(600, (f.zTop - f.zBot) * 2.2)));
+    // a hole is drawn once: those on the wall, at their stations, are not columns in the ground while it stands
+    if (ok) engine.set_strip_holes(new Float64Array(f.holes.flatMap(h => [h.x, h.y])));
     kick();
     return ok;
   };

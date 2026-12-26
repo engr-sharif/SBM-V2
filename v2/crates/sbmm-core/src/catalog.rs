@@ -74,6 +74,12 @@ pub struct LayerDecl {
     /// it. Read only when a feature is asked about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metals: Option<String>,
+    /// Pack key of the holes that stand in the ground as columns
+    /// (`"c/columns"`): the layer's features that have a depth are among them,
+    /// each named there by its place in this layer. One chunk for every such
+    /// layer; a layer's columns are drawn while the layer is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<String>,
     /// Pack key of a table the layer's features are the rows of, in order
     /// (`"g/tem"`: for each sounding, the model that was measured there).
     /// Read only when a feature is asked about, or an analysis starts from it.
@@ -519,6 +525,9 @@ impl Catalog {
             if l.metals.as_ref().is_some_and(|k| !k.starts_with("m/")) {
                 return Err(format!("layer {}: its table of laboratory results has a key under m/", l.id));
             }
+            if l.columns.as_ref().is_some_and(|k| !k.starts_with("c/")) {
+                return Err(format!("layer {}: its features' columns have a key under c/", l.id));
+            }
             if l.opacity.is_some_and(|o| !(o > 0.0 && o <= 1.0)) {
                 return Err(format!("layer {}: an opacity is more than 0 and at most 1", l.id));
             }
@@ -562,6 +571,7 @@ mod tests {
                 solids: None,
                 logs: None,
                 metals: None,
+                columns: None,
                 values: None,
                 model: None,
                 worked: None,
@@ -579,7 +589,7 @@ mod tests {
         let c = sample();
         let j = c.to_json();
         assert_eq!(Catalog::from_json(&j).unwrap(), c);
-        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\"") && !j.contains("naming") && !j.contains("flow") && !j.contains("logs"));
+        assert!(!j.contains("dash") && !j.contains("\"max_ft_per_px") && !j.contains("label_max") && !j.contains("\"sub\"") && !j.contains("naming") && !j.contains("flow") && !j.contains("logs") && !j.contains("columns"));
         // a line that is water moving, and features with logs, say so and come back the same
         let mut w = sample();
         w.layers[0].classes[0].stroke.as_mut().unwrap().flow = 30.0;
@@ -589,6 +599,13 @@ mod tests {
         assert_eq!(Catalog::from_json(&j).unwrap(), w);
         w.layers[0].logs = Some("p/".into());
         assert!(w.check().is_err());
+        // features that stand in the ground as columns say where those are, under their own prefix
+        let mut c = sample();
+        c.layers[0].columns = Some("c/columns".into());
+        assert!(c.to_json().contains("\"columns\":\"c/columns\"") && c.check().is_ok());
+        assert_eq!(Catalog::from_json(&c.to_json()).unwrap(), c);
+        c.layers[0].columns = Some("v/columns".into());
+        assert!(c.check().is_err());
     }
 
     fn acres() -> Values {

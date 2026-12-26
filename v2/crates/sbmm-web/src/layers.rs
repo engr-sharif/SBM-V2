@@ -327,6 +327,7 @@ fn own_layers() -> Vec<LayerDecl> {
         solids: None,
         logs: None,
         metals: None,
+        columns: None,
         values: None,
         model: None,
         worked: None,
@@ -823,6 +824,17 @@ impl Layers {
         self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref()?, l.on && l.opacity > 0.0)))
     }
 
+    /// The pack key of the holes that stand in the ground as columns, if any layer has them; and whether one that has is on.
+    pub fn columns(&self) -> Option<(&str, bool)> {
+        let key = self.list.iter().find_map(|l| l.decl.columns.as_deref())?;
+        Some((key, self.list.iter().any(|l| l.decl.columns.is_some() && l.on && l.opacity > 0.0)))
+    }
+
+    /// Whether a layer is drawn: on, and not faded to nothing. False for a name that is no layer's.
+    pub fn drawn(&self, id: &str) -> bool {
+        self.find(id).is_some_and(|i| self.list[i].on && self.list[i].opacity > 0.0)
+    }
+
     /// Has a layer's picture arrived? `None` for a layer that has none.
     pub fn pictured(&self, i: usize) -> Option<bool> {
         self.list[i].decl.picture.as_ref()?;
@@ -1133,7 +1145,8 @@ impl Layers {
     }
 
     /// Draw what `prepare` decided.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64) {
+    /// `under` draws what belongs between the pictures and everything else that is laid on the ground.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64, under: impl FnOnce(&mut wgpu::RenderPass<'a>)) {
         let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
         fn go<'a, T: Laid>(pass: &mut wgpu::RenderPass<'a>, b: &'a Batch<T>, indices: u32) {
             if b.runs.is_empty() {
@@ -1154,6 +1167,7 @@ impl Layers {
                 pass.draw_indexed(0..36, 0, 0..1);
             }
         }
+        under(pass);
         for l in self.list.iter().filter(shown) {
             let x = l.loaded.as_ref().unwrap();
             if let Some(b) = x.fills.as_ref().filter(|b| !b.runs.is_empty()) {

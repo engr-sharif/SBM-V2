@@ -13,6 +13,7 @@
 //! that declares them — are built in `layers.rs`.
 
 mod accum;
+mod columns;
 mod drainage;
 mod isopach;
 mod rain;

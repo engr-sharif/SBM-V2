@@ -341,7 +341,9 @@ fn fs(i: VOut) -> FOut {
     var o: FOut;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
-    // what is laid on the ground is not laid in the cut: it says "no ground here"
-    if (cut) { o.depth = vec4<f32>(0.0); }
+    // what is laid on the ground is not laid in the cut: there the distance is written below zero, which every
+    // layer reads as "no ground here" — and a hole's column, which is seen through the ground, reads as ground
+    // all the same: what a cut's floor hides of it is drawn over the floor
+    if (cut) { o.depth = vec4<f32>(-o.depth.x, 0.0, 0.0, 1.0); }
     return o;
 }

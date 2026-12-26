@@ -322,6 +322,8 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #ground .sun button:hover { color: var(--text); }
 #ground .sun button[hidden] { display: none; }
 
+/* a hole pointed at down its column: the colour of what it is there, beside the word */
+#card dd.downhole i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 /* the laboratory's metals on a card: the current app's own table markup */
 #card dd.metals { grid-column: 1 / -1; text-align: left; font-family: var(--sans); padding: 4px 0 2px; }
 #card .lmhead { font-weight: 600; font-size: 11.5px; margin-bottom: 4px; }

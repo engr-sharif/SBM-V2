@@ -13,6 +13,7 @@
 pub mod batch;
 pub mod camera;
 pub mod catalog;
+pub mod columns;
 pub mod csvin;
 pub mod draft;
 pub mod dxfin;
