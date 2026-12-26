@@ -78,7 +78,9 @@ fn fs(i: TOut) -> TFrag {
     let lumps = sin(i.world.x / 37.0 + 1.3 * sin(i.world.y / 53.0)) * sin(i.world.y / 41.0 + 1.1 * sin(i.world.x / 67.0));
     let fill = vec3<f32>(0.215, 0.165, 0.112) * (1.0 + 0.035 * track + 0.06 * lumps);
     let bare = max(working, select(0.0, smoothstep(0.0, 0.6, P.tint.w), P.how.z > 0.5));
-    var col = mix(P.tint.rgb, fill, bare) * clamp(now, 0.2, 1.4);
+    // (built and finished it is shown seeded: grass, in patches, thin where it is steep)
+    let sown = mix(vec3<f32>(0.095, 0.130, 0.040), vec3<f32>(0.185, 0.175, 0.075), clamp(0.45 + 0.4 * lumps + 0.12 * track + 1.6 * (1.0 - normalize(i.n).z), 0.0, 1.0));
+    var col = mix(select(P.tint.rgb, sown, P.how.z > 0.5), fill, bare) * clamp(now, 0.2, 1.4);
     if (P.how.y > 0.5 && bare < 0.5) {
         // a colour that means a value takes the relief lightly, as the ground's does
         col = mix(col, i.worn.rgb * mix(1.0, clamp(now, 0.42, 1.28), 0.5), i.worn.a);

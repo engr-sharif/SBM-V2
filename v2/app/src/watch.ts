@@ -182,7 +182,7 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
       if (!c || !i) return "the cap design could not be had";
       const f = await c.fill();
       if (typeof f === "string") return f;
-      const s = capping("Northwest Pit, filled and capped", f.lifts, `Concept ${i.rev} · level lifts, an order of work assumed here and not in the design · volumes on the January 2024 lidar`);
+      const s = capping("Northwest Pit, filled and capped", f.lifts, `Concept ${i.rev} · level lifts, an order of work assumed here and not in the design · shown seeded · volumes on the January 2024 lidar`);
       if (!s) return "there is no fill under that cap";
       const b = i.surface, rect = [[b.x0, b.y0], [b.x0 + (b.w - 1) * b.cell, b.y0 + (b.h - 1) * b.cell]];
       const back = dress(id => (id === CAP_SURFACE ? { on: true, opacity: 1 } : id.startsWith(CAP_LAYER) || id === "framework/dus" || id === "framework/piles" ? { on: false } : null));
