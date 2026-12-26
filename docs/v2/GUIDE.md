@@ -31,7 +31,7 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 
 **What the ground wears** is the row at the top of the Layers panel: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Wind and moving water** animates runs and flow paths, and stirs trees and grass while the view is in use. **Grass and stones close up** is what covers the ground a few hundred feet from the eye and nearer: drawn for the look of the place, none of it surveyed.
 
-**The sun** (the dial in the layers panel): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
+**The sun** (the dial in the layers panel; on a laptop, a tablet or a phone under **Light, contours**, as the metals are under **Underground**): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
 
 **The hour** is under the dome: a date and a time put the sun where it stands over the site that day, with sunrise and sunset marked; ▶ plays the day in twenty seconds. **Clear / A few / Overcast / Rain** is the sky, for the look of it: none of it is in a plan view, and none of it changes a colour that means a value. A storm being watched rains by itself, as hard as it did at that hour.
 
@@ -190,7 +190,7 @@ What you make is kept in this browser as you make it, photographs too. *File*, *
 
 ## On a phone
 
-The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end. Two fingers zoom and turn; **3D** tilts. In the panel, **Light and contours** opens the sun, the hour and the sky; **Underground**, the metals.
+The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end. Two fingers zoom and turn; **3D** tilts.
 
 - **Placing a point**: a tap. Held still, a finger raises a magnifier; slide to the place and lift. A second finger drops it.
 - **Cancel / Undo point / Done** stand under the thumb while something is being drawn.

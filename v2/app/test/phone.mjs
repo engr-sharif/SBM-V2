@@ -87,6 +87,12 @@ for (const k of ["light", "below"]) {
   await page.screenshot({ path: path.join(SHOTS, `phone_layers_${k}.png`) });
 }
 await S(() => document.querySelector('#ground .folds [data-fold="below"]').click());
+await page.setViewportSize({ width: 1194, height: 834 });
+await page.waitForTimeout(400);
+const flat = await S(() => { const p = document.getElementById("layers"), b = p.querySelector(".body").getBoundingClientRect(), f = [...document.querySelectorAll("#ground .folds button")]; return { rows: [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 24; }).length, folds: f.map(b => [b.offsetWidth > 60, b.scrollWidth <= b.clientWidth]).flat().every(Boolean) }; });
+await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
+await page.waitForTimeout(400);
+check("on a tablet laid on its side the layers have the panel's height too", flat.rows >= 6 && flat.folds, JSON.stringify(flat));
 check("how the ground is lit and what is under it open from a line of the panel, one at a time, each whole and none of it over the rest", folded.light.dome >= 44 && folded.light.metals === 0 && folded.light.open === "true,false" && folded.below.dome === 0 && folded.below.metals >= 40 && folded.below.open === "false,true" && [folded.light, folded.below].every(f => !f.over.length && f.inside), JSON.stringify(folded));
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#layers .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 await page.waitForTimeout(200);

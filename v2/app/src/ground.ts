@@ -31,9 +31,15 @@ export function attachGround(engine: Engine, kick: () => void, moves: boolean, s
   const panel = document.getElementById("layers")!;
   const sec = document.createElement("section");
   sec.id = "ground";
-  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="folds"><button type="button" data-fold="light" aria-expanded="false">Light and contours</button><button type="button" data-fold="below" aria-expanded="false">Underground</button></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours at this zoom</span><em></em></label><label class="ct mv"><input type="checkbox"><span>Wind and moving water</span></label><label class="ct mv gr"><input type="checkbox"><span>Grass and stones close up</span></label>`;
+  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="folds"><button type="button" data-fold="light" aria-expanded="false">Light, contours</button><button type="button" data-fold="below" aria-expanded="false">Underground</button></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours at this zoom</span><em></em></label><label class="ct mv"><input type="checkbox"><span>Wind and moving water</span></label><label class="ct mv gr"><input type="checkbox"><span>Grass and stones close up</span></label>`;
   panel.insertBefore(sec, panel.querySelector(".body"));
-  // on a phone these switches and the ones for what is underground are folded, one of the two open at a time (style.css)
+  // where there is little height (a phone, a laptop, a tablet on its side) these switches and the ones for what
+  // is underground are folded, one of the two open at a time (style.css)
+  const small = matchMedia("(max-width: 600px), (max-height: 860px)");
+  const fit = () => { panel.classList.toggle("folding", small.matches || (document.body.classList.contains("touch") && innerHeight < 1000)); };
+  addEventListener("resize", fit);
+  new MutationObserver(fit).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  fit();
   const folds = [...sec.querySelectorAll<HTMLButtonElement>(".folds button")];
   for (const b of folds) b.onclick = () => {
     const at = panel.dataset["fold"] === b.dataset["fold"] ? "" : b.dataset["fold"]!;

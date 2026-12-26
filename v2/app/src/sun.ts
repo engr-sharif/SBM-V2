@@ -66,14 +66,7 @@ export function attachSun(engine: Engine, kick: () => void, clouds: Clouds): Sun
   hours.innerHTML = `<div class="when"><button type="button" class="play" aria-pressed="false" aria-label="Play the day"></button><output></output><input type="date" aria-label="The date" min="1900-01-01" max="2100-12-31"></div>
 <div class="track"><div class="day"></div><input type="range" min="${FROM}" max="${TO}" step="5" aria-label="The hour"><div class="t"><span></span><span></span></div></div>
 <div class="pick sky" role="radiogroup" aria-label="Clouds"></div><label class="ct sh"><input type="checkbox"><span>Cloud shadows</span></label>`;
-  // on a small glass the hour and the clouds are kept folded (style.css); elsewhere this button is not shown
-  const more = document.createElement("button");
-  more.type = "button";
-  more.className = "more";
-  more.textContent = "The hour and the clouds";
-  more.setAttribute("aria-expanded", "false");
-  more.onclick = () => more.setAttribute("aria-expanded", String(more.getAttribute("aria-expanded") !== "true"));
-  host.append(row, more, hours);
+  host.append(row, hours);
   const dome = row.querySelector<HTMLElement>(".dome")!;
   const dot = row.querySelector<HTMLElement>(".dome i")!;
   const text = row.querySelector<HTMLElement>("b")!;

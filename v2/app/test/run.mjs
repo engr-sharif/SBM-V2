@@ -1301,9 +1301,9 @@ for (const mode of modes) {
       const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, flow: SBV2.ground.flow() }));
       if (was.panel) await page.click("#layersBtn");
       await S(() => { SBV2.ground.setFlow(false); });
-      // (on a glass this short the hour is a row that opens)
-      const folded = await page.isVisible("#ground .more");
-      if (folded) await page.click("#ground .more");
+      // (on a glass this short the light is a button that opens)
+      const folded = await page.isVisible('#ground .folds [data-fold="light"]');
+      if (folded) await page.click('#ground .folds [data-fold="light"]');
       const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
       const shot = () => S(async () => { await SBV2.settled(120000); const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); });
       const parts = (a, b, y0 = 0, y1 = 250) => { let n = 0; for (let i = y0 * 1600; i < y1 * 1600; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n / ((y1 - y0) * 400); };
@@ -1376,7 +1376,7 @@ for (const mode of modes) {
       await S(() => document.querySelector("#ground .sun button").click());
       await S(f => { SBV2.ground.setFlow(f); localStorage.removeItem("sbv2.sky.v1"); document.activeElement?.blur?.(); }, was.flow);
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
-      if (folded) await page.click("#ground .more");
+      if (folded) await page.click('#ground .folds [data-fold="light"]');
       if (was.panel) await page.click("#layersBtn");
     }
 
