@@ -159,7 +159,7 @@ The panel starts closed, a card is a sheet across the bottom, and the view keeps
 
 ## What the numbers are
 
-- NAD83(2011) California State Plane Zone 2, US survey feet (EPSG:6418); elevations NAVD88; WGS84 through the site's affine, about a foot.
+- NAD83(2011) California State Plane Zone 2, US survey feet (EPSG:6418); elevations NAVD88; longitude and latitude by the projection itself, exact.
 - Ground: the January 2024 bare-earth lidar; beyond it, USGS 3DEP.
 - Volumes are planning-level.
 - *Provisional*: the design storm's depths (until the Atlas 14 export) and capacities resting on lidar ground.

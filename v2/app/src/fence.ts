@@ -25,6 +25,12 @@
 //   * the class bands come from the LOGGED CONTACTS and nothing else, and the
 //     correlation is straight lines between neighbours: nothing interpolates a
 //     contact no hole states.
+//
+// And one of its own. A hole that is on the line but whose log could not be
+// read is not left out — the holes either side of it would then be correlated
+// straight across it, a drawing that is wrong and does not look it. It stands
+// at its station as what it is, a log not loaded; nothing is joined to it or
+// across it, and the card, the CSV and the DXF say so.
 
 import { column, famOf, classColor, classWord, fmt, textBox, type Hole, type Stratum } from "./borelog.ts";
 
@@ -90,7 +96,15 @@ export type Fence = {
   zTop: number; zBot: number; gLo: number; gHi: number;
   /** the holes, by normalised id */
   by: HoleIndex;
+  /** the holes on the line whose logs could not be read, by id (left out when there are none) */
+  lost?: string[];
 };
+/** Where a hole stands whose log could not be read. */
+export type LostHole = { id: string; x: number; y: number };
+const NOT_LOADED = "log not loaded";
+const isLost = (f: Fence, q: { id: string }): boolean => !!f.lost?.includes(q.id);
+/** Neighbours with a log each: what a span can be correlated between. */
+const joined = (f: Fence): number => f.holes.filter((q, i) => i > 0 && !isLost(f, q) && !isLost(f, f.holes[i - 1]!)).length;
 
 export const DEFAULTS = { swath_ft: 150, ve: 2, ground_step_ft: 2 } as const;
 export const VE_CHOICES = [1, 2, 5] as const;
@@ -309,8 +323,10 @@ export function spanCorrelation(ha: Hole | null, hb: Hole | null): Correlation |
 
 /** Everything a drawing, a card or an export needs from an alignment. Null
  *  when the alignment has fewer than two points. */
-export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Ground): Fence | null {
-  const H = asIndex(holes);
+export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Ground, lost: LostHole[] = []): Fence | null {
+  // (a hole with no log is one with nothing logged in it, its collar put at the ground there: it has a place and no more)
+  const blank = (l: LostHole): Hole => ({ id: l.id, x: l.x, y: l.y, elev: ground(l.x, l.y) ?? NaN, depth: 0, strata: [], contacts: {} }) as unknown as Hole;
+  const H = lost.length ? indexHoles(asIndex(holes).holes.concat(lost.map(blank))) : asIndex(holes);
   const pts = spec.pts;
   if (!pts || pts.length < 2) return null;
   const swath_ft = spec.swath_ft ?? DEFAULTS.swath_ft;
@@ -319,6 +335,14 @@ export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Groun
   const total = lineLength(pts);
   const hs = H.holes.length ? projectHoles(H, pts, swath_ft, spec.through) : [];
   const gp = groundProfile(pts, ground, ground_step_ft);
+  const gone = lost.length ? hs.filter(q => lost.some(l => l.id === q.id)).map(q => q.id) : [];
+  // (off the survey there is no ground to stand it on: it is stood where its neighbours are)
+  for (const q of hs) if (!Number.isFinite(q.elev)) {
+    const near = hs.filter(o => Number.isFinite(o.elev)).sort((a, b) => Math.abs(a.sta - q.sta) - Math.abs(b.sta - q.sta))[0];
+    q.elev = near?.elev ?? 0;
+    const h = H.byId(q.id);
+    if (h) h.elev = q.elev;
+  }
   let gLo = Infinity, gHi = -Infinity;
   for (const g of gp) if (isFinite(g.z)) { if (g.z < gLo) gLo = g.z; if (g.z > gHi) gHi = g.z; }
   let deepest = Infinity, tallest = -Infinity;
@@ -340,7 +364,7 @@ export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Groun
     datum_top_ft: +zTop.toFixed(2), datum_bot_ft: +zBot.toFixed(2),
   };
   if (spec.through) props.through = spec.through.slice();
-  return { props, total, holes: hs, ground: gp, zTop, zBot, gLo, gHi, by: H };
+  return { props, total, holes: hs, ground: gp, zTop, zBot, gLo, gHi, by: H, ...(gone.length ? { lost: gone } : {}) };
 }
 
 // ---- the drawing ---------------------------------------------------------------------------
@@ -438,7 +462,7 @@ const FLAG_ROW = 13, FLAG_MOST = 6;
 const HEAD_GAP = 10;
 const beside = (a: Box, b: Box): boolean => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > -HEAD_GAP && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0;
 
-function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: number) => number, yRel: (z: number) => number, vppf: number, left: number, right: number, through: boolean): Head[] {
+function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: number) => number, yRel: (z: number) => number, vppf: number, left: number, right: number, through: boolean, lost: string[] = []): Head[] {
   // the ground line may rise beside a collar, and so may the top of a band, which runs straight from one collar to
   // the next: a heading's words are kept above both
   const gx = ground.filter(g => isFinite(g.z)).map(g => [xOf(g.sta), yRel(g.z)] as [number, number]);
@@ -458,7 +482,7 @@ function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: n
     const x = xOf(q.sta), y0 = h && h.elev != null ? yRel(h.elev) : 0;
     const off = `${fmt0(Math.abs(q.off))} ft${sideOf(q.off) ? " " + sideOf(q.off) : ""}`;
     // (a fence through named holes has every hole on its line: an offset of nothing is not said)
-    const sub = through ? staLabel(q.sta) : `${staLabel(q.sta)} · ${off}`;
+    const sub = lost.includes(q.id) ? NOT_LOADED : through ? staLabel(q.sta) : `${staLabel(q.sta)} · ${off}`;
     // the column as drawn: its class band to its sample boxes, the collar down to the hole's foot
     const col: Box | null = h && h.elev != null ? { x0: x - CW / 2 + 17, x1: x + CW / 2 - 1, y0, y1: y0 + (h.depth || 0) * vppf } : null;
     const half = Math.max(wide(q.id, FS_ID), wide(sub, FS)) / 2;
@@ -501,7 +525,7 @@ function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: n
     return null;
   };
   const fly = (i: number, pref: 1 | -1): void => {
-    const a = at[i]!, station = staLabel(a.q.sta), wId = wide(a.q.id, FS_ID);
+    const a = at[i]!, station = a.sub === NOT_LOADED ? NOT_LOADED : staLabel(a.q.sta), wId = wide(a.q.id, FS_ID);
     const other = (pref > 0 ? -1 : 1) as 1 | -1;
     let says: Head["says"] = "all", rest = a.sub;
     let got = flag(i, rest, pref, FLAG_MOST) ?? flag(i, rest, other, FLAG_MOST);
@@ -552,7 +576,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   const xOf = (s: number): number => PADL + inset + s * hppf;
   // the headings are laid out first: the room they need above the plot is the top margin
   // (kept clear of the two axes' own headings in the top corners)
-  const heads = headings(R.holes, B, R.ground, xOf, z => (R.zTop - z) * vppf, vppf, PADL - 2, W - PADR - 4, !!pr.through);
+  const heads = headings(R.holes, B, R.ground, xOf, z => (R.zTop - z) * vppf, vppf, PADL - 2, W - PADR - 4, !!pr.through, f.lost);
   const headTop = Math.min(0, ...heads.flatMap(h => h.texts.map(t => t.y - 0.8 * t.size)));
   const PADT = Math.max(HEADROOM, Math.ceil(8 - headTop));
   const yOf = (z: number): number => PADT + (R.zTop - z) * vppf;
@@ -680,6 +704,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     const col = hzColor(hz.tone);
     for (let i = 0; i + 1 < R.holes.length; i++) {
       const a = R.holes[i]!, b = R.holes[i + 1]!;
+      if (isLost(f, a) || isLost(f, b)) continue;
       const za = horizonZ(hz, B.byId(a.id)), zb = horizonZ(hz, B.byId(b.id));
       if (za == null && zb == null) continue;
       const miss = za == null || zb == null;
@@ -711,6 +736,11 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     const h = B.byId(q.id);
     if (!h) continue;
     const x = xOf(q.sta);
+    // a hole whose log could not be read: where it is, and how far down nobody here can say
+    if (isLost(f, q)) {
+      ticks.set(q.id, own(line(x, yOf(h.elev), x, foot, C.hd, 1.2, "2 5", "fnlost", ` data-hole="${esc(q.id)}" data-sta="${q.sta.toFixed(2)}"`)));
+      continue;
+    }
     // the surveyed collar against the lidar: a disagreement is shown, not corrected
     if (h.elev != null) {
       const yz = yOf(h.elev);
@@ -832,7 +862,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   {
     const rule = (spans.length ? ["class bands correlated linearly between adjacent holes",
                                    "units matched by USCS family", "pinch-outs at mid-span"] : [])
-      .concat(["lidar ground Jan 2024"], temNote ? [temNote] : []);
+      .concat(["lidar ground Jan 2024"], temNote ? [temNote] : [], f.lost ? [`${f.lost.join(", ")}: ${NOT_LOADED}, nothing joined across`] : []);
     const rows: string[] = [];
     for (const part of rule) {
       const last = rows[rows.length - 1];
@@ -919,11 +949,12 @@ export function fenceRows(f: Fence | null): FenceRow[] {
   ];
   rows.push(pr.through ? ["Drawn", "through the named holes"]
                        : ["Swath", `${fmt0(pr.swath_ft)} ft either side`]);
-  rows.push(["Class bands", `${bands} over ${Math.max(0, R.holes.length - 1)} spans`,
+  if (f.lost) rows.push(["Log not loaded", f.lost.join(", "), "nothing is joined to it, or across it"]);
+  rows.push(["Class bands", `${bands} over ${f.lost ? joined(f) : Math.max(0, R.holes.length - 1)} spans`,
     "waste, native and bedrock, where both holes of a span state one"]);
   rows.push(["Units correlated", `${units}`,
     pinch ? `${pinch} pinch out at mid-span` : "none pinch out"]);
-  rows.push(["Native contact", `${nat} of ${R.holes.length} holes`]);
+  rows.push(["Native contact", `${nat} of ${R.holes.length - (f.lost?.length ?? 0)} holes`]);
   rows.push(["Datum", `${fmt0(R.zBot)} – ${fmt0(R.zTop)} ft NAVD88`]);
   rows.push(["Vertical exaggeration", `${pr.ve}×`]);
   return rows;
@@ -947,15 +978,15 @@ export function fenceCsv(f: Fence | null): string {
     return best && isFinite(best.z) ? best.z : null;
   };
   const n = (v: number | null | undefined): string => v == null || !isFinite(v) ? "" : v.toFixed(2);
-  let out = CSV_HEAD + "\n";
+  let out = CSV_HEAD + (f.lost ? ",note" : "") + "\n";
   for (const q of R.holes) {
-    const h = B.byId(q.id);
+    const h = isLost(f, q) ? null : B.byId(q.id);
     const bd = bandsOf(h) || {};
     const bn = (k: BandCls): string => { const b = bd[k]; return b ? `${n(b.top)},${n(b.base)}` : ","; };
     out += `${q.sta.toFixed(2)},${staLabel(q.sta)},${q.id},${Math.abs(q.off).toFixed(2)},`
       + `${sideOf(q.off)},${n(gAt(q.sta))},${n(h ? h.elev : null)},`
       + `${n(horizonZ(HZ[0]!, h))},${n(horizonZ(HZ[1]!, h))},${n(horizonZ(HZ[2]!, h))},`
-      + `${n(h ? h.depth : null)},${bn("waste")},${bn("native")},${bn("bedrock")}\n`;
+      + `${n(h ? h.depth : null)},${bn("waste")},${bn("native")},${bn("bedrock")}${f.lost ? `,${h ? "" : NOT_LOADED}` : ""}\n`;
   }
   return out;
 }
@@ -971,6 +1002,13 @@ export type DxfEntity =
   | { kind: "line"; layer: string; a: XY; b: XY }
   | { kind: "point"; layer: string; point: XY }
   | { kind: "text"; layer: string; point: XY; h: number; text: string; rot?: number };
+
+/** The holes in runs with no lost one in them: what a line may be carried through. */
+const runs = (f: Fence): Projected[][] => {
+  const out: Projected[][] = [[]];
+  for (const q of f.holes) if (isLost(f, q)) out.push([]); else out[out.length - 1]!.push(q);
+  return out.filter(r => r.length);
+};
 
 /** The fence as DXF layers and entities. */
 export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entities: DxfEntity[] } | null {
@@ -994,14 +1032,16 @@ export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entitie
     water: ["FENCE-WATER", hzColor("water")],
   };
   for (const hz of HZ) {
-    const pts: XY[] = [];
-    for (const q of R.holes) {
-      const z = horizonZ(hz, B.byId(q.id));
-      if (z != null) pts.push([q.sta, z]);
-    }
     const [ln, lc] = HL[hz.key]!;
-    if (pts.length > 1) ents.push({ kind: "polyline", layer: lay(ln, lc), pts });
-    else if (pts.length === 1) ents.push({ kind: "point", layer: lay(ln, lc), point: pts[0]! });
+    for (const some of runs(f)) {
+      const pts: XY[] = [];
+      for (const q of some) {
+        const z = horizonZ(hz, B.byId(q.id));
+        if (z != null) pts.push([q.sta, z]);
+      }
+      if (pts.length > 1) ents.push({ kind: "polyline", layer: lay(ln, lc), pts });
+      else if (pts.length === 1) ents.push({ kind: "point", layer: lay(ln, lc), point: pts[0]! });
+    }
   }
   // the class bands, one CLOSED polyline per class per span on a layer per
   // class (what a drafter hatches), the links and the wedges on one layer
@@ -1027,9 +1067,9 @@ export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entitie
     }
   }
   // the waste outline against the LIDAR ground: the surface a drafter cuts to
-  {
+  for (const some of runs(f)) {
     const nat = HZ[0]!;
-    const have = R.holes.filter(q => horizonZ(nat, B.byId(q.id)) != null);
+    const have = some.filter(q => horizonZ(nat, B.byId(q.id)) != null);
     if (have.length > 1) {
       const top: XY[] = [], bot: XY[] = [];
       for (const g of R.ground) {
@@ -1049,6 +1089,7 @@ export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entitie
     const h = B.byId(q.id);
     if (!h || h.elev == null) continue;
     const name = lay("FENCE-" + String(q.id).toUpperCase().replace(/[^A-Z0-9_\-$.]/g, "_"), "#8FA3AE");
+    if (isLost(f, q)) { ents.push({ kind: "text", layer: name, point: [q.sta + 4, h.elev + 3], h: 4, text: `${q.id} - ${NOT_LOADED}` }); continue; }
     ents.push({ kind: "line", layer: name, a: [q.sta, h.elev], b: [q.sta, h.elev - h.depth] });
     const seen = new Set<string>();
     for (const s of (h.strata || [])) {

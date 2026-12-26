@@ -177,6 +177,146 @@ fn blocks_of(data: &[u16]) -> Vec<(u16, u16, bool)> {
     out
 }
 
+/// The elevation at a point from the finest of the tiles `data` has: bilinear in
+/// a cell with ground at all four corners.
+fn finest<'a>(index: &TileIndex, data: impl Fn(TileId) -> Option<&'a [u16]>, x: f64, y: f64) -> Option<f32> {
+    let (dx, dy) = (x - index.origin[0], y - index.origin[1]);
+    if dx < 0.0 || dy < 0.0 {
+        return None;
+    }
+    let n = crate::pack::NODES as usize;
+    for z in index.z_lo..=index.z_hi {
+        let cell = (2.0f64).powi(z);
+        let (fx, fy) = (dx / cell, dy / cell);
+        let (tx, ty) = ((fx / TILE as f64) as u32, (fy / TILE as f64) as u32);
+        let Some(d) = data(TileId { z, x: tx, y: ty }) else { continue };
+        let (lx, ly) = (fx - (tx * TILE) as f64, fy - (ty * TILE) as f64);
+        let (i, j) = ((lx as usize).min(TILE as usize - 1), (ly as usize).min(TILE as usize - 1));
+        let (a, b, c, e) = (d[j * n + i], d[j * n + i + 1], d[(j + 1) * n + i], d[(j + 1) * n + i + 1]);
+        if a == 0 || b == 0 || c == 0 || e == 0 {
+            continue;
+        }
+        let (u, v) = ((lx - i as f64) as f32, (ly - j as f64) as f32);
+        let q = |k: u16| k as f32 - 1.0;
+        let top = q(a) + (q(b) - q(a)) * u;
+        let bot = q(c) + (q(e) - q(c)) * u;
+        return Some(index.zmin + (top + (bot - top) * v) * index.step);
+    }
+    None
+}
+
+/// The survey's finest ground under what has been made, kept whatever the view
+/// is looking at. A view from far off holds coarse tiles, and what is measured
+/// must not depend on where the eye is: a line's grade, a point's elevation and
+/// everything written to a file are read from here.
+#[derive(Default)]
+pub struct Underfoot {
+    /// What is needed: `None` until it has arrived.
+    tiles: std::collections::BTreeMap<TileId, Option<Vec<u16>>>,
+}
+
+impl Underfoot {
+    /// These are the paths to be read (one point is a place). What is held for
+    /// others is let go; what is needed and `have` has is taken from it.
+    pub fn stand<'a, 'b>(&mut self, index: &TileIndex, paths: impl Iterator<Item = &'a [[f64; 2]]>, have: impl Fn(TileId) -> Option<&'b [u16]>) {
+        let mut need = std::collections::BTreeSet::new();
+        for p in paths {
+            tiles_under(index, p, &mut need);
+        }
+        self.tiles.retain(|id, _| need.contains(id));
+        for id in need {
+            let t = self.tiles.entry(id).or_default();
+            if t.is_none() {
+                *t = have(id).map(<[u16]>::to_vec);
+            }
+        }
+    }
+
+    /// A tile has arrived: kept if it is needed. Says whether it was the last one awaited.
+    pub fn put(&mut self, t: &HeightTile) -> bool {
+        match self.tiles.get_mut(&TileId { z: t.z, x: t.x, y: t.y }) {
+            Some(slot @ None) => {
+                *slot = Some(t.data.clone());
+                self.sure()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a tile is needed and has not arrived.
+    pub fn needs(&self, id: TileId) -> bool {
+        matches!(self.tiles.get(&id), Some(None))
+    }
+
+    /// What is needed and has not arrived.
+    pub fn missing(&self) -> impl Iterator<Item = TileId> + '_ {
+        self.tiles.iter().filter(|(_, t)| t.is_none()).map(|(id, _)| *id)
+    }
+
+    /// Whether every elevation asked of the paths is the survey's finest.
+    pub fn sure(&self) -> bool {
+        self.missing().next().is_none()
+    }
+
+    /// The elevation at a point: `Err` where what is needed there is not held
+    /// (it is still coming, or nobody stands there), `Ok(None)` where the finest
+    /// ground has none. A coarser level would bridge that gap, and is not asked.
+    pub fn height_at(&self, index: &TileIndex, x: f64, y: f64) -> Result<Option<f32>, ()> {
+        if let Some(h) = finest(index, |id| self.tiles.get(&id).and_then(|t| t.as_deref()), x, y) {
+            return Ok(Some(h));
+        }
+        let mut held = true;
+        tiles_at(index, x, y, |id| held &= matches!(self.tiles.get(&id), Some(Some(_))));
+        if held { Ok(None) } else { Err(()) }
+    }
+}
+
+/// The tiles a place stands on: the finest level that has one — and the next,
+/// where that level has ground in only part of a tile.
+fn tiles_at(index: &TileIndex, x: f64, y: f64, mut each: impl FnMut(TileId)) {
+    let (dx, dy) = (x - index.origin[0], y - index.origin[1]);
+    if !(dx >= 0.0 && dy >= 0.0) {
+        return;
+    }
+    for z in index.z_lo..=index.z_hi {
+        let span = TILE as f64 * (2.0f64).powi(z);
+        let id = TileId { z, x: (dx / span) as u32, y: (dy / span) as u32 };
+        if index.has(id) {
+            each(id);
+            if !index.is_partial(z) {
+                return;
+            }
+        }
+    }
+}
+
+/// Every tile a path stands on (`tiles_at`), all along it.
+fn tiles_under(index: &TileIndex, path: &[[f64; 2]], need: &mut std::collections::BTreeSet<TileId>) {
+    let o = index.origin;
+    let mut at = |x: f64, y: f64| tiles_at(index, x, y, |id| { need.insert(id); });
+    for p in path {
+        at(p[0], p[1]);
+    }
+    // between two points: one place in every finest square the segment passes through
+    let span = TILE as f64 * (2.0f64).powi(index.z_lo);
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut ts = vec![0.0, 1.0];
+        for k in 0..2 {
+            let (u, v) = ((a[k] - o[k]) / span, (b[k] - o[k]) / span);
+            if (v - u).is_finite() && (v - u).abs() < 4096.0 {
+                let (lo, hi) = (u.min(v).floor() as i64 + 1, u.max(v).ceil() as i64 - 1);
+                ts.extend((lo..=hi).map(|g| (g as f64 - u) / (v - u)));
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        for t in ts.windows(2) {
+            let m = (t[0] + t[1]) / 2.0;
+            at(a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m);
+        }
+    }
+}
+
 /// The resident set: which tiles are on the GPU, and in which texture layer.
 pub struct Ground {
     pub index: TileIndex,
@@ -237,30 +377,7 @@ impl Ground {
     /// The ground's elevation at a point, feet: bilinear inside the cell, from
     /// the finest resident tile that has ground at all four corners of it.
     pub fn height_at(&self, x: f64, y: f64) -> Option<f32> {
-        let (dx, dy) = (x - self.index.origin[0], y - self.index.origin[1]);
-        if dx < 0.0 || dy < 0.0 {
-            return None;
-        }
-        let n = crate::pack::NODES as usize;
-        for z in self.index.z_lo..=self.index.z_hi {
-            let cell = (2.0f64).powi(z);
-            let (fx, fy) = (dx / cell, dy / cell);
-            let (tx, ty) = ((fx / TILE as f64) as u32, (fy / TILE as f64) as u32);
-            let Some(slot) = self.slots.get(&TileId { z, x: tx, y: ty }) else { continue };
-            let (lx, ly) = (fx - (tx * TILE) as f64, fy - (ty * TILE) as f64);
-            let (i, j) = ((lx as usize).min(TILE as usize - 1), (ly as usize).min(TILE as usize - 1));
-            let d = &slot.data;
-            let (a, b, c, e) = (d[j * n + i], d[j * n + i + 1], d[(j + 1) * n + i], d[(j + 1) * n + i + 1]);
-            if a == 0 || b == 0 || c == 0 || e == 0 {
-                continue;
-            }
-            let (u, v) = ((lx - i as f64) as f32, (ly - j as f64) as f32);
-            let q = |k: u16| k as f32 - 1.0;
-            let top = q(a) + (q(b) - q(a)) * u;
-            let bot = q(c) + (q(e) - q(c)) * u;
-            return Some(self.index.zmin + (top + (bot - top) * v) * self.index.step);
-        }
-        None
+        finest(&self.index, |id| self.slots.get(&id).map(|s| &s.data[..]), x, y)
     }
 
     /// The lowest and highest ground in a box, feet, from the finest level
@@ -576,6 +693,50 @@ mod tests {
             }
         }
         HeightTile::new(z, x, y, 0.0, 0.02, d)
+    }
+
+    #[test]
+    fn what_is_made_is_read_from_the_finest_ground_whatever_the_view_holds() {
+        let all = all_tiles();
+        let index = TileIndex::new(ORIGIN, 0.0, 0.02, all.iter().map(|t| TileId { z: t.z, x: t.x, y: t.y }), &[0]);
+        // the view is far off: only the top is held
+        let mut far = Ground::new(index.clone(), 8, Z_HI);
+        far.insert(all.iter().find(|t| t.z == Z_HI).unwrap());
+        // a line from the 2-ft ground through a corner of the 1-ft window and out again, and a place
+        let at = |x: f64, y: f64| [ORIGIN[0] + x, ORIGIN[1] + y];
+        let (line, place) = ([at(300.0, 900.0), at(1500.0, 1201.0)], [at(900.3, 700.7)]);
+        let mut u = Underfoot::default();
+        u.stand(&index, [&line[..], &place[..]].into_iter(), |id| far.nodes(id));
+        assert!(!u.sure());
+        assert_eq!(u.height_at(&index, place[0][0], place[0][1]), Err(()), "not here yet, and not said to be");
+        // every finest square the line crosses is asked for, however short its corner of it
+        let mut want = std::collections::BTreeSet::new();
+        for k in 0..=120_000 {
+            let f = k as f64 / 120_000.0;
+            tiles_under(&index, &[[line[0][0] + (line[1][0] - line[0][0]) * f, line[0][1] + (line[1][1] - line[0][1]) * f]], &mut want);
+        }
+        tiles_under(&index, &place, &mut want);
+        assert_eq!(u.missing().collect::<std::collections::BTreeSet<_>>(), want);
+        // each as it arrives; the last says so
+        let coming: Vec<TileId> = u.missing().collect();
+        for (k, id) in coming.iter().enumerate() {
+            assert_eq!(u.put(all.iter().find(|t| t.z == id.z && t.x == id.x && t.y == id.y).unwrap()), k + 1 == coming.len());
+        }
+        // and what is read is what a view standing over it would read
+        let mut near = Ground::new(index.clone(), all.len() as u32, Z_HI);
+        for t in &all {
+            near.insert(t);
+        }
+        for k in 0..=500 {
+            let f = k as f64 / 500.0;
+            let (x, y) = (line[0][0] + (line[1][0] - line[0][0]) * f, line[0][1] + (line[1][1] - line[0][1]) * f);
+            assert_eq!(u.height_at(&index, x, y), Ok(near.height_at(x, y)), "{f}");
+        }
+        assert_ne!(far.height_at(place[0][0], place[0][1]), near.height_at(place[0][0], place[0][1]));
+        assert_eq!(u.height_at(&index, place[0][0], place[0][1]), Ok(near.height_at(place[0][0], place[0][1])));
+        // what is stood on no longer is let go
+        u.stand(&index, std::iter::empty(), |_| None);
+        assert!(u.sure() && u.height_at(&index, place[0][0], place[0][1]).is_err());
     }
 
     fn all_tiles() -> Vec<HeightTile> {

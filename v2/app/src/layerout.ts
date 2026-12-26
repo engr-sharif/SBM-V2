@@ -1,7 +1,7 @@
 // Any layer as a file.
 //
 // A layer's row carries Export: GeoJSON in State Plane feet (EPSG:6418) or in
-// WGS84 through the site's affine, and a release-12 drawing with a CAD layer a
+// longitude and latitude, and a release-12 drawing with a CAD layer a
 // class. The engine writes them (`layer_export`, from the geometry it holds and
 // the attributes the pack carries, the same row a card shows); this fetches the
 // attributes, and — for a layer whose geometry has not arrived — switches it on
@@ -11,6 +11,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import { whyOf } from "./load.ts";
 
 export type Out = "geojson" | "geojson-6418" | "dxf";
 type L = { id: string; label: string; on: boolean; opacity: number; loaded: boolean; props: string | null; values: unknown; worked: string | null; trees: number | null; solids: number | null };
@@ -47,8 +48,11 @@ export async function layerText(engine: Engine, stream: Stream, kick: () => void
   }
   let props = "";
   if (l.props) {
-    const bytes = await stream.fetchChunk(l.props).catch(() => null);
-    if (bytes) props = new TextDecoder().decode(bytes);
+    // (a file with the shapes and none of what they are is not the layer: none is written)
+    try {
+      const bytes = await stream.fetchChunk(l.props);
+      if (bytes) { props = new TextDecoder().decode(bytes); JSON.parse(props); }
+    } catch (e) { return { text: "", name, why: `${l.label.replace(/\s*\(\d+\)$/, "")} was not written: its attributes did not load. ${whyOf(e)}.` }; }
   }
   const text = engine.layer_export(id, what, props);
   if (!text) return { text: "", name, why: what === "geojson" ? `${l.label}: the pack does not say where the site is on the earth.` : `${l.label} has nothing to write.` };
@@ -86,7 +90,7 @@ export function exportRow(engine: Engine, stream: Stream, kick: () => void, say:
     });
     return out;
   }
-  for (const [what, label, title, type] of [["geojson-6418", "GeoJSON", "GeoJSON in State Plane feet, EPSG:6418, every attribute with each feature", "application/geo+json"], ["geojson", "WGS84", "GeoJSON in WGS84 (through the site's affine, about a foot)", "application/geo+json"], ["dxf", "DXF", "A drawing (DXF R12) in State Plane feet, a CAD layer a class, for AutoCAD or Civil 3D", "application/dxf"]] as const) {
+  for (const [what, label, title, type] of [["geojson-6418", "GeoJSON", "GeoJSON in State Plane feet, EPSG:6418, every attribute with each feature", "application/geo+json"], ["geojson", "WGS84", "GeoJSON in longitude and latitude (WGS84)", "application/geo+json"], ["dxf", "DXF", "A drawing (DXF R12) in State Plane feet, a CAD layer a class, for AutoCAD or Civil 3D", "application/dxf"]] as const) {
     button(label, title, async () => {
       const r = await layerText(engine, stream, kick, l.id, what);
       if (r.why) { say(r.why, 5000); return; }

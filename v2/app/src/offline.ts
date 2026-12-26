@@ -12,9 +12,9 @@
 // of this: it is already a folder on the disk.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import { fetchOk, me, newer, sameBuild, shellNow as shellOut, whyOf, type Shell } from "./load.ts";
 
 export type Kept = { when: string; files: number; built: string; stamp: string };
-type Shell = { built?: string; stamp?: string; files: string[]; bytes?: number };
 
 export const mb = (n: number) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
 /** What the panel says of a copy: none, kept, or kept but of an older build (`missing` files of this build are not in it; `old`: its page is another build's). */
@@ -62,8 +62,15 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
     });
   };
   const chunkPaths = () => engine.chunk_files().map(f => `${base}pack/${f}.bin`);
-  /** This build's own list of the page's files, from the network. */
-  const shellNow = async (): Promise<Shell | null> => { try { const r = await fetch("./shell.json", { cache: "reload" }); return r.ok ? ((await r.json()) as Shell) : null; } catch { return null; } };
+  /** This page's own build's list of its files. A list of another build's — one put up since this page was opened — is
+   *  no list of this page's: paired with this page's chunks it would be a copy that is half of each. */
+  let list: Shell | null = null;
+  const shellNow = async (): Promise<Shell | null> => {
+    if (list) return list;
+    const s = await shellOut(), us = me();
+    if (s && us && !sameBuild(s, us)) { await newer(); return null; }
+    return (list = s);
+  };
   const record = async (): Promise<Kept | null> => {
     if (!(await caches.has(N.meta))) return null;
     const r = await (await caches.open(N.meta)).match("kept");
@@ -93,11 +100,9 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
       while (next < paths.length) {
         const p = paths[next++]!;
         if (!fresh && (await cache.match(p))) { each(0); continue; }
-        const r = await fetch(p, { cache: fresh ? "reload" : "default" });
-        if (!r.ok) throw new Error(`${p.split("/").pop()}: ${r.status}`);
-        const body = await r.clone().arrayBuffer();
-        await cache.put(p, r);
-        each(body.byteLength);
+        const r = await fetchOk(p, { cache: fresh ? "reload" : "default" });
+        await cache.put(p, new Response(r.bytes as BlobPart, { headers: { "content-type": r.type } }));
+        each(r.bytes.length);
       }
     };
     await Promise.all(Array.from({ length: AT_ONCE }, one));
@@ -111,9 +116,13 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
     bar.removeAttribute("value");
     let why = "";
     try {
-      const list = await shellNow();
-      if (!list) throw new Error("this build's list of its own files could not be read");
-      const shell = [...list.files.map(f => base + f), `${base}shell.json`, `${base}pack/boot.bin`], chunks = chunkPaths();
+      // (the list on the site is the one asked: a page left open while a newer version was put up is not copied)
+      const was = list;
+      list = null;
+      const now = await shellNow();
+      if (!now) { list = was; throw new Error((await newer()) ? "A newer version is out: reload, and keep that one" : "The site could not be reached"); }
+      const it = now;
+      const shell = [...it.files.map(f => base + f), `${base}shell.json`, `${base}pack/boot.bin`], chunks = chunkPaths();
       const total = shell.length + chunks.length;
       let done = 0, bytes = 0, told = 0;
       const each = (n: number) => {
@@ -129,6 +138,10 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
       await caches.delete(fresh);
       const next = await caches.open(fresh);
       await keepAll(next, shell, true, each);
+      // the page and the pack's index have no name of their build's on them: if one was put up while they were being
+      // fetched, what is in hand is part of each
+      const after = await shellOut();
+      if (after && (after.stamp !== it.stamp || after.boot !== it.boot)) { await newer(); throw new Error("A newer version came out while it was being kept: reload, and keep that one"); }
       const pack = await caches.open(N.pack);
       await keepAll(pack, chunks, false, each);
       await caches.delete(N.shell);
@@ -138,11 +151,11 @@ export function attachOffline(engine: Engine, panel: HTMLElement): Offline | nul
       // chunks of an older build that this one does not name are let go
       const wanted = new Set(chunks);
       for (const r of await pack.keys()) if (!wanted.has(new URL(r.url).pathname)) await pack.delete(r);
-      const meta: Kept = { when: new Date().toISOString(), files: total, built: list.built ?? "", stamp: list.stamp ?? "" };
+      const meta: Kept = { when: new Date().toISOString(), files: total, built: it.built ?? "", stamp: it.stamp ?? "" };
       await (await caches.open(N.meta)).put("kept", new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } }));
       await tell("kept");
     } catch (e) {
-      why = e instanceof Error ? e.message : String(e);
+      why = whyOf(e);
     }
     await show();
     if (why) line.textContent = `The copy is not whole: ${why}. What was fetched is kept; ask again to go on.`;

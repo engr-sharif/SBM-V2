@@ -17,6 +17,7 @@
 //
 // It shares the foot of the view with the table and a fence's section.
 
+import { tried, tryAgain, whyOf } from "./load.ts";
 import type { Stream } from "./stream.ts";
 import type { Compute } from "./compute.ts";
 import { DRAWER } from "./table.ts";
@@ -173,6 +174,8 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
   const [pick, what, body] = [el.querySelector<HTMLSelectElement>("select.which")!, el.querySelector<HTMLElement>(".what")!, el.querySelector<HTMLElement>(".body")!];
   const form = el.querySelector<HTMLFormElement>("form.own")!, cmp = el.querySelector<HTMLButtonElement>(".cmp")!;
   let data: Storms | null = null;
+  /** Why there are none to show, when there are none. */
+  let why = "";
   let cur: Run | null = null;
   /** Storms of one's own, run this visit: each with what it was asked as. */
   const mine: (Run & { asked: Own })[] = [];
@@ -223,9 +226,10 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     document.body.classList.add("sectioned");
     if (!data) {
       body.textContent = "Fetching the storms…";
-      const bytes = await stream.fetchChunk(KEY).catch(() => null);
-      if (bytes) data = JSON.parse(new TextDecoder().decode(bytes)) as Storms;
-      if (!data) { body.textContent = "No design storm in this pack."; return; }
+      const got = await tried(stream.json<Storms>(KEY));
+      data = got.v;
+      why = data ? "" : got.why || "No design storm in this pack.";
+      if (!data) { body.replaceChildren(got.why ? tryAgain("The design storms did not load", got.why, () => open(id)) : why); return; }
     }
     cur = all().find(s => s.id === (id ?? cur?.id ?? data!.default)) ?? data.storms[0] ?? null;
     options();
@@ -242,17 +246,17 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     paint();
   };
   const own = async (o: Own): Promise<string> => {
-    const why = ownWhy(o);
-    if (why) return why;
+    const no = ownWhy(o);
+    if (no) return no;
     if (!data) await open();
-    if (!data) return "No design storm in this pack.";
+    if (!data) return why;
     const name = ownName(o), id = `own:${o.depth_in}:${o.duration_h}:${o.dist}:${o.soil}`;
     let run = mine.find(m => m.id === id);
     if (!run) {
       try {
         run = { ...(await compute.run<Run>({ kind: "storm", depth_in: o.depth_in, duration_h: o.duration_h, dist: o.dist, soil: o.soil, id, label: name })), asked: o };
       } catch (e) {
-        const w = e instanceof Error ? e.message : String(e);
+        const w = whyOf(e);
         return w.charAt(0).toUpperCase() + w.slice(1);
       }
       mine.push(run);

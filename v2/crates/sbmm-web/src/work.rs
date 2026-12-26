@@ -12,8 +12,9 @@
 use super::*;
 use sbmm_core::vector::VectorLayer;
 use sbmm_core::draft;
+use sbmm_core::plane;
 use sbmm_core::snap;
-use sbmm_core::work::{area_text, class_of, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Folder, Kind, Measure, Note, TEXT_FT};
+use sbmm_core::work::{COUNTRY, area_text, class_of, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Folder, Kind, Measure, Note, TEXT_FT};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -253,6 +254,9 @@ fn rows(kind: Kind, pts: &[[f64; 2]], m: &Measure) -> Vec<[String; 2]> {
             }
         }
     }
+    if m.outside {
+        row("Ground from", COUNTRY.into());
+    }
     r
 }
 
@@ -266,7 +270,7 @@ impl Engine {
 
     fn measured(&self, kind: Kind, pts: &[[f64; 2]]) -> Measure {
         match self.world.as_ref() {
-            Some(w) => measure(kind, pts, &Lands(&w.sources, 1.0)),
+            Some(w) => measure(kind, pts, &Sure(&w.sources)),
             None => Measure::default(),
         }
     }
@@ -345,6 +349,16 @@ impl Engine {
                 None => self.editing = None,
             }
             self.sync_sketch();
+        }
+        // the ground under all of it, at its finest
+        if let Some(w) = self.world.as_mut() {
+            let fs = self.work.features();
+            // (an area's edge closes on its first point)
+            let last: Vec<[[f64; 2]; 2]> = fs.iter().filter(|f| f.kind == Kind::Area && f.pts.len() > 2).map(|f| [f.pts[f.pts.len() - 1], f.pts[0]]).collect();
+            for s in &mut w.sources {
+                let (under, ground) = (&mut s.under, &s.ground);
+                under.stand(&ground.index, fs.iter().map(|f| &f.pts[..]).chain(last.iter().map(|e| &e[..])), |id| ground.nodes(id));
+            }
         }
         // the layers of the user's own, as the store now has them
         self.sync_own();
@@ -1339,10 +1353,14 @@ impl Engine {
         }
     }
 
-    /// A longitude and latitude (WGS84) as world feet, through the site's
-    /// affine; nothing if the pack does not say how.
+    /// A longitude and latitude as world feet: the State Plane projection itself.
     pub fn to_plane(&self, lon: f64, lat: f64) -> Vec<f64> {
-        self.world.as_ref().and_then(|w| w.lonlat.as_ref()).and_then(|l| l.back(lon, lat)).map_or(Vec::new(), |p| p.to_vec())
+        plane::from_lonlat(lon, lat).to_vec()
+    }
+
+    /// World feet as `[longitude, latitude]`.
+    pub fn to_lonlat(&self, x: f64, y: f64) -> Vec<f64> {
+        plane::to_lonlat(x, y).to_vec()
     }
 
     /// Keep a raindrop's run: `{"pts": [[x, y]…], "flow": {…}}` as the trace
@@ -1383,6 +1401,13 @@ impl Engine {
             }
             None => 0.0,
         }
+    }
+
+    /// Whether what the user has made is measured on the finest ground there is:
+    /// false while some of it is still coming. (It is asked for with the rest,
+    /// after what the view wants, and the measures are said again when it is in.)
+    pub fn work_sure(&self) -> bool {
+        self.world.as_ref().is_none_or(|w| w.sources.iter().all(|s| s.under.sure()))
     }
 
     /// The ground at a place (world feet), as the view has it now; NaN where
@@ -1491,7 +1516,7 @@ impl Engine {
     /// no ground. Empty for a feature that is not a line.
     pub fn work_profile(&self, id: f64, most: u32) -> Vec<f64> {
         let (Some(f), Some(w)) = (self.work.get(id as u64).filter(|f| f.kind == Kind::Line), self.world.as_ref()) else { return Vec::new() };
-        profile(&f.pts, &Lands(&w.sources, 1.0), most.clamp(2, 4000) as usize).into_iter().flatten().collect()
+        profile(&f.pts, &Sure(&w.sources), most.clamp(2, 4000) as usize).into_iter().flatten().collect()
     }
 
     /// Show a mark on the ground at a place (world feet), or take it away (NaN).
@@ -1506,11 +1531,9 @@ impl Engine {
     /// Where the device says it is: a longitude and latitude (WGS84) and how
     /// far off it may be, metres. It is drawn as a dot in a circle of that
     /// radius. Answers `[x, y, feet it may be off, feet outside the survey's
-    /// box (0 inside)]` in world feet through the site's affine (good to a
-    /// foot on the site, less so away from it), or nothing if the pack does
-    /// not say how. A NaN takes the dot away.
+    /// box (0 inside)]` in world feet. A NaN takes the dot away.
     pub fn set_position(&mut self, lon: f64, lat: f64, off_m: f64) -> Vec<f64> {
-        let at = (lon.is_finite() && lat.is_finite()).then(|| self.world.as_ref()?.lonlat?.back(lon, lat)).flatten();
+        let at = (lon.is_finite() && lat.is_finite()).then(|| plane::from_lonlat(lon, lat));
         // metres to US survey feet
         let off = if off_m.is_finite() { off_m.max(0.0) * 3937.0 / 1200.0 } else { 0.0 };
         let here = at.map(|p| (p, off));
@@ -1547,18 +1570,18 @@ impl Engine {
     }
 
     /// What the user has made, as a file for another program: `"geojson"`
-    /// (WGS84, through the site's affine), `"geojson-6418"` (State Plane feet,
+    /// (longitude and latitude), `"geojson-6418"` (State Plane feet,
     /// which is what the measurements are in), `"csv"` or `"dxf"` (a release-12
     /// drawing in State Plane feet). Empty when there is
-    /// nothing to write, or the pack does not say where the site is.
+    /// nothing to write.
     pub fn work_export(&self, what: &str) -> String {
         let Some(w) = self.world.as_ref().filter(|_| !self.work.features().is_empty()) else { return String::new() };
-        let ground = Lands(&w.sources, 1.0);
-        match (what, w.lonlat) {
-            ("geojson", Some(ll)) => geojson(self.work.features(), &ground, Some(&|x, y| ll.of(x, y))),
-            ("geojson-6418", _) => geojson(self.work.features(), &ground, None),
-            ("csv", _) => csv(self.work.features(), &ground),
-            ("dxf", _) => dxf(self.work.features()),
+        let ground = Sure(&w.sources);
+        match what {
+            "geojson" => geojson(self.work.features(), &ground, Some(&plane::to_lonlat)),
+            "geojson-6418" => geojson(self.work.features(), &ground, None),
+            "csv" => csv(self.work.features(), &ground),
+            "dxf" => dxf(self.work.features()),
             _ => String::new(),
         }
     }

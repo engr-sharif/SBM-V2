@@ -12,6 +12,8 @@
 // The layer itself (`invest/tem_slice`) is declared by the pack and has
 // nothing in it: switching it on is what asks for the slice.
 
+import { passing } from "./died.ts";
+import { tried, tryAgain, whyOf } from "./load.ts";
 import type { Compute } from "./compute.ts";
 import { gridZip, type Lies } from "./gridout.ts";
 import { modelVtk, METHOD_NAME } from "./temvtk.ts";
@@ -99,12 +101,12 @@ export type Tem = {
   grid(layer: string): { name: string; bytes: Uint8Array } | null;
   /** Does a TEM layer that is on say anything at this point of the ground? */
   reads(x: number, y: number): boolean;
-  /** What the model says down a point, at the slice's setting (or at `at`: a pin's own depth): the answer, or in words why there is none. */
+  /** What the model says down a point, at the slice's setting (or at `at`: a pin's own depth): the answer, or in words why there is none. (Rejects where something did not come: that can be asked again.) */
   probe(x: number, y: number, at?: { depth: number } | { elev: number }): Promise<Probe | string>;
   /** The model against the 2025 borings, gridded as the slice is: the answer, or in words why there is none. */
   calibrate(): Promise<Cal | string>;
   /** Called with the calibration when it is asked for from the slice's controls. */
-  onCal: (c: Cal | string) => void;
+  onCal: (c: Cal | string | HTMLElement) => void;
   /** The two interpretations. */
   waste: Part<WasteSetting>;
   seep: Part<SeepSetting>;
@@ -115,6 +117,8 @@ export type Tem = {
   set(change: Partial<Setting>): Promise<void>;
   /** The slice on the view, as the worker answered it. */
   shown(): Slice | null;
+  /** Why there is no slice, when one was asked for and refused. */
+  why(): string;
   /** The slice's depth below ground under ground at an elevation: for a mark on a sounding's profile. */
   depthUnder(ground: number): number | null;
   /** The derived map: its controls, its setting, and the map on the view. */
@@ -294,6 +298,8 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
     busy: false,
     on: false,
     why: "",
+    /** The last was not refused for what it asked, but for something that did not come: it can be asked again as it is. */
+    passed: false,
     waiting: [] as (() => void)[],
     /** The answer on the view, if it is the setting's. */
     current: (): A | null => (w.has === o.key(w.set) && !w.why ? w.shown : null),
@@ -305,7 +311,8 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
       o.paint();
       let r: A | null = null;
       let why = "";
-      try { r = await o.compute.run<A>(o.job(w.set)); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      w.passed = false;
+      try { r = await o.compute.run<A>(o.job(w.set)); } catch (e) { why = whyOf(e); w.passed = passing(e); }
       w.busy = false;
       w.has = want;
       w.why = r ? "" : why || "no answer";
@@ -318,13 +325,20 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
         // the layer has a scale from now on, or another one: the panel draws it
         if (first || JSON.stringify(r.values) !== w.scale) o.redraw();
         w.scale = JSON.stringify(r.values);
-      }
+      } else o.redraw();   // (nor is the layer's row waiting for it any longer)
       o.shows?.(w.on ? r : null);
       o.paint();
       if (o.key(w.set) !== w.has) void w.work();
       else for (const f of w.waiting.splice(0)) f();
     },
     scale: "",
+    /** Ask for the same again. */
+    again(): Promise<void> {
+      w.has = w.why = "";
+      return new Promise<void>(done => { if (!w.on) { done(); return; } w.waiting.push(done); void w.work(); });
+    },
+    /** Why there is nothing to show, where it would have been said what there is. */
+    refused(what: string): HTMLElement | string { return w.passed ? tryAgain(what, w.why, () => w.again()) : `${what}: ${w.why}.`; },
     change(c: Partial<S>): Promise<void> {
       w.set = { ...w.set, ...c };
       try { localStorage.setItem(o.store, JSON.stringify(w.set)); } catch { /* a full or private store: the layer still works */ }
@@ -339,6 +353,8 @@ function worked<S extends object, A extends { values: unknown; cells: string }>(
       const was = w.on;
       w.on = on;
       if (was !== on) o.shows?.(on ? w.current() : null);
+      // a layer switched on again after its answer did not come is asked for again
+      if (on && !was && w.passed) w.has = w.why = "";
       if (on) void w.work();
     },
   };
@@ -417,8 +433,10 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   // the whole model, layer under layer, as a file a 3D viewer opens
   const vtk = el("button", "here out", "VTK");
   vtk.title = "The whole gridded model as a VTK file (a structured grid, a point a node and layer, State Plane feet): what a 3D viewer such as ParaView opens";
+  let vtkNo: HTMLElement | null = null;
   vtk.onclick = async () => {
     vtk.disabled = true;
+    vtkNo?.remove();
     try {
       type Packed = { nx: number; ny: number; x0: number; y0: number; dx: number; nl: number; top_ft: number[]; bot_ft: number[]; method: string; surf: string; mask: string; log: string };
       const g = await compute.run<Packed>({ kind: "temgrid", method: S.set.method });
@@ -433,7 +451,8 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     } catch (e) {
-      vtk.title = e instanceof Error ? e.message : String(e);
+      vtkNo = tryAgain("No VTK file", whyOf(e), () => { vtk.click(); });
+      box.append(vtkNo);
     }
     vtk.disabled = false;
   };
@@ -442,9 +461,9 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
   cal.title = "The model read down each 2025 boring inside the survey, through the classes its logged contacts set: the resistivity of waste, native and bedrock, and the one that best tells waste from native";
   cal.onclick = async () => {
     cal.disabled = true;
-    const c = await api.calibrate();
+    const c = await tried(api.calibrate());
     cal.disabled = false;
-    api.onCal(c);
+    api.onCal(c.v ?? tryAgain("No calibration", c.why, () => { cal.click(); }));
   };
   box.append(seg, range, said, opts, cuts, out, vtk, cal, note);
 
@@ -476,7 +495,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     if (now) {
       said.textContent = now.said;
       note.textContent = `${now.rows[1]?.[1] ?? ""} · ${now.rows[2]?.[1] ?? ""} · ${now.note}`;
-    } else if (S.why && !busy) said.textContent = `No slice: ${S.why}.`;
+    } else if (S.why && !busy) said.replaceChildren(S.refused("No slice"));
     else if (!shown) {
       said.textContent = busy ? "Gridding the soundings…" : "";
       note.textContent = "";
@@ -621,7 +640,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     const now = M.current();
     mout.hidden = !now;
     if (now) { msaid.textContent = now.said; mnote.textContent = now.note; }
-    else if (M.why && !busy) { msaid.textContent = `No map: ${M.why}.`; mnote.textContent = ""; }
+    else if (M.why && !busy) { msaid.replaceChildren(M.refused("No map")); mnote.textContent = ""; }
     else if (!M.shown) { msaid.textContent = busy ? "Working it out…" : ""; mnote.textContent = ""; }
   };
   const M = worked<MapSetting, Derived>({ engine, compute, kick, redraw, layer: MAP, store: MAP_STORE, first: mapSettingFrom(kept(MAP_STORE)), key: m => JSON.stringify(mapJobOf(m, S.set)), job: m => mapJobOf(m, S.set), paint: () => paintMap() });
@@ -665,7 +684,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
         out.dataset.finding = now.finding;
         rows.replaceChildren(...now.rows.flatMap(([k, v]) => [el("dt", "", k), el("dd", "", v)]));
         foot.textContent = now.note;
-      } else if (R.why && !R.busy) { out.textContent = `No map: ${R.why}.`; rows.replaceChildren(); foot.textContent = ""; }
+      } else if (R.why && !R.busy) { out.replaceChildren(R.refused("No map")); rows.replaceChildren(); foot.textContent = ""; }
       else if (!R.shown) { out.textContent = R.busy ? "Working it out…" : ""; }
     };
     // what it found is seen where it is: a way across the ground, places on it — and goes with the layer
@@ -707,12 +726,12 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     async probe(x, y, at) {
       const s = S.set;
       try { return await compute.run<Probe>({ kind: "temprobe", x, y, method: s.method, blend: s.blend, at: at ?? (s.datum === "elev" && s.elev !== null ? { elev: s.elev } : { depth: s.depth }) }); }
-      catch (e) { return e instanceof Error ? e.message : String(e); }
+      catch (e) { if (passing(e)) throw e; return whyOf(e); }
     },
     async calibrate() {
       const s = S.set;
       try { return await compute.run<Cal>({ kind: "temcal", method: s.method, blend: s.blend }); }
-      catch (e) { return e instanceof Error ? e.message : String(e); }
+      catch (e) { if (passing(e)) throw e; return whyOf(e); }
     },
     onCal: () => {},
     waste: part(W),
@@ -729,6 +748,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     setting: () => ({ ...S.set }),
     set: change,
     shown: () => S.current(),
+    why: () => S.why,
     depthUnder(ground) {
       if (!S.on || !S.shown) return null;
       return S.set.datum === "elev" && S.set.elev !== null ? ground - S.set.elev : S.set.depth;

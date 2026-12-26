@@ -8,9 +8,15 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Transport } from "./pack.ts";
+import { LoadError, once, type Kind, type Trouble } from "./load.ts";
 
 const MAX_IN_FLIGHT = 8;
-const RETRY_AFTER_MS = 8000;
+/** How long something that failed waits before it is asked for again: longer each time, and never for ever. */
+const WAITS_MS = [1500, 4000, 10_000, 20_000, 40_000];
+/** A failure is put right by itself, or it is said: how many times in a row it has to happen to be said. */
+const SAID_AFTER = 2;
+/** So many failures of the connection in a row, and nothing more is asked for until the first of them is due again. */
+const DOWN_AFTER = 3;
 
 type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap } | { key: string; picture: ImageBitmap[]; chunk: true };
 
@@ -24,19 +30,33 @@ export class Stream {
   /** Keys fetched or being fetched and not yet given to the engine; and how many are still on the wire. */
   private flying = new Set<string>();
   private fetching = 0;
-  private failed = new Map<string, number>();
+  /** What was asked for and did not come: when it is asked for again, how often it has failed, and what of. */
+  private failed = new Map<string, { until: number; tries: number; kind: Kind }>();
+  private waker: ReturnType<typeof setTimeout> | undefined;
+  /** Failures of the connection since anything last came. */
+  private downs = 0;
+  /** Nothing is asked for until then; and how many times running it has been put off. */
+  private hold = 0;
+  private holds = 0;
   private ready: Arrived[] = [];
   /** Called when a layer's geometry (or the catalog) has gone in. */
   onLayers: () => void = () => {};
+  /** Called when what did not load is no longer what it was. */
+  onTrouble: () => void = () => {};
 
-  constructor(
-    private engine: Engine,
-    private transport: Transport,
-    /** The pack's layers that are heights; every other layer is pictures. */
-    private heights: ReadonlySet<string>,
-    /** Ask for a frame: something arrived. */
-    private kick: () => void,
-  ) {}
+  private engine: Engine;
+  private transport: Transport;
+  /** The pack's layers that are heights; every other layer is pictures. */
+  private heights: ReadonlySet<string>;
+  /** Ask for a frame: something arrived. */
+  private kick: () => void;
+
+  constructor(engine: Engine, transport: Transport, heights: ReadonlySet<string>, kick: () => void) {
+    this.engine = engine;
+    this.transport = transport;
+    this.heights = heights;
+    this.kick = kick;
+  }
 
   get inFlight(): number {
     return this.fetching;
@@ -50,7 +70,17 @@ export class Stream {
   /** Put bytes in the place of a chunk of the pack, or (null) let the pack's own back. */
   replace(key: string, bytes: Uint8Array | null): void {
     if (bytes) this.own.set(key, bytes); else this.own.delete(key);
+    this.parsed.forget(key);
   }
+
+  private parsed = once(async (key: string): Promise<unknown> => {
+    const bytes = await this.fetchChunk(key);
+    if (!bytes) return null;
+    try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new LoadError("spoiled"); }
+  });
+  /** A chunk that is a table of something, read once for everyone who asks for it: null where the pack has none, a
+   *  `LoadError` where it did not come — and then it is asked for again the next time. */
+  json<T>(key: string): Promise<T | null> { return this.parsed.get(key) as Promise<T | null>; }
 
   /** Fetch a chunk the engine does not ask for itself (a layer's attributes), by its pack key. */
   async fetchChunk(key: string): Promise<Uint8Array | null> {
@@ -76,15 +106,65 @@ export class Stream {
   request(): void {
     if (this.fetching >= MAX_IN_FLIGHT) return;
     const now = performance.now();
-    for (const w of this.engine.wanted()) {
+    const wanted = this.engine.wanted();
+    if (this.failed.size) {
+      // what failed and is wanted no longer (its layer put away, the view gone elsewhere) is no trouble to anyone
+      const still = new Set(wanted.map(w => w.slice(0, w.indexOf(" "))));
+      let gone = 0;
+      for (const key of [...this.failed.keys()]) if (!still.has(key) && !this.flying.has(key)) { this.failed.delete(key); gone++; }
+      if (gone) this.onTrouble();
+    }
+    if (this.hold > now) { this.wake(); return; }
+    for (const w of wanted) {
       if (this.fetching >= MAX_IN_FLIGHT) break;
       const cut = w.indexOf(" ");
       const key = w.slice(0, cut);
-      if (this.flying.has(key) || (this.failed.get(key) ?? 0) > now) continue;
+      if (this.flying.has(key) || (this.failed.get(key)?.until ?? 0) > now) continue;
       this.flying.add(key);
       this.fetching++;
       void this.fetch(key, w.slice(cut + 1));
     }
+    this.wake();
+  }
+
+  /** Ask again for all that did not load, now. */
+  again(): void {
+    for (const f of this.failed.values()) f.until = 0;
+    this.hold = this.holds = this.downs = 0;
+    this.request();
+  }
+
+  /** What of the view did not load, and has not put itself right. */
+  trouble(): Trouble {
+    const bad = [...this.failed].filter(([, f]) => f.tries >= SAID_AFTER);
+    const layers = bad.filter(([key]) => isChunk(key) || isPicture(key)).length;
+    const off = typeof navigator !== "undefined" && navigator.onLine === false;
+    return { layers, ground: bad.length - layers, away: bad.length > 0 && (off || bad.every(([, f]) => f.kind === "away")) };
+  }
+
+  /** A view at rest draws no frame, and it is a drawn frame that asks: so when a wait ends, this asks. */
+  private wake(): void {
+    clearTimeout(this.waker);
+    if (!this.failed.size) return;
+    const now = performance.now();
+    const due = Math.max(this.hold, Math.min(...[...this.failed].filter(([key]) => !this.flying.has(key)).map(([, f]) => f.until)));
+    if (Number.isFinite(due)) this.waker = setTimeout(() => this.request(), Math.max(0, due - now) + 5);
+  }
+
+  private fault(key: string, e: unknown): void {
+    const kind = e instanceof LoadError ? e.kind : "spoiled";
+    const tries = (this.failed.get(key)?.tries ?? 0) + 1;
+    const wait = WAITS_MS[Math.min(tries, WAITS_MS.length) - 1]!;
+    this.failed.set(key, { until: performance.now() + wait, tries, kind });
+    this.flying.delete(key);
+    if (kind === "away" && ++this.downs >= DOWN_AFTER && this.hold <= performance.now()) this.hold = performance.now() + WAITS_MS[Math.min(this.holds++, WAITS_MS.length - 1)]!;
+    this.wake();
+    this.onTrouble();
+  }
+  /** Something came: the connection is there. If it had been gone, what failed for the want of it is due now. */
+  private came(): void {
+    if (this.downs >= DOWN_AFTER) for (const f of this.failed.values()) if (f.kind === "away") f.until = 0;
+    this.hold = this.holds = this.downs = 0;
   }
 
   private async fetch(key: string, name: string): Promise<void> {
@@ -93,11 +173,14 @@ export class Stream {
       this.net.files++;
       this.net.bytes += bytes.length;
       await this.take(key, bytes);
-    } catch {
-      this.failed.set(key, performance.now() + RETRY_AFTER_MS);
-      this.flying.delete(key);
+      this.fetching--;
+      this.came();
+    } catch (e) {
+      this.fetching--;
+      this.fault(key, e);
     }
-    this.fetching--;
+    // a frame that finds nothing new is not drawn, and so asks for nothing: what else is due is asked for here
+    if (this.failed.size) this.request();
     // what has arrived stays "in flight" until the engine has it (`feed`): the
     // engine goes on asking for it until then, and it must not be fetched twice
     this.kick();
@@ -117,14 +200,20 @@ export class Stream {
       if ("chunk" in a && a.key !== "catalog" && !calm) { held.push(a); continue; }
       this.flying.delete(a.key);
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
-      if ("picture" in a) {
-        this.engine.put_picture(a.key, a.picture);
-        this.onLayers();
-      } else if ("chunk" in a) {
-        this.engine.put_chunk(a.key, a.bytes);
-        this.onLayers();
-      } else if ("bytes" in a) this.engine.put_height(layer, a.bytes);
-      else this.engine.put_image(layer, Number(z), Number(x), Number(y), a.bitmap);
+      try {
+        if ("picture" in a) this.engine.put_picture(a.key, a.picture);
+        else if ("chunk" in a) this.engine.put_chunk(a.key, a.bytes);
+        else if ("bytes" in a) this.engine.put_height(layer, a.bytes);
+        else this.engine.put_image(layer, Number(z), Number(x), Number(y), a.bitmap);
+      } catch (e) {
+        // bytes the engine cannot read did not arrive whole: they are asked for again, like any that did not come
+        // (an engine that has itself given out is another matter, and is told as it was)
+        if (e instanceof WebAssembly.RuntimeError) throw e;
+        this.fault(a.key, new LoadError("spoiled"));
+        continue;
+      }
+      if (this.failed.delete(a.key)) this.onTrouble();
+      if ("chunk" in a) this.onLayers();
       fed = true;
       if (performance.now() - t0 > budgetMs) break;
     }

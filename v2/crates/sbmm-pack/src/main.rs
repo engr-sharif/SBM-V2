@@ -714,7 +714,6 @@ fn run() -> R<()> {
     let mut man = Manifest {
         extent: ext[0].is_finite().then_some(ext),
         grids: stack.iter().map(|g| sbmm_core::pack::SourceGrid { name: g.name.clone(), x0: origin[0] + g.ox as f64, y0: origin[1] + g.oy as f64, cell: g.cell as f64, w: g.w as u32, h: g.h as u32, zmin: g.zmin, step: g.step }).collect(),
-        lonlat: fs::read_to_string(repo.join("data/affine.json")).ok().and_then(|t| serde_json::from_str(&t).ok()),
         pools: pools::source(&repo).map_or_else(Vec::new, |g| pools::build(&g, &stack, origin)),
         chunks: BTreeMap::new(),
         version: 1,

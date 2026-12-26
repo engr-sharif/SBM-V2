@@ -9,7 +9,7 @@ import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
 import type { Sheets } from "./sheets.ts";
-import { DRAIN_LAYERS, REPLACED, type DrainLive } from "./drainlive.ts";
+import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
@@ -34,10 +34,12 @@ import { attachMade, keptWords } from "./made.ts";
 import { attachDatasets, type Datasets } from "./dataset.ts";
 import { exportRow } from "./layerout.ts";
 import { attachContours, type Contours } from "./contours.ts";
+import { listOf, tried, tryAgain, whyOf } from "./load.ts";
+import { passing } from "./died.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
-type Found = { layer: string; label: string; feature: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
+type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -143,7 +145,7 @@ const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_sf$/, "sq ft"], [/_yd3
 /** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
 const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "handles", "outfall"]);
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -165,7 +167,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const restore = (tree: Tree) => {
     restored = true;
     let was: Record<string, [number, number]> = {};
-    try { was = JSON.parse(localStorage.getItem(STORE) ?? "{}") as typeof was; } catch { return; }
+    // (whatever is stored: a record that is no record of layers is none)
+    try { const got = JSON.parse(localStorage.getItem(STORE) ?? "{}") as unknown; if (got && typeof got === "object") was = got as typeof was; } catch { return; }
     for (const l of tree.layers) {
       const w = was[l.id];
       if (Array.isArray(w) && (!!w[0] !== l.on || w[1] !== l.opacity)) engine.set_layer(l.id, !!w[0], Math.min(1, Math.max(0.05, Number(w[1]) || 1)));
@@ -186,7 +189,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   q.placeholder = "Find a layer or a place";
   q.setAttribute("aria-label", "Find a layer or a place");
   q.spellcheck = false;
-  q.oninput = () => { query = q.value.trim().toLowerCase(); render(); };
+  q.oninput = () => { query = q.value.trim().toLowerCase(); noPlaces = ""; render(); };
   q.onkeydown = e => {
     // Esc clears what is typed, and with nothing typed gives the keyboard back to the view; so does going to a place
     if (e.key === "Escape") { if (q.value) { q.value = ""; query = ""; render(); } else q.blur(); e.stopPropagation(); }
@@ -200,13 +203,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // has never been switched on
   let places: { layer: string; i: number; name: string; low: string }[] | null = null;
   let asking = false;
+  /** Why the places could not be read, when they could not. */
+  let noPlaces = "";
   const learnPlaces = async () => {
-    if (places || asking) return;
+    if (places || asking || noPlaces) return;
     asking = true;
-    const bytes = await stream.fetchChunk("names").catch(() => null);
+    const got = await tried(stream.json<Record<string, string[]>>("names"));
     asking = false;
-    if (!bytes) return;
-    const by = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, string[]>;
+    if (!got.v) { noPlaces = got.why; if (noPlaces) render(); return; }
+    const by = got.v;
     places = Object.entries(by).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
     render();
   };
@@ -215,17 +220,18 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let pipeNames: Map<string, string> | null = null;
   let pipesAsked: Promise<void> | null = null;
   const learnPipes = (): Promise<void> => (pipesAsked ??= (async () => {
-    const by = await stream.fetchChunk("names").then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Record<string, string[]>) : {})).catch(() => ({} as Record<string, string[]>));
+    const by = (await stream.json<Record<string, string[]>>("names")) ?? {};
     const out = new Map<string, string>();
     for (const l of (JSON.parse(engine.layers()) as Tree).layers) {
       if (!/^framework\/storm_(cad|inferred)$/.test(l.id) || !l.props) continue;
-      const rows = await stream.fetchChunk(l.props).then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Record<string, unknown>[]) : [])).catch(() => []);
+      const rows = (await stream.json<Record<string, unknown>[]>(l.props)) ?? [];
       rows.forEach((r, i) => { const [id, name] = [r["id"], by[l.id]?.[i]]; if (typeof id === "string" && name) out.set(id.replace(/_/g, " "), name); });
     }
     pipeNames = out;
     // the table of what was made, if it is open, says its runs' pipes by their names now
     if (out.size && table.shown() === WORK) render();
-  })());
+    // (names that did not come are asked for again the next time a run is shown; until then its pipes go by their ids)
+  })().catch(() => { pipesAsked = null; }));
   /** A made feature's rows as they are shown: a run's pipes by the network's names once those are here, and the row
    *  that lists them named. */
   const rowsOf = (m: Made): [string, string][] => {
@@ -253,7 +259,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     kick();
     remember();
     const arrive = (tries: number) => {
-      if (!engine.fly_to_layer(p.layer, p.i)) { if (tries > 0) setTimeout(() => arrive(tries - 1), 150); return; }
+      if (!engine.fly_to_layer(p.layer, p.i)) { if (tries > 0) setTimeout(() => arrive(tries - 1), 150); else tools.say(`${l.label.replace(/\s*\(\d+\)$/, "")} has not loaded yet.`, 4200); return; }
       kick();
       render();
       void show([{ layer: p.layer, label: l.label, feature: p.i, name: p.name, px: 0, inside: false, props: l.props }]);
@@ -309,6 +315,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         body.append(sec);
         shown += hits.length;
       }
+      if (noPlaces && !places) { body.append(tryAgain("The places did not load", noPlaces, () => { noPlaces = ""; return learnPlaces(); })); shown++; }
     }
     for (const g of tree.groups) {
       const all = tree.layers.filter(l => l.group === g.id);
@@ -369,7 +376,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           row.title = l.provenance ? `${l.label} · ${l.provenance}` : l.label;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())))) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === SLICE && tem.why()) && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())))) row.append(el("i", "wait"));
           else if (l.worked) { /* worked out, not counted */ }
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
@@ -430,8 +437,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               out.append(el("span", "", "Export"));
               for (const [what, label, file, mime] of [["geojson", "GeoJSON", "sbmm_features_wgs84.geojson", "application/geo+json"], ["geojson-6418", "State Plane", "sbmm_features_stateplane_6418.geojson", "application/geo+json"], ["csv", "CSV", "sbmm_measurements.csv", "text/csv"], ["dxf", "DXF", "sbmm_features_stateplane.dxf", "application/dxf"]] as const) {
                 const b = el("button", "", label);
-                b.title = what === "geojson" ? "GeoJSON in WGS84 (through the site's affine, about a foot)" : what === "csv" ? "A table of what each measures" : what === "dxf" ? "A drawing (DXF R12) in State Plane feet, for AutoCAD or Civil 3D" : "GeoJSON in State Plane feet, EPSG:6418";
-                b.onclick = () => {
+                b.title = what === "geojson" ? "GeoJSON in longitude and latitude (WGS84)" : what === "csv" ? "A table of what each measures" : what === "dxf" ? "A drawing (DXF R12) in State Plane feet, for AutoCAD or Civil 3D" : "GeoJSON in State Plane feet, EPSG:6418";
+                b.onclick = async () => {
+                  // a file's elevations are the survey's finest, whatever the view is looking at: what is still coming is waited for
+                  if (!engine.work_sure()) { b.disabled = true; await groundIn(); b.disabled = false; }
+                  if (!engine.work_sure()) tools.say("The finest ground under some of these did not load: their elevations are from a coarser grid.");
                   const text = engine.work_export(what);
                   if (!text) return;
                   const a = el("a");
@@ -637,17 +647,32 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     else void show(found);
   });
 
-  const cache = new Map<string, Record<string, unknown>[]>();
-  // a layer worked out again has attributes of its own: what was read of the old one is forgotten
-  document.addEventListener(REPLACED, () => cache.clear());
-  const propsOf = async (key: string | null, i: number): Promise<Record<string, unknown> | null> => {
-    if (!key) return null;
-    if (!cache.has(key)) {
-      const bytes = await stream.fetchChunk(key);
-      if (!bytes) return null;
-      cache.set(key, JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>[]);
-    }
-    return cache.get(key)![i] ?? null;
+  const propsOf = async (key: string | null, i: number): Promise<Record<string, unknown> | null> => (key ? (await stream.json<Record<string, unknown>[]>(key))?.[i] ?? null : null);
+  // A card of something made is of THAT thing, and not of its place in the list, which is another's as soon as one
+  // above it is deleted: it carries the id, and where the thing is and what shape it has are looked up when wanted.
+  /** Where it is in the list now; −1 when it is gone. */
+  const placeOf = (f: Found): number => (f.id === undefined ? f.feature : tools.made().findIndex(m => m.id === f.id));
+  /** Its outline, as it is now. */
+  const ringNow = (f: Found): [number, number][] => {
+    const i = placeOf(f), flat = i < 0 ? new Float64Array() : engine.ring(f.layer, i);
+    return Array.from({ length: flat.length / 2 }, (_, k) => [flat[k * 2]!, flat[k * 2 + 1]!]);
+  };
+  /** What the open card is of, as it was drawn from it, and how to draw it again. */
+  let subject: { f: Found; sig: string; pad: { holds(p: Made["pad"]): boolean } | null; again: () => void } | null = null;
+  /** What of a made thing a card is drawn from, that somebody can change (not what the ground under it reads, which sharpens by itself; a pad is the card's own to change, and is asked of it). */
+  const sigOf = (m: Made, f: Found): string => JSON.stringify([m.kind, m.name, m.at, m.pts, (m as { fence?: unknown }).fence, m.kind === "point" ? "" : m.text, m.kind === "text" ? m.rows : "", m.kind === "area" ? ringNow(f) : ""]);
+  /** The finest ground under what has been made, all in; or not, after a while. */
+  const groundIn = async () => { for (const t = performance.now(); !engine.work_sure() && performance.now() - t < 20_000;) { kick(); await new Promise(r => setTimeout(r, 80)); } };
+  const follow = (ground = false) => {
+    const s = subject;
+    if (!s || card.hidden) return;
+    // the finest ground under it has come: what it measures is said again
+    if (ground && s.f.id !== undefined && tools.made()[placeOf(s.f)]) { s.again(); return; }
+    if (s.f.id === undefined) { if (!(JSON.parse(engine.layers()) as Tree).layers.some(l => l.id === s.f.layer)) card.hidden = true; return; }
+    const i = placeOf(s.f), m = tools.made()[i];
+    if (!m) { card.hidden = true; return; }
+    if (sigOf(m, s.f) !== s.sig || (s.pad && !s.pad.holds(m.pad))) { s.again(); return; }
+    if (i !== s.f.feature) { s.f.feature = i; engine.mark_feature(s.f.layer, i); kick(); }
   };
   const fmt = (v: unknown): string => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })) : v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
   /** An area's volume as the worker answers it: the rows for the base asked for, what that base was, and — when asked — the range and the cut/fill map. */
@@ -676,20 +701,21 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const b = el("button", "", "Volume");
     b.title = "The ground standing above, and lying below, the surface across its own edge; and, where it lies on a design surface, the cut to it";
     const note = el("p", "note");
-    const key = `${f.layer}#${f.layer === WORK ? tools.made()[f.feature]?.id ?? f.feature : f.feature}`;
-    const flat = engine.ring(f.layer, f.feature);
-    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
+    const key = `${f.layer}#${f.id ?? f.feature}`;
     const choice = () => volBases.get(key) ?? { base: "tin" as VolBase, z: null };
-    const job = (more: Record<string, unknown> = {}) => { const c = choice(); return { kind: "volume", ring, base: c.base, ...(c.base === "fixed" ? { z: c.z } : {}), ...more }; };
+    const job = (more: Record<string, unknown> = {}) => { const c = choice(); return { kind: "volume", ring: ringNow(f), base: c.base, ...(c.base === "fixed" ? { z: c.z } : {}), ...more }; };
+    /** The last refusal was not of what was asked, but of something that did not come. */
+    let passed = false;
     const ask = async (more: Record<string, unknown> = {}): Promise<Volume | string> => {
-      try { return await compute.run<Volume>(job(more)); } catch (e) { return e instanceof Error ? e.message : String(e); }
+      passed = false;
+      try { return await compute.run<Volume>(job(more)); } catch (e) { passed = passing(e); return whyOf(e); }
     };
     // the rows of the base in hand, put in place of the last base's
     let mine: HTMLElement[] = [];
-    const say = (r: Volume | string) => {
+    const say = (r: Volume | string, again: () => unknown) => {
       for (const e of mine) e.remove();
       mine = [];
-      if (typeof r === "string") { note.textContent = `No volume: ${r}.`; return; }
+      if (typeof r === "string") { note.replaceChildren(passed ? tryAgain("No volume", r, again) : `No volume: ${r}.`); return; }
       for (const [k, v] of r.rows) { const dt = el("dt", "", k), dd = el("dd", "", v); table.append(dt, dd); mine.push(dt, dd); }
       note.textContent = r.note;
     };
@@ -737,7 +763,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const r = await ask(mapOn.checked ? { map: true } : {});
       if (turn !== showing || asked !== busy) return;
       pick.disabled = false;
-      say(r);
+      say(r, redo);
       if (typeof r === "string") { if (mapOn.checked) { cutFillOff(); mapOn.checked = false; } return; }
       lay(r);
     };
@@ -790,8 +816,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       // a job for the worker: the survey's own nodes under the area, fetched for it
       const r = await ask();
       if (turn !== showing) return;
-      b.remove();
-      say(r);
+      if (passed) { b.disabled = false; b.textContent = "Volume"; } else b.remove();
+      say(r, () => { b.click(); });
       table.after(note);
       if (typeof r === "string" && choice().base === "tin") return;
       sync();
@@ -839,25 +865,22 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
 
   /** What every storm conduit can carry flowing full: asked of the worker once. */
   type Pipes = { conduits: { id: string; label: string; capacity_cfs: number | null; unknown: string | null; provisional: boolean; rows: [string, string][] }[]; known: number; total: number; said: string; note: string };
-  let piped: Promise<Pipes | null> | null = null;
-  const pipes = () => (piped ??= compute.run<Pipes>({ kind: "pipes", broken: [] }).catch(() => null));
+  let piped: Promise<Pipes> | null = null;
+  const pipes = () => (piped ??= compute.run<Pipes>({ kind: "pipes", broken: [] }).catch((e: unknown) => { piped = null; throw e; }));
 
   /** The button that grades a pad on an area; on one of the user's own, the pad is kept with it. */
   const padOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number, m?: Made) => {
     if (!engine.is_area(f.layer, f.feature)) return;
-    const flat = engine.ring(f.layer, f.feature);
-    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!] as [number, number]);
-    earth.pad(ring, m?.id ?? null, m?.pad, acts, table, () => turn === showing && !card.hidden);
+    const pad = earth.pad(() => ringNow(f), m?.id ?? null, m?.pad, acts, table, () => turn === showing && !card.hidden);
+    if (m && subject) subject.pad = pad;
   };
   /** On an area's card: the canopy stands inside it, each kept as an area of the user's own. */
   const standsOf = (f: Found, acts: HTMLElement) => {
     if (!engine.is_area(f.layer, f.feature)) return;
-    const flat = engine.ring(f.layer, f.feature);
-    const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!] as [number, number]);
     const b = el("button", "", "Stands");
     b.dataset["act"] = "stands";
     b.title = "The canopy stands inside this area: every patch of canopy 6 ft or taller and over 500 sq ft, each an area of your own · the canopy model covers the mine area only";
-    b.onclick = () => { b.disabled = true; b.textContent = "Tracing…"; void tools.standsIn(ring).then(() => { b.disabled = false; b.textContent = "Stands"; }); };
+    b.onclick = () => { b.disabled = true; b.textContent = "Tracing…"; void tools.standsIn(ringNow(f)).then(() => { b.disabled = false; b.textContent = "Stands"; }); };
     acts.append(b);
   };
   // what a pad drew on the view goes when the card does
@@ -901,12 +924,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     b.onclick = async () => {
       b.disabled = true;
       b.textContent = "Working it out…";
-      const flat = engine.ring(f.layer, f.feature);
-      const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
+      const ring = ringNow(f);
       let r: Overtop | null = null;
-      let why = "";
-      try { r = await compute.run<Overtop>({ kind: "overtop", ring, ...tools.water() }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      let why = "", again = false;
+      try { r = await compute.run<Overtop>({ kind: "overtop", ring, ...tools.water() }); } catch (e) { why = whyOf(e); again = passing(e); }
       if (turn !== showing) return;
+      if (!r && again) { b.disabled = false; b.textContent = "Overtopping"; note.replaceChildren(tryAgain("No overtopping analysis", why, () => { b.click(); })); table.after(note); return; }
       b.remove();
       if (!r) { note.textContent = `No overtopping analysis: ${why}.`; table.after(note); return; }
       const got = r;
@@ -1013,38 +1036,23 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
 
   /** What was logged down a hole, where the feature's layer has logs and this feature has one. */
-  const logs = new Map<string, Hole | null>();
   const logFor = async (f: Found): Promise<Hole | null> => {
     const prefix = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.logs;
-    if (!prefix || !f.name) return null;
-    const key = prefix + f.name;
-    if (!logs.has(key)) {
-      const bytes = await stream.fetchChunk(key).catch(() => null);
-      logs.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as Hole) : null);
-    }
-    return logs.get(key) ?? null;
+    return prefix && f.name ? stream.json<Hole>(prefix + f.name) : null;
   };
   /** The laboratory's metals for a feature, where its layer has a table and the feature is in it: the table's own markup. */
-  const tables = new Map<string, MetalsTable<HoleMetals | SampleMetals> | null>();
   const metalsFor = async (f: Found): Promise<string> => {
     const key = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.metals;
     if (!key || !f.name) return "";
-    if (!tables.has(key)) {
-      const bytes = await stream.fetchChunk(key).catch(() => null);
-      tables.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as MetalsTable<HoleMetals | SampleMetals>) : null);
-    }
-    const t = tables.get(key);
+    const t = await stream.json<MetalsTable<HoleMetals | SampleMetals>>(key);
     const r = t?.records[f.name];
     if (!t || !r) return "";
     return "intervals" in r ? holeHtml(f.name, r, t.levels) : sampleHtml(f.name, r, t.levels);
   };
   /** The model measured at a sounding, where the feature's layer is the rows of a table of them. */
-  let models: Promise<Models | null> | null = null;
   const modelFor = async (f: Found): Promise<Models | null> => {
     const key = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.model;
-    if (!key) return null;
-    models ??= stream.fetchChunk(key).then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Models) : null)).catch(() => null);
-    return models;
+    return key ? stream.json<Models>(key) : null;
   };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
   const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement, f: Found) => {
@@ -1093,6 +1101,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** A card that is no feature's: the view's mark and any analysis's water go. */
   const freshCard = (): number => {
     const turn = ++showing;
+    subject = null;
     forget();
     stageOn(null);
     earth.cardGone();
@@ -1103,12 +1112,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
 
   /** The model against the 2025 borings: its card. */
-  async function showCal(c: Cal | string): Promise<void> {
+  async function showCal(c: Cal | string | HTMLElement): Promise<void> {
     freshCard();
     if (engine.marked().some(n => n > 0)) { engine.unmark(); kick(); }
     card.append(headOf("TEM against the borings", "2025 borings · TEM2Go soundings, May 2026"));
     const table = el("dl");
     card.append(table);
+    if (c instanceof HTMLElement) { table.append(c); return; }
     if (typeof c === "string") { table.append(el("dt", "", "No answer"), el("dd", "", c)); tools.say(`No calibration: ${c}.`); return; }
     card.dataset["temcal"] = String(c.holes.length);
     const said = el("p", "said", c.said);
@@ -1150,9 +1160,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const all = pins();
     if (all.length < 2) { table.append(el("dt", "", "Pins"), el("dd", "", `${all.length} pinned: two or more are compared`)); return; }
     table.append(el("dt", "", "Reading"), el("dd", "", "…"));
-    const read = await Promise.all(all.map(q => tem.probe(q.m.at[0], q.m.at[1], { depth: q.at.depth })));
+    const asked = await tried(Promise.all(all.map(q => tem.probe(q.m.at[0], q.m.at[1], { depth: q.at.depth }))));
     if (turn !== showing) return;
     table.replaceChildren();
+    const read = asked.v;
+    if (!read) { table.append(tryAgain("No reading", asked.why, comparePins)); return; }
     const got: PinProfile[] = [];
     read.forEach((p, k) => {
       const q = all[k]!;
@@ -1183,6 +1195,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** What the TEM model says down a point: its card. `at` reads it at a depth of its own (a pin's), not the slice's; `pinned` says it is a pin's already. */
   async function probeAt(x: number, y: number, at?: { depth: number }, pinned?: string): Promise<void> {
     const turn = ++showing;
+    subject = null;
     forget();
     stageOn(null);
     card.classList.remove("haslog");
@@ -1199,9 +1212,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const table = el("dl");
     table.append(el("dt", "", "Reading"), el("dd", "", "…"));
     card.append(head, table);
-    const p = await tem.probe(x, y, at);
+    const asked = await tried(tem.probe(x, y, at)), p = asked.v;
     if (turn !== showing) return;
     table.replaceChildren();
+    if (!p) { table.append(tryAgain("No reading", asked.why, () => probeAt(x, y, at, pinned))); return; }
     if (typeof p === "string") { table.append(el("dt", "", "No reading"), el("dd", "", p)); return; }
     const fig = el("figure", "sounding");
     fig.innerHTML = probeChart(p, 300, 190);
@@ -1292,33 +1306,39 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   });
 
   let showing = 0;
-  async function show(found: Found[], which = 0): Promise<void> {
+  /** `again`: the same card, drawn again because what it is of has changed — the view is left where it is. */
+  async function show(found: Found[], which = 0, again = false): Promise<void> {
     const f = found[which];
     const turn = ++showing;
+    subject = null;
+    // (what is found is found by its place in the list: from here on it is known by its id)
+    for (const o of found) if (o.layer === WORK && o.id === undefined) { const m = tools.made()[o.feature]; if (m) o.id = m.id; }
+    if (f?.id !== undefined) f.feature = placeOf(f);
     forget();
     // the water of an analysis belongs to the card that asked for it
     stageOn(null);
     cutFillOff();
     earth.cardGone();
-    if (!f) { card.hidden = true; return; }
+    if (!f || f.feature < 0) { card.hidden = true; return; }
     card.hidden = false;
     // what the card is about is marked on the view: its own shape, or — for what stands — its place
     const at = f.tree ?? f.building;
     if (at) engine.mark_place(at.x, at.y); else engine.mark_feature(f.layer, f.feature);
     kick();
     // what the card is about stays in sight: where the card is a sheet across the view, the view moves it clear
-    if (engine.keep_in_sight(f.layer, f.feature)) kick();
+    if (!again && engine.keep_in_sight(f.layer, f.feature)) kick();
     card.classList.remove("haslog");
     card.replaceChildren();
     const head = el("header");
     const made = f.layer === WORK ? tools.made()[f.feature] : undefined;
+    if (!f.tree && !f.building) subject = { f, sig: made ? sigOf(made, f) : "", pad: null, again: () => void show(found, which, true) };
     head.append(el("b", "", made ? made.name : f.name || f.label), el("span", "", made ? keptWords(made) : f.label));
     const go = el("button", "go", "Zoom to");
     go.onclick = () => {
       // (a tree has no outline to frame: the view goes to where it stands)
       if (f.tree) { engine.fly(f.tree.x, f.tree.y, NaN, NaN, Math.max(120, f.tree.height_ft * 4), NaN); kick(); }
       else if (f.building) { engine.fly(f.building.x, f.building.y, NaN, NaN, Math.max(150, Math.sqrt(f.building.area_ft2) * 4), NaN); kick(); }
-      else if (engine.fly_to_layer(f.layer, f.feature)) kick();
+      else if (engine.fly_to_layer(f.layer, placeOf(f))) kick();
     };
     const x = el("button", "close", "×");
     x.onclick = () => { card.hidden = true; };
@@ -1330,7 +1350,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const also = el("footer");
       also.append(el("span", "", "also here"));
       found.forEach((o, i) => {
-        if (i === which) return;
+        // (one that has since been deleted is no longer here)
+        if (i === which || placeOf(o) < 0) return;
         const b = el("button", "", o.name || o.label);
         b.onclick = () => void show(found, i);
         also.append(b);
@@ -1350,14 +1371,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         const now = el("dl", "pin");
         now.append(el("dt", "", "TEM now"), el("dd", "", "…"));
         card.insertBefore(now, table);
-        void tem.probe(m.at[0], m.at[1], { depth: pin.depth }).then(p => {
+        const readPin = (): Promise<void> => tried(tem.probe(m.at[0], m.at[1], { depth: pin.depth })).then(({ v: p, why }) => {
           if (turn !== showing) return;
           now.replaceChildren();
+          if (!p) { now.append(tryAgain("TEM now", why, readPin)); return; }
           if (typeof p === "string") { now.append(el("dt", "", "TEM now"), el("dd", "", p)); return; }
           // the slice's row is this pin's own depth here
           for (const [k, v] of p.rows) if (k !== "Down the point") now.append(el("dt", "", k === "At the slice" ? "TEM now" : k), el("dd", "", v));
           card.dataset["pinValue"] = p.value === null ? "" : String(p.value);
         });
+        void readPin();
       }
       const chart = m.kind === "distance" ? profileChart(engine, m.id, kick) : null;
       if (chart) card.insertBefore(chart, table);
@@ -1370,7 +1393,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       }
       const acts = el("div", "acts");
       const ren = el("button", "", "Rename");
-      ren.onclick = () => { const name = prompt("Name", m.name); if (name) { tools.rename(m.id, name); card.hidden = true; } };
+      ren.onclick = () => { const name = prompt("Name", m.name); if (name) tools.rename(m.id, name); };
       const del = el("button", "del", "Delete");
       del.onclick = () => { tools.remove(m.id); card.hidden = true; };
       const ed = el("button", "", "Edit shape");
@@ -1380,7 +1403,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       if (pin) {
         const prof = el("button", "", "Profile");
         prof.title = "The model down this point, over what the nearest sounding measured";
-        prof.onclick = () => void probeAt(m.at[0], m.at[1], { depth: pin.depth }, m.name);
+        // (the profile is of the pin as much as its card is: it goes with it, and gives way to its card when it is changed)
+        prof.onclick = () => { void probeAt(m.at[0], m.at[1], { depth: pin.depth }, m.name); subject = { f, sig: sigOf(m, f), pad: null, again: () => void show([f], 0, true) }; };
         acts.prepend(prof);
         const n = pins().length;
         if (n >= 2) {
@@ -1400,7 +1424,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       // words are changed as words, a dimension's line is set as a number
       if (m.kind === "text") {
         const w = el("button", "", "Change text");
-        w.onclick = () => { const words = prompt("Text", m.rows[0]?.[1] ?? m.name); if (words?.trim()) { tools.setText(m.id, words); card.hidden = true; } };
+        w.onclick = () => { const words = prompt("Text", m.rows[0]?.[1] ?? m.name); if (words?.trim()) tools.setText(m.id, words); };
         acts.prepend(w);
       }
       // what can be done to it: moved, copied, turned, mirrored, offset, taken apart, joined
@@ -1433,15 +1457,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         sec.title = "The section along this fence, across the foot of the view";
         sec.onclick = () => void section.open(m.id);
         acts.prepend(sec);
-        void section.open(m.id);
-        void section.rows(m.id).then(rows => {
+        // (a card drawn again leaves the drawer as it is: open, or put away)
+        if (!again) void section.open(m.id);
+        const fill = (): Promise<void> => tried(section.rows(m.id)).then(({ v: rows, why }) => {
           if (turn !== showing) return;
+          table.querySelector(".failed")?.remove();
+          if (!rows) { table.append(tryAgain("No section", why, fill)); return; }
           for (const [k, v, tip] of rows) {
             const dd = el("dd", "", v);
             if (tip) dd.title = tip;
             table.append(el("dt", "", k), dd);
           }
         });
+        void fill();
       }
       volumeOf(f, acts, table, turn);
       if (m.kind === "area") padOf(f, acts, table, turn, m);
@@ -1496,8 +1524,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     standsOf(f, acts);
     overtopOf(f, acts, table, turn);
     if (acts.childElementCount) card.insertBefore(acts, table.nextSibling);
-    const [log, lab, p, model] = await Promise.all([logFor(f), metalsFor(f), propsOf(f.props, f.feature), modelFor(f)]);
+    // (each by itself: what came is shown, and what did not is said and can be asked for again)
+    const got = await Promise.all([tried(logFor(f)), tried(metalsFor(f)), tried(propsOf(f.props, f.feature)), tried(modelFor(f))] as const);
     if (turn !== showing) return;
+    const [log, lab, p, model] = [got[0].v, got[1].v, got[2].v, got[3].v];
+    const lost = ["its log", "its laboratory results", "its attributes", "its measured model"].filter((_, i) => got[i]!.why);
+    if (lost.length) card.insertBefore(tryAgain(listOf(lost).replace(/^i/, "I") + " did not load", got.find(g => g.why)!.why, () => show(found, which, true)), table);
     // a sounding's card leads with what was measured there: its model, resistivity by depth
     if (model && model.id[f.feature] === f.name) {
       const mark = tem.depthUnder(model.z[f.feature]!);
@@ -1548,13 +1580,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       paint();
       table.append(el("dt", "", "For a raindrop"), said);
       // what it can carry flowing full, or what is not yet surveyed that would say
-      void pipes().then(all => {
-        const c = all?.conduits.find(c => c.id === id);
-        if (!c || turn !== showing) return;
+      const carries = (): Promise<void> => pipes().then(all => {
+        const c = all.conduits.find(c => c.id === id);
+        if (turn !== showing) return;
+        table.querySelector(".failed")?.remove();
+        if (!c) return;
         for (const [k, v] of c.rows) table.append(el("dt", "", k), el("dd", c.unknown && k === "Flows full at" ? "pending" : "", v));
-        const note = el("p", "note", all!.note);
+        const note = el("p", "note", all.note);
         table.after(note);
+      }, (e: unknown) => {
+        if (turn !== showing || !passing(e)) return;
+        table.querySelector(".failed")?.remove();
+        table.append(tryAgain("What it can carry was not worked out", whyOf(e), carries));
       });
+      void carries();
       acts.append(b);
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
     }
@@ -1593,5 +1632,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render, table, tem, report: reportDoc, datasets, contours };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours };
 }

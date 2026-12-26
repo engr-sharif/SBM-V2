@@ -4,7 +4,7 @@
 // there only while there is a fix.
 //
 // The position comes as a longitude and latitude and goes to the site's feet
-// through the site's own affine, which is good to about a foot on the site.
+// through the State Plane projection.
 
 import type { Engine } from "./pkg/sbmm_web.js";
 

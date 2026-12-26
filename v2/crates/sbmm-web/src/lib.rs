@@ -23,7 +23,7 @@ use sbmm_core::rig::{Pose, Rig, Surface};
 use sbmm_core::terrain::Scaled;
 use sbmm_core::pack::{self, HeightTile, Manifest, NODES};
 use sbmm_core::pages::ImagePager;
-use sbmm_core::terrain::{Ground, LodConfig, Patch, TileId, TileIndex, PATCH_QUADS};
+use sbmm_core::terrain::{Underfoot, Ground, LodConfig, Patch, TileId, TileIndex, PATCH_QUADS};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
@@ -120,6 +120,8 @@ struct Source {
     around: bool,
     water: f32,
     ground: Ground,
+    /// The finest of it under what the user has made, whatever is on the view.
+    under: Underfoot,
     pager: ImagePager,
     heights: wgpu::Texture,
     images: wgpu::Texture,
@@ -147,8 +149,6 @@ struct World {
     names: HashMap<String, String>,
     /// what the last frame asked for, most wanted first: `"<key> <name>"`
     wanted: Vec<String>,
-    /// World feet to WGS84, if the pack says how.
-    lonlat: Option<pack::LonLat>,
     /// The box that holds every surveyed node, world feet.
     extent: Option<[f64; 4]>,
 }
@@ -163,6 +163,27 @@ struct Lands<'a>(&'a [Source], f32);
 impl Surface for Lands<'_> {
     fn height(&self, x: f64, y: f64) -> Option<f64> {
         self.0.iter().find_map(|s| Scaled(&s.ground, self.1).height(x, y))
+    }
+}
+
+/// The ground as what has been made is measured on it: the finest there is
+/// under it (`Underfoot`), or, until that has come, as the view has it.
+struct Sure<'a>(&'a [Source]);
+impl Sure<'_> {
+    /// The elevation there, and whether it is the country's rather than the survey's.
+    fn at(&self, x: f64, y: f64) -> Option<(f64, bool)> {
+        self.0.iter().find_map(|s| {
+            let h = s.under.height_at(&s.ground.index, x, y).unwrap_or_else(|()| s.ground.height_at(x, y));
+            h.map(|h| (h as f64, s.around))
+        })
+    }
+}
+impl Surface for Sure<'_> {
+    fn height(&self, x: f64, y: f64) -> Option<f64> {
+        self.at(x, y).map(|h| h.0)
+    }
+    fn surveyed(&self, x: f64, y: f64) -> bool {
+        self.at(x, y).is_none_or(|h| !h.1)
     }
 }
 
@@ -697,7 +718,7 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), lonlat: m.lonlat, extent: m.extent });
+        self.world = Some(World { origin, sources, cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
         Ok(())
     }
 
@@ -772,6 +793,7 @@ impl Engine {
             around,
             water,
             ground: Ground::new(hi, height_layers, pin),
+            under: Underfoot::default(),
             pager,
             heights,
             images,
@@ -789,7 +811,14 @@ impl Engine {
     pub fn put_height(&mut self, name: &str, bytes: &[u8]) -> Result<bool, JsValue> {
         let Some(s) = self.world.as_mut().and_then(|w| w.sources.iter_mut().find(|s| s.heights_name == name)) else { return Ok(false) };
         let t = HeightTile::from_bytes(bytes).map_err(js_err)?;
-        let Some(layer) = s.ground.insert(&t) else { return Ok(false) };
+        let (needed, last) = (s.under.needs(TileId { z: t.z, x: t.x, y: t.y }), s.under.put(&t));
+        let Some(layer) = s.ground.insert(&t) else {
+            // (no room for it on the view this frame; what was made has it all the same)
+            if last {
+                self.sync_work();
+            }
+            return Ok(needed);
+        };
         self.dirty = true;
         // the survey's range of ground, from its coarsest level (which is all in at the start)
         if !s.around && t.z == s.ground.index.z_hi {
@@ -809,6 +838,10 @@ impl Engine {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(NODES * 2), rows_per_image: Some(NODES) },
             wgpu::Extent3d { width: NODES, height: NODES, depth_or_array_layers: 1 },
         );
+        // the last of the ground under what was made: its measures are said again from it
+        if last {
+            self.sync_work();
+        }
         Ok(true)
     }
 
@@ -1866,6 +1899,18 @@ impl Engine {
                     let key = pack::tile_key(name, id.z, id.x, id.y);
                     if let Some(file) = w.names.get(&key) {
                         w.wanted.push(format!("{key} {file}"));
+                    }
+                }
+            }
+            // last, the finest ground under what has been made: what is measured does not wait on where the eye is
+            for s in &w.sources {
+                for id in s.under.missing() {
+                    let key = pack::tile_key(&s.heights_name, id.z, id.x, id.y);
+                    if let Some(file) = w.names.get(&key) {
+                        let ask = format!("{key} {file}");
+                        if !w.wanted.contains(&ask) {
+                            w.wanted.push(ask);
+                        }
                     }
                 }
             }

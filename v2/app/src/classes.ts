@@ -45,8 +45,17 @@ export function matches(l: { label: string; sub: string | null; classes: Class[]
 /** What is remembered, as it was kept (a broken record is none). */
 export function read(text: string | null): Kept {
   try {
-    const j = JSON.parse(text ?? "{}") as Kept;
-    return j && typeof j === "object" && !Array.isArray(j) ? j : {};
+    const j = JSON.parse(text ?? "{}") as Record<string, { away?: unknown; tints?: unknown } | null>;
+    if (!j || typeof j !== "object" || Array.isArray(j)) return {};
+    // (each layer's own record, and each thing in it, as it should be or not at all)
+    const out: Kept = {};
+    for (const [id, r] of Object.entries(j)) {
+      if (!r || typeof r !== "object") continue;
+      const away = Array.isArray(r.away) ? r.away.filter((n): n is string => typeof n === "string") : [];
+      const tints = r.tints && typeof r.tints === "object" ? Object.fromEntries(Object.entries(r.tints).filter((t): t is [string, string] => typeof t[1] === "string" && /^#[0-9a-f]{6}$/i.test(t[1]))) : {};
+      if (away.length || Object.keys(tints).length) out[id] = { away, tints };
+    }
+    return out;
   } catch { return {}; }
 }
 

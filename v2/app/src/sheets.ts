@@ -14,6 +14,7 @@
 // several, or on a sheet that lies nowhere, is refused in words. Nothing is
 // kept of the sheet itself.
 
+import { tried } from "./load.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { typingIn } from "./typing.ts";
@@ -273,11 +274,17 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
     if (!sheet) return false;
     if (!which.options.length) for (const s of all) which.append(new Option(`${s.id} · ${s.title}`, s.id));
     which.value = sheet.id;
-    const bytes = await stream.fetchChunk(sheet.chunk).catch(() => null);
+    const got = await tried(stream.fetchChunk(sheet.chunk)), bytes = got.v;
     if (mine !== turn) return false;
     let bmp: ImageBitmap | null = null;
     if (bytes) try { bmp = await createImageBitmap(new Blob([bytes as BlobPart])); } catch { /* said below */ }
-    if (!bmp) { tools.say(`${sheet.id}: its picture could not be read.`); return false; }
+    if (!bmp) {
+      const why = got.why || "What arrived was not whole";
+      tools.say(`${sheet.id} did not load: ${why}.`, 6000);
+      // (a panel already open on another sheet goes on showing it, and says which that is)
+      if (cur) which.value = cur.sheet.id;
+      return false;
+    }
     if (mine !== turn) { bmp.close(); return false; }
     cur?.bmp.close();
     cur = { sheet: { ...sheet, size: [bmp.width, bmp.height] }, bmp };

@@ -84,7 +84,7 @@ export function attachSun(engine: Engine, kick: () => void): Sun {
   // where it was left
   try {
     const was = JSON.parse(localStorage.getItem(STORE) ?? "null") as unknown;
-    if (Array.isArray(was) && typeof was[0] === "number" && typeof was[1] === "number") engine.set_sun(was[0], was[1]);
+    if (Array.isArray(was) && Number.isFinite(was[0]) && Number.isFinite(was[1])) engine.set_sun(was[0], was[1]);
   } catch { /* nothing kept */ }
   draw();
   kick();

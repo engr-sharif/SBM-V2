@@ -18,6 +18,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { classColor, column, columnSvg, fmt, headingBand, lead, logCsv, type Hole } from "./borelog.ts";
 import { printHtml } from "./logprint.ts";
+import { listOf, tried, tryAgain } from "./load.ts";
 
 /** Feet to an inch a sheet can be drawn at (96 px to the inch). */
 export const SCALES = [5, 10, 20] as const;
@@ -159,15 +160,6 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
   };
   offer(false, SCALES[0]);
 
-  const logs = new Map<string, Hole | null>();
-  const logOf = async (key: string): Promise<Hole | null> => {
-    if (!logs.has(key)) {
-      const bytes = await stream.fetchChunk(key).catch(() => null);
-      logs.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as Hole) : null);
-    }
-    return logs.get(key) ?? null;
-  };
-
   /** `cmpFt` is the scale a comparison is drawn at, feet to an inch; 0 is fitted to the window. */
   let st: { layer: string; prefix: string; hole: Hole; view: "log" | "compare"; ft: number; cmpFt: number; datum: "depth" | "elev"; cmp: string[]; turn: number } | null = null;
   /** Every hole of the layer and where it is: what Compare chooses from. */
@@ -200,9 +192,10 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
     // compare: this hole and those chosen with it
     const all = places(s.layer);
     if (s.cmp.length < 2) s.cmp = nearest(s.hole.id, all, Math.min(4, all.length));
-    const got = await Promise.all(s.cmp.map(id => logOf(s.prefix + id)));
-    if (turn !== s.turn) return;
-    const holes = got.filter((h): h is Hole => !!h);
+    const got = await Promise.all(s.cmp.map(id => tried(stream.json<Hole>(s.prefix + id))));
+    if (turn !== s.turn || s !== st) return;
+    const holes = got.map(g => g.v).filter((h): h is Hole => !!h);
+    const lost = s.cmp.filter((_, i) => got[i]!.why), why = got.find(g => g.why)?.why ?? "";
     what.textContent = `${holes.length} holes on one elevation datum`;
     leadP.textContent = "";
     heads.replaceChildren();
@@ -220,6 +213,8 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
       chip.append(x);
       pick.append(chip);
     }
+    // a hole asked for whose log did not come is said, not left out of the row as if it had not been asked for
+    if (lost.length) pick.append(tryAgain(`${listOf(lost)}: ${lost.length === 1 ? "its log" : "their logs"} did not load`, why, () => paint()));
     if (holes.length < MOST) {
       const add = document.createElement("select");
       add.title = `Stand another hole beside them (${MOST} at most)`;
@@ -244,10 +239,26 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
     }
   };
 
+  /** Each asking for a log: one that comes after another was asked for, or after the sheet was put away, opens nothing. */
+  let opening = 0;
   const api: LogSheet = {
     async open(layer, prefix, id) {
-      const h = await logOf(prefix + id);
-      if (!h) return;
+      const mine = ++opening;
+      const got = await tried(stream.json<Hole>(prefix + id)), h = got.v;
+      if (mine !== opening) return;
+      if (!h) {
+        // the sheet opens all the same, to say what it could not and to ask again
+        st = null;
+        el.hidden = false;
+        document.body.classList.add("logsheeted");
+        name.textContent = id;
+        what.textContent = "boring log";
+        leadP.textContent = "";
+        pick.replaceChildren();
+        heads.replaceChildren();
+        body.replaceChildren(got.why ? tryAgain("The log did not load", got.why, () => api.open(layer, prefix, id)) : "This hole has no log.");
+        return;
+      }
       st = { layer, prefix, hole: h, view: "log", ft: st?.ft ?? SCALES[0], cmpFt: st?.cmpFt ?? 0, datum: st?.datum ?? "depth", cmp: [], turn: 0 };
       dm.value = st.datum;
       el.hidden = false;
@@ -257,6 +268,7 @@ export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void)
       kick();
     },
     close() {
+      opening++;
       if (el.hidden) return;
       el.hidden = true;
       document.body.classList.remove("logsheeted");

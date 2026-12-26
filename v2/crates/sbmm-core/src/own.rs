@@ -17,7 +17,7 @@
 //! and one unchanged is not (`props_key` carries the revision).
 
 use crate::catalog::{Class, Naming, Stroke, Symbol};
-use crate::csvin::{self, Affine, Attr, Crs, CrsChoice, Mapping};
+use crate::csvin::{self, Zone, Attr, Crs, CrsChoice, Mapping};
 use crate::layer::{num, st, Layer, J};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -436,7 +436,7 @@ pub fn preview(text: &str, ask: Option<&Ask>) -> Value {
         out["why"] = json!("The easting and the northing are the same column.");
         return out;
     }
-    match csvin::import(&t, &m, &Affine::site()) {
+    match csvin::import(&t, &m, &Zone) {
         Ok(got) => {
             out["points"] = json!(got.points.len());
             out["skipped"] = json!(got.skipped.len());
@@ -472,7 +472,7 @@ pub fn from_table(text: &str, file: &str, ask: &Ask) -> Result<(Own, usize), Str
     let t = csvin::parse(text).map_err(|w| capital(&w))?;
     let g = csvin::guess(&t);
     let m = ask.mapping(&g);
-    let got = csvin::import(&t, &m, &Affine::site()).map_err(|w| capital(&w))?;
+    let got = csvin::import(&t, &m, &Zone).map_err(|w| capital(&w))?;
     // the columns in the table's order, the coordinates and the id left out
     let cols: Vec<String> = t.header.iter().enumerate().filter(|(i, _)| *i != m.x && *i != m.y && Some(*i) != m.id).map(|(_, h)| h.clone()).collect::<Vec<_>>().into_iter().fold(Vec::new(), |mut a, h| {
         if !a.contains(&h) {

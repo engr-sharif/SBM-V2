@@ -73,8 +73,8 @@ export function parseCoord(text: string): Place | null {
 const inside = (x: number, y: number, box: Box | null): boolean => !box || (x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]);
 
 /**
- * A place as feet on this site: `toPlane` is the site's own affine (the
- * engine's `to_plane`; empty when the pack does not say where the site is).
+ * A place as feet on this site: `toPlane` is the State Plane projection (the
+ * engine's `to_plane`).
  * A longitude typed without its minus is taken as west when only that puts it
  * on the site. Null when a longitude and latitude cannot be turned into feet.
  */

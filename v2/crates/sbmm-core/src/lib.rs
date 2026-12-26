@@ -23,6 +23,7 @@ pub mod layer;
 pub mod layerout;
 pub mod pack;
 pub mod pages;
+pub mod plane;
 pub mod relief;
 pub mod rig;
 pub mod snap;

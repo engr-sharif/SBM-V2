@@ -384,6 +384,36 @@ function sameSvg(refSvg, mineSvg) {
   check(!!sheet && sheet.g.includes(`data-hole="${HOLES[0].id}"`), "the sheet tier draws (its identity is checked in borelog.test.mjs)");
 }
 
+// ---- a hole on the line whose log could not be read: it stands there as that, and nothing is joined to it or across it
+{
+  const pts = thr.map(xy), spec = { pts, through: thr.slice(), swath_ft: 0, ve: 2 };
+  const have = HOLES.filter(h => h.id !== "SB-10"), at = xy("SB-10");
+  const lost = [{ id: "SB-10", x: at[0], y: at[1] }];
+  const f = derive(spec, have, groundZ, lost), whole = derive(spec, HOLES, groundZ), left = derive(spec, have, groundZ);
+  const say = [];
+  for (const w of WIDTHS) for (const face of [false, true]) {
+    const d = drawFence(f, { w, face }), root = parseXml(d.svg);
+    if (d.bands || d.units || d.pinch) say.push(`${w}: ${d.bands} bands, ${d.units} units, ${d.pinch} pinch-outs`);
+    if (flat(root).some(e => e.attrs.class === "fncorr" || e.attrs.class === "fnband")) say.push(`${w}: a line or a band across it`);
+    if (!flat(root).some(e => e.attrs.class === "fnlost" && e.attrs["data-hole"] === "SB-10") || flat(root).some(e => e.attrs.class === "fncol" && e.attrs["data-hole"] === "SB-10")) say.push(`${w}: SB-10 is not drawn as a log not loaded`);
+    if (w > 360 && !/log not loaded/.test(allText(root))) say.push(`${w}: nothing says so`);
+    if (!["SB-9", "SB-10", "SB-11"].every(id => textBoxes(root).some(t => t.s === id))) say.push(`${w}: a hole is not named`);
+    const o = overlaps(root).hits;
+    if (o.length) say.push(`${w}: ${o[0]}`);
+  }
+  check(!say.length && f.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && f.lost.join() === "SB-10" && Math.abs(f.holes[1].sta - whole.holes[1].sta) < 1e-9, "a hole whose log did not load stands at its station as that, at every width, and no band, unit or horizon is joined to it or across it", say.join(" | "));
+  // (left out instead, as it was, the two others are correlated straight across it)
+  check(drawFence(left).bands > 0 && left.holes.length === 2 && whole.lost === undefined, "(left out, the holes either side of it would be correlated across it)", `${drawFence(left).bands} bands`);
+  const rows = Object.fromEntries(fenceRows(f)), csv = fenceCsv(f).trim().split("\n").map(l => l.split(",")), dxf = fenceDxfEntities(f);
+  check(rows["Log not loaded"] === "SB-10" && rows["Class bands"] === "0 over 0 spans" && rows["Native contact"] === "2 of 2 holes" && fenceRows(whole).every(r => r[0] !== "Log not loaded"), "its card says so", J(rows));
+  check(csv[0].at(-1) === "note" && csv[2][2] === "SB-10" && csv[2].at(-1) === "log not loaded" && csv[2].slice(6, -1).every(v => v === "") && csv.every(r => r.length === csv[0].length) && csv[1].at(-1) === "" && !/note/.test(fenceCsv(whole)), "its CSV has the hole at its station with no horizons and says why", csv[2].join());
+  const s10 = f.holes[1].sta, crosses = dxf.entities.filter(e => /CONTACT|BEDROCK|WATER|BAND|UNITS|WASTE/.test(e.layer) && (() => { const xs = (e.pts ?? [e.a ?? e.point, e.b ?? e.point]).map(q => q[0]); return Math.min(...xs) < s10 && Math.max(...xs) > s10; })());
+  check(!crosses.length && dxf.entities.some(e => e.kind === "text" && e.text === "SB-10 - log not loaded") && !dxf.entities.some(e => e.layer === "FENCE-SB-10" && e.kind === "line"), "its DXF names the hole as a log not loaded, and no line in it crosses the hole", J(crosses.slice(0, 2)));
+  // two of three, and all of them
+  const none = derive(spec, [], groundZ, thr.map(id => ({ id, x: xy(id)[0], y: xy(id)[1] })));
+  check(none.lost.length === 3 && !drawFence(none).bands && drawFence(none).svg.length > 1000 && isFinite(none.zTop) && isFinite(none.zBot), "with no log at all the section is still the ground and where the holes are");
+}
+
 const ms = Date.now() - T0;
 check(ms < 10000, "under ten seconds", `${ms} ms`);
 console.log(fails ? `${fails} FAILED` : "all passed");

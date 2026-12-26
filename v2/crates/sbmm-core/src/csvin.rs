@@ -62,6 +62,25 @@ impl Affine {
     }
 }
 
+/// What turns degrees into feet for a table that gives them: the plane itself
+/// ([`Zone`]), or the fit the current app uses ([`Affine`]), to be compared with it.
+pub trait Degrees {
+    fn plane(&self, lon: f64, lat: f64) -> (f64, f64);
+}
+impl Degrees for Affine {
+    fn plane(&self, lon: f64, lat: f64) -> (f64, f64) {
+        self.from_ll(lon, lat)
+    }
+}
+/// State Plane zone 2, exactly.
+pub struct Zone;
+impl Degrees for Zone {
+    fn plane(&self, lon: f64, lat: f64) -> (f64, f64) {
+        let p = crate::plane::from_lonlat(lon, lat);
+        (p[0], p[1])
+    }
+}
+
 /// The JavaScript's whitespace: what its `trim`, `\s`, `parseFloat` and
 /// `Number` all skip. Not Rust's: it has U+FEFF and lacks U+0085.
 pub fn js_space(c: char) -> bool {
@@ -601,7 +620,7 @@ pub fn guess_depth_field(points: &[Point]) -> Option<String> {
 /// longitude) and converted with `a`; State Plane feet given northing first
 /// are swapped. A row with no id is named `pt <n>`, n counting the points
 /// kept so far. Refuses, with the app's words, when no row has coordinates.
-pub fn import(t: &Table, m: &Mapping, a: &Affine) -> Result<Imported, String> {
+pub fn import(t: &Table, m: &Mapping, a: &dyn Degrees) -> Result<Imported, String> {
     let (xi, yi) = (Some(m.x), Some(m.y));
     let crs = match m.crs {
         CrsChoice::StatePlane => Crs::StatePlane,
@@ -623,7 +642,7 @@ pub fn import(t: &Table, m: &Mapping, a: &Affine) -> Result<Imported, String> {
         match crs {
             Crs::LonLat => {
                 let (lon, lat) = if x.abs() > 90.0 { (x, y) } else { (y, x) };
-                let p = a.from_ll(lon, lat);
+                let p = a.plane(lon, lat);
                 x = p.0;
                 y = p.1;
             }
@@ -687,7 +706,7 @@ pub fn import(t: &Table, m: &Mapping, a: &Affine) -> Result<Imported, String> {
 /// over 6,000,000 is the easting). Returns State Plane `(x, y)`. As in the
 /// app a leading or trailing separator reads as a 0, and there is no
 /// degrees-minutes-seconds reading.
-pub fn parse_coord(s: &str, a: &Affine) -> Option<(f64, f64)> {
+pub fn parse_coord(s: &str, a: &dyn Degrees) -> Option<(f64, f64)> {
     let t = js_trim(s);
     let sep = |c: char| js_space(c) || c == ',' || c == ';';
     let mut m: Vec<f64> = Vec::new();
@@ -712,10 +731,10 @@ pub fn parse_coord(s: &str, a: &Affine) -> Option<(f64, f64)> {
     }
     let (a0, b0) = (m[0], m[1]);
     if a0.abs() <= 90.0 && b0.abs() <= 180.0 && b0.abs() > 90.0 {
-        return Some(a.from_ll(b0, a0));
+        return Some(a.plane(b0, a0));
     }
     if b0.abs() <= 90.0 && a0.abs() <= 180.0 && a0.abs() > 90.0 {
-        return Some(a.from_ll(a0, b0));
+        return Some(a.plane(a0, b0));
     }
     if a0 > 1e5 && b0 > 1e5 {
         return Some(if a0 > 6e6 { (a0, b0) } else { (b0, a0) });

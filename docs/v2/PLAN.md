@@ -1273,6 +1273,43 @@ the next the two are mixed.
 starts the page again by itself, once; the view and what was made are where they
 were. A second within two minutes is said instead.
 
+**Where a longitude and a latitude are.** By the State Plane projection itself
+(`plane.rs`: a Lambert conformal conic on GRS 80, PROJ's answers to a
+ten-thousandth of a foot, both ways), wherever one is typed, read out of a
+photograph or a table, given by a device or written to a file. The current app's
+straight-line fit is up to 0.9 ft out at the survey's corners.
+
+**Measured on the finest ground, wherever the eye is.** A view from far off holds
+coarse tiles, and what a card or a file said of a line's grade used to depend on
+that. The finest tiles under everything that has been made are now asked for after
+what the view wants and kept beside it (`Underfoot`); a card says its measures
+again when the last has come, and a file waits for them. At the survey's edge a
+coarser level is not asked to bridge the gap; outside it the ground is the public
+terrain's, and the card and the file say so.
+
+**When the network fails.** Everything the page fetches is loading, here, or
+failed, and one module (`load.ts`) says which. A file is given time by its size and
+its answer is looked at; a failure is never kept, and what stands in its place says
+why in plain words with Try again. A layer that did not come is asked for again by
+itself with the view at rest, and one line at the foot of the page says what is
+missing, that the connection is gone, or that a newer version is out, with Reload.
+A hole whose log did not load stands on a fence as that, with nothing joined across
+it, in the drawing, the CSV and the DXF. A card is of the thing it was opened on,
+by its id: it follows an undo, an edit or a new name, and closes when its thing is
+gone. A start that fails says whether it was the network, the graphics or the app,
+and can be made with the default settings. The offline copy answers when the
+network is silent for four seconds, and is never half of one build and half of
+another. The idle lock counts every tab, and the password works on a plain http
+address.
+
+**Against the current app, on every push.** `v2/identity.sh` runs the current app's
+own modules under node on the jobs its cards run (fifteen references), then the same
+jobs in Rust, and compares value by value: volumes, contours, sections, pads, wand
+and toe, stands, trees, drops, overtopping, accumulation, the drainage map, the
+storm, pipes, the TEM and its interpretations, and tables and drawings as they are
+read. A change on either side that moves a number fails, naming it. CI runs it
+whenever V2, the current app's code or the data change.
+
 ## 4. The scoreboard
 
 "10× faster" is these rows. Baselines are measured (`BASELINE.md`, software

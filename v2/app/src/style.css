@@ -1010,3 +1010,20 @@ body.touch #views button { min-height: 40px; min-width: 40px; }
 #layers .earlier button { text-align: left; border: 0; background: none; color: var(--text); padding: 4px 6px; border-radius: 5px; font: inherit; cursor: pointer; }
 #layers .earlier button:hover, #layers .earlier button:focus-visible { background: rgba(255, 255, 255, 0.07); }
 body.touch #layers .earlier button { min-height: 40px; }
+
+/* ---- what did not load, and the button that asks for it again: in a card, a drawer, a control ---- */
+.failed { margin: 0; padding: 8px 12px; font: 400 12px/1.45 var(--sans); color: var(--warn); text-align: left; }
+.failed button, #net button { border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); border-radius: 99px; padding: 2px 9px; font: 400 11.5px/1.25 var(--sans); cursor: pointer; pointer-events: auto; }
+.failed button:hover:not(:disabled), #net button:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.failed button:disabled { opacity: 0.6; cursor: default; }
+#card dd .failed, #card dl > .failed { grid-column: 1 / -1; padding: 4px 0; }
+#layers .worked .failed, #section .failed, #layers .places + .failed { padding: 4px 0; }
+#section > .failed { padding: 6px 12px 0; }
+/* and the one line at the foot of the page */
+#net { font: 400 12px/1.2 var(--sans); color: var(--warn); white-space: nowrap; }
+#net[hidden] { display: none; }
+#net button { margin-left: 2px; }
+@media (max-width: 900px) { #status { max-width: calc(100% - 28px); flex-wrap: wrap; row-gap: 6px; } }
+@media (pointer: coarse) { .failed button, #net button { padding: 6px 12px; } }
+#fatal button { border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-radius: 8px; padding: 7px 16px; margin: 4px 8px 0 0; font: 500 13px/1.2 var(--sans); cursor: pointer; }
+#fatal button.defaults { border-color: var(--line); background: none; }

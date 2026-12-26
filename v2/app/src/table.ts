@@ -7,6 +7,7 @@
 
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
+import { tried, tryAgain } from "./load.ts";
 
 /** Rows drawn at once: a table of fifteen thousand rows is narrowed, not scrolled. */
 const MOST = 400;
@@ -34,7 +35,8 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   document.body.append(el);
   const [name, what, find, rows] = [el.querySelector<HTMLElement>("b")!, el.querySelector<HTMLElement>(".what")!, el.querySelector<HTMLInputElement>("input")!, el.querySelector<HTMLElement>(".rows")!];
 
-  const kept = new Map<string, Row[]>();
+  /** Each opening of the table: one whose rows come after another was opened fills nothing. */
+  let turn = 0;
   let cur: { layer: string; label: string; props: string; data: Row[]; cols: string[]; names: string[] } | null = null;
   let sort: { col: string; down: boolean } | null = null;
   /** The rows as narrowed and sorted: their numbers in the layer. */
@@ -103,11 +105,13 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   const close = () => {
     if (el.hidden) return;
     el.hidden = true;
+    turn++;
     cur = null;
     rows.replaceChildren();
     document.body.classList.remove("sectioned");
   };
   const open = async (layer: string, label: string, props: string): Promise<void> => {
+    const mine = ++turn;
     document.dispatchEvent(new CustomEvent(DRAWER, { detail: "table" }));
     el.hidden = false;
     document.body.classList.add("sectioned");
@@ -116,14 +120,12 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
     find.value = "";
     sort = null;
     rows.textContent = "Fetching the table…";
-    if (!kept.has(props)) {
-      const bytes = await stream.fetchChunk(props).catch(() => null);
-      if (bytes) kept.set(props, JSON.parse(new TextDecoder().decode(bytes)) as Row[]);
-    }
-    const data = kept.get(props);
-    if (el.hidden) return;
-    if (!data) { rows.textContent = "No table: it could not be fetched."; return; }
-    fill(layer, label, props, data);
+    // (what was shown before is no longer what this is of: its rows do not leave as this one's CSV)
+    cur = null;
+    const got = await tried(stream.json<Row[]>(props));
+    if (mine !== turn) return;
+    if (!got.v) { rows.replaceChildren(got.why ? tryAgain("The table did not load", got.why, () => open(layer, label, props)) : "This pack has no table of it."); return; }
+    fill(layer, label, props, got.v);
   };
   const fill = (layer: string, label: string, props: string, data: Row[]) => {
     // the columns: every attribute any row has, in the order they first appear (the builder's own are left out)
@@ -149,12 +151,13 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "table") close(); });
   // a layer worked out again (the drainage map, for the drains in another state) has rows of its own: what was read
   // of the old one is forgotten, and the table open on it is read again
-  document.addEventListener("sbv2:layers-replaced", () => { kept.clear(); if (!el.hidden && cur?.props) void open(cur.layer, cur.label, cur.props); });
+  document.addEventListener("sbv2:layers-replaced", () => { if (!el.hidden && cur?.props) void open(cur.layer, cur.label, cur.props); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) { close(); e.stopPropagation(); } }, true);
   void kick;
   const given = (layer: string, label: string, data: Row[]) => {
     // the table already open on these rows keeps its sort and what it is narrowed by: the rows under it changed
     const same = !el.hidden && cur?.layer === layer && cur.props === "";
+    turn++;
     if (!same) {
       document.dispatchEvent(new CustomEvent(DRAWER, { detail: "table" }));
       el.hidden = false;

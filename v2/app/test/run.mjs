@@ -1556,7 +1556,7 @@ for (const mode of modes) {
       const farOff = await dState(), nFar = (await dNew()).length;
       await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
       const down = await S(() => SBV2.engine.tool_state());
-      check(mode, "a point typed as an easting and a northing lands on them, and one typed as a latitude and a longitude where the site's affine puts it; one from a last point there is not, or nowhere near the site, is refused in words and nothing is made; Esc puts the typed line away first and the tool down second", P1?.kind === "point" && Math.hypot(P1.at[0] - want[0], P1.at[1] - want[1]) < 0.01 && ll.q.length === 2 && P2?.kind === "point" && Math.hypot(P2.at[0] - ll.q[0], P2.at[1] - ll.q[1]) < 0.01 && /no last point/.test(refused.toast) && refused.typed === "@10,0" && refused.typing && nRefused === 3 && putAway.kind === "point" && !putAway.shown && !putAway.typing && /^"150,75" is [\d,]+ miles from here: for a point from the last one, type @150,75\.$/.test(farOff.toast) && nFar === 3 && down === "null", `${P1?.at} for ${want}; ${P2?.at} for ${ll.q.map(v => v.toFixed(2))}; "${refused.toast}"; "${farOff.toast}"`);
+      check(mode, "a point typed as an easting and a northing lands on them, and one typed as a latitude and a longitude where the projection puts it; one from a last point there is not, or nowhere near the site, is refused in words and nothing is made; Esc puts the typed line away first and the tool down second", P1?.kind === "point" && Math.hypot(P1.at[0] - want[0], P1.at[1] - want[1]) < 0.01 && ll.q.length === 2 && P2?.kind === "point" && Math.hypot(P2.at[0] - ll.q[0], P2.at[1] - ll.q[1]) < 0.01 && /no last point/.test(refused.toast) && refused.typed === "@10,0" && refused.typing && nRefused === 3 && putAway.kind === "point" && !putAway.shown && !putAway.typing && /^"150,75" is [\d,]+ miles from here: for a point from the last one, type @150,75\.$/.test(farOff.toast) && nFar === 3 && down === "null", `${P1?.at} for ${want}; ${P2?.at} for ${ll.q.map(v => v.toFixed(2))}; "${refused.toast}"; "${farOff.toast}"`);
 
       // Shift: the pointer is held to the nearest bearing from the last point, and the click lands on it
       const camS = await S(() => Array.from(SBV2.engine.camera()));
@@ -1870,7 +1870,7 @@ for (const mode of modes) {
       await page.keyboard.press("Enter");
       await still();
       const g3 = await camNow();
-      check(mode, "a latitude and longitude go where the site's affine puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.8/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.52, g2[1] - 2128765.75) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
+      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.8/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.52, g2[1] - 2128765.75) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
       await S(panel => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
 
       // the view as a picture: a PNG of the canvas's own size, the view pixel for pixel but for whose it is, in its corner
@@ -3289,6 +3289,268 @@ for (const mode of modes) {
       const again = await names();
       check(mode, "work cleared by mistake is gone back to: the version before it is listed with when and how much", listed.length > 0 && / · 4 things$/.test(listed[0]) && again.join() === "Kept area,Kept too,Kept again", JSON.stringify({ listed, again }));
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(300);
+    }
+    // ---- what was made is measured on the survey's finest ground wherever the eye is: from far off, where the view
+    // holds only coarse tiles, a point and a line say what they say from close by; what is outside the survey says so
+    {
+      const wait = ms => page.waitForTimeout(ms);
+      const at = [6371742.4, 2128411.3], to = [6372391.7, 2128902.9], off = [6366900, 2121900];
+      await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); SBV2.engine.fly(6372500, 2128000, NaN, NaN, 60000, NaN); });
+      await still(); await wait(300);
+      const far = await S(async ([at, to, off]) => {
+        const E = SBV2.engine, coarse = E.ground_at(...at);
+        E.work_add("point", new Float64Array(at), "Far point"); E.work_add("distance", new Float64Array([...at, ...to]), "Far line"); E.work_add("point", new Float64Array(off), "Off the survey");
+        SBV2.tools.touched();
+        const first = E.work_sure();
+        for (const t = performance.now(); !E.work_sure() && performance.now() - t < 60000;) await new Promise(r => setTimeout(r, 50));
+        return { coarse, first, sure: E.work_sure(), csv: E.work_export("csv"), geo: JSON.parse(E.work_export("geojson-6418")).features.map(f => f.properties), eye: E.camera()[5] };
+      }, [at, to, off]);
+      // from close by: the view itself holds the finest ground there
+      await S(([x, y]) => SBV2.engine.fly(x, y, NaN, NaN, 300, NaN), at);
+      await still(); await wait(300);
+      const near = await S(([x, y]) => SBV2.engine.ground_at(x, y), at);
+      const again = await S(() => SBV2.engine.work_export("csv"));
+      const z = far.geo[0].ground_ft;
+      check(mode, "a point and a line made from far off are measured on the survey's finest ground, the same as from close by; a point outside the survey says whose ground it is on", far.eye > 20000 && far.sure && Math.abs(z - near) < 0.011 && far.csv === again && /ground_from$/.test(far.csv.split("\n")[0]) && far.csv.split("\n")[1].endsWith("site lidar") && far.csv.split("\n")[3].endsWith("USGS 3DEP outside the survey") && far.geo[2].ground_from === "USGS 3DEP outside the survey" && far.geo[0].ground_from === undefined && far.geo[1].ground_lowest_ft < far.geo[1].ground_highest_ft, `${z} ft from ${Math.round(far.eye)} ft off (the view there had ${far.coarse.toFixed(2)}), ${near.toFixed(2)} from close by; all in at once: ${far.first}`);
+      await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); });
+      await wait(300);
+    }
+    // ---- what the page says when the network fails: single requests are failed, held or answered with something else, and
+    // what is said in their place, that Try again works, and that nothing wrong is drawn meanwhile, is looked at. On a
+    // page of its own, in a browser of its own keeping: nothing here has been fetched before
+    if (mode === "gl") {
+      const gate = await S(() => localStorage.getItem("sbmm.gate.v1"));
+      const cx = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: "block" });
+      await cx.addInitScript(g => { try { localStorage.setItem("sbmm.gate.v1", g); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, gate);
+      const url = `${page.url().split("?")[0]}?gl&noimg&px=6`;
+      // what the network does to each request: a kind of failure by a part of its address, and how many times
+      const faults = new Map();
+      const held = [];
+      const rule = async route => {
+        const at = route.request().url(), f = [...faults].find(([part]) => at.includes(part));
+        if (!f || f[1].times === 0) return route.continue();
+        f[1].times--;
+        if (f[1].hold) { held.push(route); return; }
+        return f[1].status ? route.fulfill({ status: f[1].status, contentType: "text/html", body: "<html>no</html>" }) : f[1].body !== undefined ? route.fulfill({ status: 200, contentType: f[1].type ?? "application/octet-stream", body: f[1].body }) : route.abort();
+      };
+      const fail = (part, how = { status: 503 }, times = Infinity) => faults.set(part, { ...how, times });
+      const np = await cx.newPage();
+      const errs = [];
+      np.on("pageerror", e => errs.push(e.message));
+      await np.route("**/*", rule);
+      const N = (f, a) => np.evaluate(f, a);
+      const until = (f, a, ms = 30000) => np.waitForFunction(f, a, { timeout: ms }).then(() => true, () => false);
+      // (no file's name, no hash, nothing of how the app is built)
+      const plain = t => !!t && !/[0-9a-f]{12}|\.bin|\.wasm|web ?assembly|fetch|json|undefined|null\b|503/i.test(t);
+
+      // the page's own first file fails once: it is asked for again, and the page opens
+      fail("pack/boot.bin", { status: 503 }, 1);
+      await np.goto(url);
+      const opened = await until(() => globalThis.SBV2 !== undefined, null, 180000);
+      check(mode, "the pack's index failing once does not stop the page: it is asked for again", opened && faults.get("pack/boot.bin").times === 0);
+      faults.clear();
+      await N(() => SBV2.settled(60000));
+
+      // a boring's log and its row
+      const sb = await N(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.logs); return { id: l.id, label: l.label, prefix: l.logs, log: SBV2.engine.chunk_name(l.logs + "SB-12"), log10: SBV2.engine.chunk_name(l.logs + "SB-10"), props: SBV2.engine.chunk_name(l.props) }; });
+      fail(sb.log); fail(sb.props);
+      await np.fill("#layers .find input", "SB-12");
+      await until(() => [...document.querySelectorAll("#layers .place span")].some(s => s.textContent === "SB-12"));
+      await np.locator("#layers .place", { hasText: "SB-12" }).first().click();
+      const cut = await until(() => !!document.querySelector("#card > .failed"));
+      const said = await N(() => ({ text: document.querySelector("#card > .failed")?.textContent, strip: !!document.querySelector("#card .log svg"), head: document.querySelector("#card header b")?.textContent }));
+      faults.clear();
+      await np.click("#card > .failed button");
+      const whole = await until(() => !!document.querySelector("#card .log svg") && !document.querySelector("#card > .failed") && !!document.querySelector("#card dt.fold"));
+      check(mode, "a boring whose log and attributes did not load says so on its card, in words; Try again brings both", cut && said.head === "SB-12" && !said.strip && /^Its log and its attributes did not load: .+\. Try again$/.test(said.text) && plain(said.text) && whole, JSON.stringify({ said, whole, errs }));
+      await np.fill("#layers .find input", "");
+
+      // a fence through a hole whose log did not load
+      fail(sb.log10);
+      await N(() => { SBV2.tools.fenceThrough("SB-9 SB-10 SB-11"); });
+      const lacks = await until(() => SBV2.section.said()?.lost.length === 1 && !!document.querySelector("#section > .failed"));
+      const f1 = await N(() => ({ ...SBV2.section.said(), text: document.querySelector("#section > .failed")?.textContent, drawn: !!document.querySelector('#section .fnlost[data-hole="SB-10"]'), across: document.querySelectorAll("#section .fnband, #section .fncorr").length, card: [...document.querySelectorAll("#card dt")].find(d => d.textContent === "Log not loaded")?.nextElementSibling.textContent, what: document.querySelector("#section .what").textContent }));
+      faults.clear();
+      // (the section asks once more of itself when the view has come to rest: the button, if it is still there)
+      await np.locator("#section > .failed button").click({ timeout: 4000 }).catch(() => {});
+      const joined = await until(() => SBV2.section.said()?.lost.length === 0 && SBV2.section.said()?.bands > 0);
+      const f2 = await N(() => ({ ...SBV2.section.said(), text: document.querySelector("#section > .failed")?.textContent ?? "" }));
+      check(mode, "a fence through a hole whose log did not load draws it as that and joins nothing across it; with the log here it is a section again", lacks && f1.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && f1.lost.join() === "SB-10" && f1.bands === 0 && f1.across === 0 && f1.drawn && /^SB-10: its log did not load, and nothing is joined across: .+Try again$/.test(f1.text) && plain(f1.text) && /1 with no log/.test(f1.what) && joined && f2.bands === 5 && f2.text === "", JSON.stringify({ f1, joined, bands: f2.bands }));
+      await N(() => { SBV2.section.close(); document.getElementById("card").hidden = true; });
+
+      // a layer that does not come: said at the foot of the page, brought by its button; and one that comes by itself with
+      // nobody touching the view
+      const row = id => N(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id), id);
+      const some = await N(() => { const own = l => { SBV2.engine.set_layer(l.id, true, l.opacity); SBV2.engine.frame(performance.now()); const k = SBV2.engine.wanted().find(w => w.startsWith("v/")); SBV2.engine.set_layer(l.id, false, l.opacity); return k?.split(" ")[1]; }; return JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.on && !l.loaded && l.props && !l.logs && !l.worked && l.picture === null && l.values === null).slice(0, 4).map(l => ({ id: l.id, label: l.label, chunk: own(l), props: SBV2.engine.chunk_name(l.props) })); });
+      const [one, other, tabA, tabB] = some;
+      fail(one.chunk);
+      await N(id => { SBV2.engine.set_layer(id, true, 1); SBV2.kick(); }, one.id);
+      const foot = await until(() => /did not load/.test(document.getElementById("net")?.textContent ?? ""));
+      const line = await N(() => document.getElementById("net").textContent);
+      faults.clear();
+      // (pressed at once: left alone it would come by itself, which is the next check)
+      await N(() => document.querySelector("#net button")?.click());
+      const came = await until(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded && document.getElementById("net").hidden, one.id, 6000);
+      check(mode, "a layer that did not load is said in one line at the foot of the page, and Try again brings it", foot && line === "1 layer did not load · Try again" && came, JSON.stringify({ line, came, one }));
+      fail(other.chunk, { status: 503 }, 2);
+      await N(id => { SBV2.engine.set_layer(id, true, 1); SBV2.kick(); }, other.id);
+      await np.waitForTimeout(500);
+      const at0 = await N(() => SBV2.frames);
+      const alone = await until(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded, other.id, 20000);
+      check(mode, "a layer that fails twice comes by itself with the view at rest", alone && (await row(other.id)).loaded, `frames ${at0} to ${await N(() => SBV2.frames)}`);
+
+      // two tables asked for one after the other, the first one's rows coming last; and one that fails
+      fail(tabA.props, { hold: true }, 1);
+      await N(ids => { for (const id of ids) SBV2.engine.set_layer(id, true, 1); SBV2.kick(); }, [tabA.id, tabB.id]);
+      await until(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [tabA.id, tabB.id]);
+      // (the row's own controls: its … and then Table)
+      const openTable = async l => {
+        await np.fill("#layers .find input", l.label.replace(/\s*\(\d+\)$/, "").toLowerCase());
+        const r = np.locator("#layers .row", { hasText: l.label.replace(/\s*\(\d+\)$/, "") }).first();
+        if ((await r.locator(".more").getAttribute("aria-expanded")) !== "true") await r.locator(".more").click();
+        await np.locator("#layers .strip button", { hasText: "Table" }).first().click();
+      };
+      await openTable(tabA);
+      await openTable(tabB);
+      const isB = await until(() => /row/.test(document.querySelector("#table .what").textContent));
+      const rowsB = await N(() => document.querySelector("#table table")?.textContent.slice(0, 400));
+      for (const r of held.splice(0)) await r.continue();
+      await np.waitForTimeout(800);
+      const race = await N(() => ({ title: document.querySelector("#table b").textContent, rows: document.querySelector("#table table")?.textContent.slice(0, 400), shown: document.querySelector("#table .what").textContent }));
+      await N(() => document.querySelector("#table .close").click());
+      const third = await N(ids => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => !ids.includes(l.id) && l.props && !l.logs && !l.worked && l.picture === null && l.values === null && l.features > 0); SBV2.engine.set_layer(l.id, true, 1); SBV2.kick(); return { id: l.id, label: l.label, props: SBV2.engine.chunk_name(l.props) }; }, some.map(l => l.id));
+      fail(third.props);
+      await until(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded, third.id);
+      await openTable(third);
+      const none = await until(() => !!document.querySelector("#table .failed"));
+      const noTable = await N(() => document.querySelector("#table .failed")?.textContent);
+      faults.clear();
+      await np.click("#table .failed button");
+      const table = await until(() => !!document.querySelector("#table table"));
+      check(mode, "the table shows the rows of the layer it is headed by, whichever layer's came last; a table that did not load says so and is brought by Try again", isB && race.title === tabB.label && race.rows === rowsB && none && /^The table did not load: .+Try again$/.test(noTable) && plain(noTable) && table, JSON.stringify({ race: { ...race, rows: race.rows?.slice(0, 60) }, noTable, table }));
+      await N(() => document.querySelector("#table .close").click());
+      await np.fill("#layers .find input", "");
+      // and the same layer as a file: with its attributes, or not at all
+      fail(third.props, { status: 503 }, 1);
+      const files = await N(async id => { const a = await SBV2.layerText(id, "geojson-6418"), b = await SBV2.layerText(id, "geojson-6418"); return { why: a.why, none: a.text === "", then: b.why ?? "", props: Object.keys(JSON.parse(b.text).features[0].properties).length }; }, third.id);
+      check(mode, "a layer whose attributes did not load is not written without them", files.none && /was not written: its attributes did not load\. The site answered with an error\.$/.test(files.why) && plain(files.why) && files.then === "" && files.props > 2, JSON.stringify(files));
+
+      // two logs side by side, one of which did not come
+      const beside = await N(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.logs); return { layer: l.id, prefix: l.logs }; });
+      const logs = await N(p => Object.fromEntries(JSON.parse(SBV2.engine.feature_names(p.layer)).map(id => [SBV2.engine.chunk_name(p.prefix + id), id])), beside);
+      const near = await N(async p => { await SBV2.logsheet.open(p.layer, p.prefix, "SB-40"); return SBV2.logsheet.said().hole; }, beside);
+      for (const f in logs) if (logs[f] !== "SB-40" && !/SB-(9|10|11|12)$/.test(logs[f])) fail(f, { status: 503 });
+      await np.click('#logsheet .tabs button[data-v="compare"]');
+      const alone1 = await until(() => !!document.querySelector("#logsheet .pick .failed"));
+      const missed = await N(() => document.querySelector("#logsheet .pick .failed")?.textContent);
+      faults.clear();
+      await np.click("#logsheet .pick .failed button");
+      const four = await until(() => document.querySelectorAll("#logsheet .body text.who").length === 4 && !document.querySelector("#logsheet .pick .failed"));
+      check(mode, "a log compared that did not come is named as that beside the ones that did, and is brought by Try again", near === "SB-40" && alone1 && /^SB-.+ did not load: The site answered with an error\. Try again$/.test(missed) && four, JSON.stringify({ missed, four }));
+      await np.click("#logsheet .close");
+
+      // the analyses' own engine fails to come once: that analysis is refused in words, and the next one runs
+      fail("sbmm_compute_bg", { status: 503 }, 1);
+      const w1 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => String(r.z), e => e.message));
+      const w2 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => r.z, e => e.message));
+      check(mode, "analyses are not dead for the visit because their engine did not come once", w1 === "The site answered with an error" && Math.abs(w2 - 1387.86) < 0.01, JSON.stringify([w1, w2]));
+
+      // the TEM slice's soundings
+      const tem = await N(() => SBV2.engine.chunk_name("g/tem"));
+      fail(tem);
+      await N(() => { SBV2.engine.set_layer("invest/tem_slice", true, 1); SBV2.kick(); document.querySelector("#layers .find input").dispatchEvent(new Event("input")); });
+      const no = await until(() => !!document.querySelector("#layers .worked .failed"));
+      const noSlice = await N(() => ({ text: document.querySelector("#layers .worked .failed")?.textContent, waiting: !!document.querySelector("#layers .worked .failed").closest(".worked").parentElement.querySelector(`.row[title^="${JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "invest/tem_slice").label}"] .wait`) }));
+      faults.clear();
+      await np.locator("#layers .worked .failed button").first().click();
+      const sliced = await until(() => !!SBV2.tem.shown() && !document.querySelector("#layers .worked .failed"), null, 60000);
+      check(mode, "a TEM slice whose soundings did not come says so under its row and is asked for again there", no && /^No slice: .+Try again$/.test(noSlice.text) && plain(noSlice.text) && !noSlice.waiting && sliced, JSON.stringify({ noSlice, sliced }));
+      await N(() => { SBV2.engine.set_layer("invest/tem_slice", false, 1); SBV2.kick(); });
+
+      // a card is of the thing it was opened on: another deleted above it, its own name changed, itself undone
+      const own = await N(async () => {
+        const wait = ms => new Promise(r => setTimeout(r, ms)), T = SBV2.tools, E = SBV2.engine, card = document.getElementById("card");
+        const sq = (x, y, s) => new Float64Array([x, y, x + s, y, x + s, y + s, x, y + s]);
+        const from = T.made().length;
+        E.work_add("area", sq(6371300, 2129000, 100), "First"); E.work_add("area", sq(6371500, 2129000, 200), "Second"); E.work_add("area", sq(6371900, 2129000, 400), "Third");
+        T.touched();
+        const [a, b] = T.made().slice(from);
+        T.onMade(b.id);
+        await wait(200);
+        T.remove(a.id);
+        // the ring the card's own button asks an analysis of
+        const run = SBV2.compute.run.bind(SBV2.compute), jobs = [];
+        SBV2.compute.run = j => { jobs.push(j); return run(j); };
+        [...card.querySelectorAll(".acts button")].find(x => x.textContent === "Volume").click();
+        await wait(50);
+        SBV2.compute.run = run;
+        const out = { head: card.querySelector("header b").textContent, second: b.name, ring: jobs[0]?.ring?.[0]?.join() };
+        T.rename(b.id, "Renamed");
+        await wait(100);
+        out.renamed = card.hidden ? "" : card.querySelector("header b").textContent;
+        document.getElementById("undo").click();
+        await wait(100);
+        out.back = card.hidden ? "" : card.querySelector("header b").textContent;
+        document.getElementById("undo").click();
+        await wait(100);
+        out.still = card.hidden ? "" : card.querySelector("header b").textContent;
+        T.remove(b.id);
+        await wait(100);
+        out.gone = card.hidden;
+        while (T.made().length > from && E.work_undo()) {}
+        T.touched();
+        return out;
+      });
+      check(mode, "a card is of the thing it was opened on: one deleted above it does not make it another's, a new name and an undo are shown on it, and it goes when its thing does", own.head === own.second && own.ring === "6371500,2129000" && own.renamed === "Renamed" && own.back === own.second && own.still === own.second && own.gone === true, JSON.stringify(own));
+
+      // a newer version put up while the page is open: a file of this one's is gone, and the list on the site is another's
+      const late = await N(() => SBV2.engine.chunk_name("a/runoff"));
+      fail(late, { status: 404 });
+      fail("shell.json", { body: JSON.stringify({ files: ["assets/index-ZZZZZZZZ.js", "index.html"] }), type: "application/json" });
+      await N(() => document.dispatchEvent(new CustomEvent("sbv2:storm")));
+      await until(() => !!document.querySelector("#storm .failed"));
+      const newer = await N(() => ({ storm: document.querySelector("#storm .failed")?.textContent, foot: document.getElementById("net").textContent, button: document.querySelector("#net button")?.textContent }));
+      check(mode, "a file gone because a newer version was put up is said as that, with Reload; the design storms are not said to be missing from the pack", newer.storm === "The design storms did not load: A newer version is out. Try again" && newer.foot === "A newer version is out · Reload" && newer.button === "Reload", JSON.stringify(newer));
+      faults.clear();
+      check(mode, "none of it raised an error on the page", errs.length === 0, errs.join(" | ").slice(0, 300));
+
+      // the idle lock counts every tab: one left alone is not locked while another is in use, and is once none is
+      const idle = await N(async () => {
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        localStorage.setItem("sbmm.gate.idle", "0.04");
+        for (let k = 0; k < 16; k++) { localStorage.setItem("sbmm.gate.active", String(Date.now())); await wait(500); }
+        const used = SBV2.gate.locked;
+        for (let k = 0; k < 40 && !SBV2.gate.locked; k++) await wait(250);
+        return { used, left: SBV2.gate.locked, forgot: localStorage.getItem("sbmm.gate.v1") === null };
+      });
+      check(mode, "a tab is not locked while another tab of the app is in use, and is locked once none is", !idle.used && idle.left && idle.forgot, JSON.stringify(idle));
+
+      // whatever is stored, the page starts; a start the network stops says that and not that the browser is too old
+      await N(() => { SBV2.engine.work_add("point", new Float64Array([6371500, 2129000]), "Kept"); SBV2.tools.touched(); });
+      await cx.addInitScript(() => { if (!sessionStorage.getItem("nasty")) return; const bad = { "sbv2.layers.v1": "null", "sbv2.classes.v1": "{\"base/x\":{\"away\":5},\"design/gis_exc\":null}", "sbv2.ground.v1": "5", "sbv2.sun.v1": "[null,1e999]", "sbv2.tem.v1": "[]", "sbv2.temmap.v1": "\"x\"", "sbv2.water.v1": "[7]", "sbv2.view.v1": "{\"x\":\"far\"}", "sbv2.views.v1": "{}" }; for (const k in bad) localStorage.setItem(k, bad[k]); });
+      await N(() => sessionStorage.setItem("nasty", "1"));
+      await np.goto(url);
+      const nasty = await until(() => globalThis.SBV2 !== undefined, null, 120000);
+      const kept = nasty && (await N(() => ({ made: SBV2.tools.made().map(m => m.name).join(), rows: document.querySelectorAll("#layers .group").length, bad: document.getElementById("fatal").hidden })));
+      check(mode, "the page starts whatever is stored for its settings, with what was made", nasty && /Kept/.test(kept.made) && kept.rows > 3 && kept.bad, JSON.stringify(kept));
+      await N(() => sessionStorage.removeItem("nasty"));
+      fail("pack/boot.bin");
+      await np.goto(url);
+      const stopped = await until(() => !document.getElementById("fatal").hidden, null, 60000);
+      const fatal = await N(() => document.getElementById("fatal").innerText);
+      check(mode, "a start the network stops says so, with Reload, and blames nothing else", stopped && /^The site did not load/.test(fatal) && !/WebGL/.test(fatal) && /Reload/.test(fatal) && plain(fatal), JSON.stringify(fatal));
+      faults.clear();
+
+      // the password on a page that is given no sum to check it with (a plain http address)
+      const gp = await page.context().browser().newContext({ viewport: { width: 1000, height: 700 }, serviceWorkers: "block" }).then(c => c.newPage());
+      await gp.addInitScript(() => Object.defineProperty(Crypto.prototype, "subtle", { get: () => undefined }));
+      await gp.goto(url);
+      await gp.fill("#gatePw", "not the password");
+      await gp.keyboard.press("Enter");
+      const refused = await gp.waitForFunction(() => /not the password/.test(document.querySelector("#gate .note").textContent), null, { timeout: 60000 }).then(() => true, () => false);
+      check(mode, "the password is checked on a plain http address too, and a wrong one is refused", refused && (await gp.evaluate(() => crypto.subtle === undefined && !document.getElementById("gate").hidden && localStorage.getItem("sbmm.gate.v1") === null)));
+      await gp.context().close();
+      await cx.close();
     }
 
     // ---- the offline copy (last: it reloads the page): the hosted app is kept on the device when asked, opens with the

@@ -5,6 +5,9 @@
 // hand, and draws a frame only when something changed.
 
 import init, { Engine } from "./pkg/sbmm_web.js";
+import wasmUrl from "./pkg/sbmm_web_bg.wasm?url";
+import { causeOf, fetchInto, insist, LoadError, NoGraphics, settingsOf, sumOf, thisIs } from "./load.ts";
+import { attachNetLine } from "./netline.ts";
 import { gate } from "./gate.ts";
 import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
@@ -45,9 +48,36 @@ const FEED_BUDGET_MS = 3;
 function fatal(what: string, detail: unknown): void {
   const el = document.getElementById("fatal")!;
   el.hidden = false;
-  el.innerHTML = `<div><h1>${what}</h1><p>The view needs WebGL2 or WebGPU. Any browser from 2018 on has one; a locked-down or very old one may not.</p><code></code></div>`;
-  el.querySelector("code")!.textContent = String(detail instanceof Error ? detail.message : detail);
+  // (what the browser itself said of it is in its console, for whoever is asked to look; the page says which it was)
+  const c = causeOf(detail);
+  const [h, p, b] = [document.createElement("h1"), document.createElement("p"), document.createElement("button")];
+  h.textContent = c.title === "The view could not start" ? what : c.title;
+  p.textContent = c.text;
+  b.type = "button";
+  b.textContent = "Reload";
+  b.onclick = () => location.reload();
+  const box = document.createElement("div");
+  box.append(h, p, b);
+  if (c.defaults) {
+    const d = document.createElement("button");
+    d.type = "button";
+    d.className = "defaults";
+    d.textContent = "Start with the default settings";
+    d.title = "Forgets which layers were on, how the ground was drawn, where the view was and the TEM's settings. What you have made, the views you saved by name and the password's own record are left as they are.";
+    d.onclick = () => {
+      const forget = () => { try { for (const k of settingsOf(Object.keys(localStorage))) localStorage.removeItem(k); } catch { /* nothing kept to forget */ } };
+      // (again as the page goes: what is written as it closes is a setting too)
+      addEventListener("pagehide", forget);
+      forget();
+      location.reload();
+    };
+    box.append(d);
+  }
+  el.replaceChildren(box);
+  tell(c.title);
 }
+/** The gate's own line, which stands in front of all this until it is opened. */
+let tell: (text: string) => void = () => {};
 
 const LOST = "sbv2.lost.v1";
 
@@ -93,7 +123,7 @@ function drew(canvas: HTMLCanvasElement): boolean {
 }
 
 async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Uint8Array, forceGl: boolean, dpr: number, kick: () => void) {
-  const engine = await Engine.create(canvas, canvas.clientWidth, canvas.clientHeight, dpr, forceGl);
+  const engine = await Engine.create(canvas, canvas.clientWidth, canvas.clientHeight, dpr, forceGl).catch((e: unknown) => { throw e instanceof WebAssembly.RuntimeError ? e : new NoGraphics(String(e)); });
   const entries = Engine.bundle_entries(boot) as (string | Uint8Array)[];
   const manifest = new TextDecoder().decode(entries[1] as Uint8Array);
   engine.set_manifest(manifest);
@@ -124,17 +154,25 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
 async function start(): Promise<void> {
   // the gate goes up first; the app starts underneath it while the password is typed
   const g = gate();
+  tell = g.status;
   let canvas = document.getElementById("view") as HTMLCanvasElement;
   const dpr = Math.min(Number(q.get("dpr")) || devicePixelRatio || 1, 2);
   const size = () => { canvas.width = Math.round(canvas.clientWidth * dpr); canvas.height = Math.round(canvas.clientHeight * dpr); };
   size();
 
   if (__PORTABLE__) await init({ module_or_path: fromBase64((globalThis as unknown as { __sbwasm: string }).__sbwasm) });
-  else await init();
+  else {
+    // (compiled as it comes; asked for again if it does not)
+    await insist(() => fetchInto(wasmUrl, async r => {
+      try { await init({ module_or_path: r }); } catch (e) { throw e instanceof WebAssembly.CompileError ? new LoadError("spoiled") : e; }
+    }), undefined, () => g.status("Loading the site · trying again"));
+  }
   mark("wasm");
 
   const transport = __PORTABLE__ ? scriptTransport("./pack/") : httpTransport(q.get("pack") ?? "./pack/");
-  const boot = await transport.boot();
+  const boot = await insist(() => transport.boot(), undefined, () => g.status("Loading the site · trying again"));
+  // what this page is, so that a file found gone later can be known for a newer version having been put up
+  if (!__PORTABLE__ && !q.has("pack")) thisIs({ script: new URL(document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? location.href).pathname.split("/").pop() ?? "", boot: sumOf(boot) });
   mark("boot");
   g.status(`Loading the site · ${(boot.length / 1e6).toFixed(1)} MB`);
 
@@ -181,8 +219,9 @@ async function start(): Promise<void> {
   let panel: ReturnType<typeof attachLayers> | undefined;
   let section: Section | null = null;
   let sheets: Sheets | null = null;
+  attachNetLine(stream);
   settleLists();
-  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); panel?.follow(); section?.refresh(); sheets?.refresh(); });
   // a finger and a pencil: in front of every other listener on the view
   const touch = attachTouch(canvas, engine, tools, kick);
   section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
@@ -223,6 +262,7 @@ async function start(): Promise<void> {
 
   let frames = 0;
   let lastDrawn = 0;
+  let sure = true;
   let stats: number[] = Array.from(engine.frame(performance.now()));
   tick = t => {
     scheduled = false;
@@ -230,6 +270,8 @@ async function start(): Promise<void> {
     const fed = stream.feed(FEED_BUDGET_MS);
     if (fed) nameLayers(engine, dpr, kick);
     stats = Array.from(engine.frame(t));
+    // the last of the finest ground under what was made has come in: a card open on one of them says it
+    if (engine.work_sure() !== sure && (sure = !sure)) panel?.follow(true);
     if (stats[11]) {
       frames++;
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);

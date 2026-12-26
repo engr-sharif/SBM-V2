@@ -26,7 +26,8 @@ import type { Compute } from "./compute.ts";
 import { jobOf, SLICE, type Setting, type Slice, type Tem } from "./tem.ts";
 import { backdropOf, decodeGrid, type GridAnswer, type Model } from "./temsection.ts";
 import { DRAWER } from "./table.ts";
-import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Backdrop, type Fence, type FenceRow, type XY } from "./fence.ts";
+import { DEFAULTS, VE_CHOICES, derive, drawFence, fenceCsv, fenceDxf, fenceRows, projectHoles, type Backdrop, type Fence, type FenceRow, type LostHole, type XY } from "./fence.ts";
+import { listOf, tried, tryAgain, whyOf } from "./load.ts";
 
 const WORK = "mywork/features";
 const SWATHS = [25, 50, 100, 150, 250, 400];
@@ -48,7 +49,7 @@ export type Section = {
   /** Something the user has made changed: the section shown follows it, or goes with its fence. */
   refresh(): void;
   /** For the harness: what the section shown found. */
-  said(): { id: number; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number; /** Whether the TEM model is behind the drawing now, and the share of its stations the model reaches. */ tem: boolean; covered: number } | null;
+  said(): { id: number; /** The holes on it whose logs did not come. */ lost: string[]; holes: { id: string; sta: number; off: number }[]; total: number; bands: number; units: number; pinch: number; left: number; w: number; h: number; /** Whether the TEM model is behind the drawing now, and the share of its stations the model reaches. */ tem: boolean; covered: number } | null;
   /** Whether the section stands in the ground along its line. */
   standing(): boolean;
 };
@@ -91,44 +92,44 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   const ground = (x: number, y: number): number | null => { const z = engine.ground_at(x, y); return Number.isFinite(z) ? z : null; };
 
   // ---- the borings on a fence, with their logs
-  const logs = new Map<string, Hole | null>();
-  const logOf = async (key: string): Promise<Hole | null> => {
-    if (!logs.has(key)) {
-      const bytes = await stream.fetchChunk(key).catch(() => null);
-      logs.set(key, bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as Hole) : null);
-    }
-    return logs.get(key) ?? null;
-  };
   const rowsWithLogs = () => (JSON.parse(engine.layers()) as { layers: Row[] }).layers.filter(l => l.logs);
-  const holesOn = async (k: Kept): Promise<Hole[]> => {
-    const out: Hole[] = [];
+  /** The holes on it, with their logs; the ones whose logs did not come, and where they stand; and why. */
+  type On = { holes: Hole[]; lost: LostHole[]; why: string };
+  const holesOn = async (k: Kept): Promise<On> => {
+    const out: On = { holes: [], lost: [], why: "" };
     for (const l of rowsWithLogs()) {
       // the borings are wanted to cut a section through them: their layer comes on, and is waited for
       if (!l.loaded) {
         engine.set_layer(l.id, true, l.opacity || 1);
         kick();
         for (let k = 0; k < 400 && !rowsWithLogs().find(r => r.id === l.id)?.loaded; k++) await new Promise(r => setTimeout(r, 50));
+        // (without the borings there is no saying which are on the line: that is no section, not a section of none)
+        if (!rowsWithLogs().find(r => r.id === l.id)?.loaded) throw new Error("the borings did not load");
       }
       const names = JSON.parse(engine.feature_names(l.id)) as string[];
       const xy = engine.feature_points(l.id);
       // where each is, is enough to say which are on the fence; only those logs are fetched
       const light = names.map((id, i) => ({ id, x: xy[i * 2]!, y: xy[i * 2 + 1]! })).filter(h => Number.isFinite(h.x)) as unknown as Hole[];
       const on = projectHoles(light, k.pts, k.swath_ft, k.through.length ? k.through : undefined);
-      for (const h of await Promise.all(on.map(p => logOf(l.logs! + p.id)))) if (h) out.push(h);
+      const got = await Promise.all(on.map(p => tried(stream.json<Hole>(l.logs! + p.id))));
+      got.forEach((g, i) => {
+        if (g.v) out.holes.push(g.v);
+        else if (g.why) { const p = on[i]!; out.lost.push({ id: p.id, x: p.x, y: p.y }); out.why = g.why; }
+      });
     }
     return out;
   };
 
   // ---- a fence worked out: kept until its line or its cut changes
-  const worked = new Map<number, { sig: string; fence: Fence | null }>();
+  const worked = new Map<number, { sig: string; fence: Fence | null; why: string }>();
   const work = async (m: Made): Promise<Fence | null> => {
     const k = m.fence!;
     const sig = JSON.stringify(k);
     const had = worked.get(m.id);
     if (had?.sig === sig) return had.fence;
-    const holes = await holesOn(k);
-    const fence = derive({ pts: k.pts, swath_ft: k.swath_ft, ve: k.ve, ...(k.through.length ? { through: k.through } : {}) }, holes, ground);
-    worked.set(m.id, { sig, fence });
+    const on = await holesOn(k);
+    const fence = derive({ pts: k.pts, swath_ft: k.swath_ft, ve: k.ve, ...(k.through.length ? { through: k.through } : {}) }, on.holes, ground, on.lost);
+    worked.set(m.id, { sig, fence, why: on.why });
     return fence;
   };
 
@@ -138,6 +139,8 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   const temOn = new Set<number>();
   /** The pack has the model when it declares the slice's layer. */
   const hasTem = (): boolean => (JSON.parse(engine.layers()) as { layers: { id: string }[] }).layers.some(l => l.id === SLICE);
+  /** Why the last model asked for did not come. */
+  let temWhy = "";
   /** The gridded model, by way of gridding: asked once each, and kept. */
   const models = new Map<string, Promise<Model | null>>();
   const modelOf = (method: Setting["method"]): Promise<Model | null> => {
@@ -145,7 +148,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     if (!p) {
       p = compute.run<GridAnswer>({ kind: "temgrid", method }).then(decodeGrid, (e: unknown) => {
         models.delete(method);
-        temBtn.title = `No TEM model: ${e instanceof Error ? e.message : String(e)}`;
+        temWhy = whyOf(e);
         return null;
       });
       models.set(method, p);
@@ -157,7 +160,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   const rangeOf = (s: Setting): Promise<[number, number] | null> => {
     const now = tem()?.shown();
     if (now) return Promise.resolve(now.range);
-    range ??= compute.run<Slice>(jobOf({ ...s, datum: "depth" })).then(a => a.range, () => { range = null; return null; });
+    range ??= compute.run<Slice>(jobOf({ ...s, datum: "depth" })).then(a => a.range, (e: unknown) => { range = null; temWhy = whyOf(e); return null; });
     return range;
   };
   /** How much of the last picture the model reached. */
@@ -167,6 +170,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   /** The backdrop a fence is drawn with: none unless it has asked for one and the model is here. */
   const backdropFor = async (id: number): Promise<Backdrop | null> => {
     const s = tem()?.setting();
+    temWhy = "";
     if (!temOn.has(id) || !s || !hasTem()) return null;
     const [m, r] = await Promise.all([modelOf(s.method), rangeOf(s)]);
     if (!m || !r) return null;
@@ -224,7 +228,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     // (the trench reaches far enough from the wall that its foot is in sight from where the view looks down at it)
     const ok = engine.set_strip(bmp, new Float64Array(pts.flat()), d.xOf(0) / d.w, d.xOf(f.total) / d.w, f.zTop, d.yOf(f.zTop) / d.h, f.zBot, d.yOf(f.zBot) / d.h, Math.max(80, Math.min(600, (f.zTop - f.zBot) * 2.2)));
     // a hole is drawn once: those on the wall, at their stations, are not columns in the ground while it stands
-    if (ok) engine.set_strip_holes(new Float64Array(f.holes.flatMap(h => [h.x, h.y])));
+    if (ok) engine.set_strip_holes(new Float64Array(f.holes.filter(h => !f.lost?.includes(h.id)).flatMap(h => [h.x, h.y])));
     kick();
     return ok;
   };
@@ -244,6 +248,9 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   let shown: number | null = null;
   let turn = 0;
   let last: ReturnType<Section["said"]> = null;
+  /** What of the section did not load, said between its head and its drawing, with the way to ask again. */
+  let missing: HTMLElement | null = null;
+  const lack = (e: HTMLElement | null) => { missing?.remove(); missing = e; if (e) draw.before(e); };
   const paint = async (again = false): Promise<void> => {
     const id = shown;
     const m = id === null ? undefined : made(id);
@@ -262,8 +269,17 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     temBtn.hidden = !has;
     temBtn.setAttribute("aria-pressed", String(has && temOn.has(id)));
     if (has) listen();
-    const f = await work(m);
+    let f: Fence | null;
+    try { f = await work(m); } catch (e) {
+      if (mine !== turn || shown !== id) return;
+      what.textContent = "";
+      last = null;
+      lack(null);
+      draw.replaceChildren(tryAgain("No section", whyOf(e), () => paint(true)));
+      return;
+    }
     if (mine !== turn || shown !== id) return;
+    lack(null);
     if (!f) { what.textContent = ""; draw.textContent = "No section: the line has no length."; last = null; return; }
     const bd = await backdropFor(id);
     if (mine !== turn || shown !== id) return;
@@ -273,16 +289,18 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     // the drawer, and the keys come up from under the axis at the end. (Fitted to the drawer instead, a section at 2x
     // or 5x would be shrunk until its words could not be read, or be drawn at a scale other than the one it states.)
     draw.innerHTML = d.parts.plot + d.parts.axis + d.parts.key;
-    const n = f.holes.length;
-    what.textContent = `${n} ${n === 1 ? "boring" : "borings"} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
-    last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h, tem: !!bd && covered > 0, covered: bd ? covered : 0 };
+    const n = f.holes.length, lost = f.lost ?? [];
+    if (lost.length) lack(tryAgain(`${listOf(lost)}: ${lost.length === 1 ? "its log" : "their logs"} did not load, and nothing is joined across`, worked.get(id)?.why ?? "", () => paint(true)));
+    else if (temWhy) lack(tryAgain("The TEM model did not load", temWhy, () => paint()));
+    what.textContent = `${n} ${n === 1 ? "boring" : "borings"}${lost.length ? `, ${lost.length} with no log` : ""} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
+    last = { id, lost, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h, tem: !!bd && covered > 0, covered: bd ? covered : 0 };
     // standing, it follows its line and its cut like the drawing does (another cut of the ground may have taken its place)
     if (standing && !(await stand(f, k.pts, false, bd)) && standing) lie();
   };
   standBtn.onclick = async () => {
     if (standing) { lie(); return; }
     const m = shown === null ? undefined : made(shown);
-    const f = m && (await work(m));
+    const f = m && (await work(m).catch(() => null));
     if (!m || !f) return;
     standing = true;
     standBtn.setAttribute("aria-pressed", "true");
@@ -314,6 +332,7 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     turn++;
     lie();
     el.hidden = true;
+    lack(null);
     draw.replaceChildren();
     document.body.classList.remove("sectioned");
   };
@@ -322,6 +341,8 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     const i = list.findIndex(m => m.id === id && m.kind === "fence");
     if (i < 0) return;
     const fresh = shown !== id;
+    // (opened again, a section that lacks a log asks for it again)
+    if (fresh && worked.get(id)?.why) worked.delete(id);
     document.dispatchEvent(new CustomEvent(DRAWER, { detail: "section" }));
     shown = id;
     el.hidden = false;

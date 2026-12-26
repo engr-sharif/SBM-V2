@@ -52,7 +52,6 @@ export function attachLock(gate: Gate, panel: HTMLElement): Lock {
   const setLimit = (min: number) => {
     if (!Number.isFinite(min) || min < 0) return;
     try { localStorage.setItem(IDLE_KEY, String(min)); } catch { /* a private window: the limit stays the gate's default */ }
-    last = Date.now();
     fill();
   };
   pick.onchange = () => setLimit(Number(pick.value));
@@ -60,18 +59,17 @@ export function attachLock(gate: Gate, panel: HTMLElement): Lock {
   panel.append(h, row);
   fill();
 
-  // the last hand on the app, as the gate counts it: the same events, heard the same way
-  let last = Date.now();
+  // (how long the app has sat idle is the gate's to say: it counts every tab)
   const chip = document.createElement("div");
   chip.id = "idleWarn";
   chip.className = "glass";
   chip.setAttribute("role", "status");
   chip.hidden = true;
   document.body.append(chip);
-  for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) addEventListener(t, () => { last = Date.now(); if (!chip.hidden) chip.hidden = true; }, { capture: true, passive: true });
+  for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) addEventListener(t, () => { if (!chip.hidden) chip.hidden = true; }, { capture: true, passive: true });
   setInterval(() => {
     const lim = minutes() * 60000;
-    const left = lim - (Date.now() - last);
+    const left = lim - gate.idle();
     if (gate.locked || !(lim > 0)) { chip.hidden = true; return; }
     // the gate looks every five seconds; the line counts to nought, so the lock falls when it says
     if (left <= 0) { chip.hidden = true; gate.lock(); return; }

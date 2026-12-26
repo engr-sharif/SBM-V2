@@ -12,6 +12,8 @@
 // What is drawn and written here is made by the pure functions at the top,
 // which node tests; the rest is the page.
 
+import { passing } from "./died.ts";
+import { tryAgain, whyOf } from "./load.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
 import { typingIn } from "./typing.ts";
@@ -149,7 +151,7 @@ export function sectionsCsv(s: Sections): string {
 
 export type Earth = {
   /** Put the Pad button on an area's card. `ring` is the area; `id` its feature's, when it is the user's own (the pad is then kept on it). */
-  pad(ring: XY[], id: number | null, plan: PadPlan | undefined, acts: HTMLElement, table: HTMLElement, live: () => boolean): void;
+  pad(ring: () => XY[], id: number | null, plan: PadPlan | undefined, acts: HTMLElement, table: HTMLElement, live: () => boolean): /** Whether this is the pad the card is showing: one changed from elsewhere (an undo) is not. */ { holds(p: PadPlan | undefined): boolean };
   /** Put the Sections button on a line's card. */
   sections(line: XY[], id: number, name: string, plan: SectionsPlan | undefined, acts: HTMLElement): void;
   /** Open the sections of a line (the drawer). */
@@ -195,17 +197,18 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     let last: Pad | null = null, turn = 0;
     const run = async (balance: boolean) => {
       const mineTurn = ++turn;
-      const ask: Record<string, unknown> = { kind: "pad", ring, ratio: Number(rin.value) || 3, contours: 1, balance };
+      const ask: Record<string, unknown> = { kind: "pad", ring: ring(), ratio: Number(rin.value) || 3, contours: 1, balance };
       if (!balance && zin.value.trim() !== "" && Number.isFinite(Number(zin.value))) ask["z"] = Number(zin.value);
       if (plan?.grade_pct) { ask["grade_pct"] = plan.grade_pct; ask["grade_dir"] = plan.grade_dir; }
       bal.disabled = true;
       note.textContent = balance ? "Balancing…" : "Working it out…";
       let r: Pad | null = null, why = "";
-      try { r = await compute.run<Pad>(ask); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+      let again = false;
+      try { r = await compute.run<Pad>(ask); } catch (e) { why = whyOf(e); again = passing(e); }
       if (mineTurn !== turn || !live()) return;
       bal.disabled = false;
       for (const e of mine.splice(0)) e.remove();
-      if (!r) { note.textContent = why; return; }
+      if (!r) { note.replaceChildren(again ? tryAgain("No pad", why, () => run(balance)) : why); return; }
       last = r;
       zin.value = r.z.toFixed(2);
       for (const [k, v] of r.rows) { const [dt, dd] = [el("dt", "", k), el("dd", "", v)]; mine.push(dt, dd); table.append(dt, dd); }
@@ -240,6 +243,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     };
     // a pad already planned on it is shown at once
     if (plan) begin();
+    return { holds: p => (!p || !plan ? !p === !plan : Math.abs(p.z - plan.z) < 0.006 && p.ratio === plan.ratio && p.grade_pct === plan.grade_pct && p.grade_dir === plan.grade_dir) };
   };
 
   // ---- sections, in a drawer
@@ -268,7 +272,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     const [interval, width] = [Number(iv.value), Number(wd.value)];
     what.textContent = "cutting…";
     let r: Sections | null = null, why = "";
-    try { r = await compute.run<Sections>({ kind: "sections", align: at.line, interval, width }); } catch (e) { why = e instanceof Error ? e.message : String(e); }
+    try { r = await compute.run<Sections>({ kind: "sections", align: at.line, interval, width }); } catch (e) { why = whyOf(e); if (passing(e) && mineTurn === xturn) { got = null; what.textContent = ""; foot.textContent = ""; draw("xsec", null); body.replaceChildren(tryAgain("No sections", why, cut)); return; } }
     if (mineTurn !== xturn) return;
     got = r;
     if (!r) { what.textContent = why; body.replaceChildren(); foot.textContent = ""; draw("xsec", null); return; }

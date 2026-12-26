@@ -171,12 +171,12 @@ const sec = await S(async () => {
 });
 check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= tools.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 6 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
 
-// ---- where the device is: a dot where the device says, through the site's affine; a refusal is said, and nothing is made up
-const AFF = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/affine.json"), "utf8"));
+// ---- where the device is: a dot where the device says, through the State Plane projection; a refusal is said, and nothing is made up
 const STOOD = [6371500, 2128900];
+const STOOD_LL = await S(p => Array.from(SBV2.engine.to_lonlat(...p)), STOOD);
 await S(() => { document.getElementById("card").hidden = true; });
 await ctx.grantPermissions(["geolocation"]);
-await ctx.setGeolocation({ longitude: AFF.lon[0] * STOOD[0] + AFF.lon[1] * STOOD[1] + AFF.lon[2], latitude: AFF.lat[0] * STOOD[0] + AFF.lat[1] * STOOD[1] + AFF.lat[2], accuracy: 6 });
+await ctx.setGeolocation({ longitude: STOOD_LL[0], latitude: STOOD_LL[1], accuracy: 6 });
 const locateAt = () => S(() => { const r = document.getElementById("locate").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
 const navBox = await rectOf("nav");
 await page.touchscreen.tap(...(await locateAt()));

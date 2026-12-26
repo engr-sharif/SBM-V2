@@ -15,6 +15,7 @@ import type { Stream } from "./stream.ts";
 import type { Compute } from "./compute.ts";
 import { WORKER_DIED } from "./died.ts";
 import { fromBase64 } from "./pack.ts";
+import { whyOf } from "./load.ts";
 
 export type Drains = { storm: boolean; broken: string[] };
 /** The layers a map is: the pack's four. */
@@ -64,7 +65,7 @@ export function attachDrainLive(engine: Engine, stream: Stream, compute: Compute
     for (const d of decls) {
       if (d.props) stream.replace(d.props, null);
       const geom = await stream.fetchChunk(d.chunk);
-      if (!geom) return `${d.id}: its geometry could not be read.`;
+      if (!geom) return "The pack's own map could not be read.";
       engine.replace_layer(JSON.stringify(d), geom, false);
     }
     return "";
@@ -95,7 +96,7 @@ export function attachDrainLive(engine: Engine, stream: Stream, compute: Compute
       }
       if (!why) drawn = { storm: want.storm, broken: [...want.broken] };
     } catch (e) {
-      const w = e instanceof Error ? e.message : String(e);
+      const w = whyOf(e);
       why = w.charAt(0).toUpperCase() + w.slice(1);
     }
     working = false;

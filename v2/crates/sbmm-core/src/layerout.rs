@@ -1,5 +1,5 @@
 //! Any layer as a file: GeoJSON (State Plane feet, or WGS84 through the
-//! site's affine) and a release-12 drawing.
+//! State Plane projection) and a release-12 drawing.
 //!
 //! What goes out is what the layer IS: its features as the pack carries them
 //! (a point, a line of one or more runs, a polygon with its holes), each with
@@ -98,7 +98,7 @@ pub fn geojson(decl: &LayerDecl, geom: &VectorLayer, props: &[J], z: &[Option<f6
     let mut fc = json!({ "type": "FeatureCollection", "name": decl.label, "features": feats });
     match to_lonlat {
         None => fc["crs"] = json!({ "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::6418" } }),
-        Some(_) => fc["note"] = json!("WGS84 via local site affine (±1 ft)."),
+        Some(_) => fc["note"] = json!("WGS84 (NAD83(2011) longitude and latitude, from EPSG:6418)."),
     }
     if let Some(p) = &decl.provenance {
         fc["source"] = json!(p);
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(f[2]["geometry"]["coordinates"].as_array().unwrap().len(), 2, "outer ring and hole");
         assert_eq!(f[2]["geometry"]["coordinates"][0].as_array().unwrap().len(), 5, "a ring is closed");
         assert!(f[2]["properties"].get("_x").is_none());
-        // WGS84 through an affine: degrees, and the note says so
+        // longitude and latitude: degrees, and the note says so
         let ll = |x: f64, y: f64| [-122.0 + (x - 6.37e6) * 1e-6, 39.0 + (y - 2.13e6) * 1e-6];
         let w: Value = serde_json::from_str(&geojson(&l.decl, &l.geom, &l.props, &[], Some(&ll))).unwrap();
         let c = &w["features"][0]["geometry"]["coordinates"][0];

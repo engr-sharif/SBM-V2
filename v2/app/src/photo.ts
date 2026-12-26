@@ -1,7 +1,7 @@
 // A photograph kept where it was taken.
 //
-// The picture's own EXIF block says where (its GPS tag, through the site's
-// affine) and when; a picture with no position is put where the device is, if
+// The picture's own EXIF block says where (its GPS tag, through the State
+// Plane projection) and when; a picture with no position is put where the device is, if
 // the device is being followed, else where the view is looking — and its card
 // says which, because the three are not equally sure. The picture is kept
 // small enough to travel in the session (its long side 1,600 pixels), turned
@@ -14,7 +14,7 @@ import { readExif } from "./exif.ts";
 export type Photos = {
   /** Keep a picture (its file's bytes) as a photograph: its id, or 0. */
   take(bytes: Uint8Array, type?: string): Promise<number>;
-  /** Ask for pictures (the camera, on a phone) and keep each. */
+  /** Ask for pictures (a phone offers its camera and its album) and keep each. */
   pick(): void;
 };
 
@@ -65,7 +65,6 @@ export function attachPhotos(canvas: HTMLCanvasElement, engine: Engine, hooks: {
   input.type = "file";
   input.accept = "image/*";
   input.multiple = true;
-  input.setAttribute("capture", "environment");
   input.hidden = true;
   document.body.append(input);
   input.onchange = async () => {

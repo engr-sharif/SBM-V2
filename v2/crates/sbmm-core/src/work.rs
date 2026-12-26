@@ -1115,20 +1115,20 @@ impl Store {
     /// Take a table of points in: a CSV, read as the current app reads one
     /// (`crate::csvin`: the columns guessed by their names and their numbers,
     /// State Plane feet or latitude and longitude told apart by size, the
-    /// site's own affine for the second). Each row with a place becomes a
+    /// State Plane projection for the second). Each row with a place becomes a
     /// point of the user's own, named by its id, carrying the row's other
     /// columns; all of them one edit. `left` counts the rows that had no
     /// place. A table none of whose points is on the site is refused: its
     /// coordinates are something this does not read.
     pub fn open_csv(&mut self, text: &str, file: &str) -> Result<Opened, String> {
-        use crate::csvin::{guess, import, parse, Affine, Attr, Crs, Mapping};
+        use crate::csvin::{guess, import, parse, Zone, Attr, Crs, Mapping};
         let table = parse(text)?;
         // there is no dialog here to choose the columns in: a table whose columns cannot be told is not guessed at
         let g = guess(&table);
         if g.x.is_none() || g.y.is_none() {
             return Err("its columns do not say which is the easting and which the northing (or the latitude and the longitude)".into());
         }
-        let got = import(&table, &Mapping::from_guess(&g), &Affine::site())?;
+        let got = import(&table, &Mapping::from_guess(&g), &Zone)?;
         if got.points.is_empty() {
             return Err("no row of that table has a place".into());
         }
@@ -1433,6 +1433,8 @@ pub struct Measure {
     /// Lowest and highest ground along the path.
     pub zmin: Option<f64>,
     pub zmax: Option<f64>,
+    /// Some of its points are outside the survey: the ground there is the public terrain's.
+    pub outside: bool,
 }
 
 /// Feet between samples of the ground along a path (more on a very long one).
@@ -1444,11 +1446,15 @@ pub fn dim_tick(a: [f64; 2], b: [f64; 2]) -> f64 {
     ((a[0] - b[0]).hypot(a[1] - b[1]) / 25.0).clamp(0.5, 6.0)
 }
 
+/// What the ground outside the survey is, in a file or on a card.
+pub const COUNTRY: &str = "USGS 3DEP outside the survey";
+
 pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
     let mut m = Measure::default();
     let Some(first) = pts.first() else { return m };
     m.z0 = ground.height(first[0], first[1]);
     m.z1 = pts.last().and_then(|p| ground.height(p[0], p[1]));
+    m.outside = pts.iter().any(|p| !ground.surveyed(p[0], p[1]));
     let closed = kind == Kind::Area && pts.len() >= 3;
     let n = if closed { pts.len() } else { pts.len() - 1 };
     let seg = |i: usize| (pts[i], pts[(i + 1) % pts.len()]);
@@ -1562,7 +1568,7 @@ pub fn profile(pts: &[[f64; 2]], ground: &dyn Surface, most: usize) -> Vec<[f64;
 /// a `name`, a `tool` (`point`, `distance`, `area`, `fence`, `dimension`,
 /// `text`, `redline`) and what each measures, in
 /// State Plane feet (`to_lonlat` absent: the file says so with a `crs`) or in
-/// WGS84 through the site's affine. A feature with a colour of its own says so
+/// longitude and latitude. A feature with a colour of its own says so
 /// (`colour`), one in a folder says which (`folder`), and a hidden one is
 /// written like any other and says `hidden` — as the current app writes its
 /// hidden features to GeoJSON (and leaves them out of a drawing).
@@ -1655,6 +1661,9 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
             }
             p.extend(m.zmin.filter(|_| f.kind != Kind::Point).map(|z| ("ground_lowest_ft".to_string(), json!(r2(z)))));
             p.extend(m.zmax.filter(|_| f.kind != Kind::Point).map(|z| ("ground_highest_ft".to_string(), json!(r2(z)))));
+            if m.outside {
+                p.insert("ground_from".into(), json!(COUNTRY));
+            }
             let geometry = match f.kind {
                 Kind::Point => json!({ "type": "Point", "coordinates": at(&f.pts[0]) }),
                 Kind::Line => json!({ "type": "LineString", "coordinates": f.pts.iter().map(&at).collect::<Vec<_>>() }),
@@ -1667,7 +1676,7 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
     let mut fc = json!({ "type": "FeatureCollection", "features": feats });
     match to_lonlat {
         None => fc["crs"] = json!({ "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::6418" } }),
-        Some(_) => fc["note"] = json!("WGS84 via local site affine (±1 ft). Feature measurements in properties are State-Plane-based."),
+        Some(_) => fc["note"] = json!("WGS84 (NAD83(2011) longitude and latitude, from EPSG:6418). Feature measurements in properties are State-Plane-based."),
     }
     serde_json::to_string_pretty(&fc).expect("GeoJSON serialises")
 }
@@ -1875,7 +1884,7 @@ pub fn dxf_document(layers: &[(String, u8)], lo: [f64; 2], hi: [f64; 2], mut ent
 /// The features as a table: a row a feature, what each measures. Commas in a
 /// name are kept by quoting it.
 pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
-    let mut out = String::from("name,kind,easting_ft,northing_ft,length_ft,surface_length_ft,area_sqft,area_acres,ground_start_ft,ground_end_ft,ground_lowest_ft,ground_highest_ft\n");
+    let mut out = String::from("name,kind,easting_ft,northing_ft,length_ft,surface_length_ft,area_sqft,area_acres,ground_start_ft,ground_end_ft,ground_lowest_ft,ground_highest_ft,ground_from\n");
     let n = |v: Option<f64>, dp: usize| v.map_or(String::new(), |v| format!("{v:.dp$}"));
     for f in features {
         let m = measure(f.kind, &f.pts, ground);
@@ -1891,8 +1900,8 @@ pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
             Kind::Area => ("area", Some(m.length), Some(m.area).filter(|_| m.crosses.is_none())),
         };
         out += &format!(
-            "{name},{kind},{:.2},{:.2},{},{},{},{},{},{},{},{}\n",
-            f.pts[0][0], f.pts[0][1], n(len, 2), n(m.surface.filter(|_| f.kind == Kind::Line), 2), n(area, 1), n(area.map(|a| a / 43_560.0), 4), n(m.z0, 2), n(m.z1.filter(|_| f.kind == Kind::Line), 2), n(m.zmin, 2), n(m.zmax, 2)
+            "{name},{kind},{:.2},{:.2},{},{},{},{},{},{},{},{},{}\n",
+            f.pts[0][0], f.pts[0][1], n(len, 2), n(m.surface.filter(|_| f.kind == Kind::Line), 2), n(area, 1), n(area.map(|a| a / 43_560.0), 4), n(m.z0, 2), n(m.z1.filter(|_| f.kind == Kind::Line), 2), n(m.zmin, 2), n(m.zmax, 2), if m.outside { COUNTRY } else if m.z0.is_some() || m.zmin.is_some() { "site lidar" } else { "" }
         );
     }
     out
@@ -2609,7 +2618,7 @@ mod tests {
         let g: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, None)).unwrap();
         assert_eq!((g["features"][0]["properties"]["Hg (mg/kg)"].as_str(), g["features"][0]["properties"]["tool"].as_str()), (Some("12.5"), Some("point")));
         assert_eq!(s.undo().as_deref(), Some("open 2 features"));
-        // latitude and longitude are told by their size and put on the site through its affine
+        // latitude and longitude are told by their size and projected onto the State Plane
         let ll = "id,lat,lon\nA,39.0036,-122.6680\n";
         let o = s.open_csv(ll, "gps.csv").unwrap();
         let p = s.features()[0].pts[0];

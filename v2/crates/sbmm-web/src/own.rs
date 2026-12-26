@@ -97,20 +97,18 @@ impl Engine {
         done
     }
 
-    /// Any layer as a file: `"geojson"` (WGS84, through the site's affine),
+    /// Any layer as a file: `"geojson"` (longitude and latitude),
     /// `"geojson-6418"` (State Plane feet) or `"dxf"` (release 12, State
     /// Plane feet, a CAD layer a class). `props` is the layer's attributes as
     /// the pack carries them (a JSON array, a row a feature), or empty. A
     /// layer of one's own is written from what the store keeps, with its
-    /// elevations as Z. Empty when the layer's geometry has not arrived, it
-    /// has none, or the pack does not say where the site is.
+    /// elevations as Z. Empty when the layer's geometry has not arrived
+    /// or it has none.
     pub fn layer_export(&self, id: &str, what: &str, props: &str) -> String {
-        let lonlat = self.world.as_ref().and_then(|w| w.lonlat);
-        let ll = lonlat.map(|l| move |x: f64, y: f64| l.of(x, y));
-        let to = |decl: &sbmm_core::catalog::LayerDecl, geom: &sbmm_core::vector::VectorLayer, rows: &[J], z: &[Option<f64>]| match (what, &ll) {
-            ("geojson", Some(f)) => layerout::geojson(decl, geom, rows, z, Some(f as &dyn Fn(f64, f64) -> [f64; 2])),
-            ("geojson-6418", _) => layerout::geojson(decl, geom, rows, z, None),
-            ("dxf", _) => layerout::dxf(decl, geom, z),
+        let to = |decl: &sbmm_core::catalog::LayerDecl, geom: &sbmm_core::vector::VectorLayer, rows: &[J], z: &[Option<f64>]| match what {
+            "geojson" => layerout::geojson(decl, geom, rows, z, Some(&sbmm_core::plane::to_lonlat)),
+            "geojson-6418" => layerout::geojson(decl, geom, rows, z, None),
+            "dxf" => layerout::dxf(decl, geom, z),
             _ => String::new(),
         };
         if let Some(o) = self.work.own_by_layer(id) {

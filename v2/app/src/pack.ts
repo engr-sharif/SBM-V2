@@ -4,6 +4,8 @@
 // opened from disk cannot fetch anything, so there each chunk is a script that
 // hands its bytes to `__sbpk`: the one way to load data that works over file://.
 
+import { fetchOk, LoadError } from "./load.ts";
+
 export interface Transport {
   readonly kind: "http" | "script";
   boot(): Promise<Uint8Array>;
@@ -11,11 +13,7 @@ export interface Transport {
 }
 
 export function httpTransport(base: string): Transport {
-  const get = async (file: string): Promise<Uint8Array> => {
-    const r = await fetch(base + file);
-    if (!r.ok) throw new Error(`${file}: ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
-  };
+  const get = async (file: string): Promise<Uint8Array> => (await fetchOk(base + file)).bytes;
   return { kind: "http", boot: () => get("boot.bin"), get: name => get(name + ".bin") };
 }
 
@@ -46,12 +44,10 @@ export function scriptTransport(base: string): Transport {
       waiting.set(name, { resolve, reject });
       const s = document.createElement("script");
       s.src = `${base}${name}.js`;
-      s.onload = () => s.remove();
-      s.onerror = () => {
-        s.remove();
-        waiting.delete(name);
-        reject(new Error(`${name}: the script did not load`));
-      };
+      const none = (e: LoadError) => { s.remove(); if (waiting.delete(name)) reject(e); };
+      // (a script that ran and handed nothing over is not what it should be)
+      s.onload = () => none(new LoadError("spoiled"));
+      s.onerror = () => none(new LoadError("folder"));
       document.head.append(s);
     }).finally(() => loading.delete(name));
     loading.set(name, p);

@@ -10,6 +10,7 @@
 import glue from "./pkg-compute/sbmm_compute.js?raw";
 import wasmUrl from "./pkg-compute/sbmm_compute_bg.wasm?url";
 import { fromBase64, type Transport } from "./pack.ts";
+import { fetchOk, LoadError, whyOf, type Kind } from "./load.ts";
 
 /** The worker's own code, after the glue (which defines `wasm_bindgen`). */
 const BOOT = `
@@ -30,7 +31,8 @@ onmessage = async e => {
     } else if (m.t === "file") {
       const w = waiting.get(m.file) || [];
       waiting.delete(m.file);
-      for (const x of w) m.bytes ? x.res(m.bytes) : x.rej(new Error(m.file + ": " + m.why));
+      // (what kind of failure it was goes with it: the page says it in its own words)
+      for (const x of w) m.bytes ? x.res(m.bytes) : x.rej(Object.assign(new Error("a file did not come"), { load: m.load }));
     } else if (m.t === "run") run(m.id, m.job);
   } catch (err) { postMessage({ t: "broken", why: said(err) }); }
 };
@@ -50,29 +52,29 @@ async function run(id, job) {
   } catch (err) {
     // a trap inside the module (it ran out of memory) leaves it unusable: say so, and the page starts another
     const dead = (typeof WebAssembly !== "undefined" && err instanceof WebAssembly.RuntimeError) || /unreachable|out of memory|recursive use|null pointer passed/i.test(said(err));
-    postMessage({ t: "fail", id, why: said(err), dead });
+    postMessage({ t: "fail", id, why: said(err), dead, load: err && err.load });
     if (dead) return;
   }
   try { if (h) C.end(h); } catch (err) { /* the job is over either way */ }
 }
 `;
 
-type FromWorker = { t: "ready" } | { t: "want"; file: string } | { t: "done"; id: number; result: unknown } | { t: "fail"; id: number; why: string; dead?: boolean } | { t: "broken"; why: string };
+type FromWorker = { t: "ready" } | { t: "want"; file: string } | { t: "done"; id: number; result: unknown } | { t: "fail"; id: number; why: string; dead?: boolean; load?: Kind } | { t: "broken"; why: string };
 
 /** What a job that took its worker down with it is refused with. */
-import { WORKER_DIED } from "./died.ts";
+import { NO_START, RESTARTED, WORKER_DIED } from "./died.ts";
 export { WORKER_DIED };
 
 /** The engine's bytes for the worker: fetched from a host, a script in a folder on disk. */
 async function wasmBytes(): Promise<Uint8Array> {
-  if (!__PORTABLE__) return new Uint8Array(await (await fetch(wasmUrl)).arrayBuffer());
+  if (!__PORTABLE__) return (await fetchOk(wasmUrl)).bytes;
   const g = globalThis as { __sbcompute?: string };
   if (!g.__sbcompute) {
     await new Promise<void>((resolve, reject) => {
       const s = document.createElement("script");
       s.src = "./compute.js";
       s.onload = () => resolve();
-      s.onerror = () => reject(new Error("compute.js did not load"));
+      s.onerror = () => { s.remove(); reject(new LoadError("folder")); };
       document.head.append(s);
     });
   }
@@ -101,7 +103,9 @@ export class Compute {
 
   /** Run a job; answers its result. The worker starts the first time one is asked for. */
   async run<T>(job: Record<string, unknown>): Promise<T> {
-    const w = await (this.worker ??= this.start());
+    // (a worker that could not be started is not kept: the next job asked for starts another)
+    const starting = (this.worker ??= this.start());
+    const w = await starting.catch((e: unknown) => { if (this.worker === starting) this.worker = null; throw e; });
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
       this.jobs.set(id, { resolve: resolve as (v: unknown) => void, reject });
@@ -120,12 +124,12 @@ export class Compute {
       w.terminate();
     };
     return new Promise<Worker>((resolve, reject) => {
-      w.onerror = e => { reject(new Error(e.message || "the worker did not start")); fail(e.message || "the worker stopped"); };
+      w.onerror = e => { console.error(e.message); reject(new Error(NO_START)); fail(RESTARTED); };
       w.onmessage = (e: MessageEvent<FromWorker>) => {
         const m = e.data;
         if (m.t === "ready") { URL.revokeObjectURL(url); resolve(w); }
         else if (m.t === "want") this.hand(w, m.file);
-        else if (m.t === "broken") { reject(new Error(m.why)); fail(m.why); }
+        else if (m.t === "broken") { console.error(m.why); reject(new Error(NO_START)); fail(NO_START); }
         else {
           const j = this.jobs.get(m.id);
           this.jobs.delete(m.id);
@@ -134,8 +138,8 @@ export class Compute {
             // the module trapped: nothing more can be asked of this worker. The job is refused in words, any other job
             // with it, and the next one asked for starts a fresh worker
             j?.reject(new Error(WORKER_DIED));
-            fail("The analyses were restarted: ask again.");
-          } else j?.reject(new Error(m.why));
+            fail(RESTARTED);
+          } else j?.reject(m.load ? new LoadError(m.load) : new Error(whyOf(new Error(m.why))));
         }
       };
       w.postMessage({ t: "init", wasm, manifest: this.manifest });
@@ -146,7 +150,7 @@ export class Compute {
   private hand(w: Worker, file: string): void {
     this.transport.get(file).then(
       bytes => { this.net.files++; this.net.bytes += bytes.length; w.postMessage({ t: "file", file, bytes }); },
-      (e: unknown) => w.postMessage({ t: "file", file, bytes: null, why: String(e instanceof Error ? e.message : e) }),
+      (e: unknown) => w.postMessage({ t: "file", file, bytes: null, load: e instanceof LoadError ? e.kind : "away" }),
     );
   }
 }
