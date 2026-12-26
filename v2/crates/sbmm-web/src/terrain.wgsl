@@ -196,19 +196,31 @@ fn across(start: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     var clear = 0.0;
     var hit = vec2<f32>(0.0);
     var found = false;
+    // how near the ray came to what it missed, as a share of how far it had gone: the edge of what is mirrored is as soft
+    // as the water is rough
+    var least = 1.0;
+    var nearest = t;
+    var by = vec2<f32>(0.0);
+    // (the low bank a step from the water is not in it: it would be all there is along the whole shore)
+    let bank = start.z / G.hq.w - 1700.0 + 3.0;
     for (var k = 0; k < 26; k++) {
         let p = start + r * t;
         let uv = (p.xy - G.mir.xy) * G.mir.zw;
         let z = p.z / G.hq.w - 1700.0;
         if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || z > 700.0) { break; }
         hit = textureSampleLevel(M, L_s, uv, 0.0).rg;
-        if (z < hit.y) { found = true; break; }
+        if (hit.y > bank) {
+            if (z < hit.y) { found = true; break; }
+            if ((z - hit.y) / t < least) { least = (z - hit.y) / t; nearest = t; by = hit; }
+        }
         clear = t;
         t = t * 1.24 + 3.0;
     }
-    if (!found) { return vec4<f32>(0.0); }
+    let share = select(1.0 - smoothstep(0.0, 0.035, least), 1.0, found);
+    if (share <= 0.0) { return vec4<f32>(0.0); }
     var over = t;
-    for (var k = 0; k < 5; k++) {
+    if (!found) { over = nearest; hit = by; }
+    for (var k = 0; k < 5 && found; k++) {
         let m = 0.5 * (clear + over);
         let p = start + r * m;
         let h = textureSampleLevel(M, L_s, (p.xy - G.mir.xy) * G.mir.zw, 0.0).rg;
@@ -225,7 +237,7 @@ fn across(start: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     // the side of a tree that is mirrored is the side away from the sky
     let up = p.z / G.hq.w - 1700.0 - hit.x;
     c *= mix(0.80, 0.50, smoothstep(1.0, 5.0, up)) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
-    return vec4<f32>(mix(c, haze(), 1.0 - exp(-over * 0.00006)), 1.0);
+    return vec4<f32>(mix(c, haze(), 1.0 - exp(-over * 0.00006)), share);
 }
 
 // what comes off a water surface at a place: rgb = the sky in it and the sun's glint; a = how much of what is seen that is
