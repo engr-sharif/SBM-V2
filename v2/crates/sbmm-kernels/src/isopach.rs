@@ -139,6 +139,12 @@ fn iso_edge(d: &DesignRaster, ii: usize, jj: usize, s: usize) -> bool {
 
 /// `isopachGrid`.
 pub fn isopach(job: &IsopachJob) -> IsopachResult {
+    isopach_where(job, &|_, _| true)
+}
+
+/// The same, only over the places `within` says are asked about (a corridor
+/// along a line, which is no one ring).
+pub fn isopach_where(job: &IsopachJob, within: &dyn Fn(f64, f64) -> bool) -> IsopachResult {
     let d = &job.dgrid;
     let (nx, ny, cell, x0, y0) = (d.nx, d.ny, d.cell, d.x0, d.y0);
     let mut i_step = 1usize;
@@ -174,7 +180,7 @@ pub fn isopach(job: &IsopachJob) -> IsopachResult {
                 continue;
             }
             let x = x0 + ii as f64 * cell;
-            if job.poly.is_some_and(|p| !p.is_empty() && !point_in_poly(x, y, p)) {
+            if !within(x, y) || job.poly.is_some_and(|p| !p.is_empty() && !point_in_poly(x, y, p)) {
                 continue;
             }
             let zg = elev_of(job.grids, x, y);

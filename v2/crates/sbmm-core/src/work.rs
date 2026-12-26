@@ -1007,7 +1007,8 @@ impl Store {
                         }
                         let pad = num("padZ").filter(|_| !inward && p["kind"].as_str() != Some("existing")).map(|z| {
                             let sloped = p["kind"].as_str() == Some("plane");
-                            Box::new(Note::Pad { z, ratio: num("ratio").filter(|r| *r > 0.0).unwrap_or(3.0), grade_pct: if sloped { num("gradePct").unwrap_or(0.0) } else { 0.0 }, grade_dir: if sloped { num("gradeDirDeg").unwrap_or(0.0) } else { 0.0 } })
+                            let (grade_pct, grade_dir) = if sloped { fall_of_v1(num("gradePct").unwrap_or(0.0), num("gradeDirDeg").unwrap_or(0.0)) } else { (0.0, 0.0) };
+                            Box::new(Note::Pad { z, ratio: num("ratio").filter(|r| *r > 0.0).unwrap_or(3.0), grade_pct, grade_dir })
                         });
                         Some((Kind::Area, name, pts, None, None, pad))
                     }
@@ -1316,6 +1317,18 @@ impl Store {
 
 /// A fence as the current app kept it (`props` of a `fence` feature): its
 /// swath, its exaggeration and the holes it was drawn through.
+/// A graded pad's fall, from the current app's words for it. There a grade is
+/// typed "% toward" a direction in degrees counter-clockwise from east, and the
+/// surface it makes RISES that way (js/compute.js `planeOffset`); here a pad
+/// falls, towards a bearing clockwise from north. The same ground either way.
+fn fall_of_v1(pct: f64, toward: f64) -> (f64, f64) {
+    if pct == 0.0 {
+        return (0.0, 0.0);
+    }
+    // up at `toward` is down the opposite way; a negative grade there is a fall towards it
+    (pct.abs(), (if pct > 0.0 { 270.0 - toward } else { 90.0 - toward }).rem_euclid(360.0))
+}
+
 fn fence_of_v1(p: &serde_json::Value) -> Fence {
     let d = Fence::default();
     Fence {
@@ -1410,8 +1423,10 @@ pub struct Measure {
     pub length: f64,
     /// The same path walked over the ground; `None` where the ground is not known all the way.
     pub surface: Option<f64>,
-    /// An area's, in plan.
+    /// An area's, in plan; 0 where its outline crosses itself.
     pub area: f64,
+    /// Where an area's outline crosses itself: what it encloses is then not one number, and none is given.
+    pub crosses: Option<[f64; 2]>,
     /// Ground at the first and the last point.
     pub z0: Option<f64>,
     pub z1: Option<f64>,
@@ -1448,7 +1463,8 @@ pub fn measure(kind: Kind, pts: &[[f64; 2]], ground: &dyn Surface) -> Measure {
             // about the first point: State Plane coordinates are millions of feet
             a2 += (a[0] - first[0]) * (b[1] - first[1]) - (b[0] - first[0]) * (a[1] - first[1]);
         }
-        m.area = a2.abs() * 0.5;
+        m.crosses = crate::draft::crosses_itself(pts);
+        m.area = if m.crosses.is_none() { a2.abs() * 0.5 } else { 0.0 };
     }
     // walk it
     let step = WALK.max(m.length / MOST_SAMPLES as f64);
@@ -1616,8 +1632,12 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
                 }
                 Kind::Area => {
                     p.insert("tool".into(), json!("area"));
-                    p.insert("area_sqft".into(), json!(r2(m.area)));
-                    p.insert("area_acres".into(), json!((m.area / 43_560.0 * 1e4).round() / 1e4));
+                    if m.crosses.is_some() {
+                        p.insert("outline".into(), json!("crosses itself: no one area"));
+                    } else {
+                        p.insert("area_sqft".into(), json!(r2(m.area)));
+                        p.insert("area_acres".into(), json!((m.area / 43_560.0 * 1e4).round() / 1e4));
+                    }
                     p.insert("perimeter_ft".into(), json!(r2(m.length)));
                 }
             }
@@ -1868,7 +1888,7 @@ pub fn csv(features: &[Feature], ground: &dyn Surface) -> String {
             Kind::Line if matches!(f.note.as_deref(), Some(Note::Dim { .. })) => ("dimension", Some(m.length), None),
             Kind::Line if f.note.as_deref() == Some(&Note::Ink) => ("redline", Some(m.length), None),
             Kind::Line => ("distance", Some(m.length), None),
-            Kind::Area => ("area", Some(m.length), Some(m.area)),
+            Kind::Area => ("area", Some(m.length), Some(m.area).filter(|_| m.crosses.is_none())),
         };
         out += &format!(
             "{name},{kind},{:.2},{:.2},{},{},{},{},{},{},{},{}\n",
@@ -2520,7 +2540,16 @@ mod tests {
         {
             let f = s.features();
             assert_eq!((f[4].kind, f[4].note.as_deref()), (Kind::Line, Some(&Note::Sections { interval: 25.0, width: 200.0 })));
-            assert_eq!((f[5].kind, f[5].note.as_deref()), (Kind::Area, Some(&Note::Pad { z: 1382.5, ratio: 2.0, grade_pct: 2.0, grade_dir: 90.0 })));
+            assert_eq!((f[5].kind, f[5].note.as_deref()), (Kind::Area, Some(&Note::Pad { z: 1382.5, ratio: 2.0, grade_pct: 2.0, grade_dir: 180.0 })), "2 % up towards the north there is 2 % down to the south here");
+            assert_eq!([fall_of_v1(2.0, 0.0), fall_of_v1(3.5, 120.0), fall_of_v1(-1.0, 0.0), fall_of_v1(0.0, 45.0)], [(2.0, 270.0), (3.5, 150.0), (1.0, 90.0), (0.0, 0.0)]);
+            // (the pad under it, not the words: both put the same height at the same place)
+            for (pct, dir) in [(2.0, 0.0), (3.5, 120.0), (-1.0, 300.0)] {
+                let (p, b) = fall_of_v1(pct, dir);
+                let (x, y): (f64, f64) = (37.0, -12.0);
+                let there = (x * f64::to_radians(dir).cos() + y * f64::to_radians(dir).sin()) * pct;
+                let here = -(x * f64::to_radians(b).sin() + y * f64::to_radians(b).cos()) * p;
+                assert!((there - here).abs() < 1e-9, "{pct} % towards {dir}: {there} against {here}");
+            }
             assert_eq!((f[6].kind, f[6].note.as_deref()), (Kind::Area, None));
         }
         // a plan is set on a plain feature, changed, and taken away, each one edit; drafting has none

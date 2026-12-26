@@ -443,6 +443,8 @@ body.logsheeted #card { display: none; }
 #storm th.n, #storm td.n { text-align: right; font-family: var(--mono); font-size: 11px; }
 #storm td i { display: inline-block; width: 9px; height: 3px; border-radius: 1px; margin: 0 6px 2px 0; }
 #storm tr.over td { color: #F2A08F; }
+#storm .peaks { margin: -2px 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+#storm tr.needs td { padding: 0 8px 4px 12px; color: var(--dim); font-size: 11px; white-space: normal; }
 #storm .rules { margin: 2px 0 0; font-size: 10.5px; line-height: 1.45; white-space: normal; }
 #storm svg { display: block; }
 #storm svg text { font: 400 10px var(--mono); fill: var(--dim); }
@@ -582,6 +584,8 @@ body.tooled #sheet .pane { cursor: crosshair; }
 #card .vlegend .ticks span:first-child { transform: none; }
 #card .vlegend .ticks span:last-child { transform: translateX(-100%); }
 #card .vrange .rhead { margin: 0; padding: 4px 12px 0; font-size: 11.5px; font-weight: 600; color: var(--text); }
+#card .vrange details summary { padding: 6px 12px 2px; font-size: 11.5px; color: var(--dim); cursor: pointer; }
+#card .vrange details .note { margin-top: 0; }
 
 /* ---- what a walk through the app found (desktop) ---------------------------- */
 @media (min-width: 901px) {

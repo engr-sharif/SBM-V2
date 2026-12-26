@@ -98,18 +98,23 @@ pub fn stands_json(chm: &Surface, ring: &[[f64; 2]]) -> Result<Value, String> {
     }
     let ac = r.total_area / SQFT_PER_AC;
     let n = out.len();
+    // the model reaches the mine area only: an area part off it is answered for the part that is on
+    let part = area::part_row(area::share(ring, area::nodes(chm.x0, chm.y0, chm.cell, chm.w, chm.h, |i, j| !chm.z(i, j).is_nan())), "no canopy model");
+    let mut rows = vec![
+        ["Stands".to_string(), n.to_string()],
+        ["Canopy area".to_string(), format!("{} ac ({} sq ft)", fixed(ac, 2), coord_text(r.total_area.round()))],
+        ["Threshold".to_string(), format!("at or above {THRESH} ft canopy height")],
+        ["Dropped as too small".to_string(), format!("{} under {} sq ft", r.dropped, coord_text(MIN_AREA))],
+    ];
+    let counted = part.as_ref().map_or(String::new(), |p| format!(" · counted over {}", p[1]));
+    rows.extend(part);
     Ok(json!({
         "stands": out,
         "total_ac": ac,
         "total_ft2": r.total_area,
         "dropped": r.dropped,
-        "said": format!("{n} {} — {} ac of canopy at or above {THRESH} ft", if n == 1 { "stand" } else { "stands" }, fixed(ac, 2)),
-        "rows": [
-            ["Stands".to_string(), n.to_string()],
-            ["Canopy area".to_string(), format!("{} ac ({} sq ft)", fixed(ac, 2), coord_text(r.total_area.round()))],
-            ["Threshold".to_string(), format!("at or above {THRESH} ft canopy height")],
-            ["Dropped as too small".to_string(), format!("{} under {} sq ft", r.dropped, coord_text(MIN_AREA))],
-        ],
+        "said": format!("{n} {} — {} ac of canopy at or above {THRESH} ft{counted}", if n == 1 { "stand" } else { "stands" }, fixed(ac, 2)),
+        "rows": rows,
         "note": "Lidar canopy height model · areas are canopy-cell area: a ring is an outer boundary and encloses its clearings, so its own area reads larger · planning-level",
     }))
 }
@@ -134,6 +139,9 @@ impl Host {
 
     /// The canopy stands inside an area.
     pub(crate) fn stands(&mut self, ring: &[[f64; 2]]) -> Step {
+        if let Some(step) = area::refuse(ring) {
+            return step;
+        }
         if let Err(step) = self.canopy() {
             return step;
         }

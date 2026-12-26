@@ -30,6 +30,7 @@ check("a boring a row, the current app's columns, four figures, an empty cell fo
 check("a cell with a comma in it is quoted", lines[3] === 'SB-10,0,5.5,126.4,"L3,x",4.9,,8.1,123.5', lines[3]);
 check("then the classes pooled", csv.includes("\nclass,holes,samples_ft,median_ohm_m,p25_ohm_m,p75_ohm_m\nwaste,1,7,16.6,9.9,22.4\nnative,2,42,9.56,6.68,13.13\nbedrock,1,120,17.17,11.03,29.36\n"));
 check("and the threshold, which way round waste is, and how well it tells them apart", csv.endsWith("\nwaste_vs_native_threshold_ohm_m,13.8\nwaste_is,above\nbalanced_accuracy,0.703\n"), JSON.stringify(csv.slice(-80)));
+check("and what depth alone would score, where the worker says it", calCsv({ ...cal, by_depth: { ft: 14.5, dir: "above", acc: 0.7731 } }).endsWith("balanced_accuracy,0.703\ndepth_alone_threshold_ft,14.5\nwaste_is_by_depth,above\nbalanced_accuracy_by_depth,0.773\n"));
 check("with no threshold, no threshold lines", !calCsv({ ...cal, threshold: null }).includes("waste_is"));
 const t = calTable(cal);
 check("the card's table: a row a boring, three figures, a dash for a class not logged", (t.match(/<tr data-id=/g) || []).length === 2 && t.includes(">16.6<") && t.includes(">9.45<") && t.includes(">123<") && t.includes("<td>—</td>") && t.includes(">11<") && t.includes("<caption>median Ω·m"));

@@ -93,13 +93,58 @@ pub struct DrainageJob<'a> {
     pub min_poly_cells: i32,
     pub max_polys: i32,
     pub max_ponds: i32,
+    /// Ponds the water is HELD in (a design storm routes each through its own
+    /// stage table): the map then also says, cell by cell, which of them the
+    /// water meets FIRST ([`DrainageResult::held`]). The current app has no such
+    /// question; empty (the default), nothing here is computed and the answer
+    /// is its own.
+    pub hold: Vec<Hold>,
+}
+
+/// A pond to hold the water in: any point of its water, and its rim's low point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub at: [f64; 2],
+    pub rim: Option<[f64; 2]>,
+}
+
+/// What meets which of the held ponds first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub ponds: Vec<HeldPond>,
+    /// Which held pond each decimated cell's water meets first; [`NO_POND`]
+    /// where it meets none, -1 where there is no ground.
+    pub labels: Vec<i32>,
+    /// Cells whose water meets none of them.
+    pub free_cells: i64,
+    /// Per conduit of the job: the held pond the water that comes out of its
+    /// chain meets next, by the ground it lands on.
+    pub conduit_next: Vec<Option<usize>>,
+}
+
+/// [`Held::labels`]: surveyed ground whose water meets no held pond.
+pub const NO_POND: i32 = 1 << 20;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldPond {
+    /// Its own catchment: every cell whose path meets this pond before any other
+    /// held one, its own water included. A depression on the way that is not
+    /// held is taken as full: it passes on what reaches it.
+    pub cells: i64,
+    /// The longest way in over the ground (pipes not counted), and that way.
+    pub longest_ft: f64,
+    pub path: Vec<[f64; 2]>,
+    /// The held pond water over its rim meets next, and where that water starts
+    /// down: the nearest ground to the rim's low point that does not drain back in.
+    pub rim_next: Option<usize>,
+    pub rim_from: Option<[f64; 2]>,
 }
 
 impl<'a> DrainageJob<'a> {
     pub fn new(grid: &'a Grid) -> DrainageJob<'a> {
         DrainageJob { grid, min_pond_depth: 0.25, stride: 1, longest: true, conduits: Vec::new(),
                       capture_ft: 3.0, lake_ring: None, lake_buffer: 10.0, outline_tol: None,
-                      min_poly_cells: 8, max_polys: 240, max_ponds: 60 }
+                      min_poly_cells: 8, max_polys: 240, max_ponds: 60, hold: Vec::new() }
     }
 }
 
@@ -187,6 +232,8 @@ pub struct DrainageResult {
     /// First-capture label per decimated cell: sinks from 0, ponds from
     /// `n_sinks`, inlets from `n_sinks + ponds_total + 1`.
     pub first: Vec<i32>,
+    /// Which held pond the water meets first, when the job names any.
+    pub held: Option<Held>,
 }
 
 struct Sink { kind: i32, param: i32, x: f64, y: f64, seen: i32 }
@@ -797,10 +844,116 @@ pub fn drainage(job: &DrainageJob) -> DrainageResult {
     }
     inlets_out.sort_by_key(|a| std::cmp::Reverse(a.cells + a.via_cells));
 
+    /* ---- 8. what the held ponds catch (not the current app's: only when asked) */
+    let held = (!job.hold.is_empty()).then(|| {
+        let node = |p: [f64; 2]| -> Option<usize> {
+            let (i, j) = (((p[0] - x0) / cell).round(), ((p[1] - y0) / cell).round());
+            (i >= 0.0 && j >= 0.0 && i < wu as f64 && j < hu as f64).then(|| j as usize * wu + i as usize)
+        };
+        // which held pond each depression is
+        let mut hold_of = vec![-1i32; pn];
+        for (h, q) in job.hold.iter().enumerate() {
+            if let Some(pid) = node(q.at).map(|c| pond_id[c]).filter(|p| *p != 0) {
+                if hold_of[pid as usize] < 0 { hold_of[pid as usize] = h as i32; }
+            }
+        }
+        // the pointers again, stopping at the first held pond: UNSEEN, else the pond or NO_POND
+        const UNSEEN: i32 = -2;
+        let mut lab = vec![UNSEEN; n];
+        let mut way = vec![0f32; n];
+        let mut on = vec![false; n];
+        let mut chain: Vec<u32> = Vec::new();
+        for c in 0..n {
+            if pointer[c] == -1 { lab[c] = -1; continue; }
+            if lab[c] != UNSEEN { continue; }
+            chain.clear();
+            let mut cur = c;
+            let (l, d) = loop {
+                if lab[cur] != UNSEEN { break (lab[cur], way[cur] as f64); }
+                let pk = pond_id[cur] as usize;
+                if pk != 0 && hold_of[pk] >= 0 { lab[cur] = hold_of[pk]; break (hold_of[pk], 0.0); }
+                let p = pointer[cur];
+                // out of the model, or round a loop: it meets none
+                if p <= -2 || on[cur] { lab[cur] = NO_POND; break (NO_POND, 0.0); }
+                on[cur] = true;
+                chain.push(cur as u32);
+                cur = p as usize;
+            };
+            let mut dd = d;
+            while let Some(q) = chain.pop() {
+                let q = q as usize;
+                on[q] = false;
+                let to = pointer[q] as usize;
+                let piped = has_cd && inlet_at[q] >= 0 && chain_cell[inlet_at[q] as usize] == pointer[q];
+                if !piped {
+                    let (dx, dy) = ((to % wu) as f64 - (q % wu) as f64, (to / wu) as f64 - (q / wu) as f64);
+                    dd += (dx * dx + dy * dy).sqrt() * cell;
+                }
+                lab[q] = l;
+                way[q] = dd as f32;
+            }
+        }
+        let nh = job.hold.len();
+        let mut cells = vec![0i64; nh];
+        let mut free_cells = 0i64;
+        let mut far: Vec<(f64, usize)> = vec![(-1.0, 0); nh];
+        for c in 0..n {
+            match lab[c] {
+                -1 => {}
+                NO_POND => free_cells += 1,
+                h => {
+                    let h = h as usize;
+                    cells[h] += 1;
+                    if way[c] as f64 > far[h].0 { far[h] = (way[c] as f64, c); }
+                }
+            }
+        }
+        let next_at = |c: usize| -> Option<usize> { (lab[c] >= 0 && lab[c] != NO_POND).then(|| lab[c] as usize) };
+        let ponds = job.hold.iter().enumerate().map(|(h, q)| {
+            // the farthest cell's way in, to the first cell of the pond
+            let mut raw: Vec<[f64; 2]> = Vec::new();
+            if far[h].0 > 0.0 {
+                let mut cur = far[h].1;
+                for _ in 0..400000 {
+                    raw.push([x0 + (cur % wu) as f64 * cell, y0 + (cur / wu) as f64 * cell]);
+                    if hold_of[pond_id[cur] as usize] == h as i32 || pointer[cur] < 0 { break; }
+                    cur = pointer[cur] as usize;
+                }
+            }
+            let path = if raw.len() < 2 { raw } else { simplify_path(&raw, cell) };
+            // over the rim: the ground beside its low point that does not lead back in (the low point
+            // itself is on the divide, and may have been measured on a finer grid than this)
+            let mut from: Option<(f64, usize)> = None;
+            if let Some(r) = q.rim.and_then(node) {
+                let reach = (40.0 / cell).ceil() as i64;
+                let (ri, rj) = ((r % wu) as i64, (r / wu) as i64);
+                for j in (rj - reach).max(0)..=(rj + reach).min(hu as i64 - 1) {
+                    for i in (ri - reach).max(0)..=(ri + reach).min(wu as i64 - 1) {
+                        let c = j as usize * wu + i as usize;
+                        if lab[c] < 0 || lab[c] == h as i32 { continue; }
+                        let d = (((i - ri) * (i - ri) + (j - rj) * (j - rj)) as f64).sqrt();
+                        if from.is_none_or(|b| d < b.0 || (d == b.0 && z[c] < z[b.1])) { from = Some((d, c)); }
+                    }
+                }
+            }
+            HeldPond {
+                cells: cells[h], longest_ft: far[h].0.max(0.0), path,
+                rim_next: from.and_then(|f| next_at(f.1)),
+                rim_from: from.map(|f| [x0 + (f.1 % wu) as f64 * cell, y0 + (f.1 / wu) as f64 * cell]),
+            }
+        }).collect();
+        let conduit_next = (0..nc).map(|k| if chain_cell[k] >= 0 { next_at(chain_cell[k] as usize) } else { None }).collect();
+        let mut labels = vec![-1i32; dw * dh];
+        for j in 0..dh {
+            for i in 0..dw { labels[j * dw + i] = lab[(hu - 1).min(j * stride) * wu + (wu - 1).min(i * stride)]; }
+        }
+        Held { ponds, labels, free_cells, conduit_next }
+    });
+
     DrainageResult {
         cell, stride, dw, dh, x0, y0, ponds_total: pn - 1, loops, flats, pond_sinks: pond_sinks_n,
         surveyed, n_sinks,
         loop_sample: loop_sample.into_iter().map(|l| LoopSample { x: l.0, y: l.1, z: l.2, pond: l.3, level: l.4, inlet: l.5 }).collect(),
-        sinks: sinks_out, ponds: ponds_out, inlets: inlets_out, labels: dterm, first: dfirst,
+        sinks: sinks_out, ponds: ponds_out, inlets: inlets_out, labels: dterm, first: dfirst, held,
     }
 }

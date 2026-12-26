@@ -1035,6 +1035,34 @@ pub struct Calibration {
     pub holes: Vec<CalRow>,
     pub classes: [CalClass; 3],
     pub threshold: Option<CalThreshold>,
+    /// The same question asked of depth alone, over the same feet: the one depth
+    /// that best tells waste from native, with no model in it. (`rho` is a depth
+    /// here, feet; waste is above it or below it.) The current app does not ask
+    /// it: waste lies on native everywhere, so depth tells them apart by itself,
+    /// and a model that does no better than depth has not told them apart.
+    pub by_depth: Option<CalThreshold>,
+}
+
+/// The one value that best parts `w` from `n` by balanced accuracy, either way
+/// round: every distinct value tried, the first best kept. `above`: `w` is over it.
+fn part(w: &[f64], n: &[f64], mut cand: Vec<f64>) -> Option<(f64, bool, f64)> {
+    if w.len() < 5 || n.len() < 5 {
+        return None;
+    }
+    cand.sort_by(|a, b| a.total_cmp(b));
+    cand.dedup();
+    let (wn, nn) = (w.len() as f64, n.len() as f64);
+    let mut best: Option<(f64, bool, f64)> = None;
+    for t in cand {
+        let wl = w.iter().filter(|v| **v < t).count() as f64 / wn;
+        let nl = n.iter().filter(|v| **v < t).count() as f64 / nn;
+        let (below, above) = ((wl + (1.0 - nl)) / 2.0, ((1.0 - wl) + nl) / 2.0);
+        let (acc, up) = if below >= above { (below, false) } else { (above, true) };
+        if best.as_ref().is_none_or(|b| acc > b.2) {
+            best = Some((t, up, acc));
+        }
+    }
+    best
 }
 
 /// The model against the borings (js/geophys.js `calibrate`): every boring
@@ -1048,6 +1076,8 @@ pub fn calibrate(s: &Soundings, r: &TemResult, logs: &[CalHole], blend: bool) ->
     let dm = s.deepest();
     let mut holes = Vec::new();
     let mut pool: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    // how deep each of those was read, in the same order
+    let mut deep: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for h in logs {
         let (Some(x), Some(y)) = (h.x, h.y) else { continue };
         let (gx, gy) = ((x - r.x0) / r.dx, (y - r.y0) / r.dx);
@@ -1065,6 +1095,7 @@ pub fn calibrate(s: &Soundings, r: &TemResult, logs: &[CalHole], blend: bool) ->
                 let v = grid_value(s, r, gx, gy, d, blend);
                 if v.is_finite() {
                     vals.push(v);
+                    deep[cls].push(d);
                 }
                 d += 1.0;
             }
@@ -1083,25 +1114,10 @@ pub fn calibrate(s: &Soundings, r: &TemResult, logs: &[CalHole], blend: bool) ->
         CalClass { samples: a.len(), holes: holes.iter().filter(|h| h.med[c].is_some()).count(), median: some(median_of(a)), p25: some(quant_of(a, 0.25)), p75: some(quant_of(a, 0.75)) }
     };
     let classes = [class(0), class(1), class(2)];
-    // every distinct pooled value (to three places) tried as a cut, both ways round
-    let (w, nn) = (&pool[0], &pool[1]);
-    let mut threshold: Option<CalThreshold> = None;
-    if w.len() >= 5 && nn.len() >= 5 {
-        let mut cand: Vec<f64> = w.iter().chain(nn).map(|v| js_to_fixed(*v, 3)).collect();
-        cand.sort_by(|a, b| a.total_cmp(b));
-        cand.dedup();
-        let (wn, nnn) = (w.len() as f64, nn.len() as f64);
-        for t in cand {
-            let wl = w.iter().filter(|v| **v < t).count() as f64 / wn;
-            let nl = nn.iter().filter(|v| **v < t).count() as f64 / nnn;
-            let (below, above) = ((wl + (1.0 - nl)) / 2.0, ((1.0 - wl) + nl) / 2.0);
-            let (acc, up) = if below >= above { (below, false) } else { (above, true) };
-            if threshold.as_ref().is_none_or(|b| acc > b.acc) {
-                threshold = Some(CalThreshold { rho: js_pow(10.0, t), above: up, acc });
-            }
-        }
-    }
-    Calibration { holes, classes, threshold }
+    // every distinct pooled value (to three places) tried as a cut, both ways round; and every depth
+    let threshold = part(&pool[0], &pool[1], pool[0].iter().chain(&pool[1]).map(|v| js_to_fixed(*v, 3)).collect()).map(|(t, above, acc)| CalThreshold { rho: js_pow(10.0, t), above, acc });
+    let by_depth = part(&deep[0], &deep[1], deep[0].iter().chain(&deep[1]).copied().collect()).map(|(t, above, acc)| CalThreshold { rho: t, above, acc });
+    Calibration { holes, classes, threshold, by_depth }
 }
 
 /// The calibration as the page takes it: the per-hole rows, the classes, the
@@ -1115,8 +1131,19 @@ pub fn calibration_json(s: &Soundings, how: &How, r: &TemResult, logs: &[CalHole
     let n = c.holes.len();
     let n = format!("{n} boring{}", if n == 1 { "" } else { "s" });
     let side = |t: &CalThreshold| if t.above { ("above", "below") } else { ("below", "above") };
+    // the two scores in one line, and only what follows from both: a model worth no more than depth has not told waste from native
+    let pc = |v: f64| js_round(v * 100.0);
+    let scores = c.threshold.as_ref().map(|t| match &c.by_depth {
+        Some(d) => format!("{} % balanced accuracy · {} % by depth alone, waste {} {} ft", pc(t.acc), pc(d.acc), if d.above { "below" } else { "above" }, thousands(d.rho, 0)),
+        None => format!("{} % balanced accuracy", pc(t.acc)),
+    });
+    let verdict = match (&c.threshold, &c.by_depth) {
+        (Some(t), Some(d)) if t.acc <= d.acc => Some("the resistivity tells waste from native no better than depth does"),
+        (Some(_), Some(_)) => Some("the resistivity tells waste from native better than depth does"),
+        _ => None,
+    };
     let said = match &c.threshold {
-        Some(t) => format!("{n} inside the survey: waste reads {} {} Ω·m, native {} it — {} % balanced accuracy", side(t).0, ohm(t.rho), side(t).1, js_round(t.acc * 100.0)),
+        Some(t) => format!("{n} inside the survey: waste reads {} {} Ω·m, native {} it — {}{}", side(t).0, ohm(t.rho), side(t).1, scores.as_deref().unwrap_or(""), verdict.map_or(String::new(), |v| format!(": {v}"))),
         None => format!("{n} inside the survey: too few feet of waste or native read to set a threshold between them"),
     };
     let mut rows: Vec<[String; 2]> = CLASSES
@@ -1131,7 +1158,10 @@ pub fn calibration_json(s: &Soundings, how: &How, r: &TemResult, logs: &[CalHole
         })
         .collect();
     if let Some(t) = &c.threshold {
-        rows.push(["Waste against native".into(), format!("waste {} {} Ω·m · {} % balanced accuracy", side(t).0, ohm(t.rho), js_round(t.acc * 100.0))]);
+        rows.push(["Waste against native".into(), format!("waste {} {} Ω·m · {}", side(t).0, ohm(t.rho), scores.as_deref().unwrap_or(""))]);
+    }
+    if let Some(v) = verdict {
+        rows.push(["So".into(), v.into()]);
     }
     rows.push(["Model".into(), format!("{} · {}-ft grid · {}", how.method_said(), thousands(how.cell, 0), if blend { "blended between layers" } else { "each layer alone" })]);
     let opt = |v: Option<f64>| v.map_or(Value::Null, |v| json!(v));
@@ -1144,6 +1174,8 @@ pub fn calibration_json(s: &Soundings, how: &How, r: &TemResult, logs: &[CalHole
         })).collect::<Vec<_>>(),
         "classes": CLASSES.iter().zip(&c.classes).map(|(name, k)| (name.to_string(), json!({ "samples": k.samples, "holes": k.holes, "median": opt(k.median), "p25": opt(k.p25), "p75": opt(k.p75) }))).collect::<serde_json::Map<_, _>>(),
         "threshold": c.threshold.as_ref().map(|t| json!({ "rho": t.rho, "dir": side(t).0, "acc": t.acc })),
+        "by_depth": c.by_depth.as_ref().map(|t| json!({ "ft": t.rho, "dir": if t.above { "below" } else { "above" }, "acc": t.acc })),
+        "verdict": verdict,
         "said": said,
         "rows": rows,
         "note": "the model read every foot down each hole's classes, set by its logged contacts · interpreted, planning-level",
@@ -1333,7 +1365,9 @@ mod tests {
         let t = c.threshold.as_ref().unwrap();
         assert!(!t.above && t.acc == 1.0 && t.rho > 10.0 && t.rho <= 100.0, "{} {} {}", t.rho, t.above, t.acc);
         let j = calibration_json(&s, &how, &r, std::slice::from_ref(&on), false).unwrap();
-        assert_eq!(j["said"].as_str().unwrap(), format!("1 boring inside the survey: waste reads below {} Ω·m, native above it — 100 % balanced accuracy", ohm(t.rho)));
+        assert_eq!(j["said"].as_str().unwrap(), format!("1 boring inside the survey: waste reads below {} Ω·m, native above it — 100 % balanced accuracy · 100 % by depth alone, waste above 10 ft: the resistivity tells waste from native no better than depth does", ohm(t.rho)));
+        // (one hole, waste over native: depth parts them as well as anything could, and a tie is no better than depth)
+        assert_eq!((j["by_depth"]["ft"].as_f64(), j["by_depth"]["dir"].as_str()), (Some(10.5), Some("above")));
         assert_eq!((j["classes"]["native"]["samples"].as_u64(), j["threshold"]["dir"].as_str()), (Some(20), Some("below")));
         // a boring off the model, or with no place, is not read; with none inside, it says so
         let off = CalHole { id: "SB-2".into(), x: Some(5000.0), y: Some(5000.0), ..on.clone() };

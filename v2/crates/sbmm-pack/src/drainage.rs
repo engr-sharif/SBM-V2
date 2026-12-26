@@ -65,6 +65,11 @@ fn inputs(repo: &Path, stack: &[Grid], origin: [f64; 2], packed_net: Option<Netw
 }
 
 
+/// The storm network as its builder wrote it.
+fn read_network(repo: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(repo.join("data/storm_network.json")).ok()?).ok()
+}
+
 /// Build the four layers (called from `layers::build`, after the storm network's).
 pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) -> R<Vec<Layer>> {
     let t0 = Instant::now();
@@ -80,7 +85,8 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: Option<&J>) ->
     let (flow, accumulation) = crate::accum::layers(site, net.as_ref(), &m)?;
     let names = Names::new(net.as_ref(), gis);
     // and how much water, in a design storm, over the same catchments
-    let storm = crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), facts: crate::rain::facts(repo), gis, m: &m, s: &s, names: &names, flow: &accumulation })?;
+    let materials = read_network(repo).map_or(Vec::new(), |d| sbmm_compute::storm::materials_of(&d));
+    let storm = crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), materials: &materials, facts: crate::rain::facts(repo), gis, m: &m, s: &s, names: &names, flow: &accumulation })?;
     let mut out = build_layers(&m, &s, &names);
     let verts = |l: &Layer| l.geom.coords.len();
     let bytes = |l: &Layer| serde_json::to_string(&l.props).map_or(0, |p| p.len());
@@ -146,7 +152,8 @@ impl Check {
             Ok(b) => Some(sbmm_compute::storm::from_json(std::str::from_utf8(&b).map_err(|e| e.to_string())?)?),
             Err(_) => None,
         };
-        // (the survey's facts travel in the network's chunk)
+        // (the survey's facts, and what each conduit is made of, travel in the network's chunk)
+        let materials = file(sbmm_compute::storm::CHUNK).ok().and_then(|b| Some(sbmm_compute::storm::materials_in(std::str::from_utf8(&b).ok()?))).unwrap_or_default();
         let facts = file(sbmm_compute::storm::CHUNK).ok().and_then(|b| sbmm_compute::storm::facts_in(std::str::from_utf8(&b).ok()?));
         let Some((kstack, k, net)) = inputs(repo, stack, origin, packed)? else { return Ok(None) };
         let site = &kstack[k];
@@ -157,7 +164,7 @@ impl Check {
         let flow = crate::accum::Check::new(site, net.as_ref(), lake.as_ref(), &m, cat)?;
         let names = Names::new(net.as_ref(), gis.as_ref());
         let rain = match flow.as_ref().filter(|_| cat.layers.iter().any(|l| l.id == crate::rain::COVER)) {
-            Some(f) => crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), facts, gis: gis.as_ref(), m: &m, s: &s, names: &names, flow: f.flow() })?,
+            Some(f) => crate::rain::build(repo, &crate::rain::Site { stack: &kstack, net: net.as_ref(), materials: &materials, facts, gis: gis.as_ref(), m: &m, s: &s, names: &names, flow: f.flow() })?,
             None => None,
         };
         let built = build_layers(&m, &s, &names);

@@ -569,9 +569,9 @@ volume is split over where the water goes. It ships as one chunk (200 kB:
 the numbers, and each hydrograph thinned to the greatest of its steps so its
 peak is kept) and the verify holds the recorded numbers: 6.4 in over 978.49 ac
 at CN 82.2 is 356.69 ac-ft; Tc 54.6 / 6.5 / 27.8 min and peaks 438.9 / 427.7 /
-392.7 cfs, 1,034.8 for the site; the impoundment rises 0.82 ft to 1,337.27 and
-stays under its pipes, Frog Pond leaves through its culvert at 1,415.75, Green
-Pond holds. On the page it is a drawer across the foot of the view: a storm
+392.7 cfs, 1,034.8 for the site; the impoundment rises 1.59 ft to 1,338.04 and
+stays under its pipes, Frog Pond leaves through its culvert at 1,415.74 and
+Green Pond, which its water reaches, through its outlet at 1,394.50. On the page it is a drawer across the foot of the view: a storm
 picked, the site in three numbers, the catchments, the ponds and what became
 of each in words, where the water goes, the hydrographs as one chart, CSV.
 The land cover the curve numbers are read off is a layer of KINDS — the same
@@ -705,7 +705,8 @@ quartiles per class, and the one resistivity that best tells waste from native
 by balanced accuracy, either way round. It is the current app's `calibrate()`
 moved into the worker, held to that code to the bit: 13 holes; waste 16.6 Ω·m
 (quartiles 9.9–22.4), native 9.56 (6.68–13.1), bedrock 17.2 (11.0–29.4); waste
-above 13.8 Ω·m at 70 % — with a row a boring and a CSV. Interpreted,
+above 13.8 Ω·m at 70 %, printed beside the 79 % that depth alone scores (waste is
+what lies on top) — with a row a boring and a CSV. Interpreted,
 planning-level, and it says so. A probe opened by a click on a TEM map can be
 *pinned*: it becomes an ordinary point of the user's own carrying the depth it
 was read at, so it is in sessions, the exports and undo with nothing new (a
@@ -807,7 +808,7 @@ the worker's answers are held to the harness's recorded numbers
 **A pad on an area.** Any area's card has *Pad*: a level pad graded on it at
 the mean of the ground round its edge, its 3:1 side slopes run out to where
 they meet the ground — what it cuts, what it fills, the net to haul off or
-bring in, and the ground disturbed inside the daylight line, which is drawn
+bring in, and all the ground it changes, its daylight lines drawn
 on the view with the graded surface's contours (every fifth one named). The
 elevation and the slopes are changed in the card; *Balance* finds the
 elevation at which cut is fill (the current app's bisection on a coarsened
@@ -1109,15 +1110,29 @@ default and the golden number), a best-fit plane through its edge, its lowest
 rim point, or a level elevation typed in. The card names the base and restates
 its rows; the base chosen is kept for the visit. Ground below the base is the
 current app's "cut", so a level base above all the ground is all cut and none
-standing. *Range* asks once for the volume above each of the five bases the
-current app's range runs — three samplings of the TIN, the plane, the lowest
-rim: its low and high bracket the modelling choice, not survey error. The
+standing. *Range* asks once for what moves the answer: the volume with its edge
+moved 1 and 3 ft in and out, and the lidar's tenth of a foot over it; the five
+bases the current app's range runs are folded beside it. The
 *Cut/fill map* is the ground less the base cell by cell, red below and blue
 above on a scale symmetric to the deeper end, read under the pointer in feet;
 it is on the view only while its card is open and its box ticked, on the layer
 an overtopping's rim band uses (the one asked for last holds it). Pile 1 and
-Lot 13 agree with the current app on every base and on the range to the last
+Lot 13 agree with the current app on every base to the last
 figure (`support/volume_ref.mjs` runs the current app's own functions).
+
+**Answers put right.** Where an independent check found the current app's own
+answer wrong, the kernel stays its port and the correction is round it. A routed
+pond catches all the ground whose water meets it before any other routed pond
+(small depressions taken as full), and what leaves it runs on down the ground to
+the next: in the 25-year storm the impoundment takes 33.05 ac-ft off 84.09 ac and
+stands at 1,338.04 ft (the current app: 16.93 off 37.90, 1,337.27), and Frog
+Pond's water reaches Green Pond, which leaves through its outlet. Each pond whose
+conduit carries water says what size would carry it, and the site's peak is given
+for Type IA, Type I and a storm nested from the table's own depths. A pad's raster
+grows until its slopes have met the ground; a small or narrow area is counted
+whole; sections close at the line's end beside the corridor's own volume; and an
+area partly off the survey, partly water, or crossing itself says so in one form
+of words.
 
 **Canopy stands.** Any area's card has *Stands*: every patch of canopy 6 ft
 or taller inside it, closed by a one-cell disc and larger than 500 sq ft,

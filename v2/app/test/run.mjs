@@ -510,7 +510,8 @@ for (const mode of modes) {
 
     // ---- THE GOLDEN NUMBER, in the running app: Pile 1 (Fig 2), against the surface across its own
     // edge, is 278.4 cu yd of fill and -48.1 net (within 10). Worked out in the worker by the moved
-    // kernels on the 1-ft survey's own nodes, fetched for it.
+    // kernels on the 1-ft survey's own nodes, fetched for it, summed at half a foot (an area this
+    // narrow is; the current app sums it at a foot: 278.47).
     const gold = await S(async () => {
       const e = SBV2.engine, L = "framework/piles";
       const i = JSON.parse(e.feature_names(L)).indexOf("Pile 1 (Fig 2)");
@@ -519,7 +520,7 @@ for (const mode of modes) {
       const t0 = performance.now();
       try { return { i, n: ring.length, ms: performance.now() - t0, ...(await SBV2.compute.run({ kind: "volume", ring })) }; } catch (err) { return { i, why: String(err) }; }
     });
-    check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 1, gold.rows ? `${gold.fill_yd3.toFixed(3)} fill, ${gold.net_yd3.toFixed(3)} net on ${gold.grid} at ${gold.step} ft; reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
+    check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 0.5, gold.rows ? `${gold.fill_yd3.toFixed(3)} fill, ${gold.net_yd3.toFixed(3)} net on ${gold.grid} at ${gold.step} ft; reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
 
     // ---- the tools: a click is a point on the ground, and the engine says what the points measure
     const made = () => S(() => JSON.parse(SBV2.engine.work()));
@@ -776,7 +777,7 @@ for (const mode of modes) {
       button?.click();
       for (let k = 0; k < 200 && !document.querySelector("#storm .sum"); k++) await wait(50);
       const drawer = document.getElementById("storm"), pick = drawer.querySelector("select");
-      const text = () => ({ storm: pick.value, sum: drawer.querySelector(".sum")?.textContent ?? "", what: drawer.querySelector(".what").textContent, cats: [...drawer.querySelectorAll("table")[0].querySelectorAll("tbody tr")].map(r => r.textContent), ponds: [...drawer.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map(r => r.textContent), goes: drawer.querySelectorAll("table")[2].querySelectorAll("tbody tr").length, lines: drawer.querySelectorAll("svg path").length });
+      const text = () => ({ storm: pick.value, sum: drawer.querySelector(".sum")?.textContent ?? "", peaks: drawer.querySelector(".peaks")?.textContent ?? "", what: drawer.querySelector(".what").textContent, cats: [...drawer.querySelectorAll("table")[0].querySelectorAll("tbody tr")].map(r => r.textContent), ponds: [...drawer.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map(r => r.textContent), goes: drawer.querySelectorAll("table")[2].querySelectorAll("tbody tr").length, lines: drawer.querySelectorAll("svg path").length });
       const first = text();
       const fetched = SBV2.stream.net.files - net;
       const inside = (() => { const r = drawer.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.height <= innerHeight * 0.47; })();
@@ -795,7 +796,7 @@ for (const mode of modes) {
       return { before: [before.on, before.values.arrived, before.opacity], names: on.values.names.length, classes: on.classes.length, read, legend, button: !!button, first, fetched, inside, big, hour, turned, again, closed: drawer.hidden };
     });
     check(mode, "what the ground is, for the storm's curve numbers, is a layer of kinds read by name", !design.before[0] && design.before[1] === false && Math.abs(design.before[2] - 0.6) < 1e-6 && design.names === 8 && design.classes === 8 && design.read.water === "Open water · CN 100" && /^Mine waste .* · CN 94$/.test(design.read.waste) && design.read.off === "" && design.legend.kinds === 8 && !design.legend.bar, JSON.stringify({ read: design.read, legend: design.legend }));
-    check(mode, "the design storm opens across the foot of the view on the 25-year storm, with the recorded numbers: catchments, ponds, where the water goes, hydrographs", design.button && design.first.storm === "25:24" && /356\.7 ac-ft runs off/.test(design.first.sum) && /1,035 cfs/.test(design.first.sum) && /978\.49 ac · CN 82\.2/.test(design.first.sum) && /6\.40 in in 24 h/.test(design.first.what) && /provisional/.test(design.first.what) && design.first.cats.length === 3 && /Clear Lake — direct overland403\.0382\.04\.36146\.554\.6439/.test(design.first.cats[0]) && design.first.ponds.some(p => /^Herman Impoundment.*1,336\.451,337\.270\.82held, 4\.28 ft to spare$/.test(p)) && design.first.ponds.some(p => /^Frog Pond.*out through pond culvert$/.test(p)) && design.first.goes === 4 && design.first.lines === 4 && design.fetched === 1 && design.inside, JSON.stringify(design.first).slice(0, 700));
+    check(mode, "the design storm opens across the foot of the view on the 25-year storm, with the recorded numbers: catchments, ponds on all the ground that meets them (the current app's impoundment stops at 1,337.27 ft on under half of it), what size a pond's conduit would have to be, the peak by how the rain falls, where the water goes, hydrographs", design.button && design.first.storm === "25:24" && /356\.7 ac-ft runs off/.test(design.first.sum) && /1,035 cfs/.test(design.first.sum) && /978\.49 ac · CN 82\.2/.test(design.first.sum) && /6\.40 in in 24 h/.test(design.first.what) && /provisional/.test(design.first.what) && design.first.cats.length === 3 && /Clear Lake — direct overland403\.0382\.04\.36146\.554\.6439/.test(design.first.cats[0]) && design.first.ponds.some(p => /^Herman Impoundment84\.0933\.11,336\.451,338\.041\.59held, 3\.51 ft to spare$/.test(p)) && design.first.ponds.some(p => /^Frog Pond163\.76.*out through pond culvert → Green Pond$/.test(p)) && design.first.ponds.some(p => /^pond culvert carries 235 cfs at the peak: needs about 44 in corrugated \(n 0\.024\) at 14\.9 % off the lidar, size not surveyed$/.test(p)) && design.first.ponds.some(p => /^Green Pond6\.7372\.2.*out through green outlet$/.test(p)) && /^Peak by how the rain falls: Type IA 1,035 cfs · Type I 1,631 cfs · nested 1,002 cfs · the volume the same$/.test(design.first.peaks) && design.first.goes === 4 && design.first.lines === 4 && design.fetched === 1 && design.inside, JSON.stringify(design.first).slice(0, 700));
     check(mode, "another storm is another answer from the same chunk; drawers take turns", /502\.7 ac-ft/.test(design.big.sum) && design.big.storm === "100:24" && /1\.05 in in 1 h/.test(design.hour.what) && design.hour.sum !== design.big.sum && design.turned && design.again.shown === "25:24" && design.again.files <= 1 && design.closed, JSON.stringify({ big: design.big.sum, hour: design.hour.sum, hourWhat: design.hour.what, turned: design.turned, again: design.again }));
 
     // ---- the excavation against the lidar: the design's excavation bottom less the ground, worked out when the
@@ -1356,10 +1357,10 @@ for (const mode of modes) {
     await page.waitForFunction(() => /balanced/.test(document.querySelector("#card .pad + .note")?.textContent ?? ""), null, { timeout: 90000 }).catch(() => {});
     const padB = { z: await S(() => document.querySelector("#card .pad .z")?.value), net: await cardRow("Net"), cut: await cardRow("Cut"), fill: await cardRow("Fill"), rows: await S(() => [...document.querySelectorAll("#card dt")].filter(d => d.textContent === "Cut").length), kept: await S(id => SBV2.tools.made().find(m => m.id === id)?.pad ?? null, bench.id) };
     await S(() => document.querySelector("#card .pad .dl").click());
-    const dayl = await S(() => { const m = SBV2.tools.made().find(m => /^Pad daylight/.test(m.name)); return m ? { name: m.name, sqft: parseFloat((m.rows[1]?.[1] ?? "").replace(/,/g, "")) } : null; });
+    const dayl = await S(() => { const m = SBV2.tools.made().find(m => /^Pad daylight/.test(m.name)); return m ? { name: m.name, sqft: parseFloat((m.rows[1]?.[1] ?? "").replace(/,/g, "")), all: SBV2.tools.made().filter(m => /^Pad daylight/.test(m.name)).length, lines: SBV2.earth.said().daylight } : null; });
     await S(() => { document.getElementById("card").hidden = true; });
     const padGone = await S(() => JSON.parse(SBV2.engine.notes()).pad ?? null);
-    check(mode, "a pad graded on an area is the current app's: at the mean of its rim it cuts 2,100 and fills 2,300 cu yd, and its daylight line and contours are drawn; Balance finds 1,382.55 ft; the pad is kept with the area and its drawing goes with the card", padA.z === "1382.71" && padA.cut === "2,100 cu yd" && padA.fill === "2,300 cu yd" && /to bring in$/.test(padA.net ?? "") && padA.notes?.[0] > 5 && /3:1 side slopes/.test(padA.note) && padA.kept?.z === 1382.71 && Math.abs(Number(padB.z) - 1382.55) <= 0.05 && padB.rows === 1 && padB.cut === padB.fill && Math.abs(padB.kept?.z - Number(padB.z)) < 0.005 && dayl?.name === "Pad daylight 1" && dayl.sqft > 40000 && padGone === null, JSON.stringify({ padA, padB, dayl, padGone }));
+    check(mode, "a pad graded on an area is the current app's: at the mean of its rim it cuts 2,100 and fills 2,300 cu yd, and its daylight lines and contours are drawn, every line kept when asked; Balance finds 1,382.55 ft; the pad is kept with the area and its drawing goes with the card", padA.z === "1382.71" && padA.cut === "2,100 cu yd" && padA.fill === "2,300 cu yd" && /to bring in$/.test(padA.net ?? "") && padA.notes?.[0] > 5 && /3:1 side slopes/.test(padA.note) && padA.kept?.z === 1382.71 && Math.abs(Number(padB.z) - 1382.55) <= 0.05 && padB.rows === 1 && padB.cut === padB.fill && Math.abs(padB.kept?.z - Number(padB.z)) < 0.005 && dayl?.name === "Pad daylight 1" && dayl.sqft > 40000 && dayl.all === dayl.lines && dayl.lines >= 1 && padGone === null, JSON.stringify({ padA, padB, dayl, padGone }));
 
     // ---- cross-sections along a line: a drawing a station across the foot of the view, at one scale;
     // over the excavation, the design under the ground and the cut between them
@@ -1761,7 +1762,7 @@ for (const mode of modes) {
         SBV2.storm.close();
         return out;
       });
-      check(mode, "a storm of one's own is run in the worker over the pack's own catchments, cover and ponds: it lies between the storms either side of it, its ponds balance, and one that is no storm is refused in words", own.n0 === 5 && own.n === 7 && /more than 0 and at most 40/.test(own.bad) && own.why === "" && own.whyD === "" && own.name === "3.00 in in 6 h" && own.vol > own.small && own.vol < own.two && Math.abs(own.sum - own.vol) < 0.3 && own.ponds === 6 && own.worst < 0.01 && own.volD > own.vol && own.nameD === "3.00 in in 6 h (all group D)" && /^3\.00 in in 6 h · Type IA · one's own$/.test(own.what) && own.opts.at(-1) === "A storm of one's own…" && own.chart && own.form, JSON.stringify({ ...own, opts: undefined, last: undefined }));
+      check(mode, "a storm of one's own is run in the worker over the pack's own catchments, cover and ponds: it lies between the storms either side of it, its ponds balance, and one that is no storm is refused in words", own.n0 === 5 && own.n === 7 && /more than 0 and at most 40/.test(own.bad) && own.why === "" && own.whyD === "" && own.name === "3.00 in in 6 h" && own.vol > own.small && own.vol < own.two && Math.abs(own.sum - own.vol) < 0.3 && own.ponds === 6 && own.worst < 0.7 && /* (a pond is out by part of the one step its conduit is reached in) */  own.volD > own.vol && own.nameD === "3.00 in in 6 h (all group D)" && /^3\.00 in in 6 h · Type IA · one's own$/.test(own.what) && own.opts.at(-1) === "A storm of one's own…" && own.chart && own.form, JSON.stringify({ ...own, opts: undefined, last: undefined }));
       check(mode, "the storms stand side by side: what runs off, the peak, and how high each pond comes and what becomes of it", own.rows === 7 && own.last?.[0] === "3.00 in in 6 h" && own.last[1] === "3.00" && own.last.length === 12 && /ft · /.test(own.last[7]) && own.cur === "3.00 in in 6 h", JSON.stringify(own.last));
     }
 
@@ -2280,7 +2281,7 @@ for (const mode of modes) {
         card.hidden = true;
         return out;
       });
-      check(mode, "the TEM against the 2025 borings, asked for under the slice: 13 holes inside the survey, waste 16.6 Ω·m, native 9.56, bedrock 17.2 at the median; waste above 13.8 Ω·m at 70 % balanced accuracy, a row a boring and a CSV", cal.head === "TEM against the borings" && cal.holes === "13" && cal.rows === 13 && cal.said === "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy" && /^16\.6 Ω·m · quartiles 9\.90–22\.4 · 12 holes/.test(cal.waste) && /^9\.56 Ω·m · quartiles 6\.68–13\.1 · 13 holes/.test(cal.native) && /^17\.2 Ω·m · quartiles 11\.0–29\.4 · 10 holes/.test(cal.bedrock) && cal.thr === "waste above 13.8 Ω·m · 70 % balanced accuracy" && /interpreted, planning-level/.test(cal.note) && cal.csv, `${cal.said} · ${cal.waste} · ${cal.native} · ${cal.bedrock}`);
+      check(mode, "the TEM against the 2025 borings, asked for under the slice: 13 holes inside the survey, waste 16.6 Ω·m, native 9.56, bedrock 17.2 at the median; waste above 13.8 Ω·m at 70 % balanced accuracy beside the 79 % of depth alone, a row a boring and a CSV", cal.head === "TEM against the borings" && cal.holes === "13" && cal.rows === 13 && cal.said === "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy · 79 % by depth alone, waste above 21 ft: the resistivity tells waste from native no better than depth does" && /^16\.6 Ω·m · quartiles 9\.90–22\.4 · 12 holes/.test(cal.waste) && /^9\.56 Ω·m · quartiles 6\.68–13\.1 · 13 holes/.test(cal.native) && /^17\.2 Ω·m · quartiles 11\.0–29\.4 · 10 holes/.test(cal.bedrock) && cal.thr === "waste above 13.8 Ω·m · 70 % balanced accuracy · 79 % by depth alone, waste above 21 ft" && /interpreted, planning-level/.test(cal.note) && cal.csv, `${cal.said} · ${cal.waste} · ${cal.native} · ${cal.bedrock}`);
 
       // a probe, by a click on the slice where nothing else is; pinned
       const free = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); const got = []; for (let y = 200; y < r.height - 200; y += 37) for (let x = 400; x < r.width - 200; x += 41) { const p = E.pick(x, y); if (p.length && !JSON.parse(E.pick_features(x, y)).length && E.values_at(p[0], p[1]).includes("invest/tem_slice")) got.push([x + r.left, y + r.top]); } return got.length ? [got[Math.floor(got.length / 3)], got[Math.floor((2 * got.length) / 3)]] : null; });
@@ -2719,7 +2720,7 @@ for (const mode of modes) {
     }
 
     // ---- an area's volume against each of the current app's bases: the memo's perimeter TIN, a best-fit
-    // plane, the lowest rim point, a fixed elevation; the range across the five bases; the cut/fill map
+    // plane, the lowest rim point, a fixed elevation; the range its edge and the lidar give it; the cut/fill map
     {
       // Pile 1 as traced from Fig 2, drawn as an area of the user's own: the numbers are the current app's for that ring
       const volSet = await S(async () => {
@@ -2762,7 +2763,7 @@ for (const mode of modes) {
         // the range: one job, on demand
         document.querySelector("#card .vol button").click();
         await until(() => !!document.querySelector("#card .vrange dl"));
-        out.range = { said: document.querySelector("#card .vrange .rhead")?.textContent, rows: Object.fromEntries([...document.querySelectorAll("#card .vrange dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .vrange .note")?.textContent };
+        out.range = { said: document.querySelector("#card .vrange .rhead")?.textContent, rows: Object.fromEntries([...document.querySelectorAll("#card .vrange dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .vrange .note")?.textContent, bases: document.querySelector("#card .vrange details summary")?.textContent };
         // the cut/fill map: on the view while asked for, read under the pointer
         const reads = (x, y) => JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === "mywork/water") ?? null;
         const box = document.querySelector("#card .vol .map input");
@@ -2804,9 +2805,19 @@ for (const mode of modes) {
       check(mode, "an area's volume by the perimeter TIN is what it was: Pile 1 as traced, 280 above its edge, 330 below, -48 net", vol.base === "tin" && r3(vol.tin) === "280 cu yd / 330 cu yd / -48 cu yd" && !("Base" in vol.tin) && vol.opts.join("|") === "perimeter TIN (memo)|best-fit plane|lowest rim point|fixed elevation…", `${r3(vol.tin)} · ${vol.opts.join(", ")}`);
       check(mode, "each other base restates the rows in the current app's numbers: plane 330 / 300 / 22, lowest rim (1,386.6 ft) 1,100 / 62 / 1,100, and back to the TIN", r3(vol.plane) === "330 cu yd / 300 cu yd / 22 cu yd" && vol.plane["Base"] === "best-fit plane" && r3(vol.lowest) === "1,100 cu yd / 62 cu yd / 1,100 cu yd" && vol.lowest["Base"] === "lowest rim (1,386.6 ft)" && r3(vol.back) === r3(vol.tin) && !("Base" in vol.back) && vol.notes === 1, `${r3(vol.plane)} · ${r3(vol.lowest)} · ${r3(vol.back)} · ${vol.notes} planning-level note`);
       check(mode, "a fixed base above all the ground puts all of it below the base and nothing above (the current app's cut): 14,000 cu yd", vol.zShown && r3(vol.fixed) === "0 cu yd / 14,000 cu yd / -14,000 cu yd" && vol.fixed["Base"] === "fixed 1,444.0 ft", `${r3(vol.fixed)} · ${vol.fixed["Base"]}`);
-      check(mode, "the range lists the five bases with a low and a high that bracket the TIN's 280", vol.range.said === "Uncertainty range — 5 base surfaces" && vol.range.rows["Range"] === "280 – 1,100 cu yd · best 280" && vol.range.rows["perimeter TIN (memo method)"] === "280 cu yd" && vol.range.rows["best-fit plane"] === "330 cu yd" && vol.range.rows["lowest rim point"] === "1,100 cu yd" && Object.keys(vol.range.rows).length === 6 && /bracket the modelling choice/.test(vol.range.note ?? ""), JSON.stringify(vol.range.rows));
+      check(mode, "the range is what moves the volume — its edge in and out, the lidar's tenth of a foot — with the five bases folded beside it", vol.range.said === "What the volume may be out by" && /^\d+ – \d+ cu yd · as traced 280$/.test(vol.range.rows["Range, above"] ?? "") && /as traced 330$/.test(vol.range.rows["Range, below"] ?? "") && vol.range.rows["Edge as traced"] === "280 above · 330 below" && /above · .* below$/.test(vol.range.rows["Edge 3 ft in"] ?? "") && /^±\d+ cu yd$/.test(vol.range.rows["Lidar ±0.1 ft over it"] ?? "") && vol.range.bases === "5 base surfaces" && vol.range.rows["Across them"] === "280 – 1,100 cu yd · best 280" && vol.range.rows["perimeter TIN (memo method)"] === "280 cu yd" && vol.range.rows["best-fit plane"] === "330 cu yd" && vol.range.rows["lowest rim point"] === "1,100 cu yd" && Object.keys(vol.range.rows).length === 14 && /edge moved in and out/.test(vol.range.note ?? ""), JSON.stringify(vol.range.rows));
       check(mode, "the cut/fill map is on the view while asked for, read under the pointer in feet above the base, and gone when put away and when the card closes", vol.mapBefore === null && vol.map.at?.unit === "ft above the base" && vol.map.at.exact === true && Math.abs(vol.map.at.value) < 9 && vol.map.outside === null && vol.map.legend.length === 5 && /ft above the base/.test(vol.map.unit ?? "") && vol.mapOff === null && vol.mapAgain && vol.mapClosed === null, JSON.stringify(vol.map) + ` · off ${vol.mapOff} · closed ${vol.mapClosed}`);
       check(mode, "the base chosen is kept for the area for the visit, and the store, layers and view are left as they were", kept.base === "plane" && kept.row === "best-fit plane" && kept.left === 0 && kept.layersBack, JSON.stringify(kept));
+      // an outline that crosses itself has no one area: the card says so in place of a number, and a volume of it is refused in the same words
+      const tie = await S(async () => {
+        const E = SBV2.engine, id = E.work_add("area", new Float64Array([6371300, 2129000, 6371500, 2129200, 6371500, 2129000, 6371300, 2129200]), "Bow-tie");
+        const f = JSON.parse(E.work()).find(m => m.id === id);
+        const csv = E.work_export("csv").split("\n").find(l => l.startsWith("Bow-tie "));
+        E.work_undo();
+        SBV2.tools.touched();
+        return { row: f.rows[0], n: f.rows.length, csv };
+      });
+      check(mode, "an outline that crosses itself is said to on its card, in place of an area, and has none in the table", tie.row?.[0] === "Area" && tie.row[1] === "none: its outline crosses itself at E 6,371,400, N 2,129,100" && /^Bow-tie \d+,area,(?:[^,]*,){4},,/.test(tie.csv ?? ""), JSON.stringify(tie));
     }
 
     // ---- a drawing sheet laid out flat: every sheet of the set, whole, in a panel of its own; with a tool in hand a

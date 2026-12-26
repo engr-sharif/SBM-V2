@@ -106,6 +106,41 @@ pub struct BuiltVolume {
     pub n_perim: usize,
 }
 
+/// How many cells an area is at least across, on average, when all of it is
+/// counted ([`build_volume_job_whole`]): then a whole row of cells miscounted
+/// along one side is under one part in a hundred.
+const ACROSS: f64 = 50.0;
+
+/// [`build_volume_job`], counting ALL of the footprint. The current app rounds
+/// the number of cells across the footprint's box DOWN, so a last part of a
+/// cell is never looked at, and it never steps finer than the ground's grid: a
+/// 21-ft square on the 2-ft grid is summed over 20 x 20 ft, 9 % short, and a
+/// narrow strip can be a whole cell of its width short. Here the cells cover the
+/// box, and where the footprint is few cells across it is summed finer than the
+/// grid (the ground between nodes is the grid's own bilinear). The base — the
+/// perimeter's samples and what is stretched across them — is the current app's.
+pub fn build_volume_job_whole(stack: &[Grid], pts: &[[f64; 2]], mode: BaseMode, perim_mul: f64) -> Option<BuiltVolume> {
+    let mut b = build_volume_job(stack, pts, mode, perim_mul)?;
+    let (mut bx1, mut by1, mut around, mut twice) = (f64::NEG_INFINITY, f64::NEG_INFINITY, 0f64, 0f64);
+    for (i, p) in pts.iter().enumerate() {
+        let q = pts[(i + 1) % pts.len()];
+        bx1 = bx1.max(p[0]);
+        by1 = by1.max(p[1]);
+        around += hypot(q[0] - p[0], q[1] - p[1]);
+        twice += (p[0] - pts[0][0]) * (q[1] - pts[0][1]) - (q[0] - pts[0][0]) * (p[1] - pts[0][1]);
+    }
+    let (w, h) = (bx1 - b.job.bx0, by1 - b.job.by0);
+    // an area over half its perimeter: how wide it is, on average
+    let wide = twice.abs() / around;
+    let mut step = b.step;
+    while wide / step < ACROSS && (w / (step / 2.0)) * (h / (step / 2.0)) <= 400000.0 { step /= 2.0; }
+    let cells = |v: f64| ((v / step - 1e-9).ceil() as usize).max(1);
+    b.step = step;
+    b.job.step = step;
+    (b.job.nx, b.job.ny) = (cells(w), cells(h));
+    Some(b)
+}
+
 /// `buildVolumeJob(pts, {baseMode, perimMul})` as `test/kernels.mjs` and
 /// `js/tools.js` build it. `None` when fewer than six perimeter samples have
 /// ground under them (the app refuses those).

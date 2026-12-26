@@ -13,7 +13,7 @@
 
 use sbmm_core::catalog::Class;
 use sbmm_core::layer::{class, col, num, obj, st, stroke, Layer, J};
-use sbmm_kernels::drainage::{drainage, DrainConduit, DrainageJob, DrainageResult, SinkKind};
+use sbmm_kernels::drainage::{drainage, DrainConduit, DrainageJob, DrainageResult, Held, Hold, SinkKind};
 use sbmm_kernels::geom::ring_area;
 use sbmm_kernels::network::Network;
 use sbmm_kernels::{js_round, js_to_fixed, point_in_poly};
@@ -175,6 +175,20 @@ impl Run {
         #[cfg(target_arch = "wasm32")]
         let secs = 0.0;
         Run { r, cds, links, cell: grid.cell, w: grid.sw, h: grid.sh, secs }
+    }
+    /// The same ground and conduits asked once more, with some of its ponds held:
+    /// which of them each cell's water meets first, and where what they let out
+    /// goes next. None with nothing to hold.
+    pub fn held(&self, grid: &sbmm_kernels::Grid, net: Option<&Network>, hold: &[Hold]) -> Option<Held> {
+        let mut job = DrainageJob::new(grid);
+        job.conduits = self.cds.clone();
+        job.capture_ft = net.map_or(sbmm_kernels::network::CAPTURE_FT, |n| n.capture_ft);
+        job.min_pond_depth = MIN_POND_FT;
+        job.stride = self.r.stride;
+        // (no outlines, no longest ways to the outlets: those are the map's own, and are in hand)
+        (job.longest, job.max_polys, job.max_ponds) = (false, 0, 0);
+        job.hold = hold.to_vec();
+        drainage(&job).held
     }
     pub fn a2(&self) -> f64 {
         self.cell * self.cell
@@ -886,7 +900,7 @@ mod tests {
     }
 
     fn empty() -> DrainageResult {
-        DrainageResult { cell: 2.0, stride: 1, dw: 1, dh: 1, x0: 0.0, y0: 0.0, ponds_total: 0, loops: 0, flats: 0, pond_sinks: 0, surveyed: 0, n_sinks: 4, loop_sample: Vec::new(), sinks: Vec::new(), ponds: Vec::new(), inlets: Vec::new(), labels: vec![0], first: vec![0] }
+        DrainageResult { cell: 2.0, stride: 1, dw: 1, dh: 1, x0: 0.0, y0: 0.0, ponds_total: 0, loops: 0, flats: 0, pond_sinks: 0, surveyed: 0, n_sinks: 4, loop_sample: Vec::new(), sinks: Vec::new(), ponds: Vec::new(), inlets: Vec::new(), labels: vec![0], first: vec![0], held: None }
     }
 
     #[test]

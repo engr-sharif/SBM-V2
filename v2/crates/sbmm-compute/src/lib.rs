@@ -11,6 +11,7 @@
 //! [`Host`] is plain Rust and is tested natively against the real pack. The
 //! wasm face at the bottom is a few lines over it.
 
+mod area;
 pub mod contour;
 pub mod discharge;
 pub mod drainmap;
@@ -27,7 +28,7 @@ use sbmm_core::pack::Manifest;
 use sbmm_core::surface::{Listed, Surface, INDEX};
 use sbmm_core::survey::{Survey, Window};
 use sbmm_core::work::coord_text;
-use sbmm_kernels::job::{build_volume_job, BaseMode};
+use sbmm_kernels::job::{build_volume_job_whole, BaseMode};
 use sbmm_kernels::network::Network;
 use sbmm_kernels::overtop::{self, AnalyseOptions, Analysis, OvertopReason, Seed, SurveyFacts};
 use sbmm_kernels::trace::{Trace, TraceOptions, Tracer, HALF_COARSE, HALF_FINE};
@@ -110,7 +111,7 @@ enum Job {
     /// The ground that drains through a point.
     Catchment { x: f64, y: f64 },
     /// A graded pad on an area: its cut and fill, and where its slopes meet the ground.
-    Pad { ask: earth::PadAsk, solved: Option<(f64, u32)> },
+    Pad { ask: earth::PadAsk, solved: Option<(f64, u32)>, out: Option<f64> },
     /// Cross-sections along a line.
     Sections { align: Vec<[f64; 2]>, interval: f64, width: f64 },
     /// What each storm conduit can carry flowing full, or what is not yet
@@ -364,10 +365,10 @@ const RANGE_METHODS: [(&str, BaseMode, f64, bool); 5] = [
 /// js/tools.js `volumeRange`: the volume ABOVE each base (the low and high
 /// bracket the modelling choice, not survey error); a base that cannot be
 /// built, or integrates nothing, is left out, as there.
-fn volume_range(stack: &[Grid], ring: &[[f64; 2]]) -> Value {
+fn volume_bases(stack: &[Grid], ring: &[[f64; 2]]) -> Value {
     let mut methods = Vec::new();
     for (label, mode, mul, best) in RANGE_METHODS {
-        let Some(b) = build_volume_job(stack, ring, mode, mul) else { continue };
+        let Some(b) = build_volume_job_whole(stack, ring, mode, mul) else { continue };
         let r = sbmm_kernels::volume::volume(&b.job);
         let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
         if fill.is_finite() {
@@ -381,11 +382,104 @@ fn volume_range(stack: &[Grid], ring: &[[f64; 2]]) -> Value {
     let (lo, hi) = fills.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
     let best = methods.iter().find(|m| m["best"] == true).unwrap_or(&methods[0])["fill_yd3"].as_f64().unwrap_or(lo);
     json!({
-        "said": format!("Uncertainty range — {} base surfaces", methods.len()),
-        "row": ["Range", format!("{} – {} cu yd · best {}", two_figures(lo), two_figures(hi), two_figures(best))],
+        "said": format!("{} base surfaces", methods.len()),
+        "row": ["Across them", format!("{} – {} cu yd · best {}", two_figures(lo), two_figures(hi), two_figures(best))],
         "rows": methods.iter().map(|m| json!([m["label"], format!("{} cu yd", two_figures(m["fill_yd3"].as_f64().unwrap_or(0.0)))])).collect::<Vec<_>>(),
         "low_yd3": lo, "best_yd3": best, "high_yd3": hi, "methods": methods,
         "note": "cu yd above the base · low and high bracket the modelling choice, not survey error",
+    })
+}
+
+/// How far the edge is moved, feet: a toe picked off a photograph or a slope is good to a foot or a few.
+const EDGE_MOVES: [f64; 4] = [-3.0, -1.0, 1.0, 3.0];
+/// The lidar's own height over an area, feet, either way.
+const LIDAR_FT: f64 = 0.1;
+
+/// A ring with its edge moved out `d` feet (in, for less than nothing): the
+/// line that far from its edge, traced off the distance itself, so a corner is
+/// rounded and a narrow place closes up rather than crossing over. More than
+/// one ring where it comes apart; none where nothing is left.
+fn moved_edge(ring: &[[f64; 2]], d: f64) -> Vec<Vec<[f64; 2]>> {
+    let b = earth::bbox_of(ring);
+    let out = d.max(0.0) + 4.0;
+    let (w, h) = (b[2] - b[0] + 2.0 * out, b[3] - b[1] + 2.0 * out);
+    let cell = (w * h / 160_000.0).sqrt().max(0.5);
+    let (nx, ny) = ((w / cell).ceil() as usize + 1, (h / cell).ceil() as usize + 1);
+    // about the box's corner: a 32-bit float holds a State Plane foot only to a half
+    let at: Vec<[f64; 2]> = ring.iter().map(|p| [p[0] - b[0] + out, p[1] - b[1] + out]).collect();
+    let mut z = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = (i as f64 * cell, j as f64 * cell);
+            let far = (0..at.len())
+                .map(|k| {
+                    let (p, q) = (at[k], at[(k + 1) % at.len()]);
+                    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                    let l2 = dx * dx + dy * dy;
+                    let t = if l2 > 0.0 { (((x - p[0]) * dx + (y - p[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    (x - p[0] - t * dx).powi(2) + (y - p[1] - t * dy).powi(2)
+                })
+                .fold(f64::INFINITY, f64::min)
+                .sqrt();
+            z.push(if sbmm_kernels::point_in_poly(x, y, &at) { -far } else { far } as f32);
+        }
+    }
+    sbmm_kernels::geom::march_one(&z, nx, ny, cell, 0.0, 0.0, d, cell * 0.1)
+        .into_iter()
+        .filter_map(|mut l| {
+            if l.first() == l.last() {
+                l.pop();
+            }
+            (l.len() >= 3 && sbmm_kernels::geom::ring_area(&l) > 4.0 * cell * cell).then(|| l.iter().map(|p| [p[0] + b[0] - out, p[1] + b[1] - out]).collect())
+        })
+        .collect()
+}
+
+/// What a volume may be out by, from what moves it most: where its edge was
+/// traced (the same volume with the edge moved in and out by a foot and by
+/// three) and the lidar's own height over it. Not the choice of base, which is
+/// what the current app's range runs (`bases` beside this): on a pile that is a
+/// question about method, where the toe is a question about the ground.
+fn volume_range(stack: &[Grid], ring: &[[f64; 2]], mode: BaseMode, fill: f64, cut: f64, area_ft2: f64) -> Value {
+    // above and below, each with its edge moved: None where moving it in leaves nothing
+    let sides: Vec<(f64, Option<[f64; 2]>)> = EDGE_MOVES
+        .iter()
+        .map(|&d| {
+            let v: Vec<[f64; 2]> = moved_edge(ring, d).iter().filter_map(|r| build_volume_job_whole(stack, r, mode, 1.0)).map(|b| sbmm_kernels::volume::volume(&b.job)).map(|r| [r.fill / 27.0, r.cut / 27.0]).collect();
+            (d, (!v.is_empty()).then(|| v.iter().fold([0.0, 0.0], |a, b| [a[0] + b[0], a[1] + b[1]])))
+        })
+        .collect();
+    let lidar = area_ft2 * LIDAR_FT / 27.0;
+    let best = [fill, cut];
+    let of = |k: usize| -> (f64, f64) {
+        let (lo, hi) = sides.iter().filter_map(|s| s.1).fold((best[k], best[k]), |(a, b), v| (a.min(v[k]), b.max(v[k])));
+        ((lo - lidar).max(0.0), hi + lidar)
+    };
+    // both are said where there are both: a pile has ground above its edge, a pit below it, and broken ground each
+    let there = |k: usize| best[k] > 0.01 * (fill + cut) && best[k] >= 0.05;
+    let said = |k: usize| { let (lo, hi) = of(k); format!("{} – {} cu yd · as traced {}", two_figures(lo), two_figures(hi), two_figures(best[k])) };
+    let pair = |v: [f64; 2]| (0..2).filter(|k| there(*k)).map(|k| format!("{} {}", two_figures(v[k]), ["above", "below"][k])).collect::<Vec<_>>().join(" · ");
+    let mut rows: Vec<[String; 2]> = Vec::new();
+    if there(0) && there(1) {
+        rows.push(["Range, below".into(), said(1)]);
+    }
+    for (d, v) in &sides {
+        if *d > 0.0 && rows.last().is_none_or(|r| r[0].ends_with("in")) {
+            rows.push(["Edge as traced".into(), pair(best)]);
+        }
+        rows.push([format!("Edge {} ft {}", d.abs(), if *d < 0.0 { "in" } else { "out" }), v.map_or("nothing left".into(), pair)]);
+    }
+    rows.push([format!("Lidar ±{LIDAR_FT} ft over it"), format!("±{} cu yd", two_figures(lidar))]);
+    let k = if there(0) || !there(1) { 0 } else { 1 };
+    let (lo, hi) = of(k);
+    let headline = ["Range, above", "Range, below"][k];
+    json!({
+        "said": "What the volume may be out by",
+        "row": [headline, said(k)],
+        "rows": rows, "low_yd3": lo, "best_yd3": best[k], "high_yd3": hi, "lidar_yd3": lidar,
+        "edge": sides.iter().map(|(d, v)| json!({ "ft": d, "fill_yd3": v.map(|v| v[0]), "cut_yd3": v.map(|v| v[1]) })).collect::<Vec<_>>(),
+        "note": "cu yd · the edge moved in and out 1 and 3 ft, and the lidar's ±0.1 ft on top",
+        "bases": volume_bases(stack, ring),
     })
 }
 
@@ -673,7 +767,7 @@ impl Host {
             Some("storm") => Job::Storm { ask: j.clone() },
             Some("contours") => Job::Contours(contour::Ask::from_json(&j)?),
             Some("stands") => Job::Stands { ring: j["ring"].as_array().map(|a| a.iter().map(|p| [p[0].as_f64().unwrap_or(f64::NAN), p[1].as_f64().unwrap_or(f64::NAN)]).collect()).unwrap_or_default() },
-            Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
+            Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None, out: None },
             Some("sections") => {
                 let align: Vec<[f64; 2]> = j["align"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 if align.len() < 2 || align.iter().flatten().any(|v| !v.is_finite()) {
@@ -784,7 +878,11 @@ impl Host {
             return Ok(None);
         }
         let a = r.int_cell * r.int_cell;
+        // (a place counts where the surface has a height and the ground has too)
+        let on = area::nodes(x0, y0, h.cell, nx, ny, |i, j| !z[j * nx + i].is_nan());
+        let share = area::share(ring, |x, y| on(x, y) && !sbmm_kernels::elev_of(&stack, x, y).is_nan());
         Ok(Some(json!({
+            "share": share,
             "id": s.id, "label": s.label, "note": s.note,
             "cut_yd3": r.cut_ft3 / 27.0, "fill_yd3": r.fill_ft3 / 27.0,
             "changed_ft2": r.n_changed as f64 * a, "compared_ft2": r.n as f64 * a,
@@ -983,7 +1081,7 @@ impl Host {
             Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
             Job::Discharge(ask) => self.discharge(ask),
             Job::Catchment { x, y } => self.catchment_of(*x, *y),
-            Job::Pad { ask, solved } => self.pad(ask, solved),
+            Job::Pad { ask, solved, out } => self.pad(ask, solved, out),
             Job::Pipes { broken } => {
                 if let Err(step) = self.network() {
                     return step;
@@ -1024,6 +1122,13 @@ impl Host {
                     b1 = [b1[0].max(p[0]), b1[1].max(p[1])];
                 }
                 let foot = [b0[0], b0[1], b1[0], b1[1]];
+                if let Some(step) = area::refuse(ring) {
+                    return step;
+                }
+                let water = match self.water_row(ring) {
+                    Ok(w) => w,
+                    Err(step) => return step,
+                };
                 // the design surfaces the area lies on, where the pack has any: listed, then their heights
                 if let Err(step) = self.surfaces() {
                     return step;
@@ -1058,7 +1163,7 @@ impl Host {
                     VolBase::Lowest => BaseMode::Lowest,
                     VolBase::Fixed(z) => BaseMode::Fixed(z.unwrap_or(f64::NAN)),
                 };
-                let Some(built) = build_volume_job(&stack, ring, mode, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
+                let Some(built) = build_volume_job_whole(&stack, ring, mode, 1.0) else { return Step::Fail("too little surveyed ground on its edge".into()) };
                 let r = sbmm_kernels::volume::volume(&built.job);
                 let (fill, cut) = (r.fill / 27.0, r.cut / 27.0);
                 // the base the job built: the lowest rim point is read off the perimeter it sampled
@@ -1096,9 +1201,12 @@ impl Host {
                     }
                 };
                 let base_json = json!({ "mode": base.name(), "label": base.label(base_z), "z": base_z });
-                let range_json = if *range { volume_range(&stack, ring) } else { Value::Null };
+                let range_json = if *range { volume_range(&stack, ring, mode, fill, cut, r.n as f64 * built.step * built.step) } else { Value::Null };
                 let map_json = if *map { cut_fill_map(&r, &built.job) } else { Value::Null };
                 let (step_ft, n_perim, n_in) = (built.step, built.n_perim, r.n);
+                // how much of it that was read over, and whether any of it is water
+                rows.extend(area::ground_row(ring, &stack));
+                rows.extend(water);
                 // and against each design surface it lies on: what is dug, and filled, to reach it
                 let ring = ring.clone();
                 let mut design = Vec::new();
@@ -1117,6 +1225,7 @@ impl Host {
                     if f("fill_yd3") >= 0.05 {
                         rows.push([format!("Fill to the {name}"), format!("{} cu yd", two_figures(f("fill_yd3")))]);
                     }
+                    rows.extend(area::part_row(f("share"), "no design surface").map(|r| ["Compared over".to_string(), r[1].clone()]));
                     note.push_str(&format!(" · {name}: {}, compared at {} ft", v["note"].as_str().unwrap_or(""), coord_text(f("cell"))));
                 }
                 Step::Done(json!({
@@ -1310,6 +1419,27 @@ impl Host {
 }
 
 // ---------------------------------------------------------------- the wasm face
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edge_moved_out_and_in_is_that_far_from_the_edge_it_was() {
+        let area = |r: &[Vec<[f64; 2]>]| r.iter().map(|p| sbmm_core::draft::signed_area(&p.iter().map(|q| [q[0] - 6_371_000.0, q[1] - 2_128_000.0]).collect::<Vec<_>>()).abs()).sum::<f64>();
+        let sq = |w: f64, h: f64| vec![[6_371_000.0, 2_128_000.0], [6_371_000.0 + w, 2_128_000.0], [6_371_000.0 + w, 2_128_000.0 + h], [6_371_000.0, 2_128_000.0 + h]];
+        // a square moved in is a smaller square; moved out it has rounded corners: its sides' strips and a circle's worth of corner
+        let inn = moved_edge(&sq(100.0, 60.0), -3.0);
+        assert!(inn.len() == 1 && (area(&inn) - 94.0 * 54.0).abs() < 5.0, "{}", area(&inn));
+        let out = moved_edge(&sq(100.0, 60.0), 3.0);
+        assert!(out.len() == 1 && (area(&out) - (6000.0 + 2.0 * 3.0 * 160.0 + std::f64::consts::PI * 9.0)).abs() < 5.0, "{}", area(&out));
+        // a strip five feet wide has nothing left three feet in; a dumb-bell comes apart there into its two ends
+        assert!(moved_edge(&sq(100.0, 5.0), -3.0).is_empty());
+        let o = |x: f64, y: f64| [6_371_000.0 + x, 2_128_000.0 + y];
+        let bell = [o(0.0, 0.0), o(40.0, 0.0), o(40.0, 18.0), o(80.0, 18.0), o(80.0, 0.0), o(120.0, 0.0), o(120.0, 40.0), o(80.0, 40.0), o(80.0, 22.0), o(40.0, 22.0), o(40.0, 40.0), o(0.0, 40.0)];
+        assert_eq!(moved_edge(&bell, -3.0).len(), 2);
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 mod web {

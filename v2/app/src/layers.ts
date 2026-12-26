@@ -652,7 +652,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const fmt = (v: unknown): string => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })) : v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
   /** An area's volume as the worker answers it: the rows for the base asked for, what that base was, and — when asked — the range and the cut/fill map. */
   type VolBase = "tin" | "plane" | "lowest" | "fixed";
-  type Volume = { rows: [string, string][]; note: string; fill_yd3: number; cut_yd3: number; base: { mode: VolBase; label: string; z: number | null }; range: { said: string; row: [string, string]; rows: [string, string][]; note: string; low_yd3: number; best_yd3: number; high_yd3: number } | null; map: { values: Scale & { rect: number[]; size: number[] }; cells: string } | null };
+  type Volume = { rows: [string, string][]; note: string; fill_yd3: number; cut_yd3: number; base: { mode: VolBase; label: string; z: number | null }; range: { said: string; row: [string, string]; rows: [string, string][]; note: string; low_yd3: number; best_yd3: number; high_yd3: number; bases: { said: string; row: [string, string]; rows: [string, string][]; note: string } | null } | null; map: { values: Scale & { rect: number[]; size: number[] }; cells: string } | null };
   /** The base each area's volume was last asked against, for the visit (js/tools.js keeps it on the feature). */
   const volBases = new Map<string, { base: VolBase; z: number | null }>();
   /** The cut/fill map on the view: it shares the analyses' own layer with an overtopping's rim band, the
@@ -709,7 +709,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     z.setAttribute("aria-label", "Base elevation, ft NAVD88");
     zBox.append(z, el("span", "", "ft NAVD88"));
     const rangeB = el("button", "", "Range");
-    rangeB.title = "Low, best and high across five base surfaces";
+    rangeB.title = "What the volume may be out by: its edge moved in and out, and the lidar's own height; and, beside it, the five base surfaces";
     const mapBox = el("label", "map");
     const mapOn = el("input");
     mapOn.type = "checkbox";
@@ -767,6 +767,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       dl.append(el("dt", "", g.row[0]), el("dd", "", g.row[1]));
       for (const [k, v] of g.rows) dl.append(el("dt", "", k), el("dd", "", v));
       ranged.replaceChildren(el("p", "rhead", g.said), dl, el("p", "note", g.note));
+      // the choice of base is another question, and is answered beside it: folded, for whoever asks
+      if (g.bases) {
+        const more = el("details", "bases"), list = el("dl");
+        for (const [k, v] of [g.bases.row, ...g.bases.rows]) list.append(el("dt", "", k), el("dd", "", v));
+        more.append(el("summary", "", g.bases.said), list, el("p", "note", g.bases.note));
+        ranged.append(more);
+      }
     };
     mapOn.onchange = async () => {
       if (!mapOn.checked) { cutFillOff(); return; }

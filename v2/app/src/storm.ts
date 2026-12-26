@@ -27,11 +27,12 @@ const KEY = "a/runoff";
 
 type Series = { step_h: number | null; q: (number | null)[] | null };
 type Catchment = Series & { id: string; name: string; kind: string | null; area_ac: number; cn: number; c: number; q_in: number; volume_acft: number; tc_min: number; path_ft: number; rational_cfs: number | null; i_inhr: number | null; peak_cfs: number; t_peak_h: number; tc: { kind: string; length_ft: number; slope_pct: number; t_min: number; cover: string | null }[] };
-type Pond = { name: string; catchment_ac: number; inflow_acft: number; inflow_peak_cfs: number; start_ft: number; peak_ft: number; peak_t_h: number; rise_ft: number; rim_ft: number; conduit_ft: number | null; conduit: string | null; overtops: boolean; through_conduit: boolean; peak_out_cfs: number; balance_pct: number; into: string | null; step_h: number; level: number[] };
-type Run = { id: string; name: string; ari: number; hours: number; p_in: number; site: Series & { area_ac: number; cn: number; volume_acft: number; peak_cfs: number; t_peak_h: number }; catchments: Catchment[]; ponds: Pond[]; goes: { class: string; name: string; acres: number; volume_acft: number }[] };
+/** `catchment_ac`: the ground whose water meets this pond before any other that is routed; `above`: the routed ponds that send it theirs. */
+type Pond = { name: string; catchment_ac: number; own_acft: number; above_acft: number; above: string[]; held_acft: number; out_acft: number; rim_into: string | null; needs: { cfs: number; in: number; said: string } | null; inflow_acft: number; inflow_peak_cfs: number; start_ft: number; peak_ft: number; peak_t_h: number; rise_ft: number; rim_ft: number; conduit_ft: number | null; conduit: string | null; overtops: boolean; through_conduit: boolean; peak_out_cfs: number; balance_pct: number; into: string | null; step_h: number; level: number[] };
+type Run = { id: string; name: string; ari: number; hours: number; p_in: number; site: Series & { area_ac: number; cn: number; volume_acft: number; peak_cfs: number; t_peak_h: number }; catchments: Catchment[]; ponds: Pond[]; goes: { class: string; name: string; acres: number; volume_acft: number }[]; /** The site's peak were the same rain to fall otherwise in time. */ peaks: { dist: string; peak_cfs: number; t_peak_h: number; table_h?: [number, number] }[] };
 export type Storms = { provisional: boolean; source: string; distribution: string; default: string; drains: boolean; grid_ft: number; labels_ft: number; assumptions: Record<string, number | string | null>; cover: { key: string; name: string; acres: number; cn: number | null; hsg: string | null; c: number | null }[]; storms: Run[] };
 /** How the rain of a storm of one's own falls in time, and what its soils are taken as: the job's own words for them, and ours. */
-export const DISTS: [string, string][] = [["IA", "Type IA"], ["I", "Type I"], ["uniform", "uniform"]];
+export const DISTS: [string, string][] = [["IA", "Type IA"], ["I", "Type I"], ["nested", "nested"], ["uniform", "uniform"]];
 export const SOILS: [string, string][] = [["ruling", "soils as mapped"], ["C", "all group C"], ["D", "all group D"]];
 export type Own = { depth_in: number; duration_h: number; dist: string; soil: string };
 /** What a storm of one's own is called: its depth and duration, and what was changed from the usual. */
@@ -69,6 +70,19 @@ export function fate(p: Pond): string {
   if (p.through_conduit) return `out through ${p.conduit ?? "its conduit"}`;
   const to = p.conduit_ft !== null ? Math.min(p.rim_ft, p.conduit_ft) : p.rim_ft;
   return `held, ${f(to - p.peak_ft, 2)} ft to spare`;
+}
+
+/** What a pond's water goes on to, as the outcome says it: the next routed pond, where there is one. */
+const onto = (p: Pond): string => { const to = p.overtops ? p.rim_into : p.through_conduit ? p.into : null; return to ? ` → ${to}` : ""; };
+
+/** The same rain falling otherwise in time, in one line: the site's peak under each. */
+export function peaksSaid(r: Run): string {
+  return (r.peaks ?? []).map(p => `${DISTS.find(d => d[0] === p.dist)?.[1] ?? p.dist} ${f(p.peak_cfs, 0)} cfs`).join(" · ");
+}
+/** What the nested storm is made of, for whoever asks. */
+function nestedSaid(r: Run): string {
+  const h = r.peaks?.find(p => p.dist === "nested")?.table_h;
+  return h ? `Nested: each duration's depth inside the next, 5 min to ${f(r.hours, Number.isInteger(r.hours) ? 0 : 1)} h, off the rainfall table's ${f(h[0], h[0] < 1 ? 2 : 0)}-h and ${f(h[1], 0)}-h depths; those between and under them are on the line through the two` : "";
 }
 
 /** A chart's axis ends at a round number a little over the most it has to show: one whose quarters are round too. */
@@ -126,8 +140,11 @@ export function stormCsv(d: Storms, r: Run, asked?: Own): string {
     ["Site", r.site.area_ac, r.site.cn, "", r.site.volume_acft, "", r.site.peak_cfs, r.site.t_peak_h, ""],
     ...r.catchments.map(c => [c.name, c.area_ac, c.cn, c.q_in, c.volume_acft, c.tc_min, c.peak_cfs, c.t_peak_h, c.rational_cfs ?? ""]),
     [],
-    ["pond", "catchment_ac", "inflow_acft", "start_ft", "peak_ft", "rise_ft", "rim_ft", "conduit_ft", "conduit", "outcome", "peak_out_cfs"],
-    ...r.ponds.map(p => [p.name, p.catchment_ac, p.inflow_acft, p.start_ft, p.peak_ft, p.rise_ft, p.rim_ft, p.conduit_ft ?? "", p.conduit ?? "", fate(p), p.peak_out_cfs]),
+    ["pond", "own_ground_ac", "own_acft", "from_ponds_above_acft", "inflow_acft", "held_acft", "start_ft", "peak_ft", "rise_ft", "rim_ft", "conduit_ft", "conduit", "outcome", "goes_on_to", "peak_out_cfs", "conduit_needs"],
+    ...r.ponds.map(p => [p.name, p.catchment_ac, p.own_acft, p.above_acft, p.inflow_acft, p.held_acft, p.start_ft, p.peak_ft, p.rise_ft, p.rim_ft, p.conduit_ft ?? "", p.conduit ?? "", fate(p), onto(p).replace(" → ", ""), p.peak_out_cfs, p.needs ? `${p.needs.cfs} cfs: ${p.needs.said}` : ""]),
+    [],
+    ["rain falling as", "site_peak_cfs", "t_peak_h"],
+    ...(r.peaks ?? []).map(p => [DISTS.find(d => d[0] === p.dist)?.[1] ?? p.dist, p.peak_cfs, p.t_peak_h]),
     [],
     ["where the water goes", "acres", "volume_acft"],
     ...r.goes.map(g => [g.name, g.acres, g.volume_acft]),
@@ -180,18 +197,19 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     const asked = mine.find(m => m.id === r.id)?.asked;
     const how = asked ? [DISTS.find(x => x[0] === asked.dist)?.[1] ?? asked.dist, ...(asked.soil !== "ruling" ? [SOILS.find(x => x[0] === asked.soil)?.[1] ?? asked.soil] : [])].join(" · ") : d.distribution;
     what.innerHTML = `<b>${f(r.p_in, 2)} in</b> in ${f(r.hours, r.hours < 10 && !Number.isInteger(r.hours) ? 1 : 0)} h · ${esc(how)}${asked ? " · one's own" : d.provisional ? ` · <i class="prov" title="${esc(d.source)}">provisional depths</i>` : ""}`;
-    const head = `<div class="sum"><span><b>${f(r.site.volume_acft, 1)}</b> ac-ft runs off</span><span><b>${f(r.site.peak_cfs, 0)}</b> cfs at ${f(r.site.t_peak_h, 1)} h</span><span>${f(r.site.area_ac, 2)} ac · CN ${f(r.site.cn, 1)}</span></div>`;
+    const head = `<div class="sum"><span><b>${f(r.site.volume_acft, 1)}</b> ac-ft runs off</span><span><b>${f(r.site.peak_cfs, 0)}</b> cfs at ${f(r.site.t_peak_h, 1)} h</span><span>${f(r.site.area_ac, 2)} ac · CN ${f(r.site.cn, 1)}</span></div>` +
+      (r.peaks?.length ? `<p class="peaks" title="${esc(nestedSaid(r))}">Peak by how the rain falls: ${esc(peaksSaid(r))} · the volume the same</p>` : "");
     const cats = `<table><thead><tr><th>Catchment</th><th class="n">ac</th><th class="n">CN</th><th class="n">runoff in</th><th class="n">ac-ft</th><th class="n">Tc min</th><th class="n">peak cfs</th></tr></thead><tbody>${shown(r)
       .map((c, i) => `<tr title="${esc(c.tc.map(s => `${s.kind} ${f(s.length_ft, 0)} ft at ${f(s.slope_pct, 1)} %: ${f(s.t_min, 1)} min`).join(" · "))}"><td><i style="background:${INK[i % INK.length]}"></i>${esc(c.name)}</td><td class="n">${f(c.area_ac, 2)}</td><td class="n">${f(c.cn, 1)}</td><td class="n">${f(c.q_in, 2)}</td><td class="n">${f(c.volume_acft, 1)}</td><td class="n">${f(c.tc_min, 1)}</td><td class="n">${f(c.peak_cfs, 0)}</td></tr>`)
       .join("")}</tbody></table>`;
     const ponds = r.ponds.length
-      ? `<table><thead><tr><th>Pond</th><th class="n">inflow ac-ft</th><th class="n">from ft</th><th class="n">to ft</th><th class="n">rise ft</th><th>outcome</th></tr></thead><tbody>${r.ponds
-          .map(p => `<tr class="${p.overtops ? "over" : ""}" title="rim ${f(p.rim_ft, 2)} ft${p.conduit_ft !== null ? ` · ${esc(p.conduit ?? "conduit")} at ${f(p.conduit_ft, 2)} ft` : ""} · peak at ${f(p.peak_t_h, 1)} h"><td>${esc(p.name)}</td><td class="n">${f(p.inflow_acft, 1)}</td><td class="n">${f(p.start_ft, 2)}</td><td class="n">${f(p.peak_ft, 2)}</td><td class="n">${f(p.rise_ft, 2)}</td><td>${esc(fate(p))}</td></tr>`)
+      ? `<table><thead><tr><th>Pond</th><th class="n">its own ac</th><th class="n">inflow ac-ft</th><th class="n">from ft</th><th class="n">to ft</th><th class="n">rise ft</th><th>outcome</th></tr></thead><tbody>${r.ponds
+          .map(p => `<tr class="${p.overtops ? "over" : ""}" title="${p.above_acft > 0 ? `${f(p.own_acft, 1)} ac-ft off its own ground, ${f(p.above_acft, 1)} from ${esc(p.above.join(" and "))} · ` : ""}rim ${f(p.rim_ft, 2)} ft${p.conduit_ft !== null ? ` · ${esc(p.conduit ?? "conduit")} at ${f(p.conduit_ft, 2)} ft` : ""} · peak at ${f(p.peak_t_h, 1)} h"><td>${esc(p.name)}</td><td class="n">${f(p.catchment_ac, 2)}</td><td class="n">${f(p.inflow_acft, 1)}</td><td class="n">${f(p.start_ft, 2)}</td><td class="n">${f(p.peak_ft, 2)}</td><td class="n">${f(p.rise_ft, 2)}</td><td>${esc(fate(p) + onto(p))}</td></tr>${p.needs ? `<tr class="needs"><td colspan="7">${esc(`${p.conduit ?? "its conduit"} carries ${f(p.needs.cfs, 0)} cfs at the peak: ${p.needs.said}`)}</td></tr>` : ""}`)
           .join("")}</tbody></table>`
       : "";
     const goes = `<table><thead><tr><th>Where the water goes</th><th class="n">ac</th><th class="n">ac-ft</th></tr></thead><tbody>${r.goes.map(g => `<tr><td>${esc(g.name)}</td><td class="n">${f(g.acres, 2)}</td><td class="n">${f(g.volume_acft, 1)}</td></tr>`).join("")}</tbody></table>`;
     const a = d.assumptions;
-    const rules = `<p class="rules">NRCS curve number, AMC II · TR-55 time of concentration (sheet to ${a["sheet_max_ft"]} ft, channel from ${a["channel_start_ac"]} ac upstream) · SCS unit hydrograph · no Rational peak over ${a["rational_max_ac"]} ac · ponds by level-pool routing, conduits pass their inflow (no surveyed capacity) · ${d.grid_ft}-ft lidar${d.drains ? ", storm drains assumed working" : ""} · planning-level</p>`;
+    const rules = `<p class="rules">NRCS curve number, AMC II · TR-55 time of concentration (sheet to ${a["sheet_max_ft"]} ft, channel from ${a["channel_start_ac"]} ac upstream) · SCS unit hydrograph · no Rational peak over ${a["rational_max_ac"]} ac · ponds by level-pool routing, each on all the ground whose water meets it first (smaller depressions taken as full), conduits pass their inflow (no surveyed capacity) · ${d.grid_ft}-ft lidar${d.drains ? ", storm drains assumed working" : ""} · planning-level</p>`;
     body.innerHTML = `<div class="left">${head}${cats}${ponds}${goes}${rules}</div><div class="right">${chart(r, Math.max(320, Math.min(620, Math.round(el.clientWidth * 0.42))), 230)}</div>`;
   };
   const close = () => {

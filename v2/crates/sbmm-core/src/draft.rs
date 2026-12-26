@@ -41,6 +41,44 @@ pub fn signed_area(p: &[[f64; 2]]) -> f64 {
     (0..p.len()).map(|i| p[i][0] * p[(i + 1) % p.len()][1] - p[(i + 1) % p.len()][0] * p[i][1]).sum::<f64>() / 2.0
 }
 
+/// Where a ring crosses itself, when it does so by enough to matter: then what
+/// it encloses is not one number (its outline's area counts one loop against
+/// the other, or twice; a count of the places inside it does not). A nick a
+/// tracing leaves — the smaller loop under half a hundredth of the whole —
+/// does not count. A ring of more points than [`CROSS_POINTS`] is not looked at.
+pub fn crosses_itself(p: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let n = p.len();
+    if !(4..=CROSS_POINTS).contains(&n) {
+        return None;
+    }
+    for i in 0..n {
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        let (x0, x1, y0, y1) = (a[0].min(b[0]), a[0].max(b[0]), a[1].min(b[1]), a[1].max(b[1]));
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (c, d) = (p[j], p[(j + 1) % n]);
+            if c[0].max(d[0]) < x0 || c[0].min(d[0]) > x1 || c[1].max(d[1]) < y0 || c[1].min(d[1]) > y1 || !cross_properly(a, b, c, d) {
+                continue;
+            }
+            let Some(at) = meet(a, [b[0] - a[0], b[1] - a[1]], c, [d[0] - c[0], d[1] - c[1]]) else { continue };
+            // the ring is two loops through that place, about it: coordinates are millions of feet
+            let near = |q: &[f64; 2]| [q[0] - at[0], q[1] - at[1]];
+            let one: Vec<[f64; 2]> = std::iter::once([0.0, 0.0]).chain(p[i + 1..=j].iter().map(near)).collect();
+            let two: Vec<[f64; 2]> = std::iter::once([0.0, 0.0]).chain(p[j + 1..].iter().chain(&p[..=i]).map(near)).collect();
+            let (s, t) = (signed_area(&one).abs(), signed_area(&two).abs());
+            if s.min(t) > 0.005 * (s + t) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// The most points a ring is searched for crossings over: every edge is held against every other.
+pub const CROSS_POINTS: usize = 4000;
+
 /// A path moved `d` feet to its right-hand side (negative: its left), edge by
 /// edge, the edges mitred where they meet and cut square where the mitre
 /// would run more than ten times the distance. None when nothing is left of
@@ -304,6 +342,22 @@ mod tests {
 
     fn close(a: [f64; 2], b: [f64; 2]) -> bool {
         hyp(a[0] - b[0], a[1] - b[1]) < 1e-9
+    }
+
+    #[test]
+    fn a_ring_that_crosses_itself_is_found_and_a_nick_in_one_is_not() {
+        let o = |p: &[[f64; 2]]| -> Vec<[f64; 2]> { p.iter().map(|q| [q[0] + 6_371_000.0, q[1] + 2_128_000.0]).collect() };
+        // a bow-tie of two equal loops: its outline's area is nothing at all, and half the square is inside it
+        let tie = o(&[[0.0, 0.0], [100.0, 100.0], [100.0, 0.0], [0.0, 100.0]]);
+        assert!(signed_area(&tie).abs() < 1e-3);
+        let at = crosses_itself(&tie).unwrap();
+        assert!((at[0] - 6_371_050.0).abs() < 1e-6 && (at[1] - 2_128_050.0).abs() < 1e-6, "{at:?}");
+        // a loop inside, the same way round: its outline counts it twice
+        assert!(crosses_itself(&o(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [40.0, 100.0], [40.0, 40.0], [70.0, 40.0], [70.0, 70.0], [0.0, 70.0]])).is_some());
+        // a plain ring, a notched one, and one whose last edge turns back over its first by a foot
+        assert_eq!(crosses_itself(&o(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]])), None);
+        assert_eq!(crosses_itself(&o(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 10.0], [0.0, 100.0]])), None);
+        assert_eq!(crosses_itself(&o(&[[0.0, 0.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0], [1.0, -1.0]])), None);
     }
 
     #[test]

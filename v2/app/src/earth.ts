@@ -20,6 +20,7 @@ type XY = [number, number];
 export type Pad = {
   rows: [string, string][]; note: string; z: number; cut_yd3: number; fill_yd3: number; net_yd3: number;
   rim: { lo: number; hi: number; mean: number }; balanced: boolean;
+  /** Every line where the slopes meet the ground, the longest first: a pad half in cut and half in fill, or on broken ground, has more than one. */
   daylight: XY[][]; disturbed_ft2: number; contours: { pts: XY[]; level: number }[]; cell: number;
 };
 export type Station = { sta: number; x: number; y: number; nx: number; ny: number; ground: (number | null)[]; design?: (number | null)[]; cut_ft2?: number; fill_ft2?: number };
@@ -155,7 +156,7 @@ export type Earth = {
   open(line: XY[], id: number, name: string, plan?: SectionsPlan): Promise<void>;
   /** The card has gone: what it drew on the view goes with it. */
   cardGone(): void;
-  said(): { open: boolean; stations: number; against: string | null; interval: number; width: number };
+  said(): { open: boolean; stations: number; against: string | null; interval: number; width: number; /** The daylight lines of the pad last worked out. */ daylight: number };
 };
 
 const INTERVALS = [10, 25, 50, 100, 200], WIDTHS = [50, 100, 200, 400];
@@ -175,7 +176,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
   // ---- the pad, on a card
-  let padOn = false;
+  let padOn = false, padLines = 0;
   const draw = (owner: string, n: Notes | null) => { engine.set_notes(owner, n && n.lines.length ? JSON.stringify(n) : ""); kick(); };
   const pad: Earth["pad"] = (ring, id, plan, acts, table, live) => {
     const b = el("button", "", "Pad");
@@ -186,7 +187,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       `<label>Pad at <input class="z" type="number" step="0.1" inputmode="decimal"> ft</label>` +
       `<label>Slopes <input class="r" type="number" step="0.5" min="0.25" max="20" inputmode="decimal">:1</label>` +
       `<button class="bal" title="Find the elevation at which what is cut is what is filled">Balance</button>` +
-      `<button class="dl" title="Keep the line where the slopes meet the ground as an area of your own">Keep daylight line</button>`;
+      `<button class="dl" title="Keep the line where the slopes meet the ground as an area of your own (every one, where there is more than one)">Keep daylight line</button>`;
     const [zin, rin] = [form.querySelector<HTMLInputElement>(".z")!, form.querySelector<HTMLInputElement>(".r")!];
     const [bal, dl] = [form.querySelector<HTMLButtonElement>(".bal")!, form.querySelector<HTMLButtonElement>(".dl")!];
     const note = el("p", "note");
@@ -210,6 +211,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       for (const [k, v] of r.rows) { const [dt, dd] = [el("dt", "", k), el("dd", "", v)]; mine.push(dt, dd); table.append(dt, dd); }
       note.textContent = r.note;
       padOn = true;
+      padLines = r.daylight.filter(l => l.length >= 3).length;
       draw("pad", padNotes(r));
       // on the user's own area the pad is kept with it: the next visit opens on the same pad
       if (id !== null) {
@@ -228,9 +230,13 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     zin.onchange = rin.onchange = () => void run(false);
     bal.onclick = () => void run(true);
     dl.onclick = () => {
-      const ring = last?.daylight[0];
-      if (!ring || ring.length < 3) { hooks.say("No daylight line to keep."); return; }
-      if (hooks.keep("Pad daylight", ring, true)) hooks.say("Kept as an area of your own.");
+      const rings = (last?.daylight ?? []).filter(r => r.length >= 3);
+      if (!rings.length) { hooks.say("No daylight line to keep."); return; }
+      if (rings.length === 1) { if (hooks.keep("Pad daylight", rings[0]!, true)) hooks.say("Kept as an area of your own."); return; }
+      // several are one edit: one undo takes them all away again
+      const from = (JSON.parse(engine.work()) as { name: string }[]).reduce((m, f) => { const k = /^Pad daylight (\d+)$/.exec(f.name); return k ? Math.max(m, Number(k[1])) : m; }, 0);
+      const n = engine.work_add_areas(JSON.stringify(rings.map((pts, i) => ({ name: `Pad daylight ${from + i + 1}`, pts }))), "daylight lines");
+      if (n) { kick(); hooks.changed(); hooks.say(`${n} kept as areas of your own.`); }
     };
     // a pad already planned on it is shown at once
     if (plan) begin();
@@ -306,6 +312,6 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     },
     open,
     cardGone() { if (padOn) { padOn = false; draw("pad", null); } },
-    said: () => ({ open: !box.hidden, stations: got?.stations.length ?? 0, against: got?.against ?? null, interval: Number(iv.value), width: Number(wd.value) }),
+    said: () => ({ open: !box.hidden, stations: got?.stations.length ?? 0, against: got?.against ?? null, interval: Number(iv.value), width: Number(wd.value), daylight: padLines }),
   };
 }

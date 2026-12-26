@@ -9,7 +9,7 @@
 mod support;
 
 use sbmm_kernels::flowpath::Reason;
-use sbmm_kernels::job::{build_volume_job, grid_spec, BaseMode};
+use sbmm_kernels::job::{build_volume_job, build_volume_job_whole, grid_spec, BaseMode};
 use sbmm_kernels::{contours, drainage, fill, flowpath, Conduit, DrainageJob, FlowJob, Grid};
 use support::{check, dem, hypot, pts2, read_json, stack};
 
@@ -358,4 +358,116 @@ fn drainage_herman_window() {
         }
         done += 1;
     }
+}
+
+// ============================ WHAT THE CURRENT APP GETS WRONG ==============
+//
+// The kernels above are the current app's, and stay so. What follows is put
+// right round them; each test says what the current app answers and why that is
+// not so.
+
+/// The current app rounds the cells across a footprint's box DOWN and steps no
+/// finer than the ground's grid. On the 2-ft grid a 21 x 21 ft square is summed
+/// over 20 x 20 ft (400 of 441 sq ft, 9.3 % short), and a 9.9 x 120 ft strip over
+/// 8 or 10 ft of its width.
+#[test]
+fn a_small_or_narrow_area_is_counted_whole() {
+    let g = Grid::whole(0.0, 0.0, 2.0, 301, 301, vec![101.0f32; 301 * 301]);
+    let stack = [g];
+    let area = |ring: &[[f64; 2]], whole: bool| {
+        let b = if whole { build_volume_job_whole(&stack, ring, BaseMode::Fixed(100.0), 1.0) } else { build_volume_job(&stack, ring, BaseMode::Fixed(100.0), 1.0) }.unwrap();
+        // the ground stands a foot over the base everywhere: the volume is the area
+        (sbmm_kernels::volume(&b.job).fill, b.step)
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64, a: f64| -> Vec<[f64; 2]> {
+        let (s, c) = a.sin_cos();
+        [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].iter().map(|p| [x + p[0] * c - p[1] * s, y + p[0] * s + p[1] * c]).collect()
+    };
+    let sq = rect(200.0, 200.0, 21.0, 21.0, 0.0);
+    assert_eq!(area(&sq, false), (400.0, 2.0), "what the current app counts of 441 sq ft");
+    let (a, step) = area(&sq, true);
+    println!("  a 21-ft square: 400 sq ft at 2 ft in the current app, {a} at {step} ft");
+    check("a 21-ft square (sq ft, +/-1 %)", a, 441.0, 4.41);
+    let mut worst = (0.0f64, String::new());
+    for (w, h) in [(21.0, 21.0), (9.9, 120.0), (33.3, 17.7), (50.5, 50.5), (80.5, 80.5), (100.5, 100.5), (150.9, 60.1), (12.0, 200.0)] {
+        for deg in [0.0f64, 7.0, 30.0, 45.0, 61.0] {
+            let (a, _) = area(&rect(250.3, 220.7, w, h, deg.to_radians()), true);
+            let e = (a / (w * h) - 1.0).abs();
+            if e > worst.0 { worst = (e, format!("{w} x {h} ft at {deg} degrees")); }
+        }
+    }
+    println!("  worst of 40 rectangles: {:.2} % ({})", worst.0 * 100.0, worst.1);
+    assert!(worst.0 < 0.0101, "{:.3} %: {}", worst.0 * 100.0, worst.1);
+    // the golden pile, counted whole: within a hundredth of the current app's, and well inside its tolerance
+    let r = sbmm_kernels::volume(&build_volume_job_whole(support::stack(), &pile1(), BaseMode::Tin, 1.0).unwrap().job);
+    println!("  Pile 1 counted whole: {:.3} fill, {:.3} net", r.fill / 27.0, (r.fill - r.cut) / 27.0);
+    check("Pile 1 counted whole, fill (yd3)", r.fill / 27.0, 278.4, 2.0);
+    check("Pile 1 counted whole, net (yd3)", (r.fill - r.cut) / 27.0, -48.1, 2.0);
+}
+
+/// Two ponds down a slope, a culvert out of the upper one that ends on the open
+/// hillside between them, a hollow in the hillside that nobody routes. The
+/// current app asks whether the culvert's end is INSIDE the next pond, finds it
+/// is not, and the upper pond's water is gone; and it gives a pond only the
+/// ground that reaches it without pausing in any hollow first.
+#[test]
+fn a_held_pond_catches_all_that_meets_it_first_and_its_culvert_s_water_runs_on() {
+    let (w, h) = (120usize, 41usize);
+    let mut z = vec![0f32; w * h];
+    for j in 0..h {
+        for i in 0..w {
+            // falling to the west, and a little to the middle row
+            let mut v = 100.0 + i as f32 * 0.5 + (j as f32 - 20.0).abs() * 0.05;
+            let pit = |ci: f32, r: f32, d: f32| { let q = (i as f32 - ci).hypot(j as f32 - 20.0); if q < r { d * (1.0 - q / r) } else { 0.0 } };
+            v -= pit(20.0, 8.0, 12.0) + pit(60.0, 5.0, 6.0) + pit(100.0, 8.0, 12.0);
+            z[j * w + i] = v;
+        }
+    }
+    let g = Grid::whole(0.0, 0.0, 2.0, w, h, z);
+    let at = |i: f64| [i * 2.0, 40.0];
+    let mut job = DrainageJob::new(&g);
+    let plain = drainage(&job);
+    // (the culvert takes the upper pond's water four feet over its deepest point and lets it out at column 80, uphill of the hollow)
+    job.conduits = vec![sbmm_kernels::drainage::DrainConduit { ix: 200.0, iy: 40.0, rim: 142.0, ox: 160.0, oy: 40.0, next: None, outfall: false }];
+    let before = drainage(&job);
+    let hold = |i: f64, rim: f64| sbmm_kernels::drainage::Hold { at: at(i), rim: Some(at(rim)) };
+    job.hold = vec![hold(20.0, 11.0), hold(100.0, 91.0)];
+    let r = drainage(&job);
+    let held = r.held.clone().expect("asked for");
+    // asking changes nothing that was answered before
+    assert_eq!(sbmm_kernels::DrainageResult { held: None, ..r.clone() }, before);
+    assert!(plain.held.is_none() && before.held.is_none());
+    let (low, up) = (&held.ponds[0], &held.ponds[1]);
+    println!("  lower pond {} cells of its own, upper {}, none {}; of {}", low.cells, up.cells, held.free_cells, r.surveyed);
+    assert_eq!(low.cells + up.cells + held.free_cells, r.surveyed, "every cell meets one held pond first, or none");
+    assert_eq!(held.conduit_next, vec![Some(0)], "what the culvert lets out runs on down the hill, through the hollow, to the lower pond");
+    assert!(low.cells > 0 && up.cells > 0 && low.longest_ft > 100.0 && low.path.len() >= 2);
+    // over the upper rim is the lower pond; over the lower rim is off the ground
+    assert_eq!((up.rim_next, low.rim_next), (Some(0), None), "{:?} {:?}", up.rim_from, low.rim_from);
+    // the hollow's own ground is the lower pond's: a first capture leaves it out
+    let first = r.ponds.iter().find(|p| p.entry == at(20.0)).map_or(0, |p| p.contributing_cells as i64);
+    assert!(first > 0 && first < low.cells, "first capture {first} against {}", low.cells);
+}
+
+/// A pad on a slope steeper than its own side slopes will bear for long: the
+/// daylight is far off, and a raster that stops short of it cuts the slope off.
+#[test]
+fn a_pad_s_slopes_say_when_the_raster_ends_before_they_do() {
+    use sbmm_kernels::design::{design, DesignJob, PadKind, PadSide};
+    // a hillside of 1 in 4, a pad 10 ft over it at its lower edge, 3:1 slopes: they meet it 120 ft out
+    let g = [Grid::whole(0.0, 0.0, 2.0, 501, 501, (0..501 * 501).map(|k| 1000.0 - (k % 501) as f32 * 0.5).collect())];
+    let job = |half: f64| DesignJob {
+        poly: vec![[480.0, 480.0], [520.0, 480.0], [520.0, 520.0], [480.0, 520.0]], kind: PadKind::Pad, pad_z: 880.0, grade_pct: 0.0, grade_dir_deg: 0.0, anchor_x: 500.0, anchor_y: 500.0,
+        ratio: 3.0, side: PadSide::Out, x0: 500.0 - half, y0: 500.0 - half, cell: 2.0, nx: half as usize + 1, ny: half as usize + 1, grids: &g, contour_interval: 0.0,
+    };
+    let (short, whole) = (design(&job(80.0)), design(&job(400.0)));
+    println!("  80 ft out: fill {:.0} yd3, {} edge nodes off the ground; 400 ft out: {:.0} yd3, {}", short.fill / 27.0, short.cut_short, whole.fill / 27.0, whole.cut_short);
+    assert!(short.cut_short > 0 && whole.cut_short == 0 && whole.off_survey == 0);
+    assert!(whole.fill > short.fill * 1.05, "{} against {}", whole.fill, short.fill);
+    // the ground disturbed is counted node by node: the pad's own 40 x 40 ft and every slope round it
+    assert!(whole.disturbed as f64 * 4.0 > 1600.0 && whole.disturbed > short.disturbed);
+    // on ground that ends beside the pad the slopes run off the survey, and it is counted
+    let cut: Vec<f32> = g[0].z.iter().enumerate().map(|(k, v)| if k % 501 > 280 { f32::NAN } else { *v }).collect();
+    let edge = [Grid::whole(0.0, 0.0, 2.0, 501, 501, cut)];
+    assert!(design(&DesignJob { grids: &edge, ..job(400.0) }).off_survey > 0);
 }

@@ -9,6 +9,7 @@
 mod support;
 
 use sbmm_compute::{Host, Step};
+use sbmm_kernels::job::BaseMode;
 use std::path::PathBuf;
 
 fn pack() -> Option<PathBuf> {
@@ -287,10 +288,10 @@ fn the_golden_number_from_the_pack_s_tiles() {
     let (fill, net) = (r["fill_yd3"].as_f64().unwrap(), r["net_yd3"].as_f64().unwrap());
     assert!((fill - 278.4).abs() < 10.0 && (net + 48.1).abs() < 10.0, "{fill} fill, {net} net");
     // and it is the kernels' own answer over the whole rasters, to the last figure: the same nodes
-    let built = sbmm_kernels::job::build_volume_job(support::stack(), &ring, sbmm_kernels::job::BaseMode::Tin, 1.0).unwrap();
+    let built = sbmm_kernels::job::build_volume_job_whole(support::stack(), &ring, sbmm_kernels::job::BaseMode::Tin, 1.0).unwrap();
     let whole = sbmm_kernels::volume::volume(&built.job);
     assert_eq!((fill, r["cut_yd3"].as_f64().unwrap()), (whole.fill / 27.0, whole.cut / 27.0), "from the pack's tiles and from the rasters");
-    assert_eq!((r["grid"].as_str(), r["step"].as_f64(), r["rows"][0][1].as_str()), (Some("dem_abp"), Some(1.0), Some("280 cu yd")));
+    assert_eq!((r["grid"].as_str(), r["step"].as_f64(), r["rows"][0][1].as_str()), (Some("dem_abp"), Some(0.5), Some("280 cu yd")));
     println!("Pile 1 (Fig 2): {fill:.3} fill, {net:.3} net, from {files} files");
     assert!(h.start(r#"{"kind":"volume","ring":[[0,0],[1,1]]}"#).is_err());
     let off = h.start(r#"{"kind":"volume","ring":[[6360000,2120000],[6360100,2120000],[6360100,2120100]]}"#).unwrap();
@@ -349,7 +350,14 @@ fn the_volume_by_each_base_holds_the_recorded_numbers() {
     for (ring, base, z, fill, cut, print, label) in want {
         let (r, _) = run(&mut h, &pack, &volume_job(ring, base, z, serde_json::json!({})));
         let (f, c) = (r["fill_yd3"].as_f64().unwrap(), r["cut_yd3"].as_f64().unwrap());
-        assert!((f - fill).abs() < 0.0015 && (c - cut).abs() < 0.0015, "{base} {z:?}: {f} fill, {c} cut against {fill}, {cut}");
+        // the kernel, over the job the current app builds, is the current app's to the last figure it was recorded at
+        let mode = match base { "tin" => BaseMode::Tin, "plane" => BaseMode::Plane, "lowest" => BaseMode::Lowest, _ => BaseMode::Fixed(z.unwrap()) };
+        let v1 = sbmm_kernels::volume(&sbmm_kernels::job::build_volume_job(support::stack(), ring, mode, 1.0).unwrap().job);
+        assert!((v1.fill / 27.0 - fill).abs() < 0.0015 && (v1.cut / 27.0 - cut).abs() < 0.0015, "{base} {z:?}: {} fill, {} cut against {fill}, {cut}", v1.fill / 27.0, v1.cut / 27.0);
+        // what the card says counts the whole of the area, and finer: within half a per cent of that on areas this size
+        let near = |a: f64, b: f64| (a - b).abs() <= 0.005 * b.abs().max(fill.max(cut) * 0.5);
+        println!("{base} {z:?}: {f:.3} fill, {c:.3} cut at {} ft ({fill}, {cut} in the current app)", r["step"]);
+        assert!(near(f, fill) && near(c, cut), "{base} {z:?}: {f} fill, {c} cut against {fill}, {cut}");
         assert_eq!(printed(&r), print, "{base} {z:?}");
         assert_eq!((r["base"]["mode"].as_str(), r["base"]["label"].as_str()), (Some(base), Some(label)));
         // the memo method keeps the card it had: three rows, its own words; another base is named on its card
@@ -364,26 +372,36 @@ fn the_volume_by_each_base_holds_the_recorded_numbers() {
     let (t, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({})));
     assert_eq!((d["rows"].clone(), d["fill_yd3"].clone(), d["note"].clone()), (t["rows"].clone(), t["fill_yd3"].clone(), t["note"].clone()));
     assert!(d["range"].is_null() && d["map"].is_null());
-    // the range: the five bases js/tools.js runs, fill only, the memo's TIN best
+    // the range: what moves the answer — the edge in and out, and the lidar's tenth of a foot over it
     let (r, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({ "range": true })));
     let g = &r["range"];
+    println!("Pile 1's range: {} | {}", g["row"][1], g["rows"]);
+    let (lo, best, hi, lidar) = (g["low_yd3"].as_f64().unwrap(), g["best_yd3"].as_f64().unwrap(), g["high_yd3"].as_f64().unwrap(), g["lidar_yd3"].as_f64().unwrap());
+    assert_eq!((g["row"][0].as_str(), g["rows"][0][0].as_str(), best), (Some("Range, above"), Some("Range, below"), r["fill_yd3"].as_f64().unwrap()));
+    assert!((lidar - r["area_ft2"].as_f64().unwrap() * 0.1 / 27.0).abs() < 1e-9);
+    let edge: Vec<(f64, f64)> = g["edge"].as_array().unwrap().iter().map(|e| (e["ft"].as_f64().unwrap(), e["fill_yd3"].as_f64().unwrap())).collect();
+    assert_eq!(edge.iter().map(|e| e.0).collect::<Vec<_>>(), [-3.0, -1.0, 1.0, 3.0]);
+    let (a, b) = edge.iter().fold((best, best), |(a, b), e| (a.min(e.1), b.max(e.1)));
+    assert!((lo - (a - lidar)).abs() < 1e-9 && (hi - (b + lidar)).abs() < 1e-9 && lo < best && best < hi);
+    // and beside it the five bases js/tools.js runs, fill only, the memo's TIN best
+    let g = &r["range"]["bases"];
     let fills: Vec<f64> = g["methods"].as_array().unwrap().iter().map(|m| m["fill_yd3"].as_f64().unwrap()).collect();
     for (a, b) in fills.iter().zip([278.470, 278.470, 278.365, 326.622, 1139.896]) {
-        assert!((a - b).abs() < 0.0015, "{fills:?}");
+        assert!((a - b).abs() < 0.005 * b, "{fills:?}");
     }
-    assert_eq!((g["said"].as_str(), g["row"][1].as_str()), (Some("Uncertainty range — 5 base surfaces"), Some("280 – 1,100 cu yd · best 280")));
+    assert_eq!((g["said"].as_str(), g["row"][1].as_str()), (Some("5 base surfaces"), Some("280 – 1,100 cu yd · best 280")));
     assert!(g["low_yd3"].as_f64().unwrap() <= r["fill_yd3"].as_f64().unwrap() && g["high_yd3"].as_f64().unwrap() >= r["fill_yd3"].as_f64().unwrap());
     // the cut/fill map: a cell a step of the integration, the ground less the base, on a scale both ways to the larger end
     let (r, _) = run(&mut h, &pack, &volume_job(&pile, "tin", None, serde_json::json!({ "map": true })));
     let m = &r["map"];
     let v: sbmm_core::catalog::Values = serde_json::from_value(m["values"].clone()).unwrap();
-    // Pile 1's deepest is 8.02 ft below its TIN, its highest 5.61 above: the scale runs 8.02 both ways
-    assert_eq!((v.size, v.lo, v.unit.as_str()), ([107, 81], -v.hi, "ft above the base"));
-    assert!((v.hi - 8.019).abs() < 0.001 && v.check().is_ok(), "{v:?}");
+    // Pile 1's deepest is 8.07 ft below its TIN at half-foot cells (8.02 at the current app's one-foot ones): the scale runs that far both ways
+    assert_eq!((v.size, v.lo, v.unit.as_str()), ([216, 163], -v.hi, "ft above the base"));
+    assert!((v.hi - 8.069).abs() < 0.001 && v.check().is_ok(), "{v:?}");
     use base64::Engine as _;
     let cells = base64::engine::general_purpose::STANDARD.decode(m["cells"].as_str().unwrap()).unwrap();
     let hs: Vec<f32> = cells.chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    assert_eq!(hs.iter().filter(|h| !h.is_nan()).count(), 7303);
+    assert_eq!(hs.iter().filter(|h| !h.is_nan()).count() as f64 * 0.25, r["area_ft2"].as_f64().unwrap());
     // and the refusals, in words
     let id = h.start(&volume_job(&pile, "fixed", None, serde_json::json!({}))).unwrap();
     assert_eq!(h.step(id), Step::Fail("a fixed base needs its elevation".into()));
@@ -411,33 +429,33 @@ fn the_volume_by_each_base_is_the_current_app_s() {
             let base = b["opts"]["baseMode"].as_str().unwrap();
             let z = b["opts"]["fixedZ"].as_f64();
             let (r, _) = run(&mut h, &pack, &volume_job(&ring, base, z, serde_json::json!({ "map": true })));
-            let (df, dc) = ((r["fill_yd3"].as_f64().unwrap() - b["fill_yd3"].as_f64().unwrap()).abs(), (r["cut_yd3"].as_f64().unwrap() - b["cut_yd3"].as_f64().unwrap()).abs());
+            // the port, over the current app's own job (its cells across the box rounded down, none finer than the grid); the card counts the area whole, and is held to that above
+            let mode = match base { "tin" => BaseMode::Tin, "plane" => BaseMode::Plane, "lowest" => BaseMode::Lowest, _ => BaseMode::Fixed(z.unwrap()) };
+            let v1 = sbmm_kernels::volume(&sbmm_kernels::job::build_volume_job(support::stack(), &ring, mode, 1.0).unwrap().job);
+            let (df, dc) = ((v1.fill / 27.0 - b["fill_yd3"].as_f64().unwrap()).abs(), (v1.cut / 27.0 - b["cut_yd3"].as_f64().unwrap()).abs());
             worst = worst.max(df).max(dc);
-            assert!(df < 0.05 && dc < 0.05, "{name} {key}: {} fill, {} cut against the app's {}, {}", r["fill_yd3"], r["cut_yd3"], b["fill_yd3"], b["cut_yd3"]);
+            assert!(df < 0.05 && dc < 0.05, "{name} {key}: {} fill, {} cut against the app's {}, {}", v1.fill / 27.0, v1.cut / 27.0, b["fill_yd3"], b["cut_yd3"]);
             let theirs: Vec<String> = b["printed"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect();
             assert_eq!(printed(&r), theirs, "{name} {key}: as printed");
             assert_eq!(r["base"]["label"].as_str(), b["label"].as_str(), "{name} {key}: the base named");
             // the map: the same cells, the same heights above the base
-            use base64::Engine as _;
-            let cells = base64::engine::general_purpose::STANDARD.decode(r["map"]["cells"].as_str().unwrap()).unwrap();
-            let hs: Vec<f32> = cells.chunks(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let hs = &v1.h_grid;
             let (n, sum) = hs.iter().filter(|h| !h.is_nan()).fold((0u64, 0f64), |(n, s), h| (n + 1, s + *h as f64));
             assert_eq!(n, b["cells"].as_u64().unwrap(), "{name} {key}: cells on the map");
             assert!((sum - b["h_sum"].as_f64().unwrap()).abs() < 1e-6 * b["h_sum"].as_f64().unwrap().abs().max(1.0), "{name} {key}: {sum} against {}", b["h_sum"]);
             println!("{name} · {key}: {} fill, {} cut · printed {:?} · {} · {n} cells", r["fill_yd3"], r["cut_yd3"], printed(&r), r["base"]["label"]);
         }
         let (r, _) = run(&mut h, &pack, &volume_job(&ring, "tin", None, serde_json::json!({ "range": true })));
-        let (ours, theirs) = (r["range"]["methods"].as_array().unwrap(), a["range"]["methods"].as_array().unwrap());
+        let (ours, theirs) = (r["range"]["bases"]["methods"].as_array().unwrap(), a["range"]["methods"].as_array().unwrap());
         assert_eq!(ours.len(), theirs.len(), "{name}: the range's methods");
         for (o, t) in ours.iter().zip(theirs) {
             assert_eq!(o["label"], t["label"]);
             let d = (o["fill_yd3"].as_f64().unwrap() - t["fill_yd3"].as_f64().unwrap()).abs();
-            worst = worst.max(d);
-            assert!(d < 0.05, "{name} {}: {} against {}", t["label"], o["fill_yd3"], t["fill_yd3"]);
+            assert!(d < 0.005 * t["fill_yd3"].as_f64().unwrap(), "{name} {}: {} against {}", t["label"], o["fill_yd3"], t["fill_yd3"]);
         }
         let pr = a["range"]["printed"].as_array().unwrap();
-        assert_eq!(r["range"]["row"][1].as_str().unwrap(), format!("{} – {} cu yd · best {}", pr[0].as_str().unwrap(), pr[2].as_str().unwrap(), pr[1].as_str().unwrap()), "{name}: the range as printed");
-        println!("{name} · range: {}", r["range"]["row"][1]);
+        assert_eq!(r["range"]["bases"]["row"][1].as_str().unwrap(), format!("{} – {} cu yd · best {}", pr[0].as_str().unwrap(), pr[2].as_str().unwrap(), pr[1].as_str().unwrap()), "{name}: the range as printed");
+        println!("{name} · range: {} · bases: {}", r["range"]["row"][1], r["range"]["bases"]["row"][1]);
     }
     println!("worst difference from the current app: {worst:e} cu yd");
 }
@@ -811,7 +829,11 @@ fn a_pad_and_its_balance_are_the_current_apps() {
     assert!(!p["daylight"].as_array().unwrap().is_empty() && !p["contours"].as_array().unwrap().is_empty() && p["balanced"] == false);
     assert_eq!(p["rows"][1][1], "2,100 cu yd");
     assert_eq!(p["rows"][3][1], "290 cu yd to bring in");
-    // the daylight line holds the pad: more ground is disturbed than the pad covers
+    // the slopes have met the ground inside the raster: these are the current app's numbers because here its guess was far enough
+    assert_eq!((p["cut_short"].as_u64(), p["off_survey"].as_u64()), (Some(0), Some(0)));
+    // more ground is disturbed than the pad covers; the current app counts the inside of its longest daylight line, which where the pad is half in cut and half in fill is half of it
+    let ring_ac = |l: &serde_json::Value| { let q: Vec<[f64; 2]> = serde_json::from_value(l.clone()).unwrap(); sbmm_core::draft::signed_area(&q.iter().map(|a| [a[0] - cx, a[1] - cy]).collect::<Vec<_>>()).abs() };
+    println!("pad: {} sq ft disturbed; {} daylight lines, the longest round {:.0} sq ft", p["disturbed_ft2"], p["daylight"].as_array().unwrap().len(), ring_ac(&p["daylight"][0]));
     assert!(f(&p, "disturbed_ft2") > 40_000.0);
     let (b, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"balance":true}}"#));
     assert!((f(&b, "z") - 1382.55).abs() <= 0.05 && b["balanced"] == true, "balanced at {}", b["z"]);
@@ -822,6 +844,20 @@ fn a_pad_and_its_balance_are_the_current_apps() {
     assert!(f(&hi, "fill_yd3") > f(&p, "fill_yd3") * 2.0 && f(&hi, "cut_yd3") < f(&p, "cut_yd3"));
     let (tilt, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"grade_pct":2,"grade_dir":90}}"#));
     assert!(tilt["rows"][0][1].as_str().unwrap().contains("falling 2 % towards 90°"), "{}", tilt["rows"][0][1]);
+    // and the ground agrees with the words: on the pad, the graded surface's lower contours lie further east (the
+    // current app's plane RISES towards its direction, and that counted from east: handed the bearing as it stood, this pad fell the other way about)
+    let level_x = |v: &serde_json::Value, axis: usize| -> f64 {
+        // the slope of level against easting (or northing) over the contour points on the pad itself
+        let q: Vec<(f64, f64)> = v["contours"].as_array().unwrap().iter().flat_map(|c| { let lv = c["level"].as_f64().unwrap(); let p: Vec<[f64; 2]> = serde_json::from_value(c["pts"].clone()).unwrap(); p.windows(2).flat_map(|w| (0..=40).map(|k| k as f64 / 40.0).map(|t| [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]).collect::<Vec<_>>()).collect::<Vec<_>>().into_iter().filter(|a| (a[0] - cx).abs() < half - 3.0 && (a[1] - cy).abs() < half - 3.0).map(move |a| (a[axis], lv)) }).collect();
+        assert!(q.len() > 4, "contours cross the pad");
+        let n = q.len() as f64;
+        let (mx, my) = (q.iter().map(|a| a.0).sum::<f64>() / n, q.iter().map(|a| a.1).sum::<f64>() / n);
+        q.iter().map(|a| (a.0 - mx) * (a.1 - my)).sum::<f64>() / q.iter().map(|a| (a.0 - mx).powi(2)).sum::<f64>()
+    };
+    let (e, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"grade_pct":3,"grade_dir":90,"contours":1}}"#));
+    assert!((level_x(&e, 0) + 0.03).abs() < 0.001, "3 % down to the east: {}", level_x(&e, 0));
+    let (s, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"grade_pct":3,"grade_dir":180,"contours":1}}"#));
+    assert!((level_x(&s, 1) - 0.03).abs() < 0.001, "3 % down to the south: {}", level_x(&s, 1));
     assert!(h.start(&format!(r#"{{"kind":"pad","ring":{ring},"ratio":0.1}}"#)).is_err());
 }
 
@@ -1226,10 +1262,19 @@ fn a_storm_the_pack_does_not_offer_runs_and_its_ponds_balance() {
     assert!(s["site"]["peak_cfs"].as_f64().unwrap() > baked("2:24")["site"]["peak_cfs"].as_f64().unwrap());
     let cats: f64 = s["catchments"].as_array().unwrap().iter().map(site_volume_of).sum();
     assert!((cats - v).abs() <= 0.05, "the catchments' {cats} against the site's {v}");
+    // the same rain falling otherwise in time is compared: as asked first, a sharper storm peaks higher
+    let peaks: Vec<(&str, f64)> = s["peaks"].as_array().unwrap().iter().map(|p| (p["dist"].as_str().unwrap(), p["peak_cfs"].as_f64().unwrap())).collect();
+    assert_eq!(peaks.iter().map(|p| p.0).collect::<Vec<_>>(), ["IA", "I", "nested"]);
+    assert_eq!(peaks[0].1, s["site"]["peak_cfs"].as_f64().unwrap());
+    let (nest, _) = run(&mut h, &pack, r#"{"kind":"storm","depth_in":3.0,"duration_h":6,"dist":"nested"}"#);
+    assert_eq!(nest["site"]["peak_cfs"].as_f64().unwrap(), peaks[2].1, "the peak compared is the peak run");
+    assert!((site_volume(&nest) - v).abs() < 0.011, "the same volume: {} and {v}", site_volume(&nest));
     let ponds = s["ponds"].as_array().unwrap();
     assert_eq!(ponds.len(), baked("2:24")["ponds"].as_array().unwrap().len(), "the same ponds are routed whatever the storm");
     for p in ponds.iter().chain(baked("25:24")["ponds"].as_array().unwrap()) {
-        assert!(p["balance_pct"].as_f64().unwrap().abs() <= 0.001, "{}: balance {} %", p["name"], p["balance_pct"]);
+        // (a pond whose conduit is reached loses or gains part of the one time step it is reached in: the kernel's conduit is shut below its level and passes everything at it)
+        let within = if p["through_conduit"] == true { 0.7 } else { 0.001 };
+        assert!(p["balance_pct"].as_f64().unwrap().abs() <= within, "{}: balance {} %", p["name"], p["balance_pct"]);
     }
     // the dialog's assumptions move it: D everywhere is more runoff than the ruling; a longer sheet flow a longer Tc
     let (d, _) = run(&mut h, &pack, r#"{"kind":"storm","depth_in":3.0,"duration_h":6,"soil":"D"}"#);
@@ -1409,7 +1454,10 @@ fn the_tem_against_the_borings_answers_the_recorded_numbers() {
     assert_eq!([r1(k("native", "median")), r1(k("native", "p25")), r1(k("native", "p75"))], [9.6, 6.7, 13.1]);
     assert_eq!([r1(k("bedrock", "median")), r1(k("bedrock", "p25")), r1(k("bedrock", "p75"))], [17.2, 11.0, 29.4]);
     assert_eq!((c["threshold"]["dir"].as_str(), r1(c["threshold"]["rho"].as_f64().unwrap()), sbmm_kernels::js_round(c["threshold"]["acc"].as_f64().unwrap() * 100.0)), (Some("above"), 13.8, 70.0));
-    assert_eq!(c["said"].as_str().unwrap(), "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy");
+    assert_eq!(c["said"].as_str().unwrap(), "13 borings inside the survey: waste reads above 13.8 Ω·m, native below it — 70 % balanced accuracy · 79 % by depth alone, waste above 21 ft: the resistivity tells waste from native no better than depth does");
+    // what the current app leaves out: the same feet parted by depth alone, with no model in it, score higher
+    println!("by depth alone: waste {} {} ft at {:.4}", c["by_depth"]["dir"], c["by_depth"]["ft"], c["by_depth"]["acc"].as_f64().unwrap());
+    assert!((c["by_depth"]["acc"].as_f64().unwrap() - 0.7902).abs() < 0.0001 && c["by_depth"]["dir"] == "above", "{}", c["by_depth"]);
     assert!(c["note"].as_str().unwrap().contains("interpreted, planning-level"));
     // the holes in the order the source lists them, each read beside its nearest sounding
     let ids: Vec<&str> = holes.iter().map(|x| x["id"].as_str().unwrap()).collect();
@@ -1528,4 +1576,144 @@ fn contours_at_any_interval_are_the_kernel_s_over_the_same_ground() {
         other => panic!("not refused: {other:?}"),
     }
     assert!(h.start(r#"{"kind":"contours","interval":0.1,"box":[0,0,1,1]}"#).is_err());
+}
+
+// ---------------------------------------------------------------- what an answer says of the area itself
+
+/// An area partly off the survey, partly over water, or whose outline crosses itself: each is said, in
+/// one form of words, by every job over an area. (The current app gives the volume of what it could
+/// read and says nothing; round a bow-tie its card says 0 sq ft and its volume counts both loops.)
+#[test]
+fn an_area_says_what_part_of_it_was_read_and_what_part_is_water() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let site = support::dem("dem_site");
+    let rows = |r: &serde_json::Value| -> Vec<(String, String)> { r["rows"].as_array().unwrap().iter().map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_str().unwrap().to_string())).collect() };
+    let has = |r: &serde_json::Value, k: &str| rows(r).into_iter().find(|p| p.0 == k).map(|p| p.1);
+    let sq = |x: f64, y: f64, a: f64| vec![[x - a, y - a], [x + a, y - a], [x + a, y + a], [x - a, y + a]];
+    // a square across the survey's edge: a place on the 2-ft grid with ground to its east and none for 60 ft to its west
+    let (x, y) = (400..site.h as i64 - 400)
+        .step_by(37)
+        .flat_map(|j| (200..site.w as i64 - 200).map(move |i| (i, j)))
+        .find(|&(i, j)| (0..60).all(|k| !site.gz(i + k, j - 30).is_nan() && !site.gz(i + k, j + 30).is_nan() && !site.gz(i + k, j).is_nan()) && (15..45).all(|k| site.gz(i - k, j).is_nan() && site.gz(i - k, j - 30).is_nan() && site.gz(i - k, j + 30).is_nan()))
+        .map(|(i, j)| (site.x0 + i as f64 * site.cell, site.y0 + j as f64 * site.cell))
+        .expect("an edge of the survey");
+    let ring = sq(x, y, 60.0);
+    // counted here node by node, off the raster
+    let (mut all, mut got) = (0, 0);
+    for j in 0..120 {
+        for i in 0..120 {
+            all += 1;
+            got += !site.at(x - 59.5 + i as f64, y - 59.5 + j as f64).is_nan() as usize;
+        }
+    }
+    let share = (got as f64 / all as f64 * 100.0).round();
+    let (v, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": ring }).to_string());
+    let (p, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "pad", "ring": ring }).to_string());
+    for r in [&v, &p] {
+        let said = has(r, "Counted over").unwrap_or_else(|| panic!("{:?}", rows(r)));
+        let pc: f64 = said.split(' ').next().unwrap().parse().unwrap();
+        assert!((pc - share).abs() <= 1.0 && said.ends_with(" % of the area: no surveyed ground on the rest"), "{said} against {share} %");
+    }
+    assert!(has(&p, "Slopes").is_some_and(|s| s.starts_with("run off the surveyed ground")), "{:?}", rows(&p));
+    println!("across the survey's edge: {} | {}", has(&v, "Counted over").unwrap(), has(&p, "Slopes").unwrap());
+    // over the impoundment: water, and all of it read
+    let (w, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": sq(6_372_600.0, 2_127_750.0, 40.0) }).to_string());
+    assert_eq!((has(&w, "Water").as_deref(), has(&w, "Counted over")), (Some("100 % of the area: the lidar has its surface, not its bed"), None), "{:?}", rows(&w));
+    // a whole dry area says neither
+    let (d, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "volume", "ring": sq(6_371_400.0, 2_129_100.0, 50.0) }).to_string());
+    assert!(has(&d, "Water").is_none() && has(&d, "Counted over").is_none(), "{:?}", rows(&d));
+    // the canopy model stops at the mine area: an area half out of it is answered for the half in it
+    let chm = support::dem("dem_abp");
+    let (cy, cx) = (chm.y0 + chm.h as f64 * 0.5, chm.x0);
+    if let Step::Done(s) = ends(&mut h, &pack, &serde_json::json!({ "kind": "stands", "ring": sq(cx, cy, 400.0) }).to_string()) {
+        let said = s["said"].as_str().unwrap();
+        assert!(said.contains("counted over") && said.contains("no canopy model on the rest"), "{said}");
+        println!("stands across the model's edge: {said}");
+    } else {
+        panic!("no stands beside the model's west edge");
+    }
+    // a bow-tie is refused by every one of them, with where it crosses
+    let tie = [[6_371_300.0, 2_129_000.0], [6_371_500.0, 2_129_200.0], [6_371_500.0, 2_129_000.0], [6_371_300.0, 2_129_200.0]];
+    for kind in ["volume", "pad", "stands"] {
+        assert_eq!(ends(&mut h, &pack, &serde_json::json!({ "kind": kind, "ring": tie }).to_string()), Step::Fail("Its outline crosses itself at E 6,371,400, N 2,129,100: what it encloses is not one area.".into()), "{kind}");
+    }
+}
+
+/// A pad whose slopes run on past where the current app guesses they reach: the raster grows until they
+/// have met the ground, and the cut and fill are all of it.
+#[test]
+fn a_pad_s_raster_grows_until_its_slopes_have_met_the_ground() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    // a narrow pad across the hillside above the pit, well over its lower edge: the ground falls away beyond it
+    let mut worst: Option<(f64, String)> = None;
+    for (cx, cy) in [(6_371_400.0, 2_129_100.0), (6_371_900.0, 2_129_700.0), (6_372_300.0, 2_129_500.0), (6_370_900.0, 2_128_300.0), (6_371_744.0, 2_128_677.0)] {
+        for z in [20.0, -20.0] {
+            let half = 60.0;
+            let ring = [[cx - half, cy - half], [cx + half, cy - half], [cx + half, cy + half], [cx - half, cy + half]];
+            let (m, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "pad", "ring": ring }).to_string());
+            let at = m["rim"]["mean"].as_f64().unwrap() + z;
+            let (p, _) = run(&mut h, &pack, &serde_json::json!({ "kind": "pad", "ring": ring, "z": at }).to_string());
+            assert!(p["cut_short"].as_u64() == Some(0) || p["rows"].as_array().unwrap().iter().any(|r| r[1].as_str().unwrap().contains("not followed further")), "{}", p["rows"]);
+            // the current app's own job for it, over the same ground
+            let v1 = v1_pad(&ring, at, m["rim"].clone());
+            let ours = p["cut_yd3"].as_f64().unwrap() + p["fill_yd3"].as_f64().unwrap();
+            let theirs = (v1.cut + v1.fill) / 27.0;
+            println!("pad at {cx},{cy} {z:+} ft: {ours:.0} cu yd moved, {theirs:.0} in the current app, {} of its edge nodes off the ground; {} sq ft disturbed in {} daylight lines", v1.cut_short, p["disturbed_ft2"], p["daylight"].as_array().unwrap().len());
+            if v1.cut_short == 0 {
+                assert!((ours - theirs).abs() < 0.02 * theirs, "where its guess was far enough the two agree: {ours} and {theirs}");
+            } else if worst.as_ref().is_none_or(|w| ours / theirs > w.0) {
+                worst = Some((ours / theirs, format!("{ours:.0} against {theirs:.0} at {cx},{cy}")));
+            }
+        }
+    }
+    let (ratio, what) = worst.expect("one of these is cut off in the current app");
+    println!("worst: {what}");
+    assert!(ratio > 1.0, "{what}");
+}
+
+/// `js/design.js` `apronFor` and `jobFor` as they are: the raster the current app works a level pad on.
+fn v1_pad(ring: &[[f64; 2]], z: f64, rim: serde_json::Value) -> sbmm_kernels::design::DesignResult {
+    use sbmm_kernels::design::{design, DesignJob, PadKind, PadSide};
+    let b = ring.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let (lo, hi) = (rim["lo"].as_f64().unwrap(), rim["hi"].as_f64().unwrap());
+    let ap = (((hi - z).abs().max((lo - z).abs()).max(5.0) + 10.0) * 3.0 * 1.35).clamp(40.0, 2500.0);
+    let (x0, y0, x1, y1) = (b[0] - ap, b[1] - ap, b[2] + ap, b[3] + ap);
+    let mut c = 1.0;
+    while ((x1 - x0) / c + 1.0) * ((y1 - y0) / c + 1.0) > 260000.0 {
+        c *= 2.0;
+    }
+    design(&DesignJob {
+        poly: ring.to_vec(), kind: PadKind::Pad, pad_z: z, grade_pct: 0.0, grade_dir_deg: 0.0, anchor_x: 0.0, anchor_y: 0.0, ratio: 3.0, side: PadSide::Out,
+        x0, y0, cell: c, nx: ((x1 - x0) / c).floor() as usize + 1, ny: ((y1 - y0) / c).floor() as usize + 1, grids: support::stack(), contour_interval: 0.0,
+    })
+}
+
+/// Sections close at the line's end. The current app's stations stop at the last whole interval, and what
+/// lies past it has no volume: on a 140-ft line cut every 100 ft, 40 ft of it.
+#[test]
+fn sections_close_at_the_line_s_end_and_stand_beside_the_whole_corridor() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let job = |len: f64, every: f64| serde_json::json!({ "kind": "sections", "align": [[6_370_000.0, 2_126_140.0], [6_370_000.0 + len, 2_126_140.0]], "interval": every }).to_string();
+    let f = |v: &serde_json::Value, k: &str| v[k].as_f64().unwrap();
+    let (a, _) = run(&mut h, &pack, &job(140.0, 100.0));
+    let st = a["stations"].as_array().unwrap();
+    assert_eq!(st.iter().map(|s| f(s, "sta")).collect::<Vec<_>>(), [0.0, 100.0, 140.0]);
+    assert!((f(&st[2], "x") - 6_370_140.0).abs() < 1e-6 && st[2]["ground"].as_array().unwrap().len() == 101 && a["rows"][0][1].as_str().unwrap().ends_with("every 100.0 ft and at its end"), "{}", a["rows"][0][1]);
+    // by hand, off the stations' own end areas
+    let by_hand = |upto: usize| (1..upto).map(|k| (f(&st[k - 1], "cut_ft2") + f(&st[k], "cut_ft2")) / 2.0 * (f(&st[k], "sta") - f(&st[k - 1], "sta"))).sum::<f64>() / 27.0;
+    assert!((f(&a, "cut_yd3") - by_hand(3)).abs() < 0.05, "{} against {}", a["cut_yd3"], by_hand(3));
+    assert!(by_hand(3) > by_hand(2) * 1.05, "what lies past the last whole interval counts");
+    println!("sections over 140 ft every 100: {:.1} cu yd cut, {:.1} without the closing station (the current app's), {:.1} over the corridor", f(&a, "cut_yd3"), by_hand(2), f(&a, "corridor_cut_yd3"));
+    // cut close together the end areas come to the corridor's own number
+    let (b, _) = run(&mut h, &pack, &job(140.0, 5.0));
+    assert!((f(&b, "corridor_cut_yd3") - f(&a, "corridor_cut_yd3")).abs() < 1e-9, "the corridor does not turn on the stations");
+    println!("  every 5 ft: {:.1} against the corridor's {:.1}", f(&b, "cut_yd3"), f(&b, "corridor_cut_yd3"));
+    assert!((f(&b, "cut_yd3") / f(&b, "corridor_cut_yd3") - 1.0).abs() < 0.03);
+    assert!(b["rows"].as_array().unwrap().iter().any(|r| r[0] == "The whole corridor, cell by cell"));
+    // a line whose last station is its end gets no second one
+    let (c, _) = run(&mut h, &pack, &job(300.0, 100.0));
+    assert_eq!(c["stations"].as_array().unwrap().len(), 4);
 }

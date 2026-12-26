@@ -102,7 +102,21 @@ pub struct DesignResult {
     pub c_offsets: Vec<u32>,
     pub c_coords: Vec<f64>,
     pub c_levels: Vec<f64>,
+    /// What the current app does not count. Nodes inside the footprint or left
+    /// more than [`DAYLIGHT_FT`] off the ground: the ground disturbed.
+    pub disturbed: usize,
+    /// Nodes on the raster's own edge still that far off the ground: the slopes
+    /// ran out of raster before they met it, and what lies beyond is in neither
+    /// the cut nor the fill.
+    pub cut_short: usize,
+    /// Nodes outside the footprint that far off the ground beside a node with
+    /// no ground: the slopes ran out of survey.
+    pub off_survey: usize,
 }
+
+/// How far the graded surface stands off the ground where it is taken to have
+/// met it (the level the daylight line is drawn at).
+pub const DAYLIGHT_FT: f64 = 0.1;
 
 /// The pad-elevation-independent node arrays (`preparePad`'s return).
 #[derive(Clone, Debug, PartialEq)]
@@ -577,8 +591,20 @@ pub fn design(job: &DesignJob) -> DesignResult {
         let (g, d) = (pre.g[k] as f64, z[k] as f64);
         diff[k] = if g.is_nan() || d.is_nan() { f32::NAN } else { (d - g).abs() as f32 };
     }
+    let (mut disturbed, mut cut_short, mut off_survey) = (0usize, 0usize, 0usize);
+    if job.kind != PadKind::Existing {
+        for k in 0..n_all {
+            let (i, j) = (k % pre.nx, k / pre.nx);
+            let off = diff[k] as f64 > DAYLIGHT_FT;
+            if diff[k].is_nan() { continue; }
+            if off || pre.inside[k] != 0 { disturbed += 1; }
+            if !off { continue; }
+            if i == 0 || j == 0 || i + 1 == pre.nx || j + 1 == pre.ny { cut_short += 1; continue; }
+            if pre.inside[k] == 0 && [k - 1, k + 1, k - pre.nx, k + pre.nx].iter().any(|q| pre.g[*q].is_nan()) { off_survey += 1; }
+        }
+    }
     let mut dl = if job.kind == PadKind::Existing { Vec::new() }
-                 else { march_one(&diff, pre.nx, pre.ny, pre.cell, pre.x0, pre.y0, 0.1, pre.cell * 0.35) };
+                 else { march_one(&diff, pre.nx, pre.ny, pre.cell, pre.x0, pre.y0, DAYLIGHT_FT, pre.cell * 0.35) };
     let mut dropped = 0usize;
     if !dl.is_empty() {
         let min_a = 100f64.max(25.0 * pre.cell * pre.cell);
@@ -615,6 +641,7 @@ pub fn design(job: &DesignJob) -> DesignResult {
         z, nx: pre.nx, ny: pre.ny, cell: pre.cell, x0: pre.x0, y0: pre.y0,
         zmin: q.zmin, zmax: q.zmax, cut: q.cut, fill: q.fill, n: q.n,
         dl_offsets, dl_coords, dl_dropped: dropped, c_offsets, c_coords, c_levels: clev,
+        disturbed, cut_short, off_survey,
     }
 }
 

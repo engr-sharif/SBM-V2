@@ -153,9 +153,14 @@ fn label(f: &Feature, m: &Measure) -> String {
     }
     match f.kind {
         Kind::Line => length_text(m.length),
-        Kind::Area => area_text(m.area),
+        Kind::Area => area_said(m),
         Kind::Point => m.z0.map_or(f.name.clone(), |z| format!("{} · {}", f.name, elev_text(z))),
     }
+}
+
+/// An area as it is written, or that its outline crosses itself and has none.
+fn area_said(m: &Measure) -> String {
+    if m.crosses.is_some() { "crosses itself".into() } else { area_text(m.area) }
 }
 
 fn signed(ft: f64) -> String {
@@ -233,8 +238,14 @@ fn rows(kind: Kind, pts: &[[f64; 2]], m: &Measure) -> Vec<[String; 2]> {
             }
         }
         Kind::Area => {
-            row("Area", format!("{:.3} ac", m.area / 43_560.0));
-            row("", format!("{} sq ft", coord_text(m.area)));
+            match m.crosses {
+                // no number rather than two that disagree: the outline's own area counts one loop against the other
+                Some(at) => row("Area", format!("none: its outline crosses itself at E {}, N {}", coord_text(at[0]), coord_text(at[1]))),
+                None => {
+                    row("Area", format!("{:.3} ac", m.area / 43_560.0));
+                    row("", format!("{} sq ft", coord_text(m.area)));
+                }
+            }
             row("Perimeter", length_text(m.length));
             if let (Some(lo), Some(hi)) = (m.zmin, m.zmax) {
                 row("Lowest ground", elev_text(lo));
@@ -995,7 +1006,7 @@ impl Engine {
             let m = self.measured(e.kind, &e.pts);
             let text = match e.kind {
                 Kind::Line => length_text(m.length),
-                Kind::Area => area_text(m.area),
+                Kind::Area => area_said(&m),
                 Kind::Point => m.z0.map_or(String::new(), elev_text),
             };
             return self.aimed(serde_json::json!({ "kind": "edit", "points": e.pts.len(), "text": text, "detail": name }));
@@ -1040,6 +1051,7 @@ impl Engine {
                 }
                 (length_text(m.length), d.join(" · "))
             }
+            Kind::Area if pts.len() >= 3 && m.crosses.is_some() => (area_said(&m), format!("{} around", length_text(m.length))),
             Kind::Area if pts.len() >= 3 => (area_text(m.area), format!("{} sq ft · {} around", coord_text(m.area), length_text(m.length))),
             Kind::Area if pts.len() == 2 => (length_text(m.length), String::new()),
             _ => (String::new(), String::new()),

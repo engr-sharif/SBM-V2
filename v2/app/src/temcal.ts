@@ -16,7 +16,7 @@
 /** The worker's answer for the calibration. */
 export type CalClass = { samples: number; holes: number; median: number | null; p25: number | null; p75: number | null };
 export type CalHole = { id: string; native_ft: number | null; rock_ft: number | null; depth_ft: number | null; sounding: string; sounding_ft: number; med: { waste: number | null; native: number | null; bedrock: number | null }; n: { waste: number; native: number; bedrock: number } };
-export type Cal = { holes: CalHole[]; classes: { waste: CalClass; native: CalClass; bedrock: CalClass }; threshold: { rho: number; dir: "above" | "below"; acc: number } | null; said: string; rows: [string, string][]; note: string; model: { method: string; cell: number; blank: number; blend: boolean } };
+export type Cal = { holes: CalHole[]; classes: { waste: CalClass; native: CalClass; bedrock: CalClass }; threshold: { rho: number; dir: "above" | "below"; acc: number } | null; /** The one depth that best tells them apart with no model at all: what the model has to beat. */ by_depth?: { ft: number; dir: "above" | "below"; acc: number } | null; verdict?: string | null; said: string; rows: [string, string][]; note: string; model: { method: string; cell: number; blank: number; blend: boolean } };
 export const CLASSES = ["waste", "native", "bedrock"] as const;
 
 /** The attribute names a pin carries (the work store's own, crates/sbmm-core `TEM_PIN_DEPTH` / `TEM_PIN_ELEV`). */
@@ -44,6 +44,7 @@ export function calCsv(c: Cal): string {
     out += [k, x.holes, x.samples, p4(x.median), p4(x.p25), p4(x.p75)].join(",") + "\n";
   }
   if (c.threshold) out += `\nwaste_vs_native_threshold_ohm_m,${p4(c.threshold.rho)}\nwaste_is,${c.threshold.dir}\nbalanced_accuracy,${c.threshold.acc.toFixed(3)}\n`;
+  if (c.by_depth) out += `depth_alone_threshold_ft,${p4(c.by_depth.ft)}\nwaste_is_by_depth,${c.by_depth.dir}\nbalanced_accuracy_by_depth,${c.by_depth.acc.toFixed(3)}\n`;
   return out;
 }
 
