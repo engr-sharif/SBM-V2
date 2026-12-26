@@ -1492,3 +1492,40 @@ fn temcal_against_the_current_app() {
         println!("  PASS  temcal {method}{}: {} holes, every number the current app's to the bit", if blend { "" } else { " (no blend)" }, ours.len());
     }
 }
+
+/// Contours at an interval through the worker are the current app's kernel over the same ground: the
+/// job's window of the survey grid, cut from the whole raster and handed to the kernel as a grid of
+/// its own, gives the same lines to the last bit; and a job too large is refused in words.
+#[test]
+fn contours_at_any_interval_are_the_kernel_s_over_the_same_ground() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    for (b, interval) in [([6371400.0, 2128400.0, 6372000.0, 2128800.0], 10.0), ([6371400.0, 2128400.0, 6371700.0, 2128600.0], 2.0), ([6374500.0, 2129000.0, 6375500.0, 2129600.0], 5.0), ([6370200.0, 2126300.0, 6370600.0, 2126700.0], 2.0)] {
+        let (r, files) = run(&mut h, &pack, &serde_json::json!({ "kind": "contours", "interval": interval, "box": b, "over": "a test box" }).to_string());
+        let _ = files;
+        let name = r["grid_name"].as_str().unwrap();
+        let g = support::dem(name);
+        let w: Vec<usize> = serde_json::from_value(r["window"].clone()).unwrap();
+        let (i0, j0, sw, sh) = (w[0], w[1], w[2], w[3]);
+        let z: Vec<f32> = (0..sh).flat_map(|j| (0..sw).map(move |i| (i, j))).map(|(i, j)| g.z[(j0 + j) * g.w + i0 + i]).collect();
+        let alone = sbmm_kernels::Grid::whole(g.x0 + i0 as f64 * g.cell, g.y0 + j0 as f64 * g.cell, g.cell, sw, sh, z);
+        let k = sbmm_compute::contour::contour_grid(&alone, interval, 0.0, r["stride"].as_u64().unwrap() as usize);
+        let lines = r["lines"].as_array().unwrap();
+        assert!(!lines.is_empty(), "{b:?}");
+        assert_eq!(lines.len(), k.len(), "{name} {b:?} at {interval} ft");
+        for (q, l) in lines.iter().enumerate() {
+            assert_eq!(l["z"].as_f64().unwrap(), k.levels[q]);
+            let pts: Vec<[f64; 2]> = serde_json::from_value(l["pts"].clone()).unwrap();
+            assert_eq!(pts, k.line(q), "{name} line {q}");
+        }
+        assert_eq!(r["stride"].as_u64().unwrap() as usize, sbmm_compute::contour::stride_for(interval, g.cell));
+        println!("{name} {b:?} at {interval} ft: {} lines, {} points — {}", lines.len(), r["points"], r["said"]);
+    }
+    // the whole site at a quarter foot: refused before a tile is fetched, in words
+    let id = h.start(r#"{"kind":"contours","interval":0.25,"box":[6366700,2123600,6376400,2132500]}"#).unwrap();
+    match h.step(id) {
+        Step::Fail(why) => assert!(why.contains("million cells") && why.contains("at most"), "{why}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert!(h.start(r#"{"kind":"contours","interval":0.1,"box":[0,0,1,1]}"#).is_err());
+}

@@ -963,6 +963,48 @@ impl Layers {
         Ok(true)
     }
 
+    /// A layer of the user's own (a table brought in, contours worked out),
+    /// put in or put in again: its declaration and its geometry, made on the
+    /// page and not fetched. A new one goes in under the engine's own layers
+    /// (the measurements and the sketch stay on top), on; one already there
+    /// keeps its place, whether it is on and how strongly it is drawn.
+    pub fn put_own(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, decl: LayerDecl, vector: VectorLayer) {
+        let i = match self.find(&decl.id) {
+            Some(i) => {
+                let l = &mut self.list[i];
+                l.decl = decl;
+                l.away = 0;
+                l.tints.clear();
+                queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, l.opacity, 0, &[])));
+                i
+            }
+            None => {
+                let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0, 0, &[])));
+                let bind = self.bind(device, globals, depth, &style);
+                let at = self.find(WATER).unwrap_or(self.list.len());
+                self.list.insert(at, Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false });
+                at
+            }
+        };
+        self.install(device, i, vector);
+    }
+
+    /// Take a layer away altogether (one of the user's own that is gone). False if there is none of that name.
+    pub fn drop_layer(&mut self, id: &str) -> bool {
+        let Some(i) = self.find(id) else { return false };
+        self.list.remove(i);
+        // what was shown last frame is counted afresh: the layers after it have moved up
+        self.label_shown.clear();
+        self.label_last.clear();
+        self.label_runs.clear();
+        true
+    }
+
+    /// A layer's geometry as it is held, once it has arrived: what a file of it is written from.
+    pub fn vector(&self, i: usize) -> Option<&VectorLayer> {
+        self.list.get(i).and_then(|l| l.loaded.as_ref()).map(|l| &l.vector)
+    }
+
     /// Give a layer its geometry: a chunk that has arrived, or — for the layers
     /// the engine makes itself, the user's work and the sketch in hand —
     /// whatever they hold now.

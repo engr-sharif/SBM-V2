@@ -30,6 +30,7 @@ import { Stream } from "./stream.ts";
 import { attachTools } from "./tools.ts";
 import { Compute } from "./compute.ts";
 import { settleLists } from "./typing.ts";
+import { layerText } from "./layerout.ts";
 
 const q = new URLSearchParams(location.search);
 const T: Record<string, number> = {};
@@ -243,6 +244,10 @@ async function start(): Promise<void> {
     engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
+    get datasets() { return panel?.datasets; },
+    get contours() { return panel?.contours; },
+    /** Any layer as a file's text: `{text, name, why}` (layerout.ts). */
+    layerText: (id: string, what: "geojson" | "geojson-6418" | "dxf") => layerText(engine, stream, kick, id, what),
     /** The report sheet of what has been made, as the document its button prints. */
     report: () => panel?.report() ?? "",
     get frames() { return frames; },

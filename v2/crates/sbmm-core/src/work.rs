@@ -17,6 +17,10 @@ use crate::rig::Surface;
 use crate::vector::VectorLayer;
 use serde::{Deserialize, Serialize};
 
+/// Layers of the user's own (a table brought in, contours worked out): kept by the store, so they are edits too.
+#[path = "own.rs"]
+pub mod own;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -251,6 +255,8 @@ enum Edit {
     Many(Vec<Edit>),
     /// Several at once, as one, said in its own words ("explode Area 2").
     Named(String, Vec<Edit>),
+    /// A layer of one's own brought in, restyled or taken away.
+    Own(own::OwnEdit),
 }
 
 /// What opening a file took, and what it left: kinds of thing this app does
@@ -267,6 +273,8 @@ pub const SESSION_APP: &str = "SBMM Site Explorer V2";
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     features: Vec<Feature>,
+    /// The layers of the user's own (`own`).
+    own: Vec<own::Own>,
     next: u64,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -634,6 +642,7 @@ impl Store {
             }
             (Edit::Many(all) | Edit::Named(_, all), true) => all.iter().for_each(|e| self.apply(e, true)),
             (Edit::Many(all) | Edit::Named(_, all), false) => all.iter().rev().for_each(|e| self.apply(e, false)),
+            (Edit::Own(e), forward) => own::apply(&mut self.own, e, forward),
         }
     }
 
@@ -656,12 +665,22 @@ impl Store {
 
     /// The features as a session keeps them.
     pub fn to_json(&self) -> String {
-        serde_json::to_string(&self.features).expect("features serialise")
+        // a list of features, as it always was; with layers of one's own, the two side by side
+        if self.own.is_empty() {
+            serde_json::to_string(&self.features).expect("features serialise")
+        } else {
+            serde_json::json!({ "features": self.features, "layers": self.own }).to_string()
+        }
     }
 
     /// What is here as a file to keep: this app's session.
     pub fn session(&self) -> String {
-        serde_json::json!({ "app": SESSION_APP, "version": 1, "crs": "EPSG:6418 (NAD83(2011) CA SP Zone 2, ftUS)", "features": self.features }).to_string()
+        let mut v = serde_json::json!({ "app": SESSION_APP, "version": 1, "crs": "EPSG:6418 (NAD83(2011) CA SP Zone 2, ftUS)", "features": self.features });
+        // the layers of one's own are added beside the features: a session without them is as it always was
+        if !self.own.is_empty() {
+            v["layers"] = serde_json::json!(self.own);
+        }
+        v.to_string()
     }
 
     /// Open a file: ADD its features to what is here, as one edit (one undo
@@ -771,6 +790,8 @@ impl Store {
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
+        // and its layers of one's own: this app's `layers`, the current app's `datasets`
+        edits.extend(self.own_from_session(&v));
         out.took = edits.len();
         if !edits.is_empty() {
             self.did(Edit::Many(edits));
@@ -878,16 +899,31 @@ impl Store {
 
     /// Take a session's features in place of what is here. History starts again.
     pub fn load(&mut self, json: &str) -> Result<usize, String> {
-        let features: Vec<Feature> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        // a list of features; or features and layers of one's own side by side (`to_json`)
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let (features, owns): (Vec<Feature>, Vec<own::Own>) = match v {
+            serde_json::Value::Object(mut m) => (
+                serde_json::from_value(m.remove("features").unwrap_or_default()).map_err(|e| e.to_string())?,
+                m.remove("layers").and_then(|l| serde_json::from_value(l).ok()).unwrap_or_default(),
+            ),
+            other => (serde_json::from_value(other).map_err(|e| e.to_string())?, Vec::new()),
+        };
+        self.own = owns.into_iter().filter(|o| o.count() > 0).collect();
         let ok = |f: &Feature| !f.pts.is_empty() && f.pts.iter().flatten().all(|v| v.is_finite()) && (f.kind != Kind::Line || f.pts.len() >= 2) && (f.kind != Kind::Area || f.pts.len() >= 3);
         self.features = features.into_iter().filter(ok).collect();
         // ids are unique whatever the file said
         let mut seen = std::collections::HashSet::new();
-        let mut next = self.features.iter().map(|f| f.id).max().unwrap_or(0);
+        let mut next = self.features.iter().map(|f| f.id).chain(self.own.iter().flat_map(|o| [o.id, o.rev])).max().unwrap_or(0);
         for f in &mut self.features {
             if !seen.insert(f.id) {
                 next += 1;
                 f.id = next;
+            }
+        }
+        for o in &mut self.own {
+            if !seen.insert(o.id) {
+                next += 1;
+                o.id = next;
             }
         }
         self.next = next;
@@ -1062,8 +1098,18 @@ fn describe(e: &Edit) -> String {
         Edit::Change(a, b) if a.name != b.name => format!("rename {}", b.name),
         Edit::Change(a, b) if a.fence != b.fence => format!("recut {}", b.name),
         Edit::Change(_, b) => format!("edit {}", b.name),
-        Edit::Many(all) => format!("open {} feature{}", all.len(), if all.len() == 1 { "" } else { "s" }),
+        Edit::Many(all) => {
+            let layers = all.iter().filter(|e| matches!(e, Edit::Own(_))).count();
+            let n = all.len() - layers;
+            let f = format!("open {n} feature{}", if n == 1 { "" } else { "s" });
+            match layers {
+                0 => f,
+                _ if n == 0 => format!("open {layers} layer{}", if layers == 1 { "" } else { "s" }),
+                _ => format!("{f} and {layers} layer{}", if layers == 1 { "" } else { "s" }),
+            }
+        }
         Edit::Named(what, _) => what.clone(),
+        Edit::Own(e) => own::describe(e),
     }
 }
 
@@ -1434,14 +1480,24 @@ pub fn dxf(features: &[Feature]) -> String {
         let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         ent.extend(["0".into(), "TEXT".into(), "8".into(), DXF_LAYERS[layer].0.into(), "10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into(), "40".into(), n(h), "1".into(), text, "50".into(), n(ang)]);
     }
+    let layers: Vec<(String, u8)> = DXF_LAYERS.iter().zip(&used).filter(|l| *l.1).map(|l| (l.0 .0.to_string(), l.0 .1)).collect();
+    dxf_document(&layers, lo, hi, ent)
+}
+
+/// A release-12 drawing round its entities (group-code lines, as `dxf` makes
+/// them): the header with its extent, the one line type, the layers named
+/// with their colours (AutoCAD's index), the entities. The one envelope every
+/// drawing this app writes is put in.
+pub fn dxf_document(layers: &[(String, u8)], lo: [f64; 2], hi: [f64; 2], mut ent: Vec<String>) -> String {
+    let n = |v: f64| format!("{v:.6}");
     let mut o: Vec<String> = Vec::new();
     o.extend(["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1009"].map(String::from));
     o.extend(["9".into(), "$EXTMIN".into(), "10".into(), n(lo[0]), "20".into(), n(lo[1]), "30".into(), n(0.0)]);
     o.extend(["9".into(), "$EXTMAX".into(), "10".into(), n(hi[0]), "20".into(), n(hi[1]), "30".into(), n(0.0)]);
     o.extend(["9", "$LUNITS", "70", "2", "0", "ENDSEC"].map(String::from));
     o.extend(["0", "SECTION", "2", "TABLES", "0", "TABLE", "2", "LTYPE", "70", "1", "0", "LTYPE", "2", "CONTINUOUS", "70", "0", "3", "Solid line", "72", "65", "73", "0", "40", "0.0", "0", "ENDTAB"].map(String::from));
-    o.extend(["0".into(), "TABLE".into(), "2".into(), "LAYER".into(), "70".into(), used.iter().filter(|u| **u).count().to_string()]);
-    for (name, colour) in DXF_LAYERS.iter().zip(&used).filter(|l| *l.1).map(|l| l.0) {
+    o.extend(["0".into(), "TABLE".into(), "2".into(), "LAYER".into(), "70".into(), layers.len().to_string()]);
+    for (name, colour) in layers {
         o.extend(["0".into(), "LAYER".into(), "2".into(), name.to_string(), "70".into(), "0".into(), "62".into(), colour.to_string(), "6".into(), "CONTINUOUS".into()]);
     }
     o.extend(["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"].map(String::from));

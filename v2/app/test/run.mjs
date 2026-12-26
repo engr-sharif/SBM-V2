@@ -2671,6 +2671,103 @@ for (const mode of modes) {
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
 
+    // ---- a table as ONE layer of one's own; any layer out as a file; contours at any interval kept as a layer
+    {
+      const csv = fs.readFileSync(path.resolve(HERE, "fixtures/pits.csv"), "utf8");
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, made: SBV2.tools.made().length, layers: JSON.parse(SBV2.engine.layers()).layers.length }));
+      if (was.panel) await page.click("#layersBtn");
+      // the dialog shows the guess and the first rows; the colour column is chosen in it and the layer is added by a click
+      await S(t => SBV2.datasets.open(t, "pits.csv"), csv);
+      const dlg = await S(() => { const d = document.getElementById("dsdialog"); return { open: !!d, roles: [...d.querySelectorAll("th.role em")].map(e => e.textContent), rows: d.querySelectorAll(".peek tbody tr").length, said: d.querySelector(".said").textContent }; });
+      await page.selectOption("#dsdialog label:nth-child(7) select", "Hg (mg/kg)");
+      await page.click("#dsdialog button.go");
+      await page.waitForFunction(() => !document.getElementById("dsdialog") && SBV2.datasets && JSON.parse(SBV2.engine.own_layers()).length > 0, null, { timeout: 30000 });
+      const ds = await S(async () => {
+        const E = SBV2.engine, own = JSON.parse(E.own_layers()).at(-1), l = JSON.parse(E.layers()).layers.find(x => x.id === own.layer);
+        await SBV2.settled(60000);
+        const key = document.querySelector(`#layers .key[data-layer="${own.layer}"]`);
+        return { own, features: l?.features, group: l?.group, sub: l?.sub, classes: l?.classes.map(c => c.name), key: key ? [...key.children].map(k => k.textContent) : [], toast: document.getElementById("toast").textContent };
+      });
+      check(mode, "a CSV becomes ONE layer of one's own: the dialog shows the guess and the first rows, the layer is drawn coloured by a column of numbers with its legend", dlg.open && dlg.roles.join() === "id,E,N,z" && dlg.rows === 5 && /^8 points read as State Plane feet · 1 row without coordinates left out$/.test(dlg.said) && ds.features === 8 && ds.group === "mywork" && ds.sub === "Imported" && ds.own.style.by === "Hg (mg/kg)" && ds.classes.length === 6 && ds.classes[0] === "3.2 – 14.8" && ds.classes[5] === "no value" && ds.key.length === 6 && /^pits: 8 rows as a layer · 1 row without coordinates left out/.test(ds.toast), JSON.stringify({ dlg, ds }));
+      // its table: the strip's Table, by clicks
+      const row = page.locator("#layers label.row", { hasText: "pits" }).first();
+      await row.locator("button.more").click();
+      await page.locator("#layers .strip button", { hasText: "Table" }).first().click();
+      await page.waitForFunction(() => document.querySelectorAll("#table tbody tr").length > 0, null, { timeout: 20000 });
+      const tab = await S(() => ({ n: document.querySelectorAll("#table tbody tr").length, heads: [...document.querySelectorAll("#table th")].map(t => t.textContent), name: document.querySelector("#table header b").textContent }));
+      await page.click("#table .close");
+      check(mode, "its table opens in the drawer: a row a point, with every column", tab.n === 8 && tab.name === "pits" && tab.heads.slice(0, 4).join() === "Pit,easting ft,northing ft,Hg (mg/kg)" && tab.heads.includes("Material"), JSON.stringify(tab));
+      // a real click on one of its points opens a card with its columns
+      const at = await S(async id => {
+        const E = SBV2.engine;
+        E.fly(NaN, NaN, NaN, 89, NaN, 0);
+        E.fly_to_layer(id, 2);
+        SBV2.kick();
+        await SBV2.settled(60000);
+        const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+        for (let d = 0; d < 60; d += 2) for (let a = 0; a < 16; a++) {
+          const x = W / 2 + d * Math.cos(a * Math.PI / 8), y = H / 2 + d * Math.sin(a * Math.PI / 8);
+          const f = JSON.parse(E.pick_features(x, y));
+          if (f[0]?.layer === id) return [r.left + x, r.top + y, f[0].name];
+        }
+        return null;
+      }, ds.own.layer);
+      if (at) await page.mouse.click(at[0], at[1]);
+      await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dt").length > 0, null, { timeout: 20000 }).catch(() => {});
+      const card = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent])) }));
+      await S(() => { document.getElementById("card").hidden = true; });
+      check(mode, "a click on one of its points opens a card with that row's columns", !!at && card.head.startsWith(at[2]) && /^TP-\d$/.test(at[2]) && Object.keys(card.rows).some(k => /^Hg/.test(k)) && Object.keys(card.rows).some(k => /^Material/.test(k)), JSON.stringify({ at, card }));
+
+      // ---- a project layer out as a file: the piles, by the strip's GeoJSON button (a download) and as a drawing
+      const PILES = "framework/piles";
+      const pl = await S(id => { const l = JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id); SBV2.engine.set_layer(id, true, 1); SBV2.kick(); return { on: l.on, label: l.label.replace(/\s*\(\d+\)$/, "") }; }, PILES);
+      await page.waitForFunction(id => JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id)?.loaded, PILES, { timeout: 60000 });
+      await S(() => SBV2.tools.touched());
+      await page.locator("#layers label.row", { hasText: pl.label }).first().locator("button.more").click();
+      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.locator(`#layers .lout[data-layer="${PILES}"] button`, { hasText: "GeoJSON" }).click()]);
+      const gj = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+      const out = await S(async id => { const l = JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id); const d = await SBV2.layerText(id, "dxf"); const w = await SBV2.layerText(id, "geojson"); return { n: l.features, dxf: d.text, dname: d.name, w: JSON.parse(w.text || "{}") }; }, PILES);
+      const polys = (out.dxf.match(/\r\nPOLYLINE\r\n/g) || []).length;
+      check(mode, "a project layer leaves as a file: GeoJSON in State Plane feet with every feature's attributes, the same in WGS84, and a drawing with its features as polylines", dl.suggestedFilename().endsWith("_stateplane_6418.geojson") && gj.type === "FeatureCollection" && gj.features.length === out.n && gj.crs?.properties.name.endsWith("6418") && gj.features[0].properties.layer && Object.keys(gj.features[0].properties).length > 3 && gj.features[0].geometry.coordinates.flat(3)[0] > 6.36e6 && out.w.features?.length === out.n && out.w.features[0].geometry.coordinates.flat(3)[0] < -122 && /AC1009/.test(out.dxf) && polys >= out.n && out.dname.endsWith("_stateplane.dxf"), `${out.n} features, ${polys} polylines, ${dl.suggestedFilename()}`);
+      await S(p => { SBV2.engine.set_layer("framework/piles", p.on, 1); SBV2.kick(); }, pl);
+
+      // ---- contours at 10 ft over an area of one's own: the Contours… form, by clicks; the layer's lines are the job's
+      const ring = [[6371450, 2128450], [6371850, 2128450], [6371850, 2128800], [6371450, 2128800]];
+      const area = await S(r => SBV2.tools.keep("Contour test", r, true), ring);
+      await page.locator("#layers .own button", { hasText: "Contours…" }).click();
+      await page.fill("#ctdialog input >> nth=0", "10");
+      await page.selectOption("#ctdialog select", String(area));
+      const n0 = await S(() => JSON.parse(SBV2.engine.own_layers()).length);
+      await page.click("#ctdialog button.go");
+      await page.waitForFunction(n => JSON.parse(SBV2.engine.own_layers()).length > n, n0, { timeout: 120000 });
+      const ct = await S(async r => {
+        const E = SBV2.engine, own = JSON.parse(E.own_layers()).at(-1), l = JSON.parse(E.layers()).layers.find(x => x.id === own.layer);
+        const job = await SBV2.compute.run({ kind: "contours", interval: 10, base: 0, ring: r, over: "Contour test" });
+        const dxf = await SBV2.layerText(own.layer, "dxf");
+        return { own, features: l.features, lines: job.lines.length, said: job.said, z: (dxf.text.match(/\r\n30\r\n13\d\d\.000000/g) || []).length, cls: l.classes.map(c => c.name) };
+      }, ring);
+      await page.click("#undo");
+      const gone = await S(id => !JSON.parse(SBV2.engine.layers()).layers.some(x => x.id === id), ct.own.layer);
+      check(mode, "contours at 10 ft over an area of one's own are ONE layer, as many lines as the job worked out, each at its elevation in a drawing; one undo takes them away", ct.features === ct.lines && ct.lines > 5 && ct.own.kind === "contours" && ct.cls.join() === "contour,index contour" && ct.z > ct.lines && gone, JSON.stringify({ ...ct, gone }));
+      // a job too large is refused in words, and nothing is kept
+      const big = await S(async () => { const n = JSON.parse(SBV2.engine.own_layers()).length; SBV2.engine.home(); SBV2.kick(); await SBV2.settled(60000); const r = await SBV2.contours.run({ interval: 0.25, over: "view" }); return { ...r, kept: JSON.parse(SBV2.engine.own_layers()).length - n }; });
+      check(mode, "contours over the whole site at a quarter foot are refused in words, and nothing is kept", /million cells of the .* at most/.test(big.why ?? "") && big.kept === 0, big.why);
+
+      // the page as it was: the area and the table layer undone, the view back
+      await S(async p => {
+        const E = SBV2.engine;
+        while (SBV2.tools.made().length > p.made && E.work_undo()) {}
+        while (JSON.parse(E.own_layers()).length && E.work_undo()) {}
+        SBV2.tools.touched();
+        E.fly(p.cam[0], p.cam[1], p.cam[3], p.cam[4], p.cam[5], 0);
+        SBV2.kick();
+        await SBV2.settled(60000);
+      }, was);
+      if (was.panel) await page.click("#layersBtn");
+      const after = await S(() => ({ own: JSON.parse(SBV2.engine.own_layers()).length, layers: JSON.parse(SBV2.engine.layers()).layers.length, made: SBV2.tools.made().length }));
+      check(mode, "the page is left as it was found", after.own === 0 && after.layers === was.layers && after.made === was.made, JSON.stringify({ was: { layers: was.layers, made: was.made }, after }));
+    }
+
     // ---- the offline copy (last: it reloads the page): the hosted app is kept on the device when asked, opens with the
     // server gone — the view, a chunk the engine does not ask for itself, an analysis — and is let go again when asked
     if (file) check(mode, "a folder on the disk has no offline copy to keep: it is one", await S(() => SBV2.offline === null && ![...document.querySelectorAll("#keys h3")].some(h => h.textContent === "Offline copy")));

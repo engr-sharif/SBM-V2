@@ -335,6 +335,8 @@ impl Engine {
             }
             self.sync_sketch();
         }
+        // the layers of the user's own, as the store now has them
+        self.sync_own();
         let Some(i) = self.layers.find(layers::WORK) else { return };
         let v = self.work.layer(|f| label(f, &self.measured(f.kind, &f.pts)));
         self.layers.install(&self.device, i, v);

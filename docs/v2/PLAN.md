@@ -910,6 +910,28 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**Tables as layers, layers as files, contours at any interval.** A CSV can
+also come in as ONE layer of the user's own. A dialog shows how its columns
+were guessed (easting and northing or latitude and longitude, the id, an
+elevation) with the first rows, lets each be changed, and states every refusal
+in words. The layer gets one symbol and colour, a column to name points by and
+a column to colour them by: numbers on a ramp of five equal steps, words as
+kinds, each with its legend. It has its own row under My work, its own table,
+a card a row with every column, and pick and snap. It is kept by the work
+store, so bringing it in, restyling it and taking it away are one edit each,
+and it travels in the session under `layers`; the current app's sessions open
+their `datasets` as such layers. Any layer's row offers *Export*: GeoJSON in
+State Plane feet or WGS84 through the site's affine, and a release-12 drawing
+with a CAD layer a class (`sbmm_core::layerout`, sharing the work's own
+envelope). A layer not yet here is fetched first; one of the TEM's leaves as
+the grid it already has. Contours at any interval and base are the worker's
+`contours` job: the current app's kernel over one window of the finest survey
+grid that holds the view or one of the user's areas, held line for line to the
+kernel over the same ground as a grid of its own; past 4 million cells or
+200,000 points they are refused in words. They are one layer of the user's
+own, every fifth level named, and leave as a drawing with each line at its
+elevation. Not yet: the accumulation, the isopach and the runoff as grids.
+
 **The view, kept.** Where the view is — its target, the bearing looked along,
 the tilt, the range, plan or 3D — is written to the browser within a second of
 its coming to rest and put back at the next visit, at once and with no flight.

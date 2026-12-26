@@ -132,6 +132,9 @@ At the foot of My work.
 - **Save**: a session (`.sbmm2.json`). Work is also kept in the browser between visits.
 - **Open…** (or drop on the view), one edit: a session — this app's or the current app's `.sbmm.json`; a DXF, R12 or 2000, in State Plane feet; a CSV of points.
 - Export: **GeoJSON** (WGS84), **State Plane** (EPSG:6418), **CSV**, **DXF** (R12; layers `SBMM-DIM`, `SBMM-TEXT`, `REDLINE`); **Table**; **Report** (the view, a section a feature, the TEM layers on, the planning-level caveat).
+- **Table as a layer…**: a CSV as one layer of your own — name, coordinate columns, id, elevation and *Colour by* are guessed and can be changed; it has a row, a legend, a table and a card a point.
+- **Contours…**: any interval and base, over the view or one of your areas, as one layer. Refused past 4 million cells: take a smaller area or a wider interval.
+- **Export** on any layer's **⋯**: GeoJSON (State Plane or WGS84) or DXF.
 - **Photograph**: placed by its GPS tag, else the device (with *Where I am* on), else the view; the card says which. Not in the GeoJSON.
 - **Where I am** (right edge): the device position and its circle.
 
@@ -172,4 +175,4 @@ The panel starts closed, a card is a sheet across the bottom, and the view keeps
 The padlock by the **?** locks at once; the **?** panel sets the idle limit.
 
 - The hosted address: not in the sources.
-- Not built (the plan's "not yet"): tree shadows; fences and poles in 3D; D-infinity; runoff depth map; storm report sheet; EA's other three surfaces; a surface of one's own; TEM sections alone; an imported CSV as its own layer.
+- Not built (the plan's "not yet"): tree shadows; fences and poles in 3D; D-infinity; runoff depth map; storm report sheet; EA's other three surfaces; a surface of one's own; TEM sections alone.

@@ -11,6 +11,7 @@
 //! [`Host`] is plain Rust and is tested natively against the real pack. The
 //! wasm face at the bottom is a few lines over it.
 
+pub mod contour;
 pub mod discharge;
 pub mod drainmap;
 pub mod earth;
@@ -136,6 +137,8 @@ enum Job {
     /// the conduit named, every parallel barrel beside it, and on from where
     /// the pipes let it out (discharge.rs).
     Discharge(Box<discharge::Ask>),
+    /// Contours at an interval over a box or an area of one's own (contour.rs).
+    Contours(contour::Ask),
 }
 
 /// Feet of ground kept round a footprint, for the kernels' own reach.
@@ -668,6 +671,7 @@ impl Host {
                 }
             }
             Some("storm") => Job::Storm { ask: j.clone() },
+            Some("contours") => Job::Contours(contour::Ask::from_json(&j)?),
             Some("stands") => Job::Stands { ring: j["ring"].as_array().map(|a| a.iter().map(|p| [p[0].as_f64().unwrap_or(f64::NAN), p[1].as_f64().unwrap_or(f64::NAN)]).collect()).unwrap_or_default() },
             Some("pad") => Job::Pad { ask: earth::PadAsk::from_json(&j)?, solved: None },
             Some("sections") => {
@@ -1002,6 +1006,7 @@ impl Host {
                 self.drainage(storm, &broken, cell, grid, merged)
             }
             Job::Storm { ask } => self.storm(ask),
+            Job::Contours(ask) => self.contours(ask),
             Job::Stands { ring } => {
                 if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
                     return Step::Fail("An area needs at least three points.".into());

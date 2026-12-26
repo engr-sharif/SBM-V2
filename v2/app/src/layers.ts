@@ -28,6 +28,9 @@ import { calCsv, calTable, compareChart, compareCsv, nextPinName, pinOf, pinSess
 
 import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
 import { typingIn } from "./typing.ts";
+import { attachDatasets, type Datasets } from "./dataset.ts";
+import { exportRow } from "./layerout.ts";
+import { attachContours, type Contours } from "./contours.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
@@ -110,7 +113,7 @@ const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_sf$/, "sq ft"], [/_yd3
 /** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
 const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "handles", "outfall"]);
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; table: Table; tem: Tem; report(): string } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -141,6 +144,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // a layer that is worked out when it is switched on: the TEM slice
   const tem = attachTem(canvas, engine, compute, kick, () => render());
   tem.onCal = c => void showCal(c);
+  // the layers of one's own: a table brought in as one layer, contours worked out (dataset.ts, contours.ts)
+  const contours = attachContours(canvas, engine, compute, tools, kick);
+  const datasets = attachDatasets(engine, stream, tools, kick, () => contours.open());
 
   const find = el("div", "find");
   const q = el("input");
@@ -203,6 +209,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** Whether the classes have been put as they were left (once, when the layers are first known). */
   let classesBack = false;
   const render = () => {
+    datasets.sync();
     let tree = JSON.parse(engine.layers()) as Tree;
     // the table of what was made, if that is what is open, follows it — whether or not its row is in sight in the panel
     if (table.shown() === WORK) table.rows(WORK, tree.layers.find(l => l.id === WORK)?.label ?? "My work", madeRows());
@@ -342,6 +349,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               strip.append(tab);
             }
             sec.append(strip);
+            // a layer of one's own is drawn as it is set here; any layer leaves as a file (layerout.ts)
+            const ctl = datasets.controls(l.id);
+            if (ctl) sec.append(ctl);
+            if (l.id !== WORK) sec.append(exportRow(engine, stream, kick, tools.say, l, id => tem.grid(id)));
           }
           // what the user has made is listed under its layer
           if (l.id === WORK) {
@@ -413,6 +424,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             open.onclick = () => pick.click();
             file.append(open, pick);
             sec.append(file);
+            sec.append(datasets.row());
             continue;
           }
           // a layer with several classes shows what each one is
@@ -1418,5 +1430,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   addEventListener("keydown", e => { if (e.key === "Escape") card.hidden = true; });
   // a card that goes away takes its mark on the ground with it
   new MutationObserver(() => { if (card.hidden || !card.querySelector(".profile")) { engine.mark(NaN, NaN); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"], childList: true });
-  return { render, table, tem, report: reportDoc };
+  return { render, table, tem, report: reportDoc, datasets, contours };
 }

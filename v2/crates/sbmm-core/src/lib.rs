@@ -19,6 +19,7 @@ pub mod dxfin;
 pub mod drape;
 pub mod labels;
 pub mod layer;
+pub mod layerout;
 pub mod pack;
 pub mod pages;
 pub mod rig;
@@ -32,3 +33,4 @@ pub mod vector;
 pub mod work;
 
 pub use glam;
+pub use work::own;
