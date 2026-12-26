@@ -2456,14 +2456,16 @@ for (const mode of modes) {
       });
       const names = await S(() => JSON.parse(localStorage.getItem("sbv2.tours.v1"))[0].stops.map(s => `${s.name}|${s.says ?? ""}`));
       const again = await S(() => {
-        const text = SBV2.tools.session();
+        const text = SBV2.tools.session(), n = SBV2.tools.made().length;
         localStorage.removeItem("sbv2.tours.v1"); localStorage.removeItem("sbv2.views.v1");
         const ok = SBV2.tools.open(text, "suite.sbmm2.json");
         const said = document.getElementById("toast").textContent;
         document.getElementById("viewsBtn").click();
-        return { ok, said, tours: SBV2.views.tours.list().filter(t => t.own).map(t => t.name), views: SBV2.views.list().length, features: "features" in JSON.parse(text) };
+        // (what is made here was in the file too, and opening it added it again: one edit, taken back)
+        if (SBV2.tools.made().length > n) { SBV2.engine.work_undo(); SBV2.tools.touched(); }
+        return { ok, said, left: SBV2.tools.made().length - n, tours: SBV2.views.tours.list().filter(t => t.own).map(t => t.name), views: SBV2.views.list().length, features: "features" in JSON.parse(text) };
       });
-      check(mode, "a tour of one's own is made of the saved views in the Views panel, captioned and put in order there, and goes with the session file and comes back out of it", made.stops === 2 && made.tours[0].name === "Tour" && names.join() === "Suite pile|Pile 1,Suite foot|" && again.ok && /1 tour/.test(again.said) && /2 saved views/.test(again.said) && again.tours.join() === "Tour" && again.views === 2 && again.features, `${names.join(" → ")}; "${again.said}"`);
+      check(mode, "a tour of one's own is made of the saved views in the Views panel, captioned and put in order there, and goes with the session file and comes back out of it", made.stops === 2 && made.tours[0].name === "Tour" && names.join() === "Suite pile|Pile 1,Suite foot|" && again.ok && /1 tour/.test(again.said) && /2 saved views/.test(again.said) && again.tours.join() === "Tour" && again.views === 2 && again.features && again.left === 0, `${names.join(" → ")}; "${again.said}"`);
 
       // ---- a video: made at its own pace, signed, and one that a browser plays
       await S(() => { SBV2.views.tours.play("Tour"); });
@@ -2746,7 +2748,7 @@ for (const mode of modes) {
       const left = await S(async () => {
         const E = SBV2.engine, w = globalThis.__was;
         document.querySelector("#card .close")?.click();
-        for (let k = 0; k < 4 && JSON.parse(E.work()).some(f => f.name === "Waste under"); k++) E.work_undo();
+        for (let k = 0; k < 4 && JSON.parse(E.work()).some(f => /^Waste under/.test(f.name)); k++) E.work_undo();
         SBV2.tools.touched();
         SBV2.underground.set(w.set);
         for (const [id, on, o] of w.rows) E.set_layer(id, on, o);
@@ -2755,7 +2757,7 @@ for (const mode of modes) {
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
         delete globalThis.__was;
         const u = JSON.parse(E.underground());
-        return { ok: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.rows) && u.metal === (w.set.metal || null) && u.surface === 0 && !JSON.parse(E.work()).some(f => f.name === "Waste under"), u };
+        return { ok: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.rows) && u.metal === (w.set.metal || null) && u.surface === 0 && !JSON.parse(E.work()).some(f => /^Waste under/.test(f.name)), u };
       });
       check(mode, "and all of it is as it was found", left.ok, left.ok ? "" : JSON.stringify(left));
     }
