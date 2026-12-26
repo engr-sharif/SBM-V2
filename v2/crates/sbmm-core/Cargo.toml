@@ -10,3 +10,7 @@ bytemuck.workspace = true
 miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# (tests/shaders.rs: what the browser does with a shader, done here)
+naga = { version = "30", features = ["wgsl-in", "glsl-out"] }

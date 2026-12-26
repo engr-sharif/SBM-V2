@@ -731,6 +731,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "miniz_oxide 0.8.9",
+ "naga",
  "serde",
  "serde_json",
 ]

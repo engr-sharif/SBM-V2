@@ -26,7 +26,7 @@ export const plain = (label: string): string => label.replace(/\s*\([\d,]+\)$/, 
 
 /** The sets that come with the app: each says which layers are on. */
 export const SETS: readonly { name: string; says: string; has: (id: string) => boolean }[] = [
-  { name: "Site as it stands", says: "The photograph with what stands on it: trees, buildings, fences, poles, and the names of places", has: id => /^base\/(place_names|trees|buildings)$|^design\/gis_(fence|util)$/.test(id) },
+  { name: "Site as it stands", says: "The photograph with what stands on it: trees, buildings, fences, poles, and the names of places", has: id => /^base\/(place_names|trees|buildings|fences|poles)$|^design\/gis_(fence|util)$/.test(id) },
   { name: "Mine waste", says: "The decision units, the waste piles, the samples and the 2025 borings and test pits", has: id => /^base\/place_names$|^framework\/(dus|piles)$|^invest\/(samples|soil_borings_2025|test_pits_2025)/.test(id) },
   { name: "Residential design", says: "EA's excavation limits, repository, staging, haul routes, daylight and grading lines, over the lots", has: id => /^base\/(place_names|buildings)$|^design\/gis_(exc|repo|staging|haul|daylight|grade|lots)$/.test(id) },
   { name: "Water", says: "The storm drains, the streams, the ponds and what was surveyed at the impoundment", has: id => /^base\/place_names$|^framework\/(storm_\w+|accum_streams)$|^design\/gis_water$|^invest\/survey_survey_(pipe|wall)$/.test(id) },

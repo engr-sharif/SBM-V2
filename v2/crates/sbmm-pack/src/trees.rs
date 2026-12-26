@@ -5,7 +5,10 @@
 //!
 //! Nothing about a tree is worked out here but that ground: where it is, how
 //! tall, how wide its crown, its form and the photograph's colour are the
-//! table's. A tree the survey has no ground under is left out and counted.
+//! table's. A tree the survey has no ground under is left out and counted; and
+//! so is what is no tree: the table was made from what stands up out of the
+//! ground, and has the power poles and the wires between them as slender
+//! conifers (`standing::power` says which, and how that is told).
 
 use crate::{Grid, R};
 use base64::Engine;
@@ -64,15 +67,24 @@ pub fn source(repo: &Path) -> R<Option<Vec<Tree>>> {
     ))
 }
 
+/// What the table has that is not a tree: `[poles, wires]`, by their numbers.
+pub fn none(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<[Vec<u32>; 2]> {
+    Ok(crate::standing::power(repo, stack, origin)?.map(|p| { let [poles, on, row] = p.gone; [poles, [on, row].concat()] }).unwrap_or_default())
+}
+
 /// The table as the pack carries it: each tree on its ground. Answers the
-/// bytes, how many trees, and how many were left out for want of ground.
-pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Vec<u8>, usize, usize)>> {
+/// bytes, how many trees, how many were left out for want of ground, and how
+/// many because they are power poles, and wires.
+pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Vec<u8>, usize, usize, [usize; 2])>> {
     let Some(src) = source(repo)? else { return Ok(None) };
+    let gone = none(repo, stack, origin)?;
     let all = src.len();
-    let list: Vec<Tree> = src.into_iter().filter_map(|t| Some(Tree { z: ground(stack, origin, t.x, t.y)? as f32, ..t })).collect();
+    let mut list: Vec<Tree> = src.into_iter().filter_map(|t| Some(Tree { z: ground(stack, origin, t.x, t.y)? as f32, ..t })).collect();
+    let bare = all - list.len();
+    list.retain(|t| !gone.iter().any(|g| g.contains(&t.id)));
     let n = list.len();
     let bytes = Trees { list }.to_bytes(origin).map_err(|e| format!("trees: {e}"))?;
-    Ok(Some((bytes, n, all - n)))
+    Ok(Some((bytes, n, bare, [gone[0].len(), gone[1].len()])))
 }
 
 /// The chunk read back against the table and the grids: every tree where the
@@ -81,9 +93,12 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Vec<u8>
 pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], chunk: &[u8]) -> R<String> {
     let got = Trees::from_bytes(chunk).map_err(|e| format!("{KEY}: {e}"))?.list;
     let src = source(repo)?.ok_or("data/trees_site.json is gone")?;
-    let want: Vec<(Tree, f64)> = src.into_iter().filter_map(|t| Some((t, ground(stack, origin, t.x, t.y)?))).collect();
-    if got.len() != want.len() {
-        return Err(format!("{KEY}: {} trees in the pack, {} in the table with ground under them", got.len(), want.len()));
+    let gone = none(repo, stack, origin)?;
+    let mut want: Vec<(Tree, f64)> = src.into_iter().filter_map(|t| Some((t, ground(stack, origin, t.x, t.y)?))).collect();
+    let stood = want.len();
+    want.retain(|(t, _)| !gone.iter().any(|g| g.contains(&t.id)));
+    if got.len() != want.len() || want.len() + gone[0].len() + gone[1].len() != stood {
+        return Err(format!("{KEY}: {} trees in the pack; {stood} in the table with ground under them, of which {} are power poles and {} wires", got.len(), gone[0].len(), gone[1].len()));
     }
     let mut worst = 0.0f64;
     for (k, (g, (w, z))) in got.iter().zip(&want).enumerate() {
@@ -97,7 +112,7 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], chunk: &[u8]) -> R<
     }
     let by = |f: u8| got.iter().filter(|t| t.form == f).count();
     let from = |s: u8| got.iter().filter(|t| t.src == s).count();
-    Ok(format!("{} trees ({} broadleaf, {} conifer, {} brush; {} from the site's lidar, {} from the USGS's), each the table's, on the grids' ground to {:.3} ft", got.len(), by(0), by(1), by(2), from(0), from(1), worst))
+    Ok(format!("{} trees ({} broadleaf, {} conifer, {} brush; {} from the site's lidar, {} from the USGS's), each the table's, on the grids' ground to {:.3} ft; {} of the table's are power poles and {} the wires between them, and are not here", got.len(), by(0), by(1), by(2), from(0), from(1), worst, gone[0].len(), gone[1].len()))
 }
 
 // ------------------------------------------------------------- buildings

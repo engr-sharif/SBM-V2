@@ -39,6 +39,9 @@ pub struct Listed {
     /// lidar is a difference between two surveys, and neither cut nor fill.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+    /// Worked out here and not given by EA: it is not called EA's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ours: bool,
 }
 
 impl Listed {

@@ -10,12 +10,15 @@
 //!
 //! WHAT a hole is made of is read here from two sources and nothing is worked
 //! out beyond them: the 2025 logs' contacts (`data/borings_logs.json`), and the
-//! laboratory's mercury by depth against its two levels
-//! (`data/lab_metals.json`). The current app colours a logged hole's stick by
-//! its strata's classes; a column is the LOGGED CONTACTS instead — what the app
-//! leads with everywhere else, and what a fence's section draws.
+//! native contact a test pit's own table gives (waste to the pit's foot where
+//! the table says native soil was not reached). The current app colours a
+//! logged hole's stick by its strata's classes and a pit's by its mercury; a
+//! column is the LOGGED CONTACTS instead — what the app leads with everywhere
+//! else, and what a fence's section draws — and the metals are another reading
+//! of it (`sbmm_core::metals`).
 
-use crate::layers::{jstr, read, Layer, J, LOGS_OF, LOGS_SRC, METALS_SRC};
+use crate::layers::{jstr, read, Layer, J, LOGS_OF, LOGS_SRC};
+use crate::pdi::files;
 use crate::{Grid, R};
 use sbmm_core::catalog::Catalog;
 use sbmm_core::columns::{self, Band, Columns, Hole};
@@ -26,32 +29,19 @@ use std::path::Path;
 /// The pack key of the columns.
 pub const KEY: &str = "c/columns";
 
-/// The dataset files, in the order they are baked and registered in.
-fn files(repo: &Path) -> Vec<String> {
-    let mut f: Vec<String> = match std::fs::read_dir(repo.join("data/datasets")) {
-        Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect(),
-        Err(_) => Vec::new(),
-    };
-    f.sort();
-    f
-}
-
-/// The mercury of one sample against the levels: `None` where it was not read.
-fn mercury(sample: &J, rod: Option<f64>, pmb: Option<f64>) -> Option<u8> {
-    sample.get("m").get("Hg").f().map(|v| columns::level(v, rod, pmb))
-}
+/// What a pit's table says of where its waste ends.
+const CONTACT: &str = "Native contact (ft)";
+const NOT_REACHED: &str = "not reached";
 
 /// The columns, and each layer that has any told so. Answers the chunk, or
 /// nothing where no dataset has holes with a depth.
 pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]) -> R<Option<Vec<u8>>> {
     let logs = read(repo, LOGS_SRC)?;
     let logged: HashMap<&str, &J> = logs.iter().flat_map(|l| l.get("holes").arr()).filter_map(|h| Some((h.get("id").s()?, h))).collect();
-    let metals = read(repo, METALS_SRC)?;
-    let (rod, pmb) = (metals.as_ref().and_then(|m| m.get("levels").get("ROD").get("Hg").f()), metals.as_ref().and_then(|m| m.get("levels").get("PMB").get("Hg").f()));
     let mut out = Columns::default();
     let (mut left, mut by) = (0usize, [0usize; 3]);
     for f in files(repo) {
-        let Some(d) = read(repo, &format!("data/datasets/{f}"))? else { continue };
+        let Some(d) = read(repo, &f)? else { continue };
         let pts = d.get("points").arr();
         let kind = d.get("kind").s().unwrap_or("generic");
         let sticks = match d.get("style").get("stick3d") {
@@ -83,7 +73,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]
             };
             let mut h = Hole { layer: li, feature: feature - 1, name: name.clone(), x, y, z: (z * 100.0).round() / 100.0, depth: deep, bands: Vec::new(), contact: None, water: None };
             let log = logged.get(name.as_str()).filter(|_| with_logs);
-            let lab = metals.as_ref().map(|m| m.get("holes").get(&name).get("intervals").arr()).filter(|iv| !iv.is_empty());
+            let dug = p.get("a").get(CONTACT);
             if let Some(log) = log {
                 // the log's own depth is the hole's (the dataset's was made from it)
                 h.depth = log.get("depth").f().filter(|v| *v > 0.0).unwrap_or(deep);
@@ -93,9 +83,9 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]
                 let w = log.get("water");
                 h.water = w.get("depth").f().filter(|_| w.get("encountered") == &J::Bool(true));
                 by[0] += 1;
-            } else if let Some(iv) = lab {
-                let samples: Vec<(f64, f64, Option<u8>)> = iv.iter().filter_map(|s| Some((s.get("top").f()?, s.get("base").f()?, mercury(s, rod, pmb)))).collect();
-                h.bands = columns::bands_sampled(h.depth, &samples);
+            } else if dug.f().is_some() || dug.s() == Some(NOT_REACHED) {
+                h.contact = dug.f();
+                h.bands = columns::bands_logged(h.depth, Some(h.contact.unwrap_or(h.depth)), None);
                 by[1] += 1;
             } else {
                 h.bands = vec![Band(0.0, h.depth, columns::NOT_LOGGED)];
@@ -114,7 +104,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]
     }
     out.check()?;
     let bytes = out.to_json().into_bytes();
-    println!("layers: columns: {} holes of {} layers ({} by their logged contacts, {} by mercury against the levels, {} not logged), {left} left out for want of ground, {} bytes", out.holes.len(), out.layers.len(), by[0], by[1], by[2], bytes.len());
+    println!("layers: columns: {} holes of {} layers ({} by their logged contacts, {} pits by their table's, {} not logged), {left} left out for want of ground, {} bytes", out.holes.len(), out.layers.len(), by[0], by[1], by[2], bytes.len());
     Ok(Some(bytes))
 }
 
@@ -125,20 +115,17 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2], layers: &mut [Layer]
 /// there; and down each, every quarter of a foot, the class the source gives
 /// that depth. Answers what to print, or what is wrong.
 pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>) -> R<String> {
-    let json = |rel: &str| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(repo.join(rel)).ok()?).ok() };
+    let json = |rel: &str| -> Option<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(crate::layers::source_of(repo, rel)).ok()?).ok() };
     let got = Columns::from_json(std::str::from_utf8(&file(KEY)?).map_err(|e| format!("{KEY}: {e}"))?)?;
     let told: Vec<&str> = cat.layers.iter().filter(|l| l.columns.as_deref() == Some(KEY)).map(|l| l.id.as_str()).collect();
     if cat.layers.iter().any(|l| l.columns.as_ref().is_some_and(|k| k != KEY)) || told.len() != got.layers.len() || got.layers.iter().any(|l| !told.contains(&l.as_str())) {
         return Err(format!("{KEY}: its layers are {:?}, the catalog's {told:?}", got.layers));
     }
     let logs = json(LOGS_SRC);
-    let metals = json(METALS_SRC);
-    let hg = |which: &str| metals.as_ref().and_then(|m| m["levels"][which]["Hg"].as_f64());
-    let (rod, pmb) = (hg("ROD"), hg("PMB"));
     let (mut seen, mut depths, mut left, mut worst) = (0usize, 0usize, 0usize, 0.0f64);
     let mut kinds = [0usize; 3];
     for f in files(repo) {
-        let Some(d) = json(&format!("data/datasets/{f}")) else { continue };
+        let Some(d) = json(&f) else { continue };
         let pts = d["points"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let sticks = d["style"]["stick3d"].as_bool().unwrap_or(matches!(d["kind"].as_str(), Some("wells" | "borings")));
         let Some(field) = d["depthField"].as_str().filter(|_| sticks) else { continue };
@@ -169,17 +156,19 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, file
             }
             worst = worst.max((h.z - z).abs());
             let log = logs.as_ref().filter(|_| d["id"].as_str() == Some(LOGS_OF)).and_then(|l| l["holes"].as_array()?.iter().find(|q| q["id"].as_str() == Some(name)));
-            let lab = metals.as_ref().and_then(|m| m["holes"][name]["intervals"].as_array()).filter(|iv| !iv.is_empty());
+            // a pit's own table: feet, or that native soil was not reached (all of it is then waste)
+            let dug = &p["a"][CONTACT];
+            let pit = log.is_none() && (dug.is_number() || dug == NOT_REACHED);
             let depth = log.and_then(|l| l["depth"].as_f64()).filter(|v| *v > 0.0).unwrap_or(deep);
             if (h.depth - depth).abs() > 1e-9 {
                 return Err(format!("{KEY}: {name} is {} ft deep, its source {depth}", h.depth));
             }
-            let (nc, rk) = (log.and_then(|l| l["contacts"]["native_contact"].as_f64()), log.and_then(|l| l["contacts"]["bedrock_top"].as_f64()));
+            let (nc, rk) = (log.map_or(dug.as_f64(), |l| l["contacts"]["native_contact"].as_f64()), log.and_then(|l| l["contacts"]["bedrock_top"].as_f64()));
             let water = log.filter(|l| l["water"]["encountered"].as_bool() == Some(true)).and_then(|l| l["water"]["depth"].as_f64());
             if h.contact != nc || h.water != water {
                 return Err(format!("{KEY}: {name} states contact {:?} and water {:?}, its log {nc:?} and {water:?}", h.contact, h.water));
             }
-            kinds[if log.is_some() { 0 } else if lab.is_some() { 1 } else { 2 }] += 1;
+            kinds[if log.is_some() { 0 } else if pit { 1 } else { 2 }] += 1;
             // down the hole, the class of each depth as the source gives it
             let mut k = 0;
             loop {
@@ -192,25 +181,13 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, file
                 if [nc, rk].iter().flatten().any(|c| (at - c).abs() <= 0.011) {
                     continue;
                 }
-                let want = if log.is_some() {
-                    if nc.is_some_and(|c| at < c) {
+                let want = if log.is_some() || pit {
+                    if nc.map_or(pit, |c| at < c) {
                         columns::WASTE
                     } else if rk.is_none_or(|r| at < r) {
                         columns::NATIVE
                     } else {
                         columns::BEDROCK
-                    }
-                } else if let Some(iv) = lab {
-                    let over = |lv: Option<f64>| iv.iter().any(|s| s["top"].as_f64().is_some_and(|t| t <= at) && s["base"].as_f64().is_some_and(|b| at < b) && s["m"]["Hg"].as_f64().is_some_and(|v| lv.is_some_and(|l| v > l)));
-                    let read = iv.iter().any(|s| s["top"].as_f64().is_some_and(|t| t <= at) && s["base"].as_f64().is_some_and(|b| at < b) && s["m"]["Hg"].is_number());
-                    if over(rod) {
-                        columns::OVER_ROD
-                    } else if over(pmb) {
-                        columns::OVER_PMB
-                    } else if read {
-                        columns::BELOW
-                    } else {
-                        columns::NOT_SAMPLED
                     }
                 } else {
                     columns::NOT_LOGGED
@@ -233,7 +210,7 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, file
     if worst > 0.006 {
         return Err(format!("{KEY}: a hole stands {worst:.3} ft off the ground the grids give"));
     }
-    Ok(format!("{} holes of {} layers ({} by their logged contacts, {} by mercury against the levels, {} not logged), {left} without ground left out; each where its source and its layer have it, on the grids' ground to {worst:.3} ft, and the source's class at {depths} depths", got.holes.len(), got.layers.len(), kinds[0], kinds[1], kinds[2]))
+    Ok(format!("{} holes of {} layers ({} by their logged contacts, {} pits by their table's, {} not logged), {left} without ground left out; each where its source and its layer have it, on the grids' ground to {worst:.3} ft, and the source's class at {depths} depths", got.holes.len(), got.layers.len(), kinds[0], kinds[1], kinds[2]))
 }
 
 #[cfg(test)]
@@ -254,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn every_logged_hole_stands_as_its_contacts_and_every_pit_as_its_mercury() {
+    fn every_logged_hole_stands_as_its_contacts_and_every_pit_as_its_table() {
         let r = repo();
         if !r.join(LOGS_SRC).exists() || !r.join("data/dem_site.json").exists() {
             eprintln!("no repo data beside the crate: skipped");
@@ -295,29 +272,32 @@ mod tests {
         let borings = cols.layers.iter().position(|l| l.contains("soil_borings_2025")).unwrap();
         assert_eq!(cols.holes.iter().filter(|h| h.layer as usize == borings).count(), holes.len());
 
-        // the test pits: at the middle of every sample, the worst mercury of the samples that cover it
-        let metals = src(METALS_SRC);
-        let (rod, pmb) = (metals["levels"]["ROD"]["Hg"].as_f64().unwrap(), metals["levels"]["PMB"]["Hg"].as_f64().unwrap());
-        let pits: serde_json::Value = src("data/datasets/ds_testpits2025.json");
-        let (mut read, mut over) = (0, 0);
+        // the test pits: waste to the native contact their table gives, or to the foot of one that did not reach it
+        let pits: serde_json::Value = src("data/pdi/ds_testpits2025.json");
+        let (mut reached, mut short) = (0, 0);
         for p in pits["points"].as_array().unwrap() {
             let name = p["id"].as_str().unwrap();
             let h = of(name, "test_pits_2025");
-            let iv = metals["holes"][name]["intervals"].as_array().unwrap();
-            for s in iv {
-                let at = (s["top"].as_f64().unwrap() + s["base"].as_f64().unwrap()) * 0.5;
-                if at >= h.depth {
-                    continue;
+            let contact = p["a"]["Native contact (ft)"].as_f64();
+            match contact {
+                Some(c) => {
+                    reached += 1;
+                    assert_eq!(Columns::class_at(h, 1e9), if c < h.depth - 0.01 { columns::NATIVE } else { columns::WASTE }, "{name}");
+                    if c > 0.0 {
+                        assert_eq!((h.bands[0].1, h.bands[0].2), (c.min(h.depth), columns::WASTE), "{name}");
+                    }
                 }
-                let most = iv.iter().filter(|q| q["top"].as_f64().unwrap() <= at && at < q["base"].as_f64().unwrap()).filter_map(|q| q["m"]["Hg"].as_f64()).fold(f64::NAN, f64::max);
-                let want = if most.is_nan() { columns::NOT_SAMPLED } else if most > rod { columns::OVER_ROD } else if most > pmb { columns::OVER_PMB } else { columns::BELOW };
-                assert_eq!(Columns::class_at(h, at), want, "{name} at {at} ft: {most} mg/kg");
-                read += 1;
-                over += (want == columns::OVER_ROD || want == columns::OVER_PMB) as usize;
+                None => {
+                    short += 1;
+                    assert_eq!(h.bands, vec![Band(0.0, h.depth, columns::WASTE)], "{name}");
+                }
             }
-            assert!(h.contact.is_none() && h.water.is_none());
+            assert!(h.contact == contact && h.water.is_none());
         }
-        assert!(read > 100 && over > 0, "{read} samples read, {over} over a level");
+        assert_eq!((reached, short), (39, 12));
+        // the pit that was moved stands where the newest coordinates have it, on the lidar's ground there
+        let tp70 = of("TP70", "test_pits_2025");
+        assert!((tp70.x - 6374273.9).abs() < 0.1 && (tp70.y - 2128840.47).abs() < 0.1 && (tp70.z - 1394.5).abs() < 0.6, "{tp70:?}");
 
         // a hole with neither is one band to its depth; and the whole chunk reads back against its sources
         let plain = cols.holes.iter().filter(|h| h.bands.len() == 1 && h.bands[0].2 == columns::NOT_LOGGED).count();

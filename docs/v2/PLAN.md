@@ -317,8 +317,8 @@ builder: the ground each tree stands on, read from the survey's own grids, so
 the view stands a tree up without asking the ground for anything (12 trees
 have no surveyed ground under them and are left out; `--verify` reads every
 tree back against the table and its ground against the grids, to 0.02 ft).
-A tree is one instance of one of nine small meshes — three forms at three
-levels of detail, generated, at most 90 triangles — in a buffer written once,
+A tree is one instance of one of twelve small meshes — three forms at four
+levels of detail, generated — in a buffer written once,
 in the order of 512-ft cells of ground; a frame picks a level for each cell in
 view by its distance and draws that cell's trees of each form: a few hundred
 small draws and nothing uploaded. The colour is the current app's one rule,
@@ -391,9 +391,33 @@ kernel traces from the furthest cell down to the outlet. It is one number in
 the catalog and a clock in the frame's globals: nothing is uploaded and no
 geometry is made, where the current app keeps a particle buffer per route.
 The view asks for a frame every other refresh only while such a line is
-drawn and *Moving water* is on; it is off where the renderer is software or
+drawn and *Wind and moving water* is on; it is off where the renderer is software or
 the system asks for less motion, and then each is the still line it was, to
 the pixel. With it off, or nothing to move, a view at rest draws nothing.
+
+**Close to the ground.** A photograph runs out a few hundred feet up; under
+that the ground used to be a blur painted on a hill. Three things take over,
+and none of them is surveyed, offered under the pointer, or in a plan view.
+*The grain*: the shader puts back the sizes of lump the photograph has no room
+for — from a few of its pixels down to a few of the view's — by the kind of
+ground the land cover says it is (tufts on grass, lumps lit from the
+photograph's sun on soil, waste and gravel, next to nothing on a road), as a
+factor about one, so the ground is no lighter for it. *What grows*: grass,
+weeds and small stones, planted on lattices fixed to the world in three rings
+about the eye out to 330 ft (`sbmm-core/src/meadow.rs`, `meadow.wgsl`). An
+instance is a cell and everything about it is worked out in the vertex shader
+from the cell's own number — what grows there, how tall, which way it leans —
+in the photograph's own colour at its root, so a hillside of it is the
+photograph's hillside with a nap; all that is uploaded is a map of the ground
+round the eye, and of that only the strip the eye has moved into. Lines and
+symbols are laid over the grass as over the ground. *Trees from beside them*:
+a fourth level of detail with a forked trunk, limbs, and masses of leaf with
+sky between; every crown is pushed about by waves of its own, so no two are
+alike, and leaves a few feet from the eye are let through when it stands in
+one. A wind stirs trees and grass while the view is in use and dies down
+nine seconds after: a view left alone is drawn to its last sample and rests.
+The shapes are designed in a native previewer and every shader is read,
+checked and translated to WebGL2 natively before a browser sees it.
 
 **The sun.** A small dome in the layers panel is the sky seen from above,
 north up, with the sun as a dot to drag (or to turn and raise with the arrow
@@ -948,7 +972,10 @@ the view's other listeners). The body carries `touch` while the hand is a finger
 and every touch rule in the stylesheet hangs on it: every control is 40 px to a
 finger, what a hover reveals is always shown, and on a phone the tools are one
 scrolling row with undo and redo pinned, the view's buttons stand in the top
-corner, and cards and drawers stop short of them. With a tool in hand, a finger
+corner, and cards and drawers stop short of them. There is no + and − there (two
+fingers zoom), and what is read gets the room. Where there is little height (a phone, a
+tablet on its side, a laptop) the panel folds how the ground is lit and what is
+under it into two buttons of one line. With a tool in hand, a finger
 held still for 350 ms raises a magnifier above itself (the frame just drawn,
 enlarged 2.5 times, a crosshair on the point) and the point is placed where the
 finger lifts, snapped as a click would be; a second finger drops the placement
@@ -1265,7 +1292,11 @@ shell of leaf clusters, each a small card cut from one picture made at start-up
 from numbers; a renderer in software draws the plain shapes. Still water has the
 sky in it: ten bodies EA mapped, each at the lidar's own flat return (the pack
 carries outline and level), the shore where the ground rises through that level,
-the photograph's colour under it. Nearer than the photograph was taken from, it is
+the photograph's colour under it. It mirrors the site too: a ray off the water is
+walked over a map of the survey's 16-ft ground and the crowns that stand on it,
+and what it meets is seen in the photograph's own colour, the hill first and the
+tree on it. The wind lies on it in patches, ruffled here and still there; the
+ground a foot over it is damp; and Clear Lake is greener towards the shore. Nearer than the photograph was taken from, it is
 read by a cubic rather than a straight line; where one level of it gives way to
 the next the two are mixed.
 
@@ -1369,6 +1400,112 @@ address that says where the view looks from, the layers on it, what the ground w
 and whose card is open, written so that a person can read it. A page opened on one
 shows just that and leaves what the visitor's own page remembers alone; what the
 sender has made is not in it.
+
+**The hour, and the sky it has.** Beside the dome a date and an hour put the sun where
+it stands over the site (`sun.rs`: the usual low-precision solar position, within a
+tenth of a degree of an ephemeris, Pacific time with its two Sundays), with sunrise and
+sunset marked on the slider and the day to be played in twenty seconds. There is one
+sun: moved on the dome it belongs to no hour, and *As photographed* is the picture it
+always was. Moved, the sky is the hour's own (`air.rs`): its colours by the sun's
+height from noon to night, the warm band on the sun's side and the pink opposite, the
+disc and its glow, stars; and the light is tinted with it, warm from the sun and cool
+from the sky, on what is a picture and never on a colour that means a value. Clouds are
+a choice — clear, a few, overcast — walked a few steps a pixel through one picture made
+from numbers, seen in the water too, their shadows on the ground if asked for. At first
+light the air is thicker and mist lies on the lake. None of it is in a plan view, which
+is a map. A renderer in software starts with a clear sky.
+
+**Rain** (`rain.rs`) is the fourth sky, and comes by itself with a storm being watched,
+as hard as it fell at that hour against its hardest: the sky closes over, the photograph
+goes dark with wet, distance is lost sooner, water shows rings from near, and streaks
+fall on six cylinders round the eye, each hidden by what stands nearer than it. No
+depth is read off it.
+
+**Water that stands is a level, not a mesh** (`ponds.rs`). A pixel of ground under the
+level of the body it is in is wet; so the shader is told a level for each body and, on
+an 8-ft lattice, the places it may reach. Raising it is another number.
+
+**The storm pipes lie in the ground** (`pipes.rs`, chunk `c/pipes`): each along the line
+it is drawn or surveyed on, at its surveyed invert where there is one and three feet
+under the ground where there is not, which its card says. The ground hides them and they
+are seen faintly through it; water runs in the ones a storm or a full pond is using.
+
+**Watch it happen** (`watch.ts`, `scenes.ts`): the impoundment brought up to its pipes
+and its rim, a design storm by the clock, the Northwest Pit filled and capped lift by
+lift. A scene is a pure function of how far along it is, made from what the analyses had
+already answered, so it can be dragged backwards and a number read off it at any moment
+is the analysis's own.
+
+**The site through time** (`past.ts`, `tools/past`): twelve earlier aerial photographs,
+1958 to 2022, laid on the same ground from public archives, passing one into the next
+along a strip or held side by side. What is shown is always said, on the view and in any
+picture taken of it; nothing of them is fetched until the strip is opened.
+
+**Fences and poles stand** (`standing.rs`) where EA has them. How tall they are is not
+surveyed: a fence has a common height, a pole the one the lidar has of it (66 of 86) or
+the common 34 ft, and each card says which. A thing thinner than a pixel is drawn as the
+share of the pixel it covers, so a chain-link fence is there from afar and does not
+crawl. Every list of them is kept by blocks of ground 400 ft on a side, and a frame draws
+the runs of the blocks that are in view and near enough to be made out (`standing::runs`).
+**Wires, and trees that were none.** EA drew no conductors, but the site's lidar
+of January 2024 saw them: in its canopy model the way between two poles is a ridge a few
+feet wide on one sag. A wire is drawn only where the model's tops lie on such a sag from
+pole to pole: 16 spans, 3,609 ft, at the heights measured. `--verify` looks for the same
+along every way moved 15, 20 and 25 ft aside and wants nothing. The tree table had taken
+53 poles and 77 pieces of wire for trees; they are left out of V2's pack, which has
+24,168 trees and says so.
+
+**Roads** have their own grain from beside them: asphalt with its stones, thin cracks and
+an edge where EA drew one; gravel with loose stones and ruts that run its way. An 8-ft
+map made from EA's edges says which way each road runs. Nothing the photograph could show
+is added, a road is no lighter or darker for it, and it is gone in plan and from far. The
+ground at the foot of a wall is softly darker.
+
+**What is in the ground.** The 2025 investigation's soil results, EA's mine-area soil
+(2022–23) and EPA's northwest pile (2009) are here by depth, every metal with its own
+digits and qualifier (`tools/build_pdi.py` → `data/pdi/`; `--check` holds them to the
+laboratory tables, `--verify` holds the pack to them). The holes' columns show what was
+logged, or a metal on a scale about its ROD level; the ground is seen through or cut
+open; search, card, table, CSV and report read the same table. The bottom of the waste
+is kriged from 111 places with the ground's height over its surroundings as drift:
+±8.8 ft at a point left out against ±11.5 ft for the plain average, about 3.5 million
+cubic yards over 190 acres, planning-level, and a base for an area's volume. Other
+people's land is kept out by an allow-list of names and by position. Still to come:
+paste pH, acid-base and XRF by depth; positions for the 1991–2001 waste-rock samples.
+
+**The water under the site.** The wells stand in the ground as pipes with their screens
+and the water in them on a date, and a water table runs through the shallow ones, kriged
+round by round (62 rounds, 2000 to 2025) in the worker. A bar moves the date or plays it.
+The table is held to the impoundment, the pit and Clear Lake where a gauge or survey gives
+their level, drawn only within the wells' hull plus 200 ft, and fades away from wells; its
+leave-one-out error is on the round's card. A well's card has its hydrograph, its chemistry
+from 2000 compared season with season, and its Stiff and Piper; every water of the site is
+on one Piper in a drawer. Runoff and pond samples are a layer with the same card. Source:
+`data/v2/`, made and checked by `tools/build_gwater.py`. Open: a survey of the two staff
+gauges' zeros; coordinates of the acid drainage pond.
+
+**On foot, tours and film.** V, the figure by the view's buttons, Ctrl+K or *Stand here* on
+a card goes down to eye level, 5.6 ft over the lidar, and Esc goes back. Walking keeps to
+the surveyed ground: still water, steep faces, buildings and the survey's edge stop it, and
+the line on the glass says which, with the ground's elevation, the bearing and the pace. A
+tour is an ordered list of saved views with a dwell and a caption, flown as one continuous
+path that clears the ground (`walk.rs`, `tour.rs`, `stand.rs`). Three are built in; one's
+own are kept beside the views and in session files. *Save video* draws a tour, or a view
+turning once, picture by picture at 30 a second, encodes it with WebCodecs into an MP4 or
+WebM written by the page (`video.ts`, `mux.ts`), or records it as it plays where there is
+no encoder, and signs every picture as the saved pictures are. At rest nothing is drawn,
+and under reduced motion flights are jumps.
+
+**The ground's shader has only what the view asks for** (`ground.rs`). A renderer in
+software works out both sides of every branch, so what is off cost as much as what is on:
+the ground's shader is made with its parts (close-up ground, sky, earlier years, rain,
+cast shadows, cuts, values) in or out by switches, one pipeline to each set that is used.
+With that and the blocks above, the site with all of this on it costs a tenth to a fifth
+more a frame than it did with none of it.
+
+**Every shader is checked before a browser sees it** (`sbmm-core/tests/shaders.rs`): each
+module the engine makes is put together as it puts it, read, checked and turned into what
+WebGL2 is given, and no fragment may read more than the sixteen textures WebGL2 promises.
 
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same

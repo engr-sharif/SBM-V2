@@ -31,6 +31,8 @@ export type LegendDeps = {
   swatch(c: Class): string;
   scale(id: string, s: LegendScale): HTMLElement;
   word(name: string): string;
+  /** What the legend begins with that is no layer's own: what the holes' columns show (underground.ts). */
+  lead?(): { key: string; el: HTMLElement } | null;
 };
 export type LegendCard = { el: HTMLElement; render(layers: LegendLayer[]): void };
 
@@ -81,17 +83,18 @@ export function attachLegend(d: LegendDeps): LegendCard {
   };
   const render = (layers: LegendLayer[]) => {
     last = layers;
-    const say = layers.filter(says);
-    box.hidden = !say.length;
-    count.textContent = shut && say.length ? String(say.length) : "";
-    if (shut || !say.length) { if (!say.length) { body.replaceChildren(); drawn = ""; } return; }
+    const say = layers.filter(says), lead = d.lead?.() ?? null;
+    const many = say.length + (lead ? 1 : 0);
+    box.hidden = !many;
+    count.textContent = shut && many ? String(many) : "";
+    if (shut || !many) { if (!many) { body.replaceChildren(); drawn = ""; } return; }
     // built again only when what it says is another thing: a mark the pointer is moving stays where it is
-    const now = JSON.stringify([innerHeight, box.offsetParent !== null, say.map(l => [l.id, l.classes, l.away, l.tints, l.values])]);
+    const now = JSON.stringify([innerHeight, box.offsetParent !== null, lead?.key ?? "", say.map(l => [l.id, l.classes, l.away, l.tints, l.values])]);
     if (now === drawn) return;
     drawn = now;
     const more = document.createElement("p");
     more.className = "more";
-    body.replaceChildren(...say.map(l => {
+    body.replaceChildren(...(lead ? [lead.el] : []), ...say.map(l => {
       const lay = document.createElement("div");
       lay.className = "lay";
       lay.dataset.layer = l.id;

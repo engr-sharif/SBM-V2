@@ -7,8 +7,10 @@
 // its place and its distance are ones this site can show; anything else is
 // no record, and the view opens on the whole site.
 
-/** Where the view is: its target (State Plane feet), the compass bearing looked along and the angle looked down at (degrees), and the eye's distance (feet). */
-export type Pose = { x: number; y: number; az: number; el: number; range: number };
+/** Where the view is: its target (State Plane feet), the compass bearing looked along and the angle looked down at (degrees), and the eye's distance (feet).
+ *  One stood on (`stand`) is the place itself, at eye level: its angle may look up (below nothing), and its distance is
+ *  only the engine's own measure of such a view. */
+export type Pose = { x: number; y: number; az: number; el: number; range: number; stand?: true };
 export type Named = Pose & { name: string };
 /** The site, as far as a view of it goes: the box of the surveyed ground, and the range the whole of it is seen from. */
 export type Site = { box: [number, number, number, number]; far: number };
@@ -18,6 +20,9 @@ export const PAD_FT = 4000;
 /** The rig's own limits (sbmm-core, rig.rs): no nearer, and no flatter. */
 export const NEAR_FT = 20;
 export const LOW_DEG = 2.5;
+/** On foot (sbmm-core, walk.rs): how far up and down one looks, degrees, and the distance such a view is said to be seen from, feet. */
+export const LOOK_DEG: [number, number] = [-80.3, 59.6];
+export const STAND_FT = 250;
 /** Straight down, as the page tells plan from 3D. */
 export const PLAN_DEG = 89.9;
 /** How many named views are kept, and how long a name may be. */
@@ -30,6 +35,7 @@ const turn = (deg: number): number => ((deg % 360) + 360) % 360;
 /** A pose as it is kept: feet to the hundredth, degrees to the thousandth, and `plan` said outright. */
 export function record(p: Pose): Pose & { plan: boolean } {
   const r = (v: number, k: number) => Math.round(v * k) / k;
+  if (p.stand) return { x: r(p.x, 100), y: r(p.y, 100), az: r(turn(p.az), 1000), el: r(p.el, 1000), range: STAND_FT, plan: false, stand: true };
   return { x: r(p.x, 100), y: r(p.y, 100), az: r(turn(p.az), 1000), el: r(p.el, 1000), range: r(p.range, 100), plan: p.el > PLAN_DEG };
 }
 
@@ -42,6 +48,7 @@ export function poseOf(v: unknown, site: Site): Pose | null {
   if ("plan" in o && typeof o["plan"] !== "boolean") return null;
   const [x0, y0, x1, y1] = site.box;
   if (x < x0 - PAD_FT || x > x1 + PAD_FT || y < y0 - PAD_FT || y > y1 + PAD_FT) return null;
+  if (o["stand"] === true) return el < LOOK_DEG[0] || el > LOOK_DEG[1] ? null : { x, y, az: turn(az), el, range: STAND_FT, stand: true };
   // nearer than the rig goes, or so far that the site is a dot: not a view anyone left
   if (range < NEAR_FT || range > site.far * 4) return null;
   if (el < LOW_DEG || el > 90) return null;
@@ -54,17 +61,20 @@ export function readPose(text: string | null, site: Site): Pose | null {
   try { return poseOf(JSON.parse(text), site); } catch { return null; }
 }
 
-/** A view named in the address: `x,y,az,el,range`, or `home` for the whole site. Null for anything else. */
+/** A view named in the address: `x,y,az,el,range` (`stand` for the range: on foot there), or `home` for the whole site. Null for anything else. */
 export function urlPose(text: string | null, site: Site): Pose | "home" | null {
   if (!text) return null;
   if (text.trim().toLowerCase() === "home") return "home";
-  const n = text.split(",").map(s => (s.trim() === "" ? NaN : Number(s)));
+  const stand = /,\s*stand\s*$/.test(text);
+  const n = text.replace(/,\s*stand\s*$/, `,${STAND_FT}`).split(",").map(s => (s.trim() === "" ? NaN : Number(s)));
   if (n.length !== 5) return null;
+  if (stand) return poseOf({ x: n[0], y: n[1], az: n[2], el: n[3], range: n[4], stand: true }, site);
   return poseOf({ x: n[0], y: n[1], az: n[2], el: n[3], range: n[4] }, site);
 }
 
 /** Two poses that are one view: within a foot in a thousand of the range, and a twentieth of a degree. */
 export function same(a: Pose, b: Pose): boolean {
+  if (!a.stand !== !b.stand) return false;
   const tol = Math.max(0.5, Math.max(a.range, b.range) * 1e-3);
   // straight down, the bearing is only which way is up: it still counts
   const daz = Math.abs(((a.az - b.az + 540) % 360) - 180);
@@ -78,6 +88,9 @@ export const nameOf = (text: string): string => text.replace(/\s+/g, " ").trim()
 export function readViews(text: string | null, site: Site): Named[] {
   let raw: unknown;
   try { raw = JSON.parse(text ?? "null"); } catch { return []; }
+  return viewsOf(raw, site);
+}
+export function viewsOf(raw: unknown, site: Site): Named[] {
   if (!Array.isArray(raw)) return [];
   const out: Named[] = [];
   for (const v of raw as unknown[]) {

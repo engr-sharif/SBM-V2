@@ -29,7 +29,7 @@ impl Built {
         });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("solids"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("solids"), bind_group_layouts: &[Some(&layout), Some(light)], immediate_size: 0 });
-        // a corner as the pack carries it: place, facing (signed bytes), colour (bytes)
+        // a corner as the pack carries it: place, facing and what it is of (signed bytes), colour and shade (bytes)
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4] })];
         let casts = crate::light::caster(device, "buildings from the sun", &shader, &layout, &buffers);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -80,6 +80,11 @@ impl Built {
     pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64, &sbmm_core::solids::Thing)> {
         let s = self.solids.as_ref().filter(|_| self.shown)?;
         s.pick(o, d, z_scale, far).map(|(i, at)| (i, at, &s.things[i]))
+    }
+
+    /// Where its walls come to the ground (`Solids::feet`).
+    pub fn feet(&self, origin: [f64; 2]) -> Vec<[f32; 8]> {
+        self.solids.as_ref().map_or(Vec::new(), |s| s.feet(origin))
     }
 
     /// How many triangles; `None` until the mesh has arrived.

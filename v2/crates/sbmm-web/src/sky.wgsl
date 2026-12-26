@@ -1,4 +1,5 @@
 // The sky: one triangle over the whole view, drawn where nothing else was.
+// `common.wgsl`, `light.wgsl` and `clouds.wgsl` are prepended.
 
 struct SkyOut {
     @builtin(position) pos: vec4<f32>,
@@ -25,6 +26,7 @@ struct SkyFrag {
 fn fs(i: SkyOut) -> SkyFrag {
     let ndc = unshift(i.ndc);
     let d = normalize(G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y);
+    cloud_start = screen(i.pos.xy);
     var o: SkyFrag;
     o.color = vec4<f32>(encode(sky(d)), 1.0);
     o.depth = vec4<f32>(0.0);

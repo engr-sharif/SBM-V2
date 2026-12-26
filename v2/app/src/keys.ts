@@ -16,7 +16,23 @@ const ROWS: [string, [string, string][]][] = [
     ["1", "top: plan, north up"],
     ["2 · 4 · 5 · Shift+3", "looking north · east · west · south"],
     ["6", "isometric, from the south-west"],
+    ["right-click", "the ground there: its card"],
     ["one finger · two", "move · zoom and turn"],
+  ]],
+  ["On foot", [
+    ["V", "stand where the pointer is, and back"],
+    ["W · A · S · D · arrows", "walk"],
+    ["drag", "look round"],
+    ["Shift", "run"],
+    ["wheel", "the pace"],
+    ["Space · E · Q", "rise · come down"],
+    ["double-click", "go there"],
+    ["Esc", "back to where the view was"],
+  ]],
+  ["A tour", [
+    ["Space", "play or hold"],
+    ["← · →", "the view before · the next"],
+    ["Esc", "leave it"],
   ]],
   ["Find", [
     ["Ctrl+K", "find or do anything: a command, a layer, a boring, a coordinate"],
@@ -25,6 +41,7 @@ const ROWS: [string, [string, string][]][] = [
     ["L", "the layers"],
     ["Alt+↑ · Alt+↓", "there: a row over or under its neighbour"],
     ["G · C", "what the ground wears · contours"],
+    ["Y", "earlier photographs of the site"],
   ]],
   ["Measure", [
     ["D · A · P", "distance · area · point"],
@@ -51,6 +68,11 @@ const HAND: [string, [string, string][]][] = [
     ["two fingers", "zoom and turn"],
     ["tap", "what is there: its card"],
     ["hold", "the ground at that point, or what the finger is on"],
+  ]],
+  ["On foot", [
+    ["left thumb", "the stick: walk, and past its rim run"],
+    ["another finger", "look round"],
+    ["double tap", "go there"],
   ]],
   ["With a tool", [
     ["tap", "a point"],

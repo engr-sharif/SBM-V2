@@ -31,6 +31,10 @@ impl Cap {
     pub fn new(sheet: sheet::Sheet) -> Cap {
         Cap { designs: Vec::new(), built_in: None, key: String::new(), design: None, opened: 0, left: HashMap::new(), sheet }
     }
+    /// The design in use and its limit, inside which the ground is cleared; none until its file is here.
+    pub fn cleared(&self) -> Option<(String, Vec<[f64; 2]>)> {
+        Some((self.key.clone(), self.design.as_ref()?.limit()?.to_vec()))
+    }
     /// The key of the file that has to be fetched before anything of the design in use can be drawn.
     pub fn lacking(&self) -> Option<&str> {
         (self.design.is_none() && self.built_in.is_some()).then_some(self.key.as_str())
@@ -137,6 +141,13 @@ impl Engine {
 
 #[wasm_bindgen]
 impl Engine {
+    /// The cap part built: level lifts up to an elevation, no higher anywhere than `over` feet under the top it is
+    /// designed to have (the cap's own layers go on last). A level that is not a number: all of it, as designed.
+    pub fn cap_built(&mut self, level: f32, over: f32) {
+        self.cap.sheet.built = level.is_finite().then_some((level, over.max(0.0)));
+        self.dirty = true;
+    }
+
     /// The designs the pack carries and the one in use: `{"designs": [{"rev",
     /// "date", "title", "chunk"}], "used": which of them (null: a file that was
     /// opened), "key", "arrived": whether the design in use is here to be read}`.

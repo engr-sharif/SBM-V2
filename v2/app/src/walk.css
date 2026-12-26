@@ -1,0 +1,132 @@
+/* On foot, and on a tour: what stands on the glass while one is. */
+
+/* ---- on foot */
+#walkBtn[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#walk { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 5px 0 14px; white-space: nowrap; font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); }
+#walk[hidden], #reticle[hidden], #stick[hidden], #riser[hidden], #tour[hidden], #filming[hidden] { display: none; }
+#walk .line { display: inline-flex; align-items: baseline; gap: 0.5ch; }
+#walk .line b { font-weight: 500; color: var(--text); }
+#walk .line i { width: 1px; height: 11px; margin: 0 7px; align-self: center; background: var(--line); }
+#walk em { font: 500 11.5px/1 var(--sans); font-style: normal; color: #ffd166; }
+#walk em:empty { display: none; }
+#walk button { height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: rgba(255, 255, 255, 0.06); color: var(--text); font: 500 11.5px/1 var(--sans); cursor: pointer; }
+#walk button:hover { background: rgba(255, 255, 255, 0.13); }
+#walk button:focus-visible, #tour :is(button, select, input):focus-visible, #filming button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#walk .leave { margin-left: -6px; }
+/* a scale bar measures a map: at eye level there is none to measure */
+body.walking #scale { display: none; }
+@media (max-width: 600px) { body.walking #status { display: none; } }
+body.walking #view:not(.tool, .over) { cursor: grab; }
+body.walking #view.grabbing { cursor: grabbing; }
+#reticle { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255, 255, 255, 0.85); box-shadow: 0 0 0 1.5px rgba(8, 12, 15, 0.55); pointer-events: none; opacity: 0; }
+body.heldmouse #reticle { opacity: 1; }
+body.heldmouse #walk .hold { color: var(--accent); }
+/* the foot of a sheet of section or table is above this line's place */
+body.sectioned :is(#walk, #tour) { bottom: calc(46% + 14px); }
+
+#stick { position: absolute; left: 22px; bottom: 118px; z-index: 4; width: 116px; height: 116px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.28); background: radial-gradient(circle, rgba(13, 19, 23, 0.18) 40%, rgba(13, 19, 23, 0.42)); touch-action: none; }
+#stick i { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; background: rgba(255, 255, 255, 0.3); border: 1.5px solid rgba(255, 255, 255, 0.55); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35); }
+#stick.run { border-color: var(--accent); }
+#stick.run i { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+body:not(.touch) :is(#stick, #riser) { display: none; }
+#riser { position: absolute; left: 154px; bottom: 122px; z-index: 4; display: flex; flex-direction: column; gap: 12px; }
+#riser button { width: 48px; height: 48px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.28); background: rgba(13, 19, 23, 0.36); color: rgba(255, 255, 255, 0.85); font: 600 13px/1 var(--sans); touch-action: none; }
+#riser button:active { border-color: var(--accent); color: var(--accent); }
+body.touch #walk .hold { display: none; }
+body.touch #walk { height: 48px; gap: 8px; }
+body.touch #walk button { height: 40px; min-width: 40px; }
+
+/* ---- a tour: its line at the foot of the view, and what is said */
+#tour { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 6px; width: min(640px, calc(100% - 28px)); }
+#tour button { flex: none; display: grid; place-items: center; height: 30px; min-width: 30px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--text); font: 500 12px/1 var(--sans); cursor: pointer; }
+#tour button:hover { background: rgba(255, 255, 255, 0.1); }
+#tour .play { background: color-mix(in srgb, var(--accent) 22%, transparent); min-width: 36px; }
+#tour .track { position: relative; flex: 1; min-width: 60px; height: 30px; display: flex; align-items: center; margin: 0 6px; }
+#tour .track input { width: 100%; margin: 0; accent-color: var(--accent); height: 16px; background: none; position: relative; cursor: pointer; }
+#tour .ticks { position: absolute; left: 8px; right: 8px; top: 3px; height: 4px; pointer-events: none; }
+#tour .ticks b { position: absolute; top: 0; width: 2px; height: 4px; margin-left: -1px; border-radius: 1px; background: var(--dim); }
+#tour .time { flex: none; font: 11.5px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); min-width: 11ch; text-align: right; margin-right: 6px; }
+#tour select { flex: none; height: 28px; padding: 0 4px; border: 1px solid var(--line); border-radius: 7px; background: #141c21; color: var(--text); font: 400 11.5px/1 var(--sans); }
+#tour .rec { padding: 0 11px; background: rgba(255, 255, 255, 0.06); }
+#tour .close { font-size: 17px; color: var(--dim); }
+#tourSays { position: absolute; left: 50%; bottom: 82px; transform: translateX(-50%); z-index: 3; width: min(880px, calc(100% - 40px)); display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; pointer-events: none; opacity: 0; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 2px 18px rgba(0, 0, 0, 0.75); }
+#tourSays b { font: 600 clamp(19px, 2.6vw, 30px)/1.15 var(--sans); letter-spacing: -0.005em; text-wrap: balance; }
+#tourSays span { font: 400 clamp(13px, 1.5vw, 17px)/1.4 var(--sans); text-wrap: balance; font-variant-numeric: tabular-nums; }
+#tourSays span:empty { display: none; }
+
+/* it has the foot of the view: what stands there otherwise makes way */
+body.ontour #status { display: none; }
+body.ontour #legend { bottom: 68px; }
+/* on foot as well, one is over the other */
+body.ontour:not(.sectioned) #walk { bottom: 68px; }
+body.ontour.sectioned #walk { bottom: calc(46% + 68px); }
+
+/* while it plays and the pointer is still, the view is all there is */
+:is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #keysBtn) { transition: opacity 0.45s; }
+body.quiet :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tip) { opacity: 0; pointer-events: none; }
+body.quiet #view { cursor: none; }
+
+/* a film being made: the picture as it is filmed, whole, and how it is going */
+body.filming #view { object-fit: contain; background: #000; }
+body.filming :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tourSays, #walk, #stick, #riser, #reticle, #tip, #mode, #done, #section, #sheet, #keys, #views) { visibility: hidden; }
+#filming { position: absolute; inset: 0; z-index: 7000; }
+#filming > div { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 6px 0 16px; overflow: hidden; white-space: nowrap; font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; }
+#filming em { font: 600 12px/1 var(--sans); font-style: normal; }
+#filming span { color: var(--dim); min-width: 24ch; }
+#filming button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: rgba(255, 255, 255, 0.09); color: var(--text); font: 500 12px/1 var(--sans); cursor: pointer; }
+#filming i { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--accent); transition: width 0.2s linear; }
+@media (prefers-reduced-motion: reduce) { :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour) { transition: none; } #filming i { transition: none; } }
+
+/* ---- the tours in the Views panel */
+#views.wide { width: 340px; }
+#views .tours { display: flex; flex-direction: column; gap: 3px; }
+#views .tours .row { display: flex; gap: 4px; }
+#views .tours .go { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; text-align: left; }
+#views .tours .go span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#views .tours .go em { font: 400 10.5px/1 var(--mono); font-style: normal; color: var(--dim); }
+#views .tours .x { flex: none; width: 26px; color: var(--dim); }
+#views .tours .x:hover:not(:disabled) { color: var(--text); }
+#views .tours .x:disabled { opacity: 0.3; cursor: default; }
+#views .tours .x[aria-expanded="true"] { color: var(--accent); }
+#views .tours .new { padding: 5px 8px; border-style: dashed; color: var(--dim); }
+#views .tours .edit { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 6px; padding: 7px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+#views .tours :is(input, select) { min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--text); font: 400 11.5px/1.2 var(--sans); outline: none; user-select: text; -webkit-user-select: text; }
+#views .tours select { background: #141c21; }
+#views .tours :is(input, select):focus { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+#views .tours .stop { display: flex; flex-direction: column; gap: 3px; padding-top: 6px; border-top: 1px solid var(--line); }
+#views .tours .stop > div { display: flex; align-items: center; gap: 2px; }
+#views .tours .stop > div > input:first-child { flex: 1; font-weight: 600; }
+#views .tours .stop .secs { width: 36px; text-align: right; appearance: textfield; -moz-appearance: textfield; }
+#views .tours .stop .secs::-webkit-inner-spin-button { display: none; }
+#views .tours .stop em { font-style: normal; font-size: 10.5px; color: var(--dim); margin-right: 2px; }
+#views .tours .stop .x { width: 20px; padding: 4px 0; border: 0; background: none; }
+#views .tours .foot { display: flex; gap: 4px; }
+#views .tours .foot > * { flex: 1; min-width: 0; }
+#views .acts { grid-template-columns: 1fr 1fr; }
+#card header .stand { flex: none; margin-left: 5px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#card header .stand:hover { background: rgba(255, 255, 255, 0.12); }
+#card .stand + .close { margin-left: 6px; }
+body.touch #card header .stand { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
+body.touch #views .tours :is(.go, .x, .new, .foot button, input, select) { min-height: 40px; }
+body.touch #views .tours .x { min-width: 40px; }
+body.touch #tour { height: 50px; gap: 3px; }
+body.touch #tour :is(button, select) { height: 40px; min-width: 40px; }
+body.touch #tour .track input { height: 40px; }
+body.touch #tour .ticks { top: 8px; }
+body.touch #filming button { height: 40px; }
+body.touch #filming > div { height: 50px; }
+
+@media (max-width: 900px) {
+  #walk { bottom: auto; top: 62px; }
+  body.sectioned #walk { bottom: auto; }
+  #tour { bottom: 12px; }
+  body.ontour #tools { visibility: hidden; }
+}
+@media (max-width: 600px) {
+  /* (the view's own column has the way out of it: its button is lit) */
+  #walk .leave { display: none; }
+  #walk, body.touch #walk { top: 108px; left: 14px; transform: none; height: 32px; gap: 8px; padding: 0 12px; font-size: 11px; max-width: calc(100% - 90px); }
+  #walk .line i { margin: 0 3px; }
+  #tour :is(.time, select) { display: none; }
+  #tour .rec { padding: 0 8px; }
+}

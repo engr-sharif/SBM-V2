@@ -3,20 +3,24 @@
 // The short names are the ones the current app's command line and AutoCAD give
 // the same thing (js/cmdline.js), so a hand that types DI, O or ZE need not learn others.
 
+import { METAL_NAMES } from "./metals.ts";
+import type { Underground } from "./underground.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Command } from "./palette.ts";
+import type { Past } from "./past.ts";
 import type { Ground, Wear } from "./ground.ts";
 import type { Known } from "./layers.ts";
 import type { StormDrawer } from "./storm.ts";
 import type { Tools } from "./tools.ts";
 import type { Views } from "./views.ts";
+import type { Walk } from "./walk.ts";
 import { OUTS, sendOut } from "./sendout.ts";
 
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean };
 type Hooks = {
-  engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
+  engine: Engine; tools: Tools; views: Views; walk: Walk; ground: Ground; past: Past; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -75,7 +79,15 @@ export function commandsOf(h: Hooks): Command[] {
     const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
     setTimeout(() => press2(60), 200);
   }));
+  const see = (id: string, name: string, words: string, what: string) => an(id, name, [], `watch animation play movie ${words}`, () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what } })));
+  see("watch:fill", "Watch — the impoundment fills", "herman overtopping water level rising spill", "fill");
+  see("watch:storm", "Watch — a storm over the site", "rain runoff ponds hydrograph", "storm");
+  if (h.panel.cap.any()) see("watch:cap", "Watch — the Northwest Pit filled and capped", "lifts construction sequence fill volume nw pit", "cap");
   if (h.panel.cap.any()) an("cap", "Northwest Pit cap — the design", ["CAP"], "nw pit cover fill concept r8 r7 parameters volume", () => h.panel.showCap());
+  if (layers.layers.some(l => l.id === "invest/water_table")) {
+    an("watertable", "Water table through time", ["GW", "WT"], "groundwater wells levels hydrograph potentiometric surface rounds play", () => h.panel.layer("invest/water_table", true));
+    an("piper", "Water types — Piper and Stiff", ["PIPER", "STIFF"], "groundwater chemistry major ions diagram wells", () => void h.panel.gwater.piper());
+  }
   an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
 
   // the view
@@ -86,6 +98,9 @@ export function commandsOf(h: Hooks): Command[] {
   view("n", "Looking north", "2"); view("e", "Looking east", "4"); view("s", "Looking south", "Shift+3"); view("w", "Looking west", "5");
   out.push({ id: "view:tilt", name: "Plan or 3D", key: "3", words: "view tilt", of: "View", run: () => press("#tilt") });
   out.push({ id: "view:round", name: "Fly around", words: "turn orbit view tour", of: "View", on: h.views.turning(), run: () => void h.views.round() });
+  out.push({ id: "view:walk", name: h.walk.on() ? "Stop walking" : "Stand on the site and walk", short: ["WALK"], key: "V", words: "view on foot first person eye level street ground stroll drone", of: "View", on: h.walk.on(), lift: 1, run: () => { if (h.walk.on()) h.walk.stop(); else h.walk.start(); } });
+  for (const t of h.views.tours.list()) out.push({ id: `tour:${t.name}`, name: t.name, words: "tour play fly presentation views", of: "Tour", run: () => void h.views.tours.play(t.name) });
+  out.push({ id: "view:film", name: h.views.tours.active() ? "Save the tour as a video" : "Save the view turning once as a video", words: "record film movie mp4 webm video export tour", of: "View", run: () => void h.views.tours.record() });
   out.push({ id: "view:locate", name: "Where I am", words: "position gps location device field", of: "View", run: h.locate });
   if (h.link) out.push({ id: "view:link", name: "Copy a link to this view", words: "share send url address", of: "View", run: () => void h.link!() });
   for (const v of h.views.list()) out.push({ id: `saved:${v.name}`, name: v.name, words: "saved view", of: "Saved view", run: () => void h.views.go(v.name) });
@@ -95,6 +110,16 @@ export function commandsOf(h: Hooks): Command[] {
   const WEARS: [Wear, string, string][] = [["photo", "Photograph", "orthophoto aerial imagery satellite"], ["relief", "Relief", "hillshade lidar shaded"], ["slope", "Slope", "steepness grade degrees"], ["aspect", "Facing", "aspect direction"], ["elevation", "Elevation", "height tint hypsometric"]];
   for (const [w, name, words] of WEARS) out.push({ id: `wear:${w}`, name: `Ground: ${name.toLowerCase()}`, words, of: "Ground", on: g.wear === w, run: () => h.ground.set(w, h.ground.said().contours) });
   out.push({ id: "wear:contours", name: "Contours on the ground", key: "C", words: "elevation lines", of: "Ground", on: g.contours, run: () => { const s = h.ground.said(); h.ground.set(s.wear, !s.contours); } });
+
+  if (h.past.any()) {
+    out.push({ id: "past", name: "The site through time", short: ["TIME", "YEARS", "HISTORY"], key: "Y", words: "earlier historic aerial photographs 1958 past years naip compare swipe", of: "Ground", lift: 1, on: h.past.isOpen(), run: () => h.past.toggle() });
+    out.push({ id: "past:compare", name: "Compare two photographs", short: ["SWIPE"], words: "past years split line then and now before after", of: "Ground", run: () => void h.past.open().then(ok => { if (ok) h.past.compare(true); }) });
+  }
+  // what is in the ground: what the holes' columns show, and the ground seen through
+  const u = h.panel.underground.setting();
+  for (const [sym, name] of [["", "as logged"], ...["Hg", "As", "Sb", "Tl", "Pb"].map(k => [k, METAL_NAMES[k]!])] as [string, string][]) out.push({ id: `under:${sym || "logged"}`, name: `Underground: ${name}`, words: "holes borings pits columns soil metals laboratory depth", of: "Underground", on: u.metal === sym, run: () => h.panel.underground.set({ metal: sym }) });
+  out.push({ id: "under:see", name: "See through the ground", words: "underground x-ray transparent holes waste", of: "Underground", on: u.see, run: () => h.panel.underground.set({ see: !u.see }) });
+  out.push({ id: "under:results", name: "Soil results by depth, as a table", words: "metals laboratory samples csv export borings pits", of: "Underground", run: () => void h.panel.underground.results() });
 
   // files
   const file = (id: string, name: string, words: string, run: () => void, short: string[] = []) => out.push({ id: `file:${id}`, name, words, short, of: "File", run });

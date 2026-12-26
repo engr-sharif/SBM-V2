@@ -20,8 +20,8 @@ const DOWN_AFTER = 3;
 
 type Arrived = { key: string; bytes: Uint8Array; chunk?: true } | { key: string; bitmap: ImageBitmap } | { key: string; picture: ImageBitmap[]; chunk: true };
 
-/** A chunk that is not a tile of a pyramid: the catalog, a layer's geometry, the table of trees, the buildings' mesh, the holes' columns, a design's file. */
-const isChunk = (key: string) => key === "catalog" || key.startsWith("v/") || key.startsWith("t/") || key.startsWith("s/") || key.startsWith("r/") || key.startsWith("c/") || key.startsWith("d/");
+/** A chunk that is not a tile of a pyramid: the catalog, a layer's geometry, the table of trees, the buildings' mesh, the fences and the poles, the holes' columns, what the laboratory found down them, a surface under the ground, a design's file. */
+const isChunk = (key: string) => key === "catalog" || key.startsWith("v/") || key.startsWith("t/") || key.startsWith("s/") || key.startsWith("r/") || key.startsWith("c/") || key.startsWith("d/") || key.startsWith("m/") || key.startsWith("g/");
 /** A layer's picture: a drawing sheet that lies on the ground. */
 const isPicture = (key: string) => key.startsWith("i/");
 

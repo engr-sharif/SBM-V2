@@ -13,10 +13,11 @@
 //!   from there to the bottom of the hole. These are the LOGGED CONTACTS and
 //!   nothing else — the rule a fence's section draws its class bands by — so
 //!   a column and a section say the same of a hole;
-//! * a hole with laboratory results by depth and no log (the 2025 test pits):
-//!   mercury against the two screening levels, the worst of the samples that
-//!   cover a depth, and "not sampled" where none does;
+//! * a test pit whose table says where the waste ends: the same, from that;
 //! * any other hole: one band, "not logged", to its depth.
+//!
+//! What the LABORATORY found down a hole is not in these bands: it is another
+//! reading of the same column, a metal at a time (`metals.rs`).
 //!
 //! A column is drawn as a twelve-sided prism a band (made here: `prism`), one
 //! instance each (`instances`), with a wider collar at the native contact and
@@ -26,30 +27,20 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What a band is. The first four are a log's; the next three mercury against
-/// its two levels.
+/// What a band is.
 pub const WASTE: u8 = 0;
 pub const NATIVE: u8 = 1;
 pub const BEDROCK: u8 = 2;
 pub const NOT_LOGGED: u8 = 3;
-pub const OVER_ROD: u8 = 4;
-pub const OVER_PMB: u8 = 5;
-pub const BELOW: u8 = 6;
-pub const NOT_SAMPLED: u8 = 7;
 
-/// Each class: its key, what a card calls it, and its colour (sRGB). The
-/// first three and the grey are the boring logs' own palette (the page's
-/// `borelog.ts`), which a test of the pack holds this table to; the three
-/// levels are the current app's for a test pit's stick.
-pub const CLASSES: [(&str, &str, [u8; 3]); 8] = [
+/// Each class: its key, what a card calls it, and its colour (sRGB): the
+/// boring logs' own palette (the page's `borelog.ts`), which a test of the
+/// pack holds this table to.
+pub const CLASSES: [(&str, &str, [u8; 3]); 4] = [
     ("waste", "mine waste", [0xE0, 0x73, 0x3F]),
     ("native", "native soil", [0x7F, 0xC7, 0x7A]),
     ("bedrock", "bedrock", [0x9B, 0x8B, 0xD6]),
     ("unlogged", "not logged", [0x6C, 0x7F, 0x8A]),
-    ("rod", "mercury over the ROD level", [0xE5, 0x58, 0x4C]),
-    ("pmb", "mercury over the PMB level", [0xE6, 0xA9, 0x3F]),
-    ("below", "mercury under both levels", [0x6D, 0xBB, 0x7A]),
-    ("unsampled", "not sampled", [0x6C, 0x7F, 0x8A]),
 ];
 /// The collar at the native contact, and at the water level.
 pub const CONTACT: [u8; 3] = [0xFF, 0xD3, 0x4D];
@@ -174,43 +165,6 @@ pub fn bands_logged(depth: f64, native: Option<f64>, bedrock: Option<f64>) -> Ve
     out
 }
 
-/// A value against the two levels, the way the laboratory table's card reads
-/// it: over the ROD level, else over the PMB level, else under both.
-pub fn level(v: f64, rod: Option<f64>, pmb: Option<f64>) -> u8 {
-    if rod.is_some_and(|l| v > l) {
-        OVER_ROD
-    } else if pmb.is_some_and(|l| v > l) {
-        OVER_PMB
-    } else {
-        BELOW
-    }
-}
-
-/// A sampled hole's bands: `samples` are `(top, base, class)` — a sample's
-/// interval and what its mercury was against the levels, `None` for a sample
-/// mercury was not read in. Samples overlap (a grab sample inside a
-/// composite): a depth takes the WORST of the samples that cover it; where
-/// none does, or none that read mercury, it is "not sampled".
-pub fn bands_sampled(depth: f64, samples: &[(f64, f64, Option<u8>)]) -> Vec<Band> {
-    let mut cuts: Vec<f64> = vec![0.0, depth];
-    for s in samples {
-        cuts.extend([s.0, s.1].into_iter().filter(|v| *v > 0.0 && *v < depth));
-    }
-    cuts.sort_by(|a, b| a.total_cmp(b));
-    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    let mut out: Vec<Band> = Vec::new();
-    for w in cuts.windows(2) {
-        let mid = (w[0] + w[1]) * 0.5;
-        // (the classes of the levels are numbered worst first)
-        let class = samples.iter().filter(|s| s.0 <= mid && mid < s.1).filter_map(|s| s.2).min().unwrap_or(NOT_SAMPLED);
-        match out.last_mut() {
-            Some(b) if b.2 == class => b.1 = w[1],
-            _ => out.push(Band(w[0], w[1], class)),
-        }
-    }
-    out
-}
-
 // -------------------------------------------------------------------- shapes
 
 /// The prism every band is drawn with: corners as `[x, y, t, nx, ny, nz]` —
@@ -242,8 +196,9 @@ pub fn prism() -> (Vec<[f32; 6]>, Vec<u16>) {
 
 /// One prism as the shader takes it: where its axis is and the elevation of
 /// its top (feet from the pack's origin; unstretched), how long it is; how
-/// much wider than a column, and half its height when it is a collar (0 for a
-/// band); its colour.
+/// much wider than a column, half its height when it is a collar (0 for a
+/// band), and the way it is drawn (0 plain, 1 hollow, 2 glowing: `metals.rs`);
+/// its colour.
 pub type Inst = ([f32; 4], [f32; 3], [u8; 4]);
 
 /// The prisms of the holes `shown` lets through: every band, then the collars
@@ -252,18 +207,27 @@ pub type Inst = ([f32; 4], [f32; 3], [u8; 4]);
 /// water level; neither below the bottom of the hole.
 pub fn instances(c: &Columns, origin: [f64; 2], shown: impl Fn(usize, &Hole) -> bool) -> Vec<Inst> {
     let mut out = Vec::new();
-    let at = |h: &Hole, depth: f64, len: f64| [(h.x - origin[0]) as f32, (h.y - origin[1]) as f32, (h.z - depth) as f32, len as f32];
-    let holes: Vec<&Hole> = c.holes.iter().enumerate().filter(|(i, h)| shown(*i, h)).map(|(_, h)| h).collect();
-    for h in &holes {
+    for h in c.holes.iter().enumerate().filter(|(i, h)| shown(*i, h)).map(|(_, h)| h) {
         for b in &h.bands {
             let rgb = CLASSES[(b.2 as usize).min(CLASSES.len() - 1)].2;
-            out.push((at(h, b.0, b.1 - b.0), [1.0, 0.0, 0.0], [rgb[0], rgb[1], rgb[2], 255]));
+            out.push((at(h, origin, b.0, b.1 - b.0), [1.0, 0.0, 0.0], [rgb[0], rgb[1], rgb[2], 255]));
         }
     }
-    for h in &holes {
+    out.extend(collars(c, origin, shown));
+    out
+}
+
+fn at(h: &Hole, origin: [f64; 2], depth: f64, len: f64) -> [f32; 4] {
+    [(h.x - origin[0]) as f32, (h.y - origin[1]) as f32, (h.z - depth) as f32, len as f32]
+}
+
+/// The collars alone, whatever the columns under them show.
+pub fn collars(c: &Columns, origin: [f64; 2], shown: impl Fn(usize, &Hole) -> bool) -> Vec<Inst> {
+    let mut out = Vec::new();
+    for h in c.holes.iter().enumerate().filter(|(i, h)| shown(*i, h)).map(|(_, h)| h) {
         for (depth, wide, rgb) in [(h.contact.filter(|d| *d > THIN_FT), COLLAR[0], CONTACT), (h.water, COLLAR[1], WATER)] {
             if let Some(d) = depth.filter(|d| *d <= h.depth) {
-                out.push((at(h, d, 0.0), [wide, COLLAR_FT, 0.0], [rgb[0], rgb[1], rgb[2], 255]));
+                out.push((at(h, origin, d, 0.0), [wide, COLLAR_FT, 0.0], [rgb[0], rgb[1], rgb[2], 255]));
             }
         }
     }
@@ -350,25 +314,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sampled_hole_takes_the_worst_of_the_samples_over_a_depth() {
-        assert_eq!(level(250.0, Some(204.0), Some(58.0)), OVER_ROD);
-        assert_eq!(level(204.0, Some(204.0), Some(58.0)), OVER_PMB);
-        assert_eq!(level(58.0, Some(204.0), Some(58.0)), BELOW);
-        assert_eq!(level(1e6, None, None), BELOW);
-        // a grab sample inside a composite, a gap, a sample mercury was not read in, and the unsampled foot
-        let got = bands_sampled(20.0, &[(0.0, 5.0, Some(BELOW)), (2.0, 3.0, Some(OVER_ROD)), (5.0, 10.0, Some(OVER_PMB)), (12.0, 15.0, None), (15.0, 17.0, Some(BELOW))]);
-        assert_eq!(got, vec![Band(0.0, 2.0, BELOW), Band(2.0, 3.0, OVER_ROD), Band(3.0, 5.0, BELOW), Band(5.0, 10.0, OVER_PMB), Band(10.0, 15.0, NOT_SAMPLED), Band(15.0, 17.0, BELOW), Band(17.0, 20.0, NOT_SAMPLED)]);
-        // samples past the foot stop at it, and equal neighbours are one band
-        assert_eq!(bands_sampled(8.0, &[(0.0, 5.0, Some(BELOW)), (5.0, 10.0, Some(BELOW))]), vec![Band(0.0, 8.0, BELOW)]);
-        assert_eq!(bands_sampled(8.0, &[]), vec![Band(0.0, 8.0, NOT_SAMPLED)]);
-    }
-
-    #[test]
     fn the_chunk_round_trips_and_refuses_a_hole_that_is_not_whole() {
         let mut h = hole("SB-9", 10.0, bands_logged(80.0, Some(7.5), Some(60.0)));
         h.contact = Some(7.5);
         h.water = Some(32.0);
-        let c = Columns { layers: vec!["invest/borings".into()], holes: vec![h, hole("TP01", 20.0, vec![Band(0.0, 10.0, NOT_SAMPLED)])] };
+        let c = Columns { layers: vec!["invest/borings".into()], holes: vec![h, hole("TP01", 20.0, vec![Band(0.0, 10.0, NOT_LOGGED)])] };
         let j = c.to_json();
         assert_eq!(Columns::from_json(&j).unwrap(), c);
         // a hole that states no contact or water says nothing of them

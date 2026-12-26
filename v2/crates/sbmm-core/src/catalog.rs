@@ -69,6 +69,11 @@ pub struct LayerDecl {
     /// footprint), so the layer is found, named and picked like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// Pack key of a surface that lies UNDER the ground (`"g/surf_waste_bottom"`,
+    /// as `sbmm_core::surface` has one): the layer's `values` are then how thick
+    /// what lies over it is, and the surface wears their colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
     /// Numbers on a grid over the ground (the area that drains through each
     /// cell): the engine colours them by their scale and reads them back at a
     /// point. Like a picture, it lies under the layer's geometry.
@@ -78,8 +83,9 @@ pub struct LayerDecl {
     /// standing on the ground. It has no geometry of its own (`chunk` is empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trees: Option<String>,
-    /// Pack key of a mesh of things that stand on the ground (`"s/buildings"`):
-    /// the layer is that mesh. It too has no geometry of its own.
+    /// Pack key of things built that stand on the ground: a mesh of them
+    /// (`"s/buildings"`), or where each stands (`"s/fences"`, `"s/poles"`). The
+    /// layer is those. It too has no geometry of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<String>,
     /// The key of the design (`"d/cap_r8"`) whose surface this layer is: a
@@ -610,6 +616,7 @@ mod tests {
                 logs: None,
                 metals: None,
                 columns: None,
+                under: None,
                 values: None,
                 model: None,
                 worked: None,

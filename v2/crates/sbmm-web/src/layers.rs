@@ -276,8 +276,11 @@ pub const SKETCH: &str = "mywork/sketch";
 pub const WATER: &str = "mywork/water";
 /// A layer of the engine's own that the layer tree does not list and the pick does not answer for.
 pub fn unlisted(id: &str) -> bool {
-    id == SKETCH || id == WATER
+    id == SKETCH || id == WATER || id == WELL_NAMES || id == WATER_NAMES
 }
+/// The groundwater's names, which stand at elevations of their own: a well with the level in it, a contour of the table.
+pub const WELL_NAMES: &str = "mywork/gw_wells";
+pub const WATER_NAMES: &str = "mywork/gw_contours";
 /// Pixels a second along a line of moving water. The clock is wrapped at
 /// `FLOW_WRAP_S` seconds, where the beads (45 px apart) are back where they were.
 pub const FLOW_PX: f32 = 45.0;
@@ -337,6 +340,7 @@ fn own_layers() -> Vec<LayerDecl> {
         logs: None,
         metals: None,
         columns: None,
+        under: None,
         values: None,
         model: None,
         worked: None,
@@ -366,7 +370,15 @@ fn own_layers() -> Vec<LayerDecl> {
         }
         c
     };
+    // the groundwater's names have no symbol of their own: a well's stands beside the well's, a contour's on the contour, under the ground
+    let level = |id: &str, style: &str, far: f64, priority: f32| {
+        let mut c = named(class("", "#FFFFFF", 0.0, None, None, None, true), style, 0.0);
+        c.stroke = None;
+        LayerDecl { level: Some("#FFFFFF".into()), label_max_ft_per_px: Some(far), ..decl(id, "Groundwater", vec![c], priority) }
+    };
     vec![
+        level(WATER_NAMES, "contour", 12.0, 3.0),
+        level(WELL_NAMES, "level", 3.0, 5.0),
         decl(WATER, "Water", vec![flowing(named(class("pipe", PIPE, 2.4, None, None, Some([8.0, 5.0]), true), "note", 0.0)), named(class("pond", RUN, 1.5, Some("#4FC3F747"), None, Some([4.0, 4.0]), true), "water", 36.0), class("drop", RUN, 2.0, None, Some(("ring", 13.0)), None, false), named(class("way out", "#FFFFFF", 2.0, None, Some(("diamond", 11.0)), None, true), "note", 0.0), class("fence swath", "#C9A7FF73", 1.0, Some("#C9A7FF0F"), None, Some([3.0, 4.0]), false), named(class("route", "#FFFFFF", 2.2, None, None, Some([10.0, 5.0]), true), "note", 0.0), named(class("proposed", "#FFD166", 2.0, None, Some(("ring", 12.0)), None, true), "note", 0.0)], 19.0),
         decl(WORK, "Measurements", vec![class("distance", "#FFD166", 2.4, None, None, None, true), class("area", "#FFD166", 2.4, Some("#FFD16626"), None, None, true), class("point", "#FFD166", 2.0, None, Some(("circle", 10.0)), None, true), flowing(class("raindrop", RUN, 2.8, None, None, None, true)), class("fence", FENCE, 2.6, None, None, Some([12.0, 4.0]), true), class("dimension", "#FFD166", 1.5, None, None, None, true), class("text", "#FFFFFF", 1.4, None, Some(("circle", 5.0)), None, true), class("redline", REDLINE, 3.0, None, None, None, false), class("photo", "#FFFFFF", 2.0, None, Some(("square", 12.0)), None, true)], 20.0),
         decl(SKETCH, "Sketch", vec![class("", "#FFFFFF", 2.0, None, None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, Some("#FFFFFF1F"), None, Some([7.0, 5.0]), false), class("", "#FFFFFF", 2.0, None, Some(("square", 8.0)), None, false), class("", "#FFD166", 2.0, None, Some(("ring", 16.0)), None, false), here(class("", HERE, 2.0, None, Some(("circle", 13.0)), None, false)), class("", HERE, 1.2, Some("#3D9BFF22"), None, None, false), class("", "#FFFFFF", 3.4, None, None, None, false), class("", "#FFFFFF", 2.6, None, Some(("ring", 22.0)), None, false), class("", REDLINE, 3.0, None, None, None, false), class("", SNAP, 2.0, None, Some(("triangle", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("cross", 15.0)), None, false), class("", SNAP, 2.0, None, Some(("square", 12.0)), None, false), class("", SNAP, 2.0, None, Some(("diamond", 15.0)), None, false)], 0.0),
@@ -412,6 +424,8 @@ struct Pic {
     steps: Option<Vec<u8>>,
     /// For a grid handed over as numbers (an analysis's answer): the numbers themselves, read in preference to the steps.
     exact: Option<Vec<f32>>,
+    /// How much of it is laid on the ground (`lay`): all of it, unless it is also a surface under it.
+    share: f32,
 }
 
 /// How a layer was left when its design went out of use: it is as it was when the design comes back.
@@ -442,6 +456,8 @@ pub struct Found {
 
 pub struct Layers {
     pub list: Vec<Layer>,
+    /// The layer whose lines are standing up this frame (the fences): they are not drawn on the ground as well.
+    pub stood: Option<usize>,
     pub groups: Vec<sbmm_core::catalog::Group>,
     layout: wgpu::BindGroupLayout,
     lines: wgpu::RenderPipeline,
@@ -660,6 +676,7 @@ impl Layers {
             blocked: Vec::new(),
             clear_of: None,
             list: Vec::new(),
+            stood: None,
             groups: Vec::new(),
             layout,
             lines,
@@ -702,7 +719,7 @@ impl Layers {
             // a picture, or a grid of values the engine paints into one: either lies on the ground the same way
             let pic = decl.picture.as_ref().map(|p| p.rect).or(decl.values.as_ref().map(|v| v.rect)).map(|r| {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
-                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
+                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None, share: 1.0 }
             });
             self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new(), replaced: false, seat: self.list.len() as u32 });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
@@ -798,7 +815,7 @@ impl Layers {
             l.opacity = opacity;
             queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, opacity, l.away, &l.tints)));
             if let Some(p) = &l.pic {
-                queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity, 0.0, 0.0, 0.0] }));
+                queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity * p.share, 0.0, 0.0, 0.0] }));
             }
         }
     }
@@ -836,13 +853,14 @@ impl Layers {
         self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.trees.as_deref()?, l.on && l.opacity > 0.0)))
     }
 
-    /// The layer that is the buildings: its place in the list, the pack key of their mesh, and whether it is on.
     /// Whether a layer that is drawn has a line that is water moving: a view that animates goes on drawing while one has.
     pub fn flows(&self) -> bool {
         self.list.iter().any(|l| l.on && l.opacity > 0.0 && l.loaded.as_ref().is_some_and(|ld| ld.flows))
     }
-    pub fn solids(&self) -> Option<(usize, &str, bool)> {
-        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref()?, l.on && l.opacity > 0.0)))
+
+    /// The layer that is the things built under a pack key (`"s/buildings"`): its place in the list, that key, and whether it is on.
+    pub fn solid(&self, key: &str) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref().filter(|k| *k == key)?, l.on && l.opacity > 0.0)))
     }
 
     /// The pack key of the holes that stand in the ground as columns, if any layer has them; and whether one that has is on.
@@ -933,7 +951,7 @@ impl Layers {
         let rect = [(v.rect[0] - o[0]) as f32, (v.rect[1] - o[1]) as f32, (v.rect[2] - o[0]) as f32, (v.rect[3] - o[1]) as f32];
         let opacity = self.list[i].opacity;
         let view = Self::paint(device, queue, &v, &steps);
-        let mut pic = Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: Some(view), bind: None, steps: Some(steps), exact };
+        let mut pic = Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: Some(view), bind: None, steps: Some(steps), exact, share: 1.0 };
         pic.bind = Some(self.bind_picture(device, globals, depth, &pic));
         self.list[i].pic = Some(pic);
         self.list[i].decl.values = Some(v);
@@ -946,6 +964,26 @@ impl Layers {
         l.pic = None;
         l.decl.values = None;
         true
+    }
+
+    /// The layer that has a surface under the ground (`decl.under`): which, the key of the surface, and whether it is on.
+    pub fn under(&self) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.under.as_deref()?, l.on && l.opacity > 0.0)))
+    }
+
+    /// A layer's grid of values as it arrived, once it has.
+    pub fn steps(&self, i: usize) -> Option<(&sbmm_core::catalog::Values, &[u8])> {
+        let l = &self.list[i];
+        Some((l.decl.values.as_ref()?, l.pic.as_ref()?.steps.as_deref()?))
+    }
+
+    /// How much of a layer's picture is laid on the ground, of its opacity: the rest of it is somewhere else (`underground.rs`).
+    pub fn lay(&mut self, queue: &wgpu::Queue, i: usize, share: f32) {
+        let l = &mut self.list[i];
+        if let Some(p) = l.pic.as_mut().filter(|p| p.share != share) {
+            p.share = share;
+            queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [l.opacity * share, 0.0, 0.0, 0.0] }));
+        }
     }
 
     /// What the layers of values that are on say at a point of the ground: `(layer, value, whether it is the
@@ -1123,7 +1161,7 @@ impl Layers {
     }
 
     /// The same for geometry whose features carry elevations of their own, one a feature.
-    fn install_at(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer, z: Vec<Option<f64>>) {
+    pub fn install_at(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer, z: Vec<Option<f64>>) {
         let index = Index::new(&vector);
         // the features that are named: their distinct names, and where each name goes
         let decl = &self.list[i].decl;
@@ -1273,7 +1311,7 @@ impl Layers {
             }
         }
         under(pass);
-        for l in self.list.iter().filter(shown) {
+        for (_, l) in self.list.iter().enumerate().filter(|(i, l)| shown(l) && self.stood != Some(*i)) {
             let x = l.loaded.as_ref().unwrap();
             if let Some(b) = x.fills.as_ref().filter(|b| !b.runs.is_empty()) {
                 pass.set_pipeline(&self.fills);
@@ -1512,9 +1550,14 @@ impl Layers {
         // every candidate, layer by layer: (layer, name index within the layer)
         let mut cands: Vec<Label> = Vec::new();
         let mut of: Vec<(usize, usize)> = Vec::new();
+        // (a well whose water is known is named with it: its own layer's name for it stands back)
+        let wells = self.list.iter().any(|l| l.decl.id == WELL_NAMES && l.loaded.as_ref().is_some_and(|x| x.atlas.is_some() && !x.named.is_empty()));
         for (li, l) in self.list.iter().enumerate() {
             let (Some(x), true) = (l.loaded.as_ref(), l.on && l.opacity > 0.0) else { continue };
             let Some((_, rects)) = x.atlas.as_ref() else { continue };
+            if wells && l.decl.id.starts_with(crate::gwater::WELLS) {
+                continue;
+            }
             if l.decl.label_max_ft_per_px.is_some_and(|m| ft_per_px > m) || l.decl.max_ft_per_px.is_some_and(|m| ft_per_px > m) {
                 continue;
             }
@@ -1536,6 +1579,7 @@ impl Layers {
                 let sym = class.and_then(|c| c.point.as_ref()).map(|p| p.size);
                 let gap = match (f.kind == sbmm_core::vector::Kind::Point, sym) {
                     (true, Some(size)) => size * 0.5 + 4.0,
+                    _ if l.decl.id == WELL_NAMES => 10.0,
                     _ => 0.0,
                 };
                 cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority + naming.map_or(0.0, |n| n.priority) });
@@ -1561,7 +1605,8 @@ impl Layers {
                 let at = cands[p.label as usize].at;
                 let d = at - eye;
                 let far = d.length();
-                ground.raycast(eye, d / far).is_none_or(|hit| (hit - eye).length() > far * 0.97 - 12.0)
+                // (a name on the water table is under the ground, and is read through it)
+                self.list[of[p.label as usize].0].decl.id == WATER_NAMES || ground.raycast(eye, d / far).is_none_or(|hit| (hit - eye).length() > far * 0.97 - 12.0)
             });
         }
         self.label_shown.iter_mut().for_each(|s| *s = false);

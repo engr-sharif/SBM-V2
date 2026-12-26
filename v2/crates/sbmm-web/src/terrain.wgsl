@@ -20,24 +20,9 @@
 // surface is always the one seen, and its lake is drawn as water.
 //
 // Written to the subset both backends take (WebGPU, and WebGL2 through naga).
-// `common.wgsl` is prepended: the frame's globals and the sky.
+// `common.wgsl` is prepended (the frame's globals and the sky), `light.wgsl` and
+// `source.wgsl` (this ground's own bindings, and its page table), `roads.wgsl`.
 
-struct Source {
-    hq: vec4<f32>,   // x = zmin; y = step; z = coarsest height level; w = 1 for the country around the survey
-    img: vec4<f32>,  // x = finest image level; y = levels in the table; z = table side at the finest level; w = visibility range of a 1-ft level
-    org: vec4<f32>,  // xy = this ground's lattice origin, relative to the view's; z = water level, feet (far below = none)
-    pools: array<vec4<f32>, 4>, // the level of each body of still water, feet: number n (from 1) at [(n - 1) / 4][(n - 1) % 4]
-    pool: vec4<f32>, // where the map of them lies: xy = its corner node, relative to the view's origin; z = 1 / its cell
-    cov: vec4<f32>,  // xy = the coverage map's south-west node, relative to the view's origin; zw = 1 / its size in feet
-}
-
-@group(0) @binding(1) var H: texture_2d_array<u32>;
-@group(0) @binding(2) var P: texture_2d_array<f32>;
-@group(0) @binding(3) var P_s: sampler;
-@group(0) @binding(4) var T: texture_2d<u32>;
-@group(0) @binding(5) var<uniform> S: Source;
-@group(0) @binding(6) var C: texture_2d<f32>;
-@group(0) @binding(7) var W: texture_2d<u32>;   // which body of still water a place is in or beside, 0 = none
 // THE GROUND CUT OPEN. A model of what is under the ground (the TEM's resistivity, gridded) is
 // kept as a block of colour: across it the plan, down it the depth below ground. Inside the cut's
 // rectangle the survey's surface is lowered — by a depth, or to an elevation — and wears the
@@ -181,6 +166,24 @@ fn grad_in(n: vec2<i32>, f: vec2<f32>, layer: u32, by: i32) -> vec2<f32> {
                mix(grad_at(n + vec2<i32>(0, by), layer, by), grad_at(n + vec2<i32>(by, by), layer, by), f.x), f.y);
 }
 
+// Rain on water: rings going out from where drops fell, seen from near; from further off they are only its roughness.
+fn drops(xy: vec2<f32>, px: f32) -> vec2<f32> {
+    var s = vec2<f32>(0.0);
+    let seen = 1.0 - smoothstep(0.03, 0.14, px);
+    for (var k = 0; k < 3 && seen > 0.0; k++) {
+        let g = xy / 1.3 + f32(k) * vec2<f32>(0.37, 0.71);
+        let own = grain(floor(g) * 7.3 + f32(k) * 19.0);
+        let t = G.rain.y * 1.3 + 3.0 * own.z + f32(k) * 0.33;
+        let hit = fract(vec2<f32>(own.z * 91.7 + floor(t) * 0.618, own.x * 57.1 + floor(t) * 0.414));
+        let to = (fract(g) - mix(vec2<f32>(0.3), vec2<f32>(0.7), hit)) * 1.3;
+        let d = max(length(to), 0.001);
+        let age = fract(t);
+        let x = (d - age * 0.36) / 0.045;
+        s += to / d * sin(x * 3.0) * exp(-x * x) * (1.0 - age) * (1.0 - age) * 0.55 * seen * step(hit.x, G.rain.x + 0.25);
+    }
+    return s;
+}
+
 // How a breath of wind tilts a water surface: a few trains of ripples, each left out where it is finer than a
 // pixel (its light is then in the average). They run when moving water is asked for, and are still when not.
 fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
@@ -197,7 +200,66 @@ fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
         len *= 1.83;
         a += 2.1;
     }
+    // the wind comes down on it in patches: ruffled here, all but still there, and they drift
+    let paw = grain(xy / 210.0 - vec2<f32>(0.9, 0.44) * t * 0.012).z + 0.5 * grain(xy / 67.0 + 31.0 - vec2<f32>(0.9, 0.44) * t * 0.03).z;
+    s *= mix(0.30, 1.65, smoothstep(-0.22, 0.30, paw));
+    if (RAINS) {
+        if (G.rain.x > 0.0) { s += drops(xy, px); }
+    }
     return s;
+}
+
+// What of the site a ray off the water meets — a hill, or what stands on it — in the photograph's own colour: the ray is
+// walked over the map of the survey's ground (and its trees), longer steps the further it has gone, and the step that
+// ended under something is halved until it is found. a = 0: nothing, it goes on to the sky.
+fn across(start: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
+    if (G.mir.z <= 0.0 || G.solid.x <= 0.0) { return vec4<f32>(0.0); }
+    var t = 9.0;
+    var clear = 0.0;
+    var hit = vec2<f32>(0.0);
+    var found = false;
+    // how near the ray came to what it missed, as a share of how far it had gone: the edge of what is mirrored is as soft
+    // as the water is rough
+    var least = 1.0;
+    var nearest = t;
+    var by = vec2<f32>(0.0);
+    // (the low bank a step from the water is not in it: it would be all there is along the whole shore)
+    let bank = start.z / G.hq.w - 1700.0 + 3.0;
+    for (var k = 0; k < 26; k++) {
+        let p = start + r * t;
+        let uv = (p.xy - G.mir.xy) * G.mir.zw;
+        let z = p.z / G.hq.w - 1700.0;
+        if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0 || z > 700.0) { break; }
+        hit = textureSampleLevel(M, L_s, uv, 0.0).rg;
+        if (hit.y > bank) {
+            if (z < hit.y) { found = true; break; }
+            if ((z - hit.y) / t < least) { least = (z - hit.y) / t; nearest = t; by = hit; }
+        }
+        clear = t;
+        t = t * 1.24 + 3.0;
+    }
+    let share = select(1.0 - smoothstep(0.0, 0.035, least), 1.0, found);
+    if (share <= 0.0) { return vec4<f32>(0.0); }
+    var over = t;
+    if (!found) { over = nearest; hit = by; }
+    for (var k = 0; k < 5 && found; k++) {
+        let m = 0.5 * (clear + over);
+        let p = start + r * m;
+        let h = textureSampleLevel(M, L_s, (p.xy - G.mir.xy) * G.mir.zw, 0.0).rg;
+        if (p.z / G.hq.w - 1700.0 < h.y) { over = m; hit = h; } else { clear = m; }
+    }
+    let p = start + r * over;
+    let at = p.xy - S.org.xy;
+    let e = page(at, clamp(3.0 - S.img.x, 0.0, S.img.y - 1.0));
+    var c = vec3<f32>(0.10, 0.12, 0.05);
+    if (e != 0u) {
+        let uv = fract(at / (256.0 * exp2(S.img.x + f32(e >> 16u))));
+        c = textureSampleLevel(P, P_s, vec2<f32>(uv.x, 1.0 - uv.y), i32((e & 0xffffu) - 1u), 0.0).rgb;
+    }
+    // the side of a tree that is mirrored is the side away from the sky
+    let up = p.z / G.hq.w - 1700.0 - hit.x;
+    c *= mix(0.80, 0.50, smoothstep(1.0, 5.0, up)) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0)) * hue(0.6);
+    return vec4<f32>(mix(c, haze_to(p), 1.0 - exp(-over * 0.00006)), share);
 }
 
 // what comes off a water surface at a place: rgb = the sky in it and the sun's glint; a = how much of what is seen that is
@@ -208,13 +270,17 @@ fn mirror(world: vec3<f32>, px: f32, sunlit: f32) -> vec4<f32> {
     let fresnel = 0.02 + 0.98 * pow(1.0 - up, 5.0);
     var r = reflect(v, n);
     r.z = abs(r.z);
-    let glint = pow(max(dot(r, G.sun.xyz), 0.0), 420.0) * 3.0 * sunlit;
-    return vec4<f32>(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * glint, fresnel);
+    let glint = pow(max(dot(r, G.heaven.xyz), 0.0), 420.0) * 3.0 * sunlit;
+    var there = vec4<f32>(0.0);
+    if (FINE) { there = across(world, normalize(r)); }
+    return vec4<f32>(mix(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * hue(1.0) * glint, there.rgb, there.a), fresnel);
 }
 
 // open water, whose bed is never seen: the sky off its surface, more of it the lower the eye
 fn water(world: vec3<f32>, px: f32) -> vec3<f32> {
-    let deep = vec3<f32>(0.012, 0.070, 0.095) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
+    // (towards the survey's edge, which on this side is the shore, the bottom comes up and the water is greener)
+    let shoal = smoothstep(0.0, 1.0, covered(world.xy));
+    let deep = mix(vec3<f32>(0.012, 0.070, 0.095), vec3<f32>(0.060, 0.120, 0.095), shoal) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0)) * hue(0.0);
     let m = mirror(world, px, 1.0);
     return mix(deep, m.rgb, m.a);
 }
@@ -225,21 +291,17 @@ struct FOut {
     @location(1) depth: vec4<f32>,
 }
 
-// The page table's entry for a point of this ground (feet from its lattice origin) at a level
-// of the table (0 = the finest): 0 when nothing covers it.
-fn page(at: vec2<f32>, li: f32) -> u32 {
-    let side = i32(S.img.z) >> u32(li);
-    let tc = vec2<i32>(floor(at / (256.0 * exp2(S.img.x + li))));
-    if (tc.x < 0 || tc.y < 0 || tc.x >= side || tc.y >= side) { return 0u; }
-    return textureLoad(T, tc, i32(li)).r;
-}
-
-// even noise about zero, a foot or so to a lump
-fn grain(p: vec2<f32>) -> f32 {
+// even noise, -0.5 to 0.5, one lump to a unit; and which way it rises
+fn grain(p: vec2<f32>) -> vec3<f32> {
     let i = floor(p);
     let f = p - i;
     let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(speck(i), speck(i + vec2<f32>(1.0, 0.0)), u.x), mix(speck(i + vec2<f32>(0.0, 1.0)), speck(i + vec2<f32>(1.0, 1.0)), u.x), u.y) - 0.5;
+    let du = 6.0 * f * (1.0 - f);
+    let a = speck(i);
+    let b = speck(i + vec2<f32>(1.0, 0.0));
+    let c = speck(i + vec2<f32>(0.0, 1.0));
+    let d = speck(i + vec2<f32>(1.0, 1.0));
+    return vec3<f32>(du * vec2<f32>(mix(b - a, d - c, u.y), mix(c - a, d - b, u.x)), mix(mix(a, b, u.x), mix(c, d, u.x), u.y) - 0.5);
 }
 fn speck(i: vec2<f32>) -> f32 {
     let p = fract((i % 512.0) * vec2<f32>(0.1031, 0.1030));
@@ -247,15 +309,55 @@ fn speck(i: vec2<f32>) -> f32 {
     return fract((q.x + q.y) * q.x * 7.13);
 }
 
+// THE NAP OF THE GROUND, as what the photograph is multiplied by: about 1, whatever the kind and however near, so that
+// the ground is no lighter or darker for it. `texel` is the feet a pixel of the photograph is across: lumps from a few
+// of those down to a few of the view's own pixels (`px` feet) are put in, and each size comes in and goes out by itself.
+// Grass is tufts with dark between them; soil and waste are lumps lit from where the photograph's sun is.
+// A road has a look of its own (roads.wgsl).
+fn nap(xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f32 {
+    return road_look(kind(xy), xy, px, texel, photo);
+}
+
+fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
+    if (k <= 1u || k == ROOF) { return 1.0; }
+    var rough = 0.55;   // how much of it is light and shade on lumps
+    var tufts = 0.0;    // and how much is growth
+    if (k == GRASS) { rough = 0.18; tufts = 0.62; }
+    else if (k == WOODS) { rough = 0.30; tufts = 0.45; }
+    else if (k == WASTE) { rough = 0.80; }
+    var sum = 0.0;
+    var len = 5.3;
+    var turn = vec2<f32>(0.8, 0.6);
+    for (var o = 0; o < 7; o++) {
+        let fits = (1.0 - smoothstep(texel * 2.5, texel * 6.0, len)) * smoothstep(px * 1.6, px * 4.0, len);
+        if (fits > 0.0) {
+            let at = vec2<f32>(dot(xy, turn), dot(xy, vec2<f32>(-turn.y, turn.x))) / len + f32(o) * 17.3;
+            let n = grain(at);
+            // (the way it rises, turned back to the ground's own axes)
+            let rise = n.x * turn + n.y * vec2<f32>(-turn.y, turn.x);
+            sum += fits * (rough * (dot(rise, -G.sun0.xy) * 0.34 + n.z * 0.35) + tufts * (abs(n.z) * 2.0 - 0.36) * 0.62);
+        }
+        len *= 0.46;
+        turn = vec2<f32>(turn.x * 0.28 - turn.y * 0.96, turn.x * 0.96 + turn.y * 0.28);
+    }
+    return clamp(1.0 + sum * 0.62, 0.35, 1.75);
+}
+
 // The photograph at a place, from one page of it. Read between its pixels evenly while it is being
 // made smaller; where it is being made LARGER — the eye is nearer than the camera was — by the curve
 // through four of them each way (Catmull-Rom), which keeps an edge an edge where the even way smears it.
 fn picture(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
+    if (FINE) {
+        if (G.img.w >= 1.5) { return finely(e, at, wdx, wdy); }
+    }
+    let uv = fract(at / (256.0 * exp2(S.img.x + f32(e >> 16u))));
+    return textureSampleLevel(P, P_s, vec2<f32>(uv.x, 1.0 - uv.y), i32((e & 0xffffu) - 1u), 0.0).rgb;
+}
+fn finely(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
     let psize = 256.0 * exp2(S.img.x + f32(e >> 16u));
     let uv = fract(at / psize);
     let pl = i32((e & 0xffffu) - 1u);
     let puv = vec2<f32>(uv.x, 1.0 - uv.y);
-    if (G.img.w < 1.5) { return textureSampleLevel(P, P_s, puv, pl, 0.0).rgb; }
     let long = max(length(wdx), length(wdy)) * 256.0 / psize;   // the page's pixels across one of the view's
     if (long > 0.75) {
         return textureSampleGrad(P, P_s, puv, pl, vec2<f32>(wdx.x, -wdx.y) / psize, vec2<f32>(wdy.x, -wdy.y) / psize).rgb;
@@ -280,6 +382,19 @@ fn picture(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
     let all = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     let sharp = max(sum / all, vec3<f32>(0.0));
     return mix(sharp, textureSampleLevel(P, P_s, puv, pl, 0.0).rgb, smoothstep(0.5, 0.75, long));
+}
+
+// the ground in one of its readings: 1 relief, 2 slope, 3 the way it faces, 4 elevation
+fn reading(wear: i32, g: vec2<f32>, now: f32, shade: f32, elev: f32) -> vec3<f32> {
+    if (wear == 1) { return vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9); }
+    if (wear == 2) { return scale(0, degrees(atan(length(g))) / 45.0) * shade; }
+    if (wear == 3) {
+        // the way the ground falls: 0 north, 90 east. Ground within a degree of level has no facing worth
+        // a colour (on a 1-ft survey it is the survey's own noise), and takes one by three degrees
+        let facing = degrees(atan2(-g.x, -g.y));
+        return mix(vec3<f32>(0.22), wheel(facing + 360.0), smoothstep(0.0175, 0.052, length(g))) * shade;
+    }
+    return scale(1, (elev - G.wear.z) / max(G.wear.w - G.wear.z, 1.0)) * shade;
 }
 
 @fragment
@@ -334,25 +449,17 @@ fn fs(i: VOut) -> FOut {
     let stands = light_at(i.world.xy);
     let sunlit = past_hills(stands, 0.0) * past_things(i.world, i.pos.xy);
     let now = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sunlit * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    let day = hue(1.0 - amb * mix(1.0, stands.y, G.full.w) / max(now, 0.001));   // and its colour: white as photographed
     let then = amb + (1.0 - amb) * max(dot(n, G.sun0.xyz), 0.0) / max(G.sun0.z, 0.15);
 
     // the photograph, through the page table
-    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now;
+    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now * day;
     // a colour that MEANS a value takes the relief lightly: level ground is exactly the legend's colour
     let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
         col = water(i.world, ft_per_px);
-    } else if (wear == 1) {
-        col = vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9);
-    } else if (wear == 2) {
-        col = scale(0, degrees(atan(length(g))) / 45.0) * shade;
-    } else if (wear == 3) {
-        // the way the ground falls: 0 north, 90 east. Ground within a degree of level has no facing worth
-        // a colour (on a 1-ft survey it is the survey's own noise), and takes one by three degrees
-        let facing = degrees(atan2(-g.x, -g.y));
-        col = mix(vec3<f32>(0.22), wheel(facing + 360.0), smoothstep(0.0175, 0.052, length(g))) * shade;
-    } else if (wear == 4) {
-        col = scale(1, (i.elev - G.wear.z) / max(G.wear.w - G.wear.z, 1.0)) * shade;
+    } else if (wear != 0) {
+        if (READS) { col = reading(wear, g, now, shade, i.elev); }
     } else if (G.misc.w > 0.5) {
         let at = i.world.xy - S.org.xy;
         // The level this pixel should be sampled at, and the page the table has for it: its own,
@@ -373,16 +480,28 @@ fn fs(i: VOut) -> FOut {
             // The level changes where a pixel has grown to the next one's: over the last third of the way there
             // the two are mixed, so no line runs across the ground where one picture gives way to the other. (A view
             // at rest, drawn many times over, reads the finer one all the way: it has the samples for it.)
-            let t = smoothstep(0.66, 1.0, want - li) * G.jit.w;
-            if (t > 0.0 && G.img.w > 1.5 && f32(e >> 16u) <= li && li + 1.0 < S.img.y) {
-                let next = page(at, li + 1.0);
-                if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
+            if (FINE) {
+                let t = smoothstep(0.66, 1.0, want - li) * G.jit.w;
+                if (t > 0.0 && G.img.w > 1.5 && f32(e >> 16u) <= li && li + 1.0 < S.img.y) {
+                    let next = page(at, li + 1.0);
+                    if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
+                }
             }
-            // nearer than the photograph was taken from there is nothing more in it: a little of the grain ground has,
-            // too fine and too faint to be taken for something that is there, keeps it from reading as a blur
-            let near = (1.0 - smoothstep(0.03, 0.16, ft_per_px)) * step(1.5, G.img.w) * step(S.hq.w, 0.5);
-            if (near > 0.0) { photo *= 1.0 + near * 0.16 * (grain(i.world.xy * 1.7) + 0.6 * grain(i.world.xy * 5.3 + 7.0)); }
-            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
+            // an earlier photograph in its place, where one is shown (past.wgsl)
+            if (YEARS) {
+                if (O.how.x > 0.5) {
+                    if (S.hq.w < 0.5) { photo = through_time(photo, at, wdx, wdy, ft_per_px, i.pos.x); } else { photo = beside_time(photo, i.pos.x); }
+                }
+            }
+            // nearer than the photograph was taken from there is nothing more in it, and it reads as a blur: the grain
+            // ground of that kind has is put back, in the sizes the photograph has no room for and no others
+            if (FINE) {
+                if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
+                    // (straight down it is a map, and the photograph is left as it is)
+                    photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u)), photo), G.solid.x * (1.0 - old_here(i.pos.x)));
+                }
+            }
+            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w) * day * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.68, 0.72), G.rain.z);   // (wet, it is darker)
         }
     }
     if (S.pool.z > 0.0 && wear == 0 && i.down <= 0.02) {
@@ -391,46 +510,68 @@ fn fs(i: VOut) -> FOut {
         let which = textureLoad(W, vec2<i32>(floor((i.world.xy - S.pool.xy) * S.pool.z + 0.5)), 0).r;
         if (which > 0u) {
             let level = S.pools[(which - 1u) / 4u][(which - 1u) % 4u];
-            let wet = 1.0 - smoothstep(0.12, 0.45, i.elev - level);
+            let ours = 1.0 - old_here(i.pos.x);   // (an earlier photograph has its own water)
+            let wet = (1.0 - smoothstep(0.12, 0.45, i.elev - level)) * ours;
+            // the ground a foot or so over it is damp, and darker for it
+            col *= mix(1.0, 0.76, (1.0 - smoothstep(0.35, 1.7, i.elev - level)) * (1.0 - wet) * G.solid.x * ours);
+            // water that has come up over ground the photograph has dry: the deeper, the less of the ground is seen and
+            // the more of the water's own colour, which is what the photograph has in the middle of it
+            let under = level - i.elev - 0.25;
+            if (under > 0.0) {
+                let mid2 = S.mids[(which - 1u) / 2u];
+                let mid = select(mid2.xy, mid2.zw, ((which - 1u) & 1u) == 1u) - S.org.xy;
+                let e = page(mid, clamp(4.0 - S.img.x, 0.0, S.img.y - 1.0));
+                var own = vec3<f32>(0.030, 0.052, 0.045);
+                if (e != 0u && G.misc.w > 0.5) {
+                    let uv = fract(mid / (256.0 * exp2(S.img.x + f32(e >> 16u))));
+                    own = textureSampleLevel(P, P_s, vec2<f32>(uv.x, 1.0 - uv.y), i32((e & 0xffffu) - 1u), 0.0).rgb;
+                }
+                own *= 0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0);
+                col = mix(col * mix(1.0, 0.72, smoothstep(0.0, 0.5, under)), own, 1.0 - exp(-under * 0.55));
+            }
             if (wet > 0.0) {
                 let m = mirror(i.world, ft_per_px, sunlit);
                 col = mix(col, mix(col * 0.94, m.rgb, m.a), wet);
             }
         }
     }
-    if (G.wear.y > 0.0 && i.elev > S.org.z) {
-        // contours: a line where the height crosses a multiple of the interval, a pixel wide whatever
-        // the slope, every fifth one heavier; they thin out where they would run together, and level
-        // ground that happens to sit ON a multiple is not a line
-        let iv = G.wear.y;
-        let per = ew / iv;                                              // intervals crossed in a pixel
-        let d1 = abs(fract(i.elev / iv + 0.5) - 0.5) / max(per, 1e-6);  // pixels to the nearest line
-        let d5 = abs(fract(i.elev / (iv * 5.0) + 0.5) - 0.5) / max(per * 0.2, 1e-6);
-        let real = smoothstep(0.0004, 0.002, per);
-        let a1 = (1.0 - smoothstep(0.35, 1.05, d1)) * (1.0 - smoothstep(0.10, 0.30, per)) * 0.42;
-        let a5 = (1.0 - smoothstep(0.75, 1.55, d5)) * (1.0 - smoothstep(0.50, 1.50, per)) * 0.72;
-        var ink = vec3<f32>(0.035, 0.025, 0.015);
-        if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
-        col = mix(col, ink, max(a1, a5) * real);
+    if (READS) {
+        if (G.wear.y > 0.0 && i.elev > S.org.z) {
+            // contours: a line where the height crosses a multiple of the interval, a pixel wide whatever
+            // the slope, every fifth one heavier; they thin out where they would run together, and level
+            // ground that happens to sit ON a multiple is not a line
+            let iv = G.wear.y;
+            let per = ew / iv;                                              // intervals crossed in a pixel
+            let d1 = abs(fract(i.elev / iv + 0.5) - 0.5) / max(per, 1e-6);  // pixels to the nearest line
+            let d5 = abs(fract(i.elev / (iv * 5.0) + 0.5) - 0.5) / max(per * 0.2, 1e-6);
+            let real = smoothstep(0.0004, 0.002, per);
+            let a1 = (1.0 - smoothstep(0.35, 1.05, d1)) * (1.0 - smoothstep(0.10, 0.30, per)) * 0.42;
+            let a5 = (1.0 - smoothstep(0.75, 1.55, d5)) * (1.0 - smoothstep(0.50, 1.50, per)) * 0.72;
+            var ink = vec3<f32>(0.035, 0.025, 0.015);
+            if (wear == 0 && G.misc.w > 0.5) { ink = vec3<f32>(0.96, 0.86, 0.60); }   // on the photograph a light line reads; on a colour scale a dark one
+            col = mix(col, ink, max(a1, a5) * real);
+        }
     }
     var cut = false;
-    if (i.down > 0.02) {
-        // lowered ground wears what is there: the model at this depth, or soil where the model does not reach
-        cut = true;
-        let full = max(select(max(i.elev - G.cut2.x, 0.0), G.cut2.x, G.cut2.y < 1.5), 0.02);
-        let uvw = vec3<f32>((i.world.xy - G.vol.xy) / max(G.vol.zw - G.vol.xy, vec2<f32>(1.0)), i.down / max(G.cut2.z, 1.0));
-        var m = vec4<f32>(0.0);
-        if (uvw.x > 0.0 && uvw.y > 0.0 && uvw.x < 1.0 && uvw.y < 1.0 && uvw.z < 1.0) {
-            m = textureSampleLevel(V, V_s, vec3<f32>(uvw.x, 1.0 - uvw.y, uvw.z), 0.0);
+    if (CUTS) {
+        if (i.down > 0.02) {
+            // lowered ground wears what is there: the model at this depth, or soil where the model does not reach
+            cut = true;
+            let full = max(select(max(i.elev - G.cut2.x, 0.0), G.cut2.x, G.cut2.y < 1.5), 0.02);
+            let uvw = vec3<f32>((i.world.xy - G.vol.xy) / max(G.vol.zw - G.vol.xy, vec2<f32>(1.0)), i.down / max(G.cut2.z, 1.0));
+            var m = vec4<f32>(0.0);
+            if (uvw.x > 0.0 && uvw.y > 0.0 && uvw.x < 1.0 && uvw.y < 1.0 && uvw.z < 1.0) {
+                m = textureSampleLevel(V, V_s, vec3<f32>(uvw.x, 1.0 - uvw.y, uvw.z), 0.0);
+            }
+            let soil = mix(vec3<f32>(0.205, 0.160, 0.115), vec3<f32>(0.080, 0.064, 0.050), clamp(i.down / 240.0, 0.0, 1.0));
+            var body = soil;
+            if (m.a > 0.004) { body = mix(soil, pow(m.rgb / m.a, vec3<f32>(2.2)), m.a); }
+            // a side is a little darker than the floor, and ruled every 50 ft down, so the two read as two faces
+            let side = 1.0 - smoothstep(0.93, 0.99, i.down / full);
+            let per = max(dw, 1e-4);
+            let rule = (1.0 - smoothstep(0.6, 1.6, abs(fract(i.down / 50.0 + 0.5) - 0.5) * 50.0 / per)) * side * (1.0 - smoothstep(4.0, 12.0, per));
+            col = mix(body * mix(1.0, 0.80, side), vec3<f32>(0.0), rule * 0.45);
         }
-        let soil = mix(vec3<f32>(0.205, 0.160, 0.115), vec3<f32>(0.080, 0.064, 0.050), clamp(i.down / 240.0, 0.0, 1.0));
-        var body = soil;
-        if (m.a > 0.004) { body = mix(soil, pow(m.rgb / m.a, vec3<f32>(2.2)), m.a); }
-        // a side is a little darker than the floor, and ruled every 50 ft down, so the two read as two faces
-        let side = 1.0 - smoothstep(0.93, 0.99, i.down / full);
-        let per = max(dw, 1e-4);
-        let rule = (1.0 - smoothstep(0.6, 1.6, abs(fract(i.down / 50.0 + 0.5) - 0.5) * 50.0 / per)) * side * (1.0 - smoothstep(4.0, 12.0, per));
-        col = mix(body * mix(1.0, 0.80, side), vec3<f32>(0.0), rule * 0.45);
     }
     if (G.misc.z > 0.5) {
         let t = fract((f32(level) + i.morph) * 0.5);
@@ -438,7 +579,7 @@ fn fs(i: VOut) -> FOut {
     }
     // haze builds with distance BEYOND the target, so a plan view has none
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: FOut;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);

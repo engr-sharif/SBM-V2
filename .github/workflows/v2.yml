@@ -143,7 +143,7 @@ jobs:
       run:
         working-directory: v2/app
     steps:
-      # the harnesses and the few files of the current app they read (the gate's hash, a photograph, the site's affine)
+      # the harnesses and the few files of the current app they read (the gate's hash, a photograph, the site's affine, the soil's results)
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
@@ -152,6 +152,7 @@ jobs:
             test/fixtures
             data/affine.json
             data/cap_design.json
+            data/pdi/soil_metals.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:

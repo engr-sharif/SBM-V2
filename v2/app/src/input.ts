@@ -5,6 +5,7 @@
 // hand was moving when it let go.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import { PRESS, slop } from "./gesture.ts";
 
 const GRAB = 0, DRAG = 1, RELEASE = 2, ORBIT = 3, ORBIT_DRAG = 4;
 
@@ -14,6 +15,8 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     return [e.clientX - r.left, e.clientY - r.top];
   };
   const touches = new Map<number, [number, number]>();
+  /** Where the right button went down, while it has not moved. */
+  let asks: [number, number] | null = null;
   let mode: "none" | "pan" | "orbit" | "pinch" = "none";
 
   const pinchNow = (): [number, number, number, number] => {
@@ -22,8 +25,10 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   };
 
   canvas.addEventListener("pointerdown", e => {
-    canvas.setPointerCapture(e.pointerId);
+    // (a mouse the view holds cannot be captured as well: walk.ts)
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* it goes on without */ }
     const [x, y] = at(e);
+    asks = e.button === 2 && e.pointerType === "mouse" ? [x, y] : null;
     if (e.pointerType === "touch") {
       touches.set(e.pointerId, [x, y]);
       if (touches.size === 2) {
@@ -45,6 +50,7 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
 
   canvas.addEventListener("pointermove", e => {
     const [x, y] = at(e);
+    if (asks && Math.hypot(x - asks[0], y - asks[1]) > slop("mouse")) asks = null;
     if (e.pointerType === "touch" && touches.has(e.pointerId)) touches.set(e.pointerId, [x, y]);
     if (mode === "pinch" && touches.size === 2) engine.pinch(false, ...pinchNow());
     else if (mode === "pan") engine.pointer(DRAG, x, y, e.timeStamp);
@@ -66,6 +72,9 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
       engine.pointer(GRAB, p[0], p[1], e.timeStamp);
     }
     canvas.classList.remove("orbiting", "grabbing");
+    // a right click that went nowhere asks what is there, as a finger held still does: the ground's own card, or a thing's
+    if (asks && e.type === "pointerup" && !canvas.classList.contains("tool")) document.dispatchEvent(new CustomEvent(PRESS, { detail: { x, y } }));
+    asks = null;
     kick();
   };
   canvas.addEventListener("pointerup", up);
@@ -90,6 +99,12 @@ export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     // with a tool in hand a double-click finishes its sketch (tools.ts)
     if (canvas.classList.contains("tool")) return;
     const [x, y] = at(e);
+    // on foot there is nothing to come closer to: one goes there
+    if (engine.walk().length) {
+      if (engine.walk_there(x, y, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : NaN)) document.getElementById("card")!.hidden = true;
+      kick();
+      return;
+    }
     engine.zoom(x, y, e.shiftKey ? 0.9 : -0.9);
     kick();
   });

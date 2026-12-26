@@ -8,7 +8,12 @@
 // engine already has (`fly`): nothing here is a second camera.
 
 import type { Engine } from "./pkg/sbmm_web.js";
-import { type Named, type Pose, type Site, STANDARD, nextName, readPose, readViews, record, same, turned, urlPose, withView, writeViews, PLAN_DEG, NAME_MAX } from "./viewstore.ts";
+import { signPast } from "./past.ts";
+import type { Stream } from "./stream.ts";
+import { type Tours, attachTours } from "./tours.ts";
+import { added } from "./tourstore.ts";
+import { carry } from "./carry.ts";
+import { type Named, type Pose, type Site, LOW_DEG, MOST, STAND_FT, STANDARD, nextName, readPose, readViews, record, same, turned, urlPose, viewsOf, withView, writeViews, PLAN_DEG, NAME_MAX } from "./viewstore.ts";
 
 const VIEW = "sbv2.view.v1";
 const VIEWS = "sbv2.views.v1";
@@ -44,12 +49,40 @@ export type Views = {
   turning(): boolean;
   /** The view as it stands, as a PNG (a data URL), its corner signed; "" if it cannot be read. */
   picture(): string;
+  /** The view as it stands, a place stood on included: what is kept of it under a name, and what a link says. */
+  pose(): Pose;
+  tours: Tours;
 };
 
-export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined }): Views {
-  const pose = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
+/** Whose a picture is, in its corner: `k` is its pixels to one of the page's. */
+export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: number): void {
+  g.font = `600 ${Math.round(13 * k)}px system-ui, sans-serif`;
+  g.textAlign = "right";
+  g.fillStyle = "rgba(0,0,0,0.55)";
+  g.fillText(MARK, w - 9 * k, h - 9 * k);
+  g.fillStyle = "rgba(255,255,255,0.8)";
+  g.fillText(MARK, w - 10 * k, h - 10 * k);
+  // (and which photograph the ground wears, where it is not the survey's own)
+  signPast(g, w, h, k);
+}
+
+export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { stream: Stream; hold(on: boolean): void; busy(): boolean; site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined }): Views {
+  const seen = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
+  /** On foot, the view is the place one stands on and where one looks; from up in the air, the ground looked at from there. */
+  const pose = (): Pose => {
+    const w = engine.walk();
+    if (w[0] !== 2) {
+      // (a tour held at eye level is stood there too, though nobody has got down from it)
+      const p = seen(), r = Math.PI / 180, ahead = p.range * Math.cos(p.el * r);
+      return p.el >= LOW_DEG ? p : { x: p.x - Math.sin(p.az * r) * ahead, y: p.y - Math.cos(p.az * r) * ahead, az: p.az, el: p.el, range: STAND_FT, stand: true };
+    }
+    const [, z = 0, az = 0, el = 0, , , up = 0, , x = 0, y = 0] = w;
+    const p = up > 8 && el > LOW_DEG ? engine.pick(canvas.clientWidth / 2, canvas.clientHeight / 2) : [];
+    if (p.length) return { x: p[0]!, y: p[1]!, az, el, range: Math.hypot(p[0]! - x, p[1]! - y, z + up - p[2]!) };
+    return { x, y, az, el, range: STAND_FT, stand: true };
+  };
   // the engine opens on the whole site: that pose is "home", and the measure of what a view of this site is
-  const home = pose();
+  const home = seen();
   const box = (o.site && o.site.length === 4 && o.site.every(Number.isFinite) ? o.site : [home.x - home.range, home.y - home.range, home.x + home.range, home.y + home.range]) as Site["box"];
   const site: Site = { box, far: home.range };
 
@@ -59,13 +92,16 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   const was = named === "home" ? null : named ?? readPose(store.get(VIEW), site);
   if (named) opened = "url";
   else if (was) opened = "kept";
-  if (was) engine.fly(was.x, was.y, was.az, was.el, was.range, 0);
+  if (was?.stand) engine.walk_start(was.x, was.y, was.az, was.el, 0);
+  else if (was) engine.fly(was.x, was.y, was.az, was.el, was.range, 0);
   /** The view as the store was last brought up to date with (as it is written: a record's own rounding is all that counts as the same view). */
-  let last = JSON.stringify(record(pose()));
+  let last = JSON.stringify(record(seen()));
   let timer = 0;
   const keep = () => {
     timer = 0;
-    const now = pose(), text = JSON.stringify(record(now));
+    // (a place stood on is a visit and not where the view is: what is remembered is the view it was gone to from; nor is a tour)
+    if (engine.walk().length || tours.active() || tours.recording()) return;
+    const now = seen(), text = JSON.stringify(record(now));
     if (text === last) return;
     last = text;
     // the whole site is what a visit opens on anyway: it is kept as no record at all
@@ -94,7 +130,8 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   const round = (): boolean => {
     if (turn) { stopRound(); return false; }
     if (calm.matches) { o.say("Reduced motion is on: the view is not turned.", 3200); return false; }
-    const p = pose();
+    if (engine.walk().length) engine.walk_stop(0);
+    const p = seen();
     turn = { raf: 0, t0: performance.now(), az: p.az, el0: p.el, el1: p.el > PLAN_DEG ? ROUND_TILT : p.el };
     const step = (now: number) => {
       if (!turn) return;
@@ -117,7 +154,12 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   // ---- the views with a name
   const list = (): Named[] => readViews(store.get(VIEWS), site);
   const put = (l: Named[]) => { if (l.length) store.set(VIEWS, writeViews(l)); else store.del(VIEWS); paint(); };
-  const flyTo = (p: Pose) => { stopRound(); engine.fly(p.x, p.y, p.az, p.el, p.range, NaN); kick(); };
+  const flyTo = (p: Pose) => {
+    stopRound();
+    const secs = calm.matches ? 0 : NaN;
+    if (p.stand) { const why = engine.walk_start(p.x, p.y, p.az, p.el, secs); if (why) o.say(why, 3600); } else engine.fly(p.x, p.y, p.az, p.el, p.range, secs);
+    kick();
+  };
   const save = (name?: string): string => {
     const l = list();
     const r = withView(l, name?.trim() ? name : nextName(l), pose());
@@ -146,12 +188,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
       const g = c.getContext("2d")!;
       g.drawImage(canvas, 0, 0);
       const k = canvas.width / Math.max(1, canvas.clientWidth);
-      g.font = `600 ${Math.round(13 * k)}px system-ui, sans-serif`;
-      g.textAlign = "right";
-      g.fillStyle = "rgba(0,0,0,0.55)";
-      g.fillText(MARK, c.width - 9 * k, c.height - 9 * k);
-      g.fillStyle = "rgba(255,255,255,0.8)";
-      g.fillText(MARK, c.width - 10 * k, c.height - 10 * k);
+      sign(g, c.width, c.height, k);
       return c;
     } catch { return null; }
   };
@@ -223,7 +260,12 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   pngBtn.textContent = "Picture";
   pngBtn.title = "Save the view as it stands as a PNG";
   pngBtn.onclick = savePicture;
-  acts.append(roundBtn, pngBtn);
+  const filmBtn = document.createElement("button");
+  filmBtn.id = "viewFilm";
+  filmBtn.textContent = "Video";
+  filmBtn.title = "Save the view turning once as a video file";
+  filmBtn.onclick = () => { stopRound(); tours.stop(); void tours.record(); };
+  acts.append(roundBtn, pngBtn, filmBtn);
   if (o.link) {
     const linkBtn = document.createElement("button");
     linkBtn.id = "viewLink";
@@ -232,8 +274,20 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     linkBtn.onclick = () => void o.link!();
     acts.append(linkBtn);
   }
-  el.append(head("Standard views"), std, head("Saved views"), saved, form, acts);
+  const made = document.createElement("div");
+  made.className = "tours";
+  el.append(head("Standard views"), std, head("Saved views"), saved, form, head("Tours"), made, acts);
   document.body.append(el);
+  const tours = attachTours(canvas, engine, o.stream, kick, { site, home, say: o.say, views: () => list(), pose, nextName: () => nextName(list()), sign, hold: o.hold, into: made, shut: () => show(false), busy: () => o.busy() || !el.hidden });
+  // the views go with the work in a session file, and come back out of one beside those that are here
+  carry("views", {
+    out: () => { const l = list(); return l.length ? JSON.parse(writeViews(l)) as unknown : undefined; },
+    take: v => {
+      const r = added(list(), viewsOf(v, site), MOST, n => writeViews([n]));
+      if (r.took) put(r.list);
+      return r.took ? `${r.took} saved view${r.took > 1 ? "s" : ""}` : "";
+    },
+  });
 
   function paint(): void {
     const l = list();
@@ -244,7 +298,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
       const g = document.createElement("button");
       g.className = "go";
       g.textContent = v.name;
-      g.title = `E ${Math.round(v.x).toLocaleString("en-US")} N ${Math.round(v.y).toLocaleString("en-US")} · ${v.el > PLAN_DEG ? "plan" : `looking ${Math.round(v.az)}°, ${Math.round(v.el)}° down`} · from ${Math.round(v.range).toLocaleString("en-US")} ft`;
+      g.title = `E ${Math.round(v.x).toLocaleString("en-US")} N ${Math.round(v.y).toLocaleString("en-US")} · ${v.stand ? `on foot, looking ${Math.round(v.az)}°` : v.el > PLAN_DEG ? "plan" : `looking ${Math.round(v.az)}°, ${Math.round(v.el)}° down`}${v.stand ? "" : ` · from ${Math.round(v.range).toLocaleString("en-US")} ft`}`;
       g.onclick = () => go(v.name);
       const x = document.createElement("button");
       x.className = "x";
@@ -256,6 +310,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
       saved.append(row);
     }
     nameIn.placeholder = nextName(l);
+    tours.paint();
   }
   function show(on: boolean): void {
     if (on) paint();
@@ -278,5 +333,5 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     e.stopPropagation();
   }, true);
 
-  return { frame, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
+  return { frame: () => { frame(); tours.frame(); }, pose, tours, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
 }

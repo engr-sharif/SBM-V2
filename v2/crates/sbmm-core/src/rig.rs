@@ -12,10 +12,18 @@
 //! inertia, eased zoom, flights), and it always SETTLES: `update` says whether
 //! anything is still moving, and an idle view asks for no frame.
 //!
+//! Two other things may have the camera in the orbit's place, and the hand is
+//! theirs while they do: a WALKER, standing on the ground (`walk.rs`), and a
+//! PATH the camera is on (`tour.rs`) — a tour being played, or the way down to
+//! where one stands and back up to where one was. There is one `cam` whoever
+//! has it, so everything that asks what the view shows asks as it always did.
+//!
 //! The rig is plain arithmetic over a `Surface` (the ground's height at a
 //! point), so everything here is tested natively.
 
 use crate::camera::Camera;
+use crate::tour::{Manner, Path, Stop};
+use crate::walk::{Bar, Walker, EYE_FT};
 use glam::{DVec2, DVec3};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -28,6 +36,11 @@ pub trait Surface {
     /// public terrain of the country around it.
     fn surveyed(&self, _x: f64, _y: f64) -> bool {
         true
+    }
+
+    /// What would stop a foot being put there, if anything would.
+    fn bar(&self, x: f64, y: f64) -> Option<Bar> {
+        (!self.surveyed(x, y)).then_some(Bar::Edge)
     }
 
     /// The lowest and highest ground in a box, if the surface can say without
@@ -155,6 +168,29 @@ pub struct Pose {
     pub range: Option<f64>,
 }
 
+/// A tour in hand.
+struct Playing {
+    path: Path,
+    t: f64,
+    running: bool,
+    /// The hand has taken the view away from it: it goes on from where it was when it is played.
+    away: bool,
+    /// Shown picture by picture, for a film: its views settle by the film's time, and it asks for no frame of its own.
+    film: bool,
+}
+
+/// A way being flown, and what has the camera at the end of it.
+struct Passage {
+    path: Path,
+    t: f64,
+    then: Then,
+}
+enum Then {
+    Orbit(Camera),
+    Walk(Walker),
+    Tour,
+}
+
 pub struct Rig {
     pub cam: Camera,
     /// The viewport in the pixels the pointer is reported in.
@@ -174,6 +210,13 @@ pub struct Rig {
     /// Recent (time, value) pairs, to measure the speed the hand let go at.
     trail: Vec<(f64, DVec2)>,
     seated: bool,
+    walker: Option<Walker>,
+    /// Where the view was when one stood down from it.
+    back: Option<Camera>,
+    passage: Option<Passage>,
+    /// A flight asked for from eye level: begun at the next frame, which knows the ground.
+    asked: Option<(Camera, Option<f64>)>,
+    tour: Option<Playing>,
 }
 
 fn wrap(a: f64) -> f64 {
@@ -198,6 +241,11 @@ impl Rig {
             flight: None,
             trail: Vec::new(),
             seated: false,
+            walker: None,
+            back: None,
+            passage: None,
+            asked: None,
+            tour: None,
         }
     }
 
@@ -260,6 +308,9 @@ impl Rig {
     // ---- pan ------------------------------------------------------------
 
     pub fn grab(&mut self, px: DVec2, t: f64, s: &dyn Surface) {
+        if self.taken(px, t, s) {
+            return;
+        }
         self.stop();
         self.zoom_left = 0.0;
         self.orbit = None;
@@ -268,6 +319,10 @@ impl Rig {
     }
 
     pub fn drag(&mut self, px: DVec2, t: f64) {
+        if let Some(w) = self.walker.as_mut() {
+            w.drag(px, t, self.size);
+            return;
+        }
         if let Some(mut a) = self.grab {
             a.px = px;
             self.grab = Some(a);
@@ -277,6 +332,9 @@ impl Rig {
     }
 
     pub fn release(&mut self, t: f64) {
+        if let Some(w) = self.walker.as_mut() {
+            w.release(t);
+        }
         if self.grab.take().is_some() {
             self.pan_vel = self.let_go(t);
         }
@@ -305,6 +363,9 @@ impl Rig {
     // ---- orbit ----------------------------------------------------------
 
     pub fn orbit_begin(&mut self, px: DVec2, t: f64, s: &dyn Surface) {
+        if self.taken(px, t, s) {
+            return;
+        }
         self.stop();
         self.zoom_left = 0.0;
         self.grab = None;
@@ -316,6 +377,10 @@ impl Rig {
     /// The scene follows the hand: right turns it clockwise seen from above,
     /// down tips it towards a plan view.
     pub fn orbit_drag(&mut self, px: DVec2, t: f64) {
+        if self.walker.is_some() {
+            self.drag(px, t);
+            return;
+        }
         let Some(a) = self.orbit else { return };
         let d = (px - self.orbit_last) * ORBIT_PER_PX;
         self.orbit_last = px;
@@ -333,6 +398,15 @@ impl Rig {
 
     /// Zoom about a pixel by `exp(amount)` in range: negative comes closer. Eased.
     pub fn zoom(&mut self, px: DVec2, amount: f64, s: &dyn Surface) {
+        // on foot there is nothing to come closer to: the wheel is how fast one goes
+        if let Some(w) = self.walker.as_mut() {
+            w.quicken(-amount * 0.6);
+            return;
+        }
+        if self.passage.is_some() {
+            return;
+        }
+        self.leave_tour(s);
         self.flight = None;
         let fresh = match self.zoom_anchor {
             Some(a) => (a.px - px).length() > 3.0,
@@ -350,6 +424,13 @@ impl Rig {
 
     /// Two fingers down: their midpoint, how far apart they are and the angle of the line between them.
     pub fn pinch_begin(&mut self, mid: DVec2, spread: f64, angle: f64, s: &dyn Surface) {
+        if self.passage.is_some() || self.walker.is_some() {
+            return;
+        }
+        self.leave_tour(s);
+        if self.walker.is_some() {
+            return;
+        }
         self.stop();
         self.zoom_left = 0.0;
         self.grab = None;
@@ -376,6 +457,27 @@ impl Rig {
         self.zoom_left = 0.0;
         let from = self.cam;
         let mut to = self.cam;
+        // from eye level the view that is flown to is one of the ground: over where one stands, if it does not say
+        let low = self.passage.is_some() || self.asked.is_some() || self.walker.is_some() || self.tour.as_ref().is_some_and(|t| !t.away);
+        if low {
+            if let Some(w) = self.walker.as_mut() {
+                if p.elevation.is_none() && p.range.is_none() {
+                    // a bearing alone turns the look; a place alone is a nudge of a view that is not this one
+                    if let (Some(a), None) = (p.azimuth, p.target) {
+                        w.face(a);
+                    }
+                    return;
+                }
+                to.target = w.at.extend(w.feet);
+            }
+            if self.on_foot() || self.cam.elevation < MIN_ELEVATION {
+                to.elevation = to.elevation.max(0.5);
+                to.range = self.back.map_or(600.0, |b| b.range.min(1500.0)).max(200.0);
+            }
+            if let Some(t) = self.tour.as_mut() {
+                (t.running, t.away) = (false, true);
+            }
+        }
         if let Some(t) = p.target {
             to.target = t;
         }
@@ -396,7 +498,15 @@ impl Rig {
             let swing = wrap(to.azimuth - from.azimuth).abs() * 0.25 + (to.elevation - from.elevation).abs() * 0.5;
             (0.3 + 0.28 * travel + swing).clamp(0.3, 1.8)
         });
+        if low && dur > 0.0 {
+            (self.walker, self.passage) = (None, None);
+            self.asked = Some((to, seconds));
+            return;
+        }
         if dur <= 0.0 {
+            if low {
+                (self.walker, self.passage, self.seated) = (None, None, false);
+            }
             self.cam = to;
             self.cam.azimuth = wrap(self.cam.azimuth);
             return;
@@ -414,10 +524,214 @@ impl Rig {
         self.cam.elevation > FRAC_PI_2 - 1e-3
     }
 
+    // ---- on foot, and on a tour -------------------------------------------
+
+    /// The hand comes down on a view the orbit does not have: true if it is somebody else's.
+    fn taken(&mut self, px: DVec2, t: f64, s: &dyn Surface) -> bool {
+        if self.passage.is_some() {
+            return true;
+        }
+        self.leave_tour(s);
+        if let Some(w) = self.walker.as_mut() {
+            w.grab(px, t);
+            return true;
+        }
+        false
+    }
+
+    /// The view is taken from a tour, where the tour has got to: it is stood on if it was at eye level.
+    fn leave_tour(&mut self, s: &dyn Surface) {
+        let Some(p) = self.tour.as_mut().filter(|p| !p.away) else { return };
+        (p.running, p.away) = (false, true);
+        let e = self.cam.eye();
+        let up = s.height(e.x, e.y).map_or(f64::INFINITY, |h| e.z - h);
+        if self.cam.elevation < MIN_ELEVATION || up < CLEARANCE + 6.0 {
+            if let Some(mut w) = Walker::new(e.truncate(), self.cam.azimuth, -self.cam.elevation, s) {
+                w.lift = (up - EYE_FT).max(0.0);
+                if w.lift < 1.0 {
+                    w.lift = 0.0;
+                }
+                self.walker = Some(w);
+            }
+        }
+        self.cam.elevation = if self.walker.is_some() { self.cam.elevation } else { self.cam.elevation.max(MIN_ELEVATION) };
+        self.stop();
+    }
+
+    /// Fly from where the camera is to a view; `seconds` as `fly_to` has them.
+    fn pass(&mut self, to: Stop, then: Then, seconds: Option<f64>, s: &dyn Surface) {
+        self.stop();
+        (self.grab, self.orbit, self.pinch, self.zoom_left) = (None, None, None, 0.0);
+        // (the start is this very camera, wherever it is)
+        let from = Stop { cam: self.cam, stand: None, dwell: 0.0, hold: true };
+        match Path::new(&[from, to], Manner { tour: false, cuts: seconds == Some(0.0) }, s) {
+            Some(path) => self.passage = Some(Passage { path, t: 0.0, then }),
+            None => self.passage = None,
+        }
+        self.seated = true;
+    }
+
+    /// Stand at a place and look along a bearing, `pitch` up from level. False where there is no ground.
+    pub fn stand(&mut self, at: DVec2, yaw: f64, pitch: f64, seconds: Option<f64>, s: &dyn Surface) -> bool {
+        let Some(mut w) = Walker::new(at, yaw, pitch, s) else { return false };
+        if let Some(t) = self.tour.as_mut() {
+            (t.running, t.away) = (false, true);
+        }
+        match self.walker.take() {
+            Some(was) => w.pace = was.pace,
+            None if self.passage.is_none() => self.back = Some(if self.cam.elevation < 0.2 { Camera { elevation: 0.4, ..self.cam } } else { self.cam }),
+            None => {}
+        }
+        let to = Stop { cam: w.camera(&self.cam), stand: Some(EYE_FT), dwell: 0.0, hold: false };
+        self.pass(to, Then::Walk(w), seconds, s);
+        true
+    }
+
+    /// Stop walking: back to where the view was before.
+    pub fn rise(&mut self, seconds: Option<f64>, s: &dyn Surface) -> bool {
+        if self.walker.is_none() && !matches!(self.passage, Some(Passage { then: Then::Walk(_), .. })) {
+            return false;
+        }
+        let like = self.cam;
+        let to = self.back.take().map_or_else(|| Camera { target: self.cam.eye(), elevation: 0.6, range: 600.0, ..like }, |b| Camera { aspect: like.aspect, viewport_h: like.viewport_h, ..b });
+        self.walker = None;
+        self.pass(Stop { cam: to, stand: None, dwell: 0.0, hold: false }, Then::Orbit(to), seconds, s);
+        true
+    }
+
+    pub fn walker(&self) -> Option<&Walker> {
+        self.walker.as_ref()
+    }
+    pub fn walker_mut(&mut self) -> Option<&mut Walker> {
+        self.walker.as_mut()
+    }
+    /// On foot, or on the way down to it.
+    pub fn on_foot(&self) -> bool {
+        self.walker.is_some() || matches!(self.passage, Some(Passage { then: Then::Walk(_), .. }))
+    }
+    /// Whether something other than the hand has the camera now: a tour that is playing, or a way being flown.
+    pub fn is_carried(&self) -> bool {
+        self.passage.is_some() || self.tour.as_ref().is_some_and(|t| !t.away)
+    }
+
+    /// Take up a tour: it is at its beginning, and not yet running. The view is where it was until it is shown.
+    pub fn tour_begin(&mut self, path: Path) {
+        self.tour = Some(Playing { path, t: 0.0, running: false, away: true, film: false });
+    }
+    pub fn tour_end(&mut self, s: &dyn Surface) {
+        self.leave_tour(s);
+        self.tour = None;
+        if let Some(Passage { then: Then::Tour, .. }) = self.passage {
+            self.passage = None;
+        }
+    }
+    /// Run it on from where it is, or hold it there.
+    pub fn tour_run(&mut self, on: bool, cut: bool, s: &dyn Surface) {
+        let Some(p) = self.tour.as_mut() else { return };
+        (p.running, p.film) = (on, false);
+        if on && p.t >= p.path.seconds {
+            p.t = 0.0;
+            p.away = true;
+        }
+        if on && p.away {
+            // the hand had it: the view goes back to the tour first
+            let t = p.t;
+            self.tour_go(t, true, cut, s);
+        }
+    }
+    /// Fly to the tour as it is at `t`, and run on from there or stay.
+    pub fn tour_go(&mut self, t: f64, on: bool, cut: bool, s: &dyn Surface) {
+        if let Some(p) = self.tour.as_mut() {
+            (p.t, p.running, p.away, p.film) = (t.clamp(0.0, p.path.seconds), on, false, false);
+            let to = p.path.at(p.t, &self.cam, s);
+            if self.walker.is_none() {
+                self.back = None;
+            }
+            self.walker = None;
+            self.pass(Stop { cam: to, stand: None, dwell: 0.0, hold: true }, Then::Tour, cut.then_some(0.0), s);
+        }
+    }
+    /// Show the tour as it is at `t`, at once; as the next picture of a film, or for the eye.
+    pub fn tour_seek(&mut self, t: f64, film: bool, s: &dyn Surface) {
+        let Some(p) = self.tour.as_mut() else { return };
+        let t = t.clamp(0.0, p.path.seconds);
+        if film {
+            // (its first picture stands on the ground as it is; from there on what comes in is settled onto by degrees)
+            let k = if p.film && t > 0.0 { 1.0 - (-(t - p.t).max(0.0) / 0.6).exp() } else { 1.0 };
+            p.path.seat(k, s);
+        }
+        (p.t, p.film) = (t, film);
+        p.away = false;
+        self.cam = p.path.at(p.t, &self.cam, s);
+        self.walker = None;
+        self.passage = None;
+        self.stop();
+        (self.grab, self.orbit, self.pinch, self.zoom_left) = (None, None, None, 0.0);
+    }
+    /// `(seconds in, seconds in all, running, the view it is at or on its way to, taken away by the hand)`.
+    pub fn tour(&self) -> Option<(f64, &Path, bool, bool)> {
+        self.tour.as_ref().map(|p| (p.t, &p.path, p.running, p.away))
+    }
+
+    /// The frame, while the orbit does not have the camera: whether anything moves. `None` when the orbit has it.
+    fn carried(&mut self, dt: f64, s: &dyn Surface) -> Option<bool> {
+        if let Some((to, seconds)) = self.asked.take() {
+            self.pass(Stop { cam: to, stand: None, dwell: 0.0, hold: false }, Then::Orbit(to), seconds, s);
+        }
+        if let Some(mut p) = self.passage.take() {
+            p.t += dt;
+            p.path.seat(1.0 - (-dt / 0.3).exp(), s);
+            self.cam = p.path.at(p.t, &self.cam, s);
+            if p.t < p.path.seconds {
+                self.passage = Some(p);
+                return Some(true);
+            }
+            match p.then {
+                Then::Walk(mut w) => {
+                    // (the ground under it is finer than when it was sent)
+                    w.feet = self.cam.eye().z - EYE_FT;
+                    self.walker = Some(w);
+                }
+                Then::Orbit(to) => {
+                    let z = self.cam.target.z;
+                    self.cam = Camera { aspect: self.cam.aspect, viewport_h: self.cam.viewport_h, ..to };
+                    self.cam.target.z = z;
+                    self.cam.azimuth = wrap(self.cam.azimuth);
+                }
+                Then::Tour => {}
+            }
+            return Some(true);
+        }
+        if let Some(p) = self.tour.as_mut().filter(|p| !p.away) {
+            // (its last frame is one of a movement: whoever shows how far it has got hears that it has ended)
+            let (was, ran) = (self.cam, p.running);
+            // (finer ground comes in as a view is neared: the views settle onto it whether the tour runs or not)
+            let off = if p.film { 0.0 } else { p.path.seat(if p.running { 1.0 - (-dt / 0.6).exp() } else { 0.3 }, s) };
+            if p.running {
+                p.t += dt;
+                if p.t >= p.path.seconds {
+                    p.t = p.path.seconds;
+                    p.running = false;
+                }
+            }
+            self.cam = p.path.at(p.t, &was, s);
+            return Some(ran || self.cam != was || off > 0.01);
+        }
+        let w = self.walker.as_mut()?;
+        let was = self.cam;
+        let busy = w.update(dt, s);
+        self.cam = w.camera(&was);
+        Some(busy || self.cam != was)
+    }
+
     // ---- time -----------------------------------------------------------
 
     /// Advance by `dt` seconds. True while anything is still moving.
     pub fn update(&mut self, dt: f64, s: &dyn Surface) -> bool {
+        // (a way that is laid out already is kept to by the clock, however few frames a machine makes of it)
+        if let Some(moving) = self.carried(dt.clamp(0.0, 0.5), s) {
+            return moving;
+        }
         let dt = dt.clamp(0.0, 0.1);
         let before = self.cam;
         let mut busy = self.grab.is_some() || self.orbit.is_some() || self.pinch.is_some();
@@ -724,5 +1038,101 @@ mod tests {
     fn nothing_moves_by_itself() {
         let mut r = rig(0.6, &Hills);
         assert!(!r.update(1.0 / 60.0, &Hills), "an untouched rig is idle");
+    }
+
+    fn walk_to(r: &mut Rig, x: f64, y: f64) {
+        assert!(r.stand(DVec2::new(x, y), 1.0, -0.05, None, &Hills));
+        assert!(r.on_foot() && r.walker().is_none(), "on the way down");
+        settle(r, &Hills);
+        assert!(r.walker().is_some());
+    }
+
+    #[test]
+    fn standing_somewhere_is_a_smooth_way_down_and_leaving_goes_back_to_where_the_view_was() {
+        let mut r = rig(0.7, &Hills);
+        let was = r.cam;
+        assert!(r.stand(DVec2::new(5200.0, 4100.0), 1.0, -0.05, None, &Hills));
+        let mut eyes = vec![r.cam.eye()];
+        while r.update(1.0 / 60.0, &Hills) {
+            let e = r.cam.eye();
+            assert!(e.z > Hills.height(e.x, e.y).unwrap() + 3.0, "never through the ground");
+            eyes.push(e);
+        }
+        let (w, e) = (r.walker().unwrap(), *eyes.last().unwrap());
+        assert!((w.at - DVec2::new(5200.0, 4100.0)).length() < 1e-6 && (e.z - Hills.height(e.x, e.y).unwrap() - EYE_FT).abs() < 0.1, "eye at {e}");
+        assert!((r.cam.azimuth - 1.0).abs() < 1e-9 && (r.cam.elevation - 0.05).abs() < 1e-9);
+        let steps: Vec<f64> = eyes.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+        let most = steps.iter().fold(0.0f64, |a, b| a.max(*b));
+        assert!(steps.windows(2).all(|s| (s[1] - s[0]).abs() < most * 0.12), "no jump on the way: {steps:?}");
+        assert!(r.rise(None, &Hills));
+        settle(&mut r, &Hills);
+        assert!(!r.on_foot() && (r.cam.target - was.target).length() < 0.2 && (r.cam.range - was.range).abs() < 1e-6 && (r.cam.elevation - was.elevation).abs() < 1e-6 && (r.cam.azimuth - was.azimuth).abs() < 1e-6, "back where it was: {:?}", r.cam);
+        // and the ground is under the hand again
+        r.grab(DVec2::new(600.0, 520.0), 0.0, &Hills);
+        assert!(r.grab.is_some());
+    }
+
+    #[test]
+    fn on_foot_the_hand_looks_the_wheel_is_the_pace_and_a_view_asked_for_is_flown_to_from_there() {
+        let mut r = rig(0.7, &Hills);
+        walk_to(&mut r, 5200.0, 4100.0);
+        let (eye, az, pace) = (r.cam.eye(), r.cam.azimuth, r.walker().unwrap().pace);
+        r.grab(DVec2::new(700.0, 400.0), 0.0, &Hills);
+        r.drag(DVec2::new(600.0, 500.0), 0.3);
+        r.release(0.9);
+        settle(&mut r, &Hills);
+        assert!((r.cam.eye() - eye).length() < 1e-6 && r.cam.azimuth > az && r.cam.elevation < 0.0, "it looked right and up, from where it stood");
+        r.zoom(DVec2::new(700.0, 400.0), -0.7, &Hills);
+        assert!(r.walker().unwrap().pace > pace * 1.3 && !r.update(1.0 / 60.0, &Hills));
+        // a bearing alone turns the look; a nudge of the map is nothing to somebody standing
+        r.fly_to(Pose { azimuth: Some(0.0), ..Default::default() }, None);
+        r.fly_to(Pose { target: Some(DVec3::ZERO), ..Default::default() }, Some(0.3));
+        settle(&mut r, &Hills);
+        assert!(r.walker().is_some() && r.cam.azimuth.abs() < 1e-6 && (r.cam.eye() - eye).length() < 1e-6);
+        // the plan is the plan of where one stands
+        r.set_plan(true);
+        settle(&mut r, &Hills);
+        assert!(!r.on_foot() && r.is_plan() && (r.cam.target.truncate() - DVec2::new(5200.0, 4100.0)).length() < 1e-6 && r.cam.range >= 200.0);
+        // at once, for whoever asks for no movement
+        assert!(r.stand(DVec2::new(5200.0, 4100.0), 1.0, 0.0, Some(0.0), &Hills));
+        r.update(1.0 / 60.0, &Hills);
+        assert!(r.walker().is_some() && ((r.cam.eye() - eye).truncate().length()) < 1e-6);
+        assert!(r.rise(Some(0.0), &Hills));
+        r.update(1.0 / 60.0, &Hills);
+        assert!(r.walker().is_none() && r.is_plan());
+    }
+
+    #[test]
+    fn a_tour_is_flown_to_played_taken_by_the_hand_and_taken_up_again() {
+        let mut r = rig(0.7, &Hills);
+        let to = |x: f64, y: f64, el: f64| Stop { cam: Camera { target: DVec3::new(x, y, 0.0), elevation: el, range: 900.0, ..r.cam }, stand: None, dwell: 2.0, hold: false };
+        let stops = [to(4600.0, 5200.0, 0.5), to(6000.0, 3000.0, 0.8)];
+        let was = r.cam;
+        r.tour_begin(Path::new(&stops, Manner { tour: true, cuts: false }, &Hills).unwrap());
+        assert!(!r.update(1.0 / 60.0, &Hills) && r.cam == was, "taken up, it moves nothing");
+        r.tour_run(true, false, &Hills);
+        for _ in 0..400 {
+            assert!(r.update(1.0 / 60.0, &Hills));
+        }
+        let (t, _, running, away) = r.tour().unwrap();
+        assert!(t > 2.0 && running && !away);
+        // a hand on the view has it at once, and the tour waits where it was
+        r.grab(DVec2::new(600.0, 520.0), 0.0, &Hills);
+        r.drag(DVec2::new(700.0, 560.0), 0.05);
+        r.release(0.5);
+        settle(&mut r, &Hills);
+        let (held, _, running, away) = r.tour().unwrap();
+        assert!((held - t).abs() < 1e-9 && !running && away);
+        r.tour_run(true, false, &Hills);
+        settle(&mut r, &Hills);
+        let (t, p, running, _) = r.tour().unwrap();
+        assert!(t == p.seconds && !running, "it ran to its end and stopped");
+        assert!((r.cam.target.truncate() - DVec2::new(6000.0, 3000.0)).length() < 60.0);
+        // scrubbed: that moment, at once, and still
+        r.tour_seek(1.0, false, &Hills);
+        assert!((r.cam.target.truncate() - DVec2::new(4600.0, 5200.0)).length() < 1e-6 && !r.update(1.0 / 60.0, &Hills));
+        r.tour_end(&Hills);
+        assert!(r.tour().is_none());
+        settle(&mut r, &Hills);
     }
 }
