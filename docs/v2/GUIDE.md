@@ -6,9 +6,9 @@ Where each thing is and what its numbers are. **?** beside the app's name lists 
 
 Two builds, one app.
 
-- **Hosted** (`v2/app/dist/hosted`): served over the web; the data streams in as the view needs it.
+- **Hosted** (https://engr-sharif.github.io/SBM-V2/): served over the web; the data streams in as the view needs it.
 - **Portable** (`v2/app/dist/portable`): double-click `index.html`. Nothing is fetched.
-- **Offline copy** (hosted only): **?** → *Offline copy* → **Keep an offline copy**, about 135 MB. It then opens with no signal; **Update the copy** appears when the build has changed, **Remove** lets it go.
+- **Offline copy** (hosted only): **?** → *Offline copy* → **Keep an offline copy**, about 170 MB. It then opens with no signal; **Update the copy** appears when the build has changed, **Remove** lets it go.
 - **Password**: the current app's. An unlock lasts 30 days; 5 minutes without input locks it.
 
 `?gl` in the address forces WebGL2; `` ` `` shows frame times.
@@ -31,8 +31,6 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 
 **What the ground wears** is the row at the top of the Layers panel: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Wind and moving water** animates runs and flow paths, and stirs trees and grass while the view is in use. **Grass and stones close up** is what covers the ground a few hundred feet from the eye and nearer: drawn for the look of the place, none of it surveyed.
 
-**The sun** is the dome below: drag the dot, or arrow keys with it focused. **As photographed** returns it to south, 33° up — the photograph's own light.
-
 **The sun** (the dial in the layers panel): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
 
 **The hour** is under the dome: a date and a time put the sun where it stands over the site that day, with sunrise and sunset marked; ▶ plays the day in twenty seconds. **Clear / A few / Overcast / Rain** is the sky, for the look of it: none of it is in a plan view, and none of it changes a colour that means a value. A storm being watched rains by itself, as hard as it did at that hour.
@@ -40,6 +38,16 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 A view that has come to rest sharpens over a moment. On a slow machine a moving view is drawn coarser, and in full once it stops.
 
 *Link*, in the views panel, copies an address that opens on what you are looking at: the view, the layers on it, the ground and the open card. What you have made does not travel with it; send that as a session file.
+
+## On foot, tours and video
+
+- **On foot** (**V**, the figure by the view's buttons, or *Stand here* on a card): down to eye level, 5.6 ft over the lidar. **W A S D** or the arrows walk, **Shift** runs, a drag looks round, the wheel sets the pace, **Space** and **Q** / **E** rise and sink. The line at the foot gives the ground's elevation, the bearing and the pace, and says what stopped you: water, a steep face, a building, the survey's edge. Esc goes back to the view you came from. On a phone: a stick under the left thumb, another finger to look.
+- **Tours** (the views panel): *The site in a minute*, *Water, from the ponds to the lake* and *On foot* are built in. Make your own from your saved views, with how long each is held and what is said there. Space holds it, ← and → step, its line goes to any moment, a hand on the view takes over. Your tours go with the session file.
+- **Save video**, on a tour, or **Video** in the views panel for the view turning once: 1080p or 720p, 30 pictures a second, MP4 where the browser can. Each picture waits for its ground, so the film is smooth however slow the machine; a long one takes a while.
+
+## The site through time
+
+**Y**, or *The site through time* in the find box: a strip of years at the foot of the view. Twelve earlier aerial photographs, 1958 to 2022, lie on the same ground; drag along the strip and one passes into the next. **Compare** puts two side by side with a line to pull across. What is shown is always said, in saved pictures too. Close the strip and the ground wears the survey's photograph again. How closely each lies on the ground was measured and is said beside its name (within 3.5 to 15.5 ft): a smaller shift than that is the photograph's own and no change of the ground.
 
 ## Layers
 
@@ -72,6 +80,7 @@ A hover names it; a click opens its card, and the feature is outlined in white. 
 - **A boring** leads with its log: the native contact as logged, the strata reading, bedrock, groundwater, depth, crews, then the strip. **Log as CSV** gives all the hole's tables in one file.
 - **Lab results** on boring, test-pit and sample cards: over the ROD in red, over the PMB in amber, a non-detect as its detection limit with its qualifier.
 - **Log sheet**: *Scale* 1 in = 5, 10 or 20 ft; *By* depth or elevation; **CSV**; **Print** (Letter pages of 43 ft at 1 in = 5 ft, drawn 7.5 in wide). **Compare** sets the hole beside its three nearest on one elevation datum, contacts joined; *add a hole…* and **×** change the set (2–6).
+- **Fences, power poles and wires** stand where EA drew them when tilted (*Base*: *Fences*, *Power poles and wires*). A wire is there only where the lidar saw one; its card says so. How tall a fence is is typical, not surveyed.
 - **Trees and buildings** answer when tilted: height and crown (form is the crown's shape, not a species); "about N ft · lidar" and the footprint.
 
 ## Measuring and drafting
@@ -131,7 +140,22 @@ The **Fence** tool (**F**).
 
 Through SB-9, SB-10, SB-11: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 units matched. The current app's fences open as fences.
 
-**In 3D** every hole of a layer that is on stands in the ground as a column: waste, native, bedrock by the logged contacts (a test pit by its mercury against the ROD and PMB levels), a gold collar at the native contact, blue at the water. Faint through the ground, solid in a cut. A click says what the hole is at that depth.
+**In 3D** every hole of a layer that is on stands in the ground as a column: waste, native, bedrock by the logged contacts (or a metal: *What is in the ground*), a gold collar at the native contact, blue at the water. Faint through the ground, solid in a cut. A click says what the hole is at that depth.
+
+## What is in the ground
+
+The **Underground** block at the top of the Layers panel.
+
+- **Logged**, or a metal (**Hg**, **As**, **Sb**, **Tl**, more): every hole's column shows it by depth, on a scale about its ROD level. Over the level is broad and glows; a non-detect is thin and hollow. The pointer reads the sample; the card marks it among all its metals.
+- The 2025 borings and pits, EA's mine-area soil (2022–23), the NE Borrow Area and the northwest pile (EPA, 2009) are switched there.
+- **See through the ground**, or **Cut the ground open** under the view. **Results**: every sample as a table, with CSV. `SB-24 mercury` in the find box goes to it.
+- **Bottom of waste (interpolated)**, in Investigations: a surface under the ground, kriged from 111 places. About 3.5 million cu yd over 190 acres; a place left out is missed by ±8.8 ft. An area's **Volume** can be taken against it (*In the ground*). Planning-level.
+
+## The water under the site
+
+- **Monitoring wells**: each a pipe with its screen and the water in it. A well's card has its water through time, any analyte, its Stiff and Piper diagrams, tables and CSV. *Since 2021* shows recent rounds alone; the line joins one season, spring unless you change it. **Cut** opens the ground at the well.
+- **Water table through time**: a surface through the shallow wells, 62 rounds from 2000 to 2025, coloured by elevation or by depth, with contours and the way it falls. Play it, drag the date, or ← →. **Round** says which wells it is through, which are left out and why, and its error; CSV and GIS grid.
+- **Surface water samples**: runoff and the ponds, the same card. Every water of the site on one Piper diagram: *Piper* in the find box.
 
 ## TEM
 
@@ -199,11 +223,12 @@ The panel starts closed, a card is a sheet across the bottom, and the view keeps
 | 0–9 · @ · - · . | type the next point |
 | Esc | tool down, card closed |
 | Ctrl+Z · Ctrl+Y | undo · redo |
+| V | on foot, and back |
+| Y | the site through time |
 | ? · `` ` `` | keys · frame numbers |
 
 ## Not covered here
 
 The padlock by the **?** locks at once; the **?** panel sets the idle limit.
 
-- The hosted address: not in the sources.
-- Not built (the plan's "not yet"): tree shadows; fences and poles in 3D; D-infinity; runoff depth map; storm report sheet; EA's other three surfaces; a surface of one's own; TEM sections alone.
+- Not built (the plan's "not yet"): D-infinity; runoff depth map; storm report sheet; EA's other three surfaces; a surface of one's own; TEM sections alone.

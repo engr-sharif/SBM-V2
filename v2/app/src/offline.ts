@@ -3,7 +3,7 @@
 // One button in the "?" panel. The page keeps the copy itself, in the caches
 // the service worker (public/sw.js) answers from: the page's own files (the
 // build lists them in `shell.json`) and every chunk of the pack (the engine
-// names them: it has the index) — about 135 MB — saying how far it has got.
+// names them: it has the index) — about 170 MB — saying how far it has got.
 // Until a copy is asked for, the worker answers no request. A copy of an older
 // build says so, and updating it fetches only the chunks that changed (they
 // are named by their content). The page's own files are kept as a whole build
