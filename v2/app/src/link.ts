@@ -7,7 +7,7 @@
 // sender has made: that is theirs, and goes as a session file. What a link asks
 // for that this build does not have is passed over.
 
-export type Seen = { view: { x: number; y: number; az: number; el: number; range: number }; on: string[]; wear: string; contours: boolean; open: { layer: string; name: string } | null };
+export type Seen = { view: { x: number; y: number; az: number; el: number; range: number; stand?: true }; on: string[]; wear: string; contours: boolean; open: { layer: string; name: string } | null };
 export type Asked = { on: Set<string> | null; ground: { wear: string; contours: boolean } | null; open: { layer: string; name: string } | null };
 
 /** Layers are named by their ids: letters, figures, `_`, `-` and one or two `/`. */
@@ -16,7 +16,7 @@ const r = (v: number, dp: number) => String(+v.toFixed(dp));
 
 /** The address of what is seen, on the page at `base` (its own query and fragment left behind). */
 export function linkTo(base: string, s: Seen): string {
-  const q: [string, string][] = [["view", [r(s.view.x, 1), r(s.view.y, 1), r(s.view.az, 1), r(s.view.el, 1), r(s.view.range, 0)].join(",")], ["on", s.on.filter(id => ID.test(id)).join(",")]];
+  const q: [string, string][] = [["view", [r(s.view.x, 1), r(s.view.y, 1), r(s.view.az, 1), r(s.view.el, 1), s.view.stand ? "stand" : r(s.view.range, 0)].join(",")], ["on", s.on.filter(id => ID.test(id)).join(",")]];
   if (s.wear !== "photo" || s.contours) q.push(["ground", `${s.wear}${s.contours ? ",1" : ""}`]);
   if (s.open) q.push(["open", `${s.open.layer}|${s.open.name}`]);
   // commas and slashes stay as they are: a link is read by people too

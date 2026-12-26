@@ -20,6 +20,8 @@ import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
 import { attachViews } from "./views.ts";
+import { attachWalk } from "./walk.ts";
+import "./walk.css";
 import { attachLock } from "./lock.ts";
 import { siteIs, type Box } from "./goto.ts";
 import { attachOffline } from "./offline.ts";
@@ -250,17 +252,24 @@ async function start(): Promise<void> {
   // a link to what is on the view: a page opened from the disk has no address to give anyone
   const lists = panel;
   const link = __PORTABLE__ || location.protocol === "file:" ? undefined : async () => {
-    const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(), g = ground.said();
+    const g = ground.said();
     const on = (JSON.parse(engine.layers()) as { layers: { id: string; on: boolean }[] }).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id);
-    const url = linkTo(location.href, { view: { x, y, az, el, range }, on, wear: g.wear, contours: g.contours, open: lists.opened() });
+    const url = linkTo(location.href, { view: views.pose(), on, wear: g.wear, contours: g.contours, open: lists.opened() });
     tools.say((await copyText(url)) ? "A link to this view is copied." : "The browser would not copy the link.", 3000);
   };
-  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, link });
+  // while a film is made of the view it is the film's: the page's own frames wait, and at the end it is the window's size again
+  let filming = false;
+  const fit = () => { size(); engine.resize(canvas.clientWidth, canvas.clientHeight, dpr); kick(); };
+  const hold = (on: boolean) => { filming = on; if (!on) { fit(); chromeWas = ""; obstacles(); } };
+  /** Something is in front of the view that Esc puts away before it ends a walk or a tour. */
+  const busy = () => tools.active() || views.turning() || ["card", "keys", "views", "sheet", "section", "storm", "logsheet"].some(id => { const e = document.getElementById(id); return !!e && !e.hidden && e.offsetParent !== null; });
+  const walk = attachWalk(canvas, engine, kick, { say: tools.say, busy });
+  const views = attachViews(canvas, engine, kick, { stream, hold, busy, site: extent, url: q.get("view"), say: tools.say, link });
   const want = asked(location.search).open;
   if (want) void lists.openAsked(want);
 
   // everything the page can find or do, from one box (Ctrl+K)
-  const hooks = { engine, tools, views, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
+  const hooks = { engine, tools, views, walk, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
   const palette = attachPalette(engine, {
     commands: () => commandsOf(hooks), places: () => placesOf(hooks), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
     fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
@@ -268,7 +277,7 @@ async function start(): Promise<void> {
   findBtn(palette);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet, #walk, #stick, #riser, #tour")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -290,6 +299,7 @@ async function start(): Promise<void> {
   tick = t => {
     scheduled = false;
     paced = false;
+    if (filming) return;
     const fed = stream.feed(FEED_BUDGET_MS);
     if (fed) nameLayers(engine, dpr, kick);
     stats = Array.from(engine.frame(t));
@@ -300,6 +310,7 @@ async function start(): Promise<void> {
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
       ground.frame();
       views.frame();
+      walk.frame();
       touch.frame();
       lastDrawn = t;
       stream.request();
@@ -311,11 +322,7 @@ async function start(): Promise<void> {
     else if (engine.flowing()) beat();
   };
 
-  new ResizeObserver(() => {
-    size();
-    engine.resize(canvas.clientWidth, canvas.clientHeight, dpr);
-    kick();
-  }).observe(canvas);
+  new ResizeObserver(() => { if (!filming) fit(); }).observe(canvas);
   stream.request();
   kick();
 
@@ -324,7 +331,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, walk, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },

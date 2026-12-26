@@ -468,6 +468,29 @@ const inked = await S(() => { const m = SBV2.tools.made(), last = m[m.length - 1
 const drawn = Math.hypot(120, 40) * inkFt;
 check("a redline under a finger is one stroke, the whole of it: a second finger neither restarts it nor moves the view", inked.kind === "redline" && inked.n === gcard.made + 1 && Math.abs(inked.length - drawn) < drawn * 0.06 && Math.abs(inked.cam[6] - inkFt) < 1e-9 && inked.tool === "null", `${inked.length} ft drawn of ${drawn.toFixed(1)}`);
 
+// ---- on foot: the stick under a thumb walks while another finger looks round; and a tour's line fits the glass
+await S(() => { document.getElementById("card").hidden = true; SBV2.engine.walk_start(6371700, 2128600, 40, 2, 0); SBV2.kick(); });
+await S(() => SBV2.settled());
+const onFoot = await S(() => { const r = document.getElementById("stick").getBoundingClientRect(), l = document.getElementById("walk").getBoundingClientRect(), w = SBV2.engine.walk(); return { mid: [r.left + r.width / 2, r.top + r.height / 2], line: [l.left, l.right, l.top], at: [w[8], w[9], w[2]], look: getComputedStyle(document.querySelector("#walk .hold")).display, wide: innerWidth }; });
+await audit("on foot");
+await touch("touchStart", [onFoot.mid]);
+await touch("touchMove", [[onFoot.mid[0], onFoot.mid[1] - 46]]);
+await page.waitForFunction(([x, y]) => { const w = SBV2.engine.walk(); return Math.hypot(w[8] - x, w[9] - y) > 5; }, onFoot.at, { timeout: 120000 }).catch(() => {});
+// (sent together: a finger that is slow to move is one held still, which asks what is there)
+await Promise.all([touch("touchStart", [[onFoot.mid[0], onFoot.mid[1] - 46], [300, 420]]), ...[1, 2, 3, 4, 5, 6].map(k => touch("touchMove", [[onFoot.mid[0], onFoot.mid[1] - 46], [300 - 15 * k, 420]]))]);
+const both = await S(() => ({ az: SBV2.engine.walk()[2], wish: SBV2.walk.state().wish }));
+await touch("touchEnd", []);
+await S(() => SBV2.settled());
+const stood = await S(() => ({ w: Array.from(SBV2.engine.walk()), wish: SBV2.walk.state().wish }));
+check("on foot the stick under a thumb walks while another finger looks round, and both let go is at rest", Math.hypot(stood.w[8] - onFoot.at[0], stood.w[9] - onFoot.at[1]) > 5 && both.wish[1] > 0.9 && Math.abs(both.az - onFoot.at[2]) > 4 && stood.w[4] === 0 && stood.wish[1] === 0 && onFoot.line[0] >= 0 && onFoot.line[1] <= onFoot.wide && onFoot.look === "none", `${Math.hypot(stood.w[8] - onFoot.at[0], stood.w[9] - onFoot.at[1]).toFixed(0)} ft, turned ${(both.az - onFoot.at[2]).toFixed(0)}°`);
+await S(() => { SBV2.engine.walk_stop(0); SBV2.views.tours.play("On foot"); SBV2.engine.tour_run(false, true); SBV2.kick(); });
+await wait(400);
+await audit("a tour");
+const tourBox = await rectOf("tour");
+await S(() => { SBV2.views.tours.stop(); SBV2.kick(); });
+await S(() => SBV2.settled());
+check("a tour's line fits across the glass", !!tourBox && tourBox.l >= 0 && tourBox.r <= onFoot.wide && tourBox.b <= boot.inner[1], JSON.stringify(tourBox));
+
 // ---- the rest of what a finger meets: every control in sight is 40 px
 await S(() => { document.getElementById("card").hidden = true; });
 await tapOn("#layersBtn");

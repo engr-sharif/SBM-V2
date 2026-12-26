@@ -2070,6 +2070,204 @@ for (const mode of modes) {
       check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.popover && !end.turning && end.made && end.typed === "", JSON.stringify({ ...end, cam: undefined }));
     }
 
+    // ---- on foot, and on a tour: down to eye level where the pointer is and back; the keys walk, a drag looks, up at the
+    // sky as well; water and the survey's end stop a foot; a card's own way down; a tour played, held, stepped and
+    // scrubbed, one made of saved views that goes with the session; and a tour saved as a video a browser plays
+    {
+      const turnOff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), store: ["sbv2.view.v1", "sbv2.views.v1", "sbv2.tours.v1"].map(k => [k, localStorage.getItem(k)]) }));
+      const rest = async () => (await S(() => SBV2.settled(60000))) || (await S(() => SBV2.settled(60000)));
+      const foot = () => S(() => { const w = Array.from(SBV2.engine.walk()), c = SBV2.engine.camera(), r = Math.PI / 180; return { mode: w[0] ?? 0, ground: w[1], az: w[2], down: w[3], speed: w[4], pace: w[5], up: w[6], bar: w[7], x: w[8], y: w[9], eye: c[2] + 250 * Math.sin(c[4] * r), el: c[4], line: SBV2.walk.state().line, said: document.querySelector("#walk em").textContent }; });
+      const land = () => page.waitForFunction(() => SBV2.engine.walk()[0] === 2, null, { timeout: 300000 });
+      const over = (x, y, az, el, r) => S(([x, y, az, el, r]) => { SBV2.engine.fly(x, y, az, el, r, 0); SBV2.kick(); }, [x, y, az, el, r]);
+      await over(6371560, 2128980, 30, 40, 900);
+      await rest();
+      const from = await S(() => Array.from(SBV2.engine.camera()));
+
+      // down where the pointer is, by the key
+      await page.mouse.move(700, 470);
+      const spot = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return Array.from(SBV2.engine.pick(700 - r.left, 470 - r.top)); });
+      await page.keyboard.press("v");
+      await land();
+      await rest();
+      const down = await foot();
+      const chrome = await S(() => ({ pressed: document.getElementById("walkBtn").getAttribute("aria-pressed"), line: !document.getElementById("walk").hidden, scale: getComputedStyle(document.getElementById("scale")).display }));
+      check(mode, "V stands one on the ground under the pointer: the eye 5.6 ft over it, looking the way the view did, and a line says the ground, the bearing and the pace", Math.hypot(down.x - spot[0], down.y - spot[1]) < 1 && Math.abs(down.eye - down.ground - 5.6) < 0.4 && turnOff(down.az, 30) < 0.01 && chrome.pressed === "true" && chrome.line && chrome.scale === "none" && /^1,\d{3}\.\d ftNE 30°pace 9\.0 ft\/s$/.test(down.line), `"${down.line}"; ${(down.eye - down.ground).toFixed(2)} ft up`);
+
+      // the keys walk, and when they are let go the view comes to rest and draws nothing
+      await page.keyboard.down("w");
+      await page.waitForFunction(([x, y]) => { const w = SBV2.engine.walk(); return Math.hypot(w[8] - x, w[9] - y) > 9; }, [down.x, down.y], { timeout: 300000 });
+      const going = await foot();
+      await page.keyboard.up("w");
+      await rest();
+      const there = await foot(), f0 = await S(() => SBV2.frames);
+      await page.waitForTimeout(600);
+      const f1 = await S(() => SBV2.frames);
+      const along = Math.atan2(there.x - down.x, there.y - down.y) * 180 / Math.PI;
+      check(mode, "W walks the way one looks, the eye kept over the ground; let go, the view is at rest and draws nothing", going.speed > 1 && turnOff(along, 30) < 12 && Math.abs(there.eye - there.ground - 5.6) < 0.5 && there.speed === 0 && f1 === f0, `${Math.hypot(there.x - down.x, there.y - down.y).toFixed(1)} ft on a bearing of ${along.toFixed(0)}°, then ${f1 - f0} frames`);
+
+      // a drag looks: down the glass, up at the sky
+      await page.mouse.move(700, 130);
+      await page.mouse.down();
+      for (let k = 1; k <= 6; k++) await page.mouse.move(700 + 20 * k, 130 + 75 * k);
+      await page.waitForTimeout(200);
+      await page.mouse.up();
+      await rest();
+      const up = await S(() => ({ el: SBV2.engine.camera()[4], sky: SBV2.engine.pick(720, 200).length }));
+      const same = await foot();
+      check(mode, "a drag looks round from where one stands, up at the sky too", up.el < -20 && up.sky === 0 && turnOff(same.az, there.az) > 3 && Math.hypot(same.x - there.x, same.y - there.y) < 0.01 && Math.abs(same.eye - there.eye) < 0.05, `${(-up.el).toFixed(0)}° up, bearing ${there.az.toFixed(0)}° to ${same.az.toFixed(0)}°`);
+
+      // the wheel is the pace, and nothing else
+      await page.mouse.move(600, 350);
+      await page.mouse.wheel(0, -300);
+      await page.waitForFunction(() => SBV2.engine.walk()[5] > 9.5, null, { timeout: 60000 }).catch(() => {});
+      await rest();
+      const quick = await foot();
+      check(mode, "on foot the wheel is the pace", quick.pace > 10 && Math.hypot(quick.x - same.x, quick.y - same.y) < 0.01, `${same.pace.toFixed(0)} to ${quick.pace.toFixed(1)} ft/s`);
+
+      // Esc: back to the view it was gone from
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !SBV2.engine.walk().length, null, { timeout: 300000 });
+      await rest();
+      const back = await S(() => ({ cam: Array.from(SBV2.engine.camera()), kept: localStorage.getItem("sbv2.view.v1"), line: document.getElementById("walk").hidden }));
+      check(mode, "Esc goes back to the view one came down from", Math.hypot(back.cam[0] - from[0], back.cam[1] - from[1]) < 0.5 && Math.abs(back.cam[4] - from[4]) < 0.05 && Math.abs(back.cam[5] - from[5]) < 0.5 && turnOff(back.cam[3], from[3]) < 0.05 && back.line, back.cam.slice(3, 6).map(v => v.toFixed(1)).join("/"));
+
+      // the middle of the impoundment is no place to stand: one is put on its shore; and walking back at it one stops at its edge, which is said
+      await S(() => { SBV2.engine.walk_start(6372794, 2127831, 0, 3, 0); SBV2.kick(); });
+      await land();
+      await rest();
+      const shore = await foot();
+      await S(([x, y]) => { SBV2.engine.walk_start(x, y, Math.atan2(6372794 - x, 2127831 - y) * 180 / Math.PI, 3, 0); SBV2.kick(); }, [shore.x, shore.y]);
+      await land();
+      await rest();
+      await page.keyboard.down("Shift");
+      await page.keyboard.down("w");
+      await page.waitForFunction(() => SBV2.engine.walk()[7] === 1, null, { timeout: 300000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      const edge = await foot();
+      await page.keyboard.up("w");
+      await page.keyboard.up("Shift");
+      await rest();
+      const kept = await foot();
+      check(mode, "one is not stood in the water but on its shore, still water stops a foot at its edge, and the line says so", edge.bar === 1 && edge.said === "the water\u2019s edge" && Math.hypot(shore.x - 6372794, shore.y - 2127831) > 150 && kept.ground > 1336.4 && kept.ground < 1336.58 + 4 && kept.said === "", `${Math.hypot(shore.x - 6372794, shore.y - 2127831).toFixed(0)} ft from its middle, then ${Math.hypot(shore.x - kept.x, shore.y - kept.y).toFixed(0)} ft on, ground ${kept.ground.toFixed(1)} ft; "${edge.said}"`);
+
+      // a card: what is under the pointer still opens one on foot, Esc closes it first, and its own way down goes beside its thing
+      await over(6371560, 2128980, 30, 60, 700);
+      await rest();
+      const tap = await S(() => { const c = document.getElementById("card"); document.dispatchEvent(new CustomEvent("sbv2:press", { detail: { x: 720, y: 450 } })); const g = SBV2.engine.pick(720, 450); return { shown: !c.hidden, stand: [...c.querySelectorAll("button")].filter(b => b.textContent === "Stand here").length, at: [g[0], g[1]] }; });
+      await S(() => [...document.querySelectorAll("#card button")].find(b => b.textContent === "Stand here").click());
+      await land();
+      await rest();
+      const beside = await foot();
+      const open1 = await S(() => !document.getElementById("card").hidden);
+      await page.keyboard.press("Escape");
+      const open2 = await S(() => ({ card: !document.getElementById("card").hidden, on: SBV2.walk.on() }));
+      check(mode, "a card has a way down to what it is about; Esc closes the card first, and one is still standing there", tap.shown && tap.stand === 1 && Math.hypot(beside.x - tap.at[0], beside.y - tap.at[1]) < 500 && open1 && !open2.card && open2.on, `${Math.hypot(beside.x - tap.at[0], beside.y - tap.at[1]).toFixed(0)} ft from it`);
+
+      // a view saved on foot is one, and a link to it says so
+      await S(() => { SBV2.views.save("Suite foot"); });
+      const saved = await S(() => { const v = SBV2.views.list().find(v => v.name === "Suite foot"), w = SBV2.engine.walk(); return { stand: v?.stand, off: v ? Math.hypot(v.x - w[8], v.y - w[9]) : NaN }; });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await S(() => { SBV2.walk.stop(); });
+      await rest();
+      const gone = await S(() => SBV2.walk.on());
+      await S(() => { SBV2.views.go("Suite foot"); });
+      const jump = await S(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(SBV2.engine.walk()[0])))));
+      await S(() => { SBV2.walk.stop(); });
+      await rest();
+      await page.emulateMedia({ reducedMotion: null });
+      check(mode, "a place stood on is kept as a view and gone back to; under reduced motion one is there at once", saved.stand === true && saved.off < 0.05 && !gone && jump === 2, `${saved.off} ft off`);
+
+      // ---- a tour
+      await S(() => { SBV2.engine.fly(6371900, 2128300, 0, 50, 2500, 0); SBV2.views.tours.play("The site in a minute"); });
+      await page.waitForFunction(() => (SBV2.views.tours.state()?.t ?? 0) > 0.2, null, { timeout: 300000 });
+      const t1 = await S(() => ({ ...SBV2.views.tours.state(), bar: !document.getElementById("tour").hidden, ticks: document.querySelectorAll("#tour .ticks b").length }));
+      check(mode, "a tour plays: the site in a minute, a view marked on its line for each place, what is said over the first", t1.running && t1.bar && t1.ticks === 7 && t1.seconds > 50 && t1.seconds < 80 && t1.said === "Sulphur Bank Mercury Mine · Operable Unit 1 · lidar survey of January 2024", `${t1.seconds.toFixed(0)} s; "${t1.said}"`);
+      await page.keyboard.press("Space");
+      await rest();
+      const held = await S(() => ({ ...SBV2.views.tours.state(), f: SBV2.frames }));
+      await page.waitForTimeout(500);
+      const held2 = await S(() => ({ ...SBV2.views.tours.state(), f: SBV2.frames }));
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(() => SBV2.views.tours.state().stop === 1, null, { timeout: 300000 });
+      await rest();
+      const second = await S(() => ({ ...SBV2.views.tours.state(), cam: Array.from(SBV2.engine.camera()) }));
+      check(mode, "Space holds it, and then nothing is drawn; the arrow goes to the next place, exactly", !held.running && held2.t === held.t && held2.f === held.f && !second.running && Math.hypot(second.cam[0] - 6372760, second.cam[1] - 2127840) < 0.5 && Math.abs(second.cam[4] - 24) < 0.01 && second.said === "Herman Impoundment · Water at 1,336.45 ft, surveyed August 2026", `held at ${held.t.toFixed(1)} s, ${held2.f - held.f} frames; "${second.said}"`);
+      // the hand takes it, and the tour waits
+      await page.mouse.move(760, 420); await page.mouse.down(); await page.mouse.move(700, 380, { steps: 4 }); await page.waitForTimeout(150); await page.mouse.up();
+      await rest();
+      const hand = await S(() => ({ ...SBV2.views.tours.state(), cam: Array.from(SBV2.engine.camera()) }));
+      const scrubbed = await S(() => { const q = document.querySelector("#tour .track input"); q.value = "0"; q.dispatchEvent(new Event("input", { bubbles: true })); return { ...SBV2.views.tours.state(), el: SBV2.engine.camera()[4] }; });
+      await page.keyboard.press("Escape");
+      const left = await S(() => ({ active: SBV2.views.tours.active(), bar: document.getElementById("tour").hidden }));
+      check(mode, "a hand on the view has it, and the tour waits where it was; its line goes to any moment of it, and Esc leaves it", hand.away && hand.said === "" && Math.hypot(hand.cam[0] - second.cam[0], hand.cam[1] - second.cam[1]) > 5 && scrubbed.t === 0 && !scrubbed.away && scrubbed.el > 89.9 && !left.active && left.bar, `at ${hand.t.toFixed(1)} s`);
+
+      // one of one's own, from the panel: made of the saved views, changed there, and in the session
+      await over(6371600, 2129090, 20, 35, 500);
+      await S(() => { SBV2.views.save("Suite pile"); const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.querySelector("#views .tours .new").click(); });
+      const made = await S(() => {
+        const q = document.querySelectorAll("#views .edit .stop");
+        const cap = q[1].querySelector(":scope > input"); cap.value = "Pile 1"; cap.dispatchEvent(new Event("change"));
+        document.querySelector('#views .edit .stop .x[aria-label="Later: view 1"]').click();
+        return { stops: q.length, tours: JSON.parse(localStorage.getItem("sbv2.tours.v1")), session: JSON.parse(SBV2.tools.session()) };
+      });
+      const names = await S(() => JSON.parse(localStorage.getItem("sbv2.tours.v1"))[0].stops.map(s => `${s.name}|${s.says ?? ""}`));
+      const again = await S(() => {
+        const text = SBV2.tools.session();
+        localStorage.removeItem("sbv2.tours.v1"); localStorage.removeItem("sbv2.views.v1");
+        const ok = SBV2.tools.open(text, "suite.sbmm2.json");
+        const said = document.getElementById("toast").textContent;
+        document.getElementById("viewsBtn").click();
+        return { ok, said, tours: SBV2.views.tours.list().filter(t => t.own).map(t => t.name), views: SBV2.views.list().length, features: "features" in JSON.parse(text) };
+      });
+      check(mode, "a tour of one's own is made of the saved views in the Views panel, captioned and put in order there, and goes with the session file and comes back out of it", made.stops === 2 && made.tours[0].name === "Tour" && names.join() === "Suite pile|Pile 1,Suite foot|" && again.ok && /1 tour/.test(again.said) && /2 saved views/.test(again.said) && again.tours.join() === "Tour" && again.views === 2 && again.features, `${names.join(" → ")}; "${again.said}"`);
+
+      // ---- a video: made at its own pace, signed, and one that a browser plays
+      await S(() => { SBV2.views.tours.play("Tour"); });
+      const film = await S(async () => {
+        const page0 = SBV2.canvas.width / SBV2.canvas.clientWidth;
+        const r = await SBV2.views.tours.record({ size: "640x360", seconds: 0.5, keep: false });
+        if (!r) return { why: document.getElementById("toast").textContent };
+        const v = document.createElement("video");
+        v.muted = true; v.src = URL.createObjectURL(r.blob);
+        await new Promise((y, n) => { v.onloadeddata = y; v.onerror = () => n(new Error("the video does not open")); });
+        v.currentTime = 0.3;
+        await new Promise(y => { v.onseeked = y; });
+        const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        // (a frame that has been sought is on the glass a moment after it is said to be)
+        for (let k = 0; k < 40; k++) { g.drawImage(v, 0, 0); const q = g.getImageData(c.width / 2, c.height / 2, 60, 60).data; if (q.some((b, i) => i % 4 < 3 && b > 8)) break; await new Promise(r => setTimeout(r, 100)); }
+        const bright = (x, y, w, h) => { const d = g.getImageData(x, y, w, h).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 190 && d[i + 1] > 190 && d[i + 2] > 190) n++; return n; };
+        const d = g.getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4 * 97) seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4);
+        return { w: v.videoWidth, h: v.videoHeight, s: v.duration, kind: r.kind, how: r.how, name: r.name, kb: Math.round(r.blob.size / 1e3), mark: bright(c.width - 100, c.height - 13, 96, 10), colours: seen.size, page: [SBV2.canvas.width, SBV2.canvas.height, SBV2.canvas.clientWidth, page0], pane: document.getElementById("filming").hidden };
+      });
+      check(mode, "a tour is saved as a video at the size asked for, whatever the machine's pace: it opens and plays, whose it is is in its corner, and the view is the page's again", film.w === 640 && film.h === 360 && Math.abs(film.s - 0.5) < 0.05 && film.mark > 12 && film.colours > 60 && /^sbmm_tour_tour_\d{4}-\d\d-\d\d\.(mp4|webm)$/.test(film.name) && Math.abs(film.page[0] / film.page[2] - film.page[3]) < 0.02 && film.pane, JSON.stringify(film));
+      // where a browser only records what a canvas shows as it happens, it is recorded as it happens
+      const live = await S(async () => {
+        const r = await SBV2.views.tours.record({ size: "640x360", seconds: 1, keep: false, realtime: true });
+        if (!r) return { why: document.getElementById("toast").textContent };
+        const v = document.createElement("video");
+        v.muted = true; v.src = URL.createObjectURL(r.blob);
+        const ok = await new Promise(y => { v.onloadeddata = () => y(true); v.onerror = () => y(false); });
+        return { ok, w: v.videoWidth, h: v.videoHeight, how: r.how, kind: r.kind, kb: Math.round(r.blob.size / 1e3) };
+      });
+      check(mode, "without an encoder to hand it is recorded as it happens, and that opens too", live.ok && live.w === 640 && live.h === 360 && live.how === "as it happened", JSON.stringify(live));
+      const off = await S(async () => { const p = SBV2.views.tours.record({ size: "640x360", keep: false }); await new Promise(r => setTimeout(r, 1500)); const shown = !document.getElementById("filming").hidden, line = document.querySelector("#filming span").textContent; document.querySelector("#filming button").click(); const r = await p; return { r, shown, line, said: document.getElementById("toast").textContent, t: SBV2.views.tours.active() }; });
+      check(mode, "how far a film has got is said, and Cancel saves nothing", off.r === null && off.shown && /^\d+ of \d+ s/.test(off.line) && /called off/.test(off.said) && off.t, `"${off.line}"`);
+
+      const end = await S(w => {
+        SBV2.views.tours.stop();
+        SBV2.engine.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0);
+        for (const [k, v] of w.store) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+        const p = document.getElementById("views"); if (!p.hidden) document.getElementById("viewsBtn").click();
+        document.getElementById("card").hidden = true;
+        SBV2.kick();
+        return { walk: SBV2.walk.on(), tour: SBV2.views.tours.active(), cls: document.body.className };
+      }, was);
+      await rest();
+      check(mode, "after all of it one is off one's feet and off the tour, and the page is as it was", !end.walk && !end.tour && !/walking|ontour|touring|quiet|filming/.test(end.cls), end.cls || "no class");
+    }
+
     // ---- the holes standing in the ground: a column down each of the 44 borings while their row is on, coloured by
     // the logged contacts. What the ground hides of one is drawn over it, faint, once the view is tilted; where the
     // ground is cut open it stands solid; it is pointed at like anything else and opens its hole's own card, with how

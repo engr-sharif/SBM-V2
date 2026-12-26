@@ -10,11 +10,12 @@ import type { Known } from "./layers.ts";
 import type { StormDrawer } from "./storm.ts";
 import type { Tools } from "./tools.ts";
 import type { Views } from "./views.ts";
+import type { Walk } from "./walk.ts";
 import { OUTS, sendOut } from "./sendout.ts";
 
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean };
 type Hooks = {
-  engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
+  engine: Engine; tools: Tools; views: Views; walk: Walk; ground: Ground; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
   panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
 };
@@ -86,6 +87,9 @@ export function commandsOf(h: Hooks): Command[] {
   view("n", "Looking north", "2"); view("e", "Looking east", "4"); view("s", "Looking south", "Shift+3"); view("w", "Looking west", "5");
   out.push({ id: "view:tilt", name: "Plan or 3D", key: "3", words: "view tilt", of: "View", run: () => press("#tilt") });
   out.push({ id: "view:round", name: "Fly around", words: "turn orbit view tour", of: "View", on: h.views.turning(), run: () => void h.views.round() });
+  out.push({ id: "view:walk", name: h.walk.on() ? "Stop walking" : "Stand on the site and walk", short: ["WALK"], key: "V", words: "view on foot first person eye level street ground stroll drone", of: "View", on: h.walk.on(), lift: 1, run: () => { if (h.walk.on()) h.walk.stop(); else h.walk.start(); } });
+  for (const t of h.views.tours.list()) out.push({ id: `tour:${t.name}`, name: t.name, words: "tour play fly presentation views", of: "Tour", run: () => void h.views.tours.play(t.name) });
+  out.push({ id: "view:film", name: h.views.tours.active() ? "Save the tour as a video" : "Save the view turning once as a video", words: "record film movie mp4 webm video export tour", of: "View", run: () => void h.views.tours.record() });
   out.push({ id: "view:locate", name: "Where I am", words: "position gps location device field", of: "View", run: h.locate });
   if (h.link) out.push({ id: "view:link", name: "Copy a link to this view", words: "share send url address", of: "View", run: () => void h.link!() });
   for (const v of h.views.list()) out.push({ id: `saved:${v.name}`, name: v.name, words: "saved view", of: "Saved view", run: () => void h.views.go(v.name) });
