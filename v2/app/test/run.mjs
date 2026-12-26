@@ -4227,12 +4227,14 @@ for (const mode of modes) {
         if (at) { E.fly(at[0], at[1], 0, 90, 60, 0); SBV2.kick(); await SBV2.settled(60000); const c = SBV2.canvas; const dry = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(1); const wet = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(0); out.pix = [dry, wet, mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16)]; }
         W.seek(1); out.full = [txt(".lead"), txt(".more")];
         // it plays by itself from the button, and stops at the hand on the scrubber
+        // (put back to its start before it has begun by itself, it stays there)
+        await W.open({ what: "fill" }); W.seek(0); await wait(1800); out.stays = W.state();
         W.seek(0); bar.querySelector(".go").click(); await wait(1500); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
         // the storm: the default one
         out.whyStorm = await W.open({ what: "storm" }); const st = SBV2.storm.all().find(x => x.id === SBV2.storm.data().default);
         W.seek(0); out.storm0 = W.state(); W.seek(1); out.storm1 = W.state(); out.rain = [st.rain?.length, st.rain?.[0], st.rain?.at(-1), st.rain?.every((v, i) => !i || v >= st.rain[i - 1])];
         // the pit
-        out.whyCap = await W.open({ what: "cap" }); W.seek(0.4); out.cap4 = W.state(); E.frame(performance.now()); W.seek(1); out.cap1 = W.state();
+        out.capFirst = JSON.parse(E.cap()); out.whyCap = await W.open({ what: "cap" }); W.seek(0.4); out.cap4 = W.state(); E.frame(performance.now()); W.seek(1); out.cap1 = W.state();
         out.sheetOn = JSON.parse(E.layers()).layers.find(l => l.id === "framework/cap_3d_surface").on;
         bar.querySelector(".close").click();
         out.after = [bar.hidden, layers() === was, JSON.parse(E.notes()).watch ?? null, W.state()];
@@ -4241,8 +4243,9 @@ for (const mode of modes) {
       });
       check(mode, "watch: the impoundment is filled from where the survey found it, past its pipes to its rim", !seen.whyFill && /fills$/.test(seen.fill.title) && seen.fill.names.some(t => /leaves by/.test(t)) && seen.fill.names.includes("over the rim") && seen.fill.notes?.[1] >= 2 && /over the rim/.test(seen.full[1]), JSON.stringify([seen.whyFill, seen.fill, seen.full]));
       check(mode, "watch: the bank it comes up over is under water on the view, and dry again when it goes down", !!seen.pix && Math.abs(seen.pix[0][0] - seen.pix[1][0]) + Math.abs(seen.pix[0][1] - seen.pix[1][1]) + Math.abs(seen.pix[0][2] - seen.pix[1][2]) > 12 && seen.pix[0].every((v, k) => Math.abs(v - seen.pix[2][k]) <= 3), JSON.stringify([seen.at, seen.pix]));
-      check(mode, "watch: the button runs it, a hand on the scrubber takes it", seen.ran > 0 && seen.ran < 0.5 && Math.abs(seen.held[0] - 0.5) < 1e-6 && seen.held[1] === false, JSON.stringify([seen.ran, seen.held]));
+      check(mode, "watch: the button runs it, a hand on the scrubber takes it, and at its start too it stays where it was put", seen.stays.u === 0 && !seen.stays.playing && seen.ran > 0 && seen.ran < 0.5 && Math.abs(seen.held[0] - 0.5) < 1e-6 && seen.held[1] === false, JSON.stringify([seen.ran, seen.held]));
       check(mode, "watch: a storm by the clock, all its rain fallen by the end", !seen.whyStorm && seen.storm0.lead === "0 cfs" && (([, a, b]) => a === b)(/([\d.]+) of ([\d.]+) in fallen/.exec(seen.storm1.more) ?? []) && seen.rain[1] === 0 && seen.rain[2] === 1 && seen.rain[3], JSON.stringify([seen.whyStorm, seen.storm0, seen.storm1, seen.rain]));
+      check(mode, "watch: nothing of the cap's design has been fetched before the pit is asked for", seen.capFirst.arrived === false && seen.capFirst.used === 0, JSON.stringify(seen.capFirst));
       check(mode, "watch: the pit filled in lifts, then capped", !seen.whyCap && /fill to 1,\d{3} ft/.test(seen.cap4.more) && /filled and capped/.test(seen.cap1.more) && seen.sheetOn, JSON.stringify([seen.whyCap, seen.cap4, seen.cap1]));
       check(mode, "watch: closed, everything is as it was", seen.after[0] && seen.after[1] && seen.after[2] === null && seen.after[3] === null, JSON.stringify(seen.after));
     }
@@ -4269,7 +4272,7 @@ for (const mode of modes) {
 
       const [first, before] = [await layers(), await cap()];
       const head = await S(() => !!document.querySelector('#layers [data-act="cap"]'));
-      check(mode, "the cap's rows stand under their own heading of Site framework, all off, and nothing of the design has been fetched", first.length === 18 && first.every(l => !l.on && l.group === "framework" && l.sub === "Northwest Pit cap") && !before.arrived && before.designs.map(d => d.rev).join() === "r8,r7" && before.used === 0 && head, JSON.stringify([first.length, before, head]));
+      check(mode, "the cap's rows stand under their own heading of Site framework, all off", first.length === 18 && first.every(l => !l.on && l.group === "framework" && l.sub === "Northwest Pit cap") && before.designs.map(d => d.rev).join() === "r8,r7" && before.used === 0 && head, JSON.stringify([first.length, before, head]));
 
       // the design's card, by its button on the heading; the volume is worked out here beside the file's own
       await page.click('#layers [data-act="cap"]');

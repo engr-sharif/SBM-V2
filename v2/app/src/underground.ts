@@ -230,6 +230,8 @@ export function attachUnderground(d: Deps): Underground {
     more.classList.toggle("on", other);
     const with_ = holes(rows), any = rows.some(r => r.on && r.columns !== null), body = rows.some(r => r.id === BODY && r.on);
     box.hidden = !with_.length;
+    const fold = document.querySelector<HTMLButtonElement>('#ground .folds [data-fold="below"]');
+    if (fold) { fold.hidden = box.hidden; fold.textContent = S.metal ? `Underground · ${S.metal}` : "Underground"; }
     open.hidden = !S.metal && !any && !body;
     for (const r of with_) {
       let b = chips.get(r.id);

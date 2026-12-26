@@ -348,7 +348,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #ground .free .track input { opacity: 0.45; }
 #ground .pick.sky { margin-top: 9px; }
 #ground .ct.sh[hidden] { display: none; }
-#ground .more { display: none; }
+#ground .more, #ground .folds { display: none; }
 /* on a small glass the layers come first: the hour and the clouds are a row that opens */
 @media (max-width: 600px), (max-height: 700px) {
   #ground .more { display: block; border: 0; background: none; padding: 7px 0 2px; font: inherit; font-size: 12px; text-align: left; color: var(--dim); text-decoration: underline dotted; cursor: pointer; }
@@ -526,14 +526,30 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #section > header, #xsec > header { flex-wrap: wrap; row-gap: 5px; }
   #section > header .what, #xsec > header .what { flex-basis: 40%; }
   body.sectioned #card { display: none; }
+  /* the layers come first: how the ground is lit, and what is under it, are two buttons on one line that open */
+  #ground .folds { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 8px; }
+  #ground .folds button { flex: 1 1 0; min-width: 0; min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 12px; border: 1px solid var(--line); border-radius: 7px; background: none; color: var(--dim); font: 500 12.5px/1 var(--sans); white-space: nowrap; cursor: pointer; }
+  #ground .folds button[hidden] { display: none; }
+  #ground .folds button::after { content: ""; flex: none; width: 6px; height: 6px; margin: -3px 2px 0 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  #ground .folds button[aria-expanded="true"] { color: var(--text); border-color: var(--accent); }
+  #ground .folds button[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 3px; }
+  #ground .more { display: none; }
+  #layers:not([data-fold="light"]) #ground :is(.ct, .sun, .hours) { display: none; }
+  #layers[data-fold="light"] #ground .more[aria-expanded="false"] + .hours { display: block; }
+  #layers:not([data-fold="below"]) #under { display: none; }
+  #under .head { display: none; }
   /* where the sun is sits beside the switches instead of under them */
   #ground { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; }
   #ground .pick, #ground .lg { grid-column: 1 / -1; }
   #ground .ct { grid-column: 1; }
-  #ground .sun { grid-column: 2; grid-row: 3 / span 3; margin-top: 6px; }
+  #ground .folds { grid-row: 2; }
+  #ground .lg { grid-row: 3; }
+  #ground .ct { grid-row: 4; }
+  #ground .ct.mv { grid-row: 5; }
+  #ground .ct.gr { grid-row: 6; }
+  #ground .sun { grid-column: 2; grid-row: 4 / span 3; margin-top: 6px; }
   #ground .sun .st { text-align: right; order: -1; }
-  #ground .more { grid-column: 1 / -1; grid-row: 5; }
-  #ground .hours { grid-column: 1 / -1; grid-row: 6; }
+  #ground .hours { grid-column: 1 / -1; grid-row: 7; }
 }
 
 /* a finger: rows and switches tall enough to hit */
@@ -543,7 +559,7 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #layers .row input::after { width: 16px; height: 16px; }
   #layers .row input:checked::after { transform: translateX(14px); }
   #ground .ct { padding: 5px 0; margin-top: 4px; }
-  #ground .ct input { width: 18px; height: 18px; }
+  #ground .ct input { flex: none; width: 18px; height: 18px; }
   #ground .pick button { padding: 10px 0; }
   #ground .dome { width: 58px; height: 58px; }
   #card footer button, #card .acts button { padding-top: 7px; padding-bottom: 7px; }
@@ -951,13 +967,13 @@ body.touch #mode em { display: none; }
   body.touch #layers .find { padding: 6px 50px 5px 12px; }
   body.touch #ground { padding-top: 6px; padding-bottom: 6px; }
   body.touch #ground .pick { grid-row: 1; }
-  body.touch #ground .lg { grid-row: 2; }
-  body.touch #ground .ct { grid-row: 3; }
-  body.touch #ground .ct.mv { grid-row: 4; }
-  body.touch #ground .ct.gr { grid-row: 5; }
-  body.touch #ground .sun { grid-row: 3 / span 3; margin-top: 0; }
+  body.touch #ground .sun { margin-top: 0; }
   /* the view's own buttons stand in the top corner, where no card or drawer rising from the foot comes over them… */
   body.touch #nav { top: 14px; transform: none; }
+  /* on foot, the stick and the line of where one is step aside for a panel or a card, whose cross brings them back */
+  body.touch:is(:has(#layers:not([hidden])), :has(#card:not([hidden]))) :is(#stick, #walk, #riser) { display: none; }
+  /* (two fingers zoom: the room goes to what is read) */
+  body.touch #nav :is(#zin, #zout, .sep) { display: none; }
   /* …and a card and a drawer stop short of them, however short the glass (`--nav-foot` is where those buttons
      end, measured by touch.ts: one more button in that column and everything here still stops short of it) */
   body.touch #card, body.touch #card.haslog { max-height: min(48%, calc(100% - 119px - var(--nav-foot, 285px))); }
@@ -1386,7 +1402,7 @@ body.touch #wipe > button { width: 44px; height: 44px; margin: -22px 0 0 -22px; 
 #card dd small { color: var(--dim); font-size: 10.5px; }
 body.touch #under .pick button, body.touch #under .pick select { min-height: 40px; font-size: 13px; }
 body.touch #under .sources button, body.touch #under .acts button { min-height: 40px; padding: 0 14px; font-size: 12px; }
-body.touch #under .ct { min-height: 40px; margin-top: 2px; }
+body.touch #under .ct { min-height: 44px; margin: 0 0 0 -12px; padding-left: 12px; }
 body.touch #under .ct input { width: 18px; height: 18px; }
 /* the water under the site through time: the date across the foot of the view, over how its water has stood */
 #gwbar { position: absolute; left: calc(50% + 135px); bottom: 14px; transform: translateX(-50%); width: min(600px, calc(100% - 640px)); min-width: 440px; padding: 8px 12px 7px; z-index: 1; }

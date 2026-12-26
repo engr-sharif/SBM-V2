@@ -67,7 +67,10 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
     kick();
   };
   const draw = () => { if (on) { const w = Math.max(120, Math.round(chart.clientWidth)); chart.innerHTML = track(on.script, w, 58); } };
+  /** It starts by itself a moment after it is opened, unless a hand has been on it by then. */
+  let begins = 0;
   const set = (p: boolean) => {
+    clearTimeout(begins);
     playing = p && !!on;
     el.classList.toggle("playing", playing);
     go.setAttribute("aria-label", playing ? "Pause" : "Play");
@@ -214,7 +217,7 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
     engine.fly(l.x, l.y, l.az, l.el, l.range, calm.matches ? 0 : 1.6);
     paint();
     go.focus({ preventScroll: true });
-    if (!calm.matches) setTimeout(() => { if (turn === asked && on && u === 0) set(true); }, 1300);
+    if (!calm.matches) begins = window.setTimeout(() => set(true), 1300);
     return "";
   };
 

@@ -190,7 +190,7 @@ What you make is kept in this browser as you make it, photographs too. *File*, *
 
 ## On a phone
 
-The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end.
+The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end. Two fingers zoom, turn and tilt. In the panel, **Light and contours** opens the sun, the hour and the sky; **Underground**, the metals.
 
 - **Placing a point**: a tap. Held still, a finger raises a magnifier; slide to the place and lift. A second finger drops it.
 - **Cancel / Undo point / Done** stand under the thumb while something is being drawn.

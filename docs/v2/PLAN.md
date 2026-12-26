@@ -972,7 +972,9 @@ the view's other listeners). The body carries `touch` while the hand is a finger
 and every touch rule in the stylesheet hangs on it: every control is 40 px to a
 finger, what a hover reveals is always shown, and on a phone the tools are one
 scrolling row with undo and redo pinned, the view's buttons stand in the top
-corner, and cards and drawers stop short of them. With a tool in hand, a finger
+corner, and cards and drawers stop short of them. There is no + and − there (two
+fingers zoom), and the panel folds how the ground is lit and what is under it into two
+buttons of one line: what is read gets the room. With a tool in hand, a finger
 held still for 350 ms raises a magnifier above itself (the frame just drawn,
 enlarged 2.5 times, a crosshair on the point) and the point is placed where the
 finger lifts, snapped as a click would be; a second finger drops the placement

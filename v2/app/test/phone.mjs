@@ -69,11 +69,25 @@ const inPanel = await S(() => {
   const rows = [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 30; }).length;
   const nav = document.getElementById("nav").getBoundingClientRect();
   const over = document.elementFromPoint(nav.left + nav.width / 2, Math.min(nav.top + 20, b.bottom - 10));
-  const dome = p.querySelector(".dome").getBoundingClientRect();
-  return { rows, over: !!over && p.contains(over), dome: [dome.width, dome.right <= b.right] };
+  return { rows, over: !!over && p.contains(over) };
 });
-check("the panel opens inside the screen, above the tools, with layer rows a finger can hit, over the view's own buttons", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && panel.b <= tools.t && inPanel.rows >= 5 && inPanel.over && inPanel.dome[0] >= 44 && inPanel.dome[1], `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
+check("the panel opens inside the screen, above the tools, with layer rows a finger can hit, over the view's own buttons", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && panel.b <= tools.t && inPanel.rows >= 5 && inPanel.over, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
 await page.screenshot({ path: path.join(SHOTS, "phone_layers.png") });
+// how the ground is lit and what is under it are two buttons that open, one at a time; nothing in them lies on anything else
+const folded = {};
+for (const k of ["light", "below"]) {
+  await page.touchscreen.tap(...(await S(k => { const r = document.querySelector(`#ground .folds [data-fold="${k}"]`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, k)));
+  await page.waitForTimeout(250);
+  folded[k] = await S(() => {
+    const p = document.getElementById("layers").getBoundingClientRect(), d = document.querySelector("#ground .dome").getBoundingClientRect(), out = [];
+    const all = [...document.querySelectorAll("#ground .folds button, #ground .ct span, #ground .dome, #ground .st, #ground .when > *, #ground .track, #ground .pick button, #under .pick > *")].map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height);
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const [a, q] = all[i], [b, w] = all[j]; if (!a.contains(b) && !b.contains(a) && Math.min(q.right, w.right) - Math.max(q.left, w.left) > 1 && Math.min(q.bottom, w.bottom) - Math.max(q.top, w.top) > 1) out.push(`${a.className || a.textContent}/${b.className || b.textContent}`); }
+    return { dome: Math.round(d.width), metals: document.querySelectorAll("#under .pick button").length && Math.round(document.querySelector("#under .pick").getBoundingClientRect().height), over: out, inside: all.every(([, r]) => r.left >= p.left && r.right <= p.right + 0.5 && r.bottom <= p.bottom), open: [...document.querySelectorAll("#ground .folds button")].map(b => b.getAttribute("aria-expanded")).join() };
+  });
+  await page.screenshot({ path: path.join(SHOTS, `phone_layers_${k}.png`) });
+}
+await S(() => document.querySelector('#ground .folds [data-fold="below"]').click());
+check("how the ground is lit and what is under it open from a line of the panel, one at a time, each whole and none of it over the rest", folded.light.dome >= 44 && folded.light.metals === 0 && folded.light.open === "true,false" && folded.below.dome === 0 && folded.below.metals >= 40 && folded.below.open === "false,true" && [folded.light, folded.below].every(f => !f.over.length && f.inside), JSON.stringify(folded));
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#layers .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 await page.waitForTimeout(200);
 check("and closes", (await rectOf("layers")) === null);
@@ -277,6 +291,8 @@ await tapOn("#layersBtn");
 await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); document.querySelector("#layers .body").scrollTop = 0; });
 await wait(200);
 await audit("the layers");
+for (const k of ["light", "below"]) { await S(k => document.querySelector(`#ground .folds [data-fold="${k}"]`).click(), k); await audit(`the layers, ${k}`); }
+await S(() => document.querySelector(`#ground .folds [data-fold="below"]`).click());
 const more = await S(() => { const r = [...document.querySelectorAll("#layers .row.on")].find(r => /Decision units/.test(r.textContent)); r.scrollIntoView({ block: "center" }); const m = r.querySelector(".more"), q = m.getBoundingClientRect(); return { at: [q.left + q.width / 2, q.top + q.height / 2], seen: getComputedStyle(m).opacity, size: [q.width, q.height] }; });
 await page.touchscreen.tap(...more.at);
 await wait(300);
@@ -302,7 +318,7 @@ const navClear = async () => {
   await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
   await wait(400);
   await S(() => SBV2.settled());
-  return S(() => { const c = document.getElementById("card").getBoundingClientRect(), n = document.getElementById("nav"); return { size: [innerWidth, innerHeight], card: [c.left, c.top, c.right, c.bottom], nav: n.getBoundingClientRect().bottom, hit: [...n.querySelectorAll("button")].map(b => { const q = b.getBoundingClientRect(); return document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)?.closest("button") === b ? "" : b.id; }).filter(Boolean), buttons: n.querySelectorAll("button").length }; });
+  return S(() => { const c = document.getElementById("card").getBoundingClientRect(), n = document.getElementById("nav"); return { size: [innerWidth, innerHeight], card: [c.left, c.top, c.right, c.bottom], nav: n.getBoundingClientRect().bottom, hit: [...n.querySelectorAll("button")].map(b => { const q = b.getBoundingClientRect(); return !q.width || document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)?.closest("button") === b ? "" : b.id; }).filter(Boolean), buttons: [...n.querySelectorAll("button")].filter(b => b.offsetWidth).length }; });
 };
 const short = await navClear();
 await audit("a card");
@@ -313,7 +329,7 @@ const tall = await navClear();
 await S(() => { document.getElementById("card").hidden = true; });
 await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
 await wait(400);
-check("a card leaves every one of the view's own buttons — compass, 3D, +, −, Home, Locate — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 6 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
+check("a card leaves every one of the view's own buttons — compass, 3D, walking, Home, Locate, the years, the views — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 7 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
 
 // ---- drafting under a fingertip ---------------------------------------------------------------
 // bare ground: nothing to snap to but what is drawn here
@@ -442,7 +458,7 @@ const gcard = await S(g => { const c = document.getElementById("card"), r = c.ge
 await audit("the ground's card");
 await page.screenshot({ path: path.join(SHOTS, "phone_ground.png") });
 check("held on a line of one's own: its card, while the finger is still down, and it stays when the finger lifts", new RegExp(kept.last?.name ?? "—").test(heldCard) && stays === kept.last?.name, heldCard);
-check("held on bare ground: the ground's card — where, how high, how steep, which way it faces — and the place moved into sight above it", /^Ground\s*E [\d,]+\s+N [\d,]+/.test(gcard.head) && Math.abs(parseFloat(gcard.rows["Elevation"].replace(/,/g, "")) - gcard.z) < 0.06 && /°/.test(gcard.rows["Slope"] ?? "") && !!gcard.rows["Faces"] && gcard.rows["Ground from"] === "the lidar survey" && gcard.acts.join() === "Keep as a point" && G[1] > gcard.top && gcard.at[1] < gcard.top - 20 && gcard.at[1] > 0 && Math.abs(gcard.at[0] - G[0]) < 3, `${gcard.head} · ${gcard.rows["Elevation"]} · ${gcard.rows["Slope"]} · faces ${gcard.rows["Faces"]} · now at ${gcard.at.map(Math.round).join(", ")}, the card's top at ${Math.round(gcard.top)}`);
+check("held on bare ground: the ground's card — where, how high, how steep, which way it faces — and the place moved into sight above it", /^Ground\s*E [\d,]+\s+N [\d,]+/.test(gcard.head) && Math.abs(parseFloat(gcard.rows["Elevation"].replace(/,/g, "")) - gcard.z) < 0.06 && /°/.test(gcard.rows["Slope"] ?? "") && !!gcard.rows["Faces"] && gcard.rows["Ground from"] === "the lidar survey" && gcard.acts.join() === "Keep as a point,Stand here" && G[1] > gcard.top && gcard.at[1] < gcard.top - 20 && gcard.at[1] > 0 && Math.abs(gcard.at[0] - G[0]) < 3, `${gcard.head} · ${gcard.rows["Elevation"]} · ${gcard.rows["Slope"]} · faces ${gcard.rows["Faces"]} · now at ${gcard.at.map(Math.round).join(", ")}, the card's top at ${Math.round(gcard.top)}`);
 await tapOn("#card .acts button");
 await wait(300);
 const keptPt = await S(() => { const m = SBV2.tools.made(); return { n: m.length, last: m[m.length - 1], head: document.querySelector("#card header b")?.textContent, history: Array.from(SBV2.engine.work_history()) }; });
@@ -495,6 +511,7 @@ check("a tour's line fits across the glass", !!tourBox && tourBox.l >= 0 && tour
 await S(() => { document.getElementById("card").hidden = true; });
 await tapOn("#layersBtn");
 await S(() => { document.querySelector("#layers .made")?.scrollIntoView({ block: "center" }); });
+const aside = await S(() => ({ walking: !!SBV2.engine.walk()[0], shown: ["stick", "walk", "riser"].filter(id => document.getElementById(id)?.offsetWidth) }));
 await wait(250);
 const madeList = await S(() => { const b = document.querySelector("#layers .made li button"); return b ? getComputedStyle(b).opacity : ""; });
 await audit("what was made");
@@ -506,6 +523,7 @@ await S(async () => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers.f
 await audit("a log sheet");
 await page.screenshot({ path: path.join(SHOTS, "phone_logsheet.png") });
 await S(() => document.querySelector("#logsheet .close").click());
+check("on foot, the stick and its line step aside for the layers panel", aside.shown.length === 0, JSON.stringify(aside));
 check("the cross on a row of what was made is in sight without a hover", madeList === "1");
 check(`every control in sight answers a finger 40 px each way (${audited.length} screens: ${audited.join(", ")})`, tooSmall.length === 0, tooSmall.slice(0, 8).join(" | "));
 
