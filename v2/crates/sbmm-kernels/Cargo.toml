@@ -1,0 +1,20 @@
+[package]
+name = "sbmm-kernels"
+description = "The site's terrain-analysis kernels (volume, contours, fill, raindrop, drainage) as a safe Rust library."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No runtime dependencies, on purpose: the kernels are pure arithmetic over
+# slices, the build box is offline, and the crate has to compile unchanged for
+# wasm32-unknown-unknown.
+[dependencies]
+
+[dev-dependencies]
+# The tests decode the repo's own terrain-RGB PNGs and read its JSON fixtures.
+# Both crates are already in the workspace lock (sbmm-pack uses them).
+png = "0.17"
+# float_roundtrip: the identity test compares last bits, and the default
+# parser can land one ULP off the shortest-round-trip decimal node writes.
+serde_json = { workspace = true, features = ["float_roundtrip"] }

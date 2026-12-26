@@ -1,0 +1,931 @@
+{
+ "near": {
+  "x0": 6359908.0,
+  "y0": 2114608.0,
+  "cell": 8,
+  "nodes": {
+   "w": 4097,
+   "h": 4097
+  },
+  "elev_file": "near_elev.u16.zz",
+  "elev_encoding": "zlib(uint16 LE, row 0 = south, row-major); 0 = no data; z_ft = zmin + (v-1)*step",
+  "zmin": 1121.0,
+  "step": 0.05,
+  "elev_min_ft": 1131.4064085642497,
+  "elev_max_ft": 2486.1840213012697,
+  "nodata_nodes": 0,
+  "image_res": 4,
+  "image_px": {
+   "w": 8192,
+   "h": 8192
+  },
+  "tile_px": 2048,
+  "tiles_per_side": 4,
+  "tiles": [
+   {
+    "file": "near_img_0_0.jpg",
+    "tx": 0,
+    "ty": 0,
+    "x0": 6359908.0,
+    "y0": 2114608.0,
+    "x1": 6368100.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0003
+   },
+   {
+    "file": "near_img_1_0.jpg",
+    "tx": 1,
+    "ty": 0,
+    "x0": 6368100.0,
+    "y0": 2114608.0,
+    "x1": 6376292.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_2_0.jpg",
+    "tx": 2,
+    "ty": 0,
+    "x0": 6376292.0,
+    "y0": 2114608.0,
+    "x1": 6384484.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_3_0.jpg",
+    "tx": 3,
+    "ty": 0,
+    "x0": 6384484.0,
+    "y0": 2114608.0,
+    "x1": 6392676.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_0_1.jpg",
+    "tx": 0,
+    "ty": 1,
+    "x0": 6359908.0,
+    "y0": 2122800.0,
+    "x1": 6368100.0,
+    "y1": 2130992.0,
+    "blank_fraction": 0.0006
+   },
+   {
+    "file": "near_img_1_1.jpg",
+    "tx": 1,
+    "ty": 1,
+    "x0": 6368100.0,
+    "y0": 2122800.0,
+    "x1": 6376292.0,
+    "y1": 2130992.0,
+    "blank_fraction": 0.0001
+   },
+   {
+    "file": "near_img_2_1.jpg",
+    "tx": 2,
+    "ty": 1,
+    "x0": 6376292.0,
+    "y0": 2122800.0,
+    "x1": 6384484.0,
+    "y1": 2130992.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_3_1.jpg",
+    "tx": 3,
+    "ty": 1,
+    "x0": 6384484.0,
+    "y0": 2122800.0,
+    "x1": 6392676.0,
+    "y1": 2130992.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_0_2.jpg",
+    "tx": 0,
+    "ty": 2,
+    "x0": 6359908.0,
+    "y0": 2130992.0,
+    "x1": 6368100.0,
+    "y1": 2139184.0,
+    "blank_fraction": 0.0002
+   },
+   {
+    "file": "near_img_1_2.jpg",
+    "tx": 1,
+    "ty": 2,
+    "x0": 6368100.0,
+    "y0": 2130992.0,
+    "x1": 6376292.0,
+    "y1": 2139184.0,
+    "blank_fraction": 0.0001
+   },
+   {
+    "file": "near_img_2_2.jpg",
+    "tx": 2,
+    "ty": 2,
+    "x0": 6376292.0,
+    "y0": 2130992.0,
+    "x1": 6384484.0,
+    "y1": 2139184.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_3_2.jpg",
+    "tx": 3,
+    "ty": 2,
+    "x0": 6384484.0,
+    "y0": 2130992.0,
+    "x1": 6392676.0,
+    "y1": 2139184.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_0_3.jpg",
+    "tx": 0,
+    "ty": 3,
+    "x0": 6359908.0,
+    "y0": 2139184.0,
+    "x1": 6368100.0,
+    "y1": 2147376.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_1_3.jpg",
+    "tx": 1,
+    "ty": 3,
+    "x0": 6368100.0,
+    "y0": 2139184.0,
+    "x1": 6376292.0,
+    "y1": 2147376.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_2_3.jpg",
+    "tx": 2,
+    "ty": 3,
+    "x0": 6376292.0,
+    "y0": 2139184.0,
+    "x1": 6384484.0,
+    "y1": 2147376.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "near_img_3_3.jpg",
+    "tx": 3,
+    "ty": 3,
+    "x0": 6384484.0,
+    "y0": 2139184.0,
+    "x1": 6392676.0,
+    "y1": 2147376.0,
+    "blank_fraction": 0.0
+   }
+  ],
+  "image_note": "pixels are areas: pixel (c,r) of the mosaic covers x0+c*res..x0+(c+1)*res; tile (0,0) is south-west; rows north to south inside each JPEG",
+  "chunk_seam_test": {
+   "window_nodes": 301,
+   "origin_node": [
+    1899,
+    1899
+   ],
+   "max_abs_diff_ft": 0.00010012308757723076,
+   "mean_abs_diff_ft": 1.1050991443497397e-09,
+   "compared": 90601
+  }
+ },
+ "far": {
+  "x0": 6302564.0,
+  "y0": 2057264.0,
+  "cell": 64,
+  "nodes": {
+   "w": 2049,
+   "h": 2049
+  },
+  "elev_file": "far_elev.u16.zz",
+  "elev_encoding": "zlib(uint16 LE, row 0 = south, row-major); 0 = no data; z_ft = zmin + (v-1)*step",
+  "zmin": 719.0,
+  "step": 0.1,
+  "elev_min_ft": 729.6511056772868,
+  "elev_max_ft": 4694.325827941894,
+  "nodata_nodes": 0,
+  "image_res": 32,
+  "image_px": {
+   "w": 4096,
+   "h": 4096
+  },
+  "tile_px": 2048,
+  "tiles_per_side": 2,
+  "tiles": [
+   {
+    "file": "far_img_0_0.jpg",
+    "tx": 0,
+    "ty": 0,
+    "x0": 6302564.0,
+    "y0": 2057264.0,
+    "x1": 6368100.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "far_img_1_0.jpg",
+    "tx": 1,
+    "ty": 0,
+    "x0": 6368100.0,
+    "y0": 2057264.0,
+    "x1": 6433636.0,
+    "y1": 2122800.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "far_img_0_1.jpg",
+    "tx": 0,
+    "ty": 1,
+    "x0": 6302564.0,
+    "y0": 2122800.0,
+    "x1": 6368100.0,
+    "y1": 2188336.0,
+    "blank_fraction": 0.0
+   },
+   {
+    "file": "far_img_1_1.jpg",
+    "tx": 1,
+    "ty": 1,
+    "x0": 6368100.0,
+    "y0": 2122800.0,
+    "x1": 6433636.0,
+    "y1": 2188336.0,
+    "blank_fraction": 0.0
+   }
+  ],
+  "image_note": "pixels are areas: pixel (c,r) of the mosaic covers x0+c*res..x0+(c+1)*res; tile (0,0) is south-west; rows north to south inside each JPEG",
+  "chunk_seam_test": {
+   "window_nodes": 301,
+   "origin_node": [
+    874,
+    874
+   ],
+   "max_abs_diff_ft": 0.0,
+   "mean_abs_diff_ft": 0.0,
+   "compared": 90601
+  }
+ },
+ "crs": "EPSG:6418 NAD83(2011) / California zone 2, US survey feet; elevations NAVD88 US survey feet",
+ "origin": {
+  "OX": 6368100.0,
+  "OY": 2122800.0
+ },
+ "source": {
+  "fetched": "2026-11-30",
+  "elevation": {
+   "url": "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer",
+   "request": "exportImage F32 metres, bilinear, imageSR=6418, converted m -> ftUS x 3937/1200"
+  },
+  "imagery": {
+   "url": "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer",
+   "name": "USGSNAIPImagery",
+   "description": "The USGS NAIP Imagery service from The National Map (TNM) consists of high resolution aerial images that combine the visual attributes of an aerial photograph with the spatial accuracy and reliability of a map. The USGS NAIP Imagery service is a mosaic primarily of 0.6 meter resolution 4-band imagery presented in natural color. This service also supports the use of templates that can be used to dynamically generate 'false color', also known as color-infrared (CIR), and Normalized Difference Vegetation Index (NDVI) views of the data. USGS relies on a partnership with the U.S. Department of Agri",
+   "copyright": "USGS, USDA, The National Map: Orthoimagery. January 09, 2025.",
+   "request": "exportImage bands 1-3 (RGB) U8, bilinear, imageSR=6418",
+   "acquisitions": {
+    "survey": [
+     {
+      "name": "m_3812203_ne_10_060_20220524",
+      "year": 2022,
+      "date": "2022-05-24",
+      "resolution_m": 0.6
+     },
+     {
+      "name": "m_3912259_se_10_060_20220524",
+      "year": 2022,
+      "date": "2022-05-24",
+      "resolution_m": 0.6
+     }
+    ],
+    "near_sw": [
+     {
+      "name": "m_3812203_nw_10_060_20220524",
+      "year": 2022,
+      "date": "2022-05-24",
+      "resolution_m": 0.6
+     }
+    ],
+    "near_ne": [
+     {
+      "name": "m_3912260_sw_10_060_20220524",
+      "year": 2022,
+      "date": "2022-05-24",
+      "resolution_m": 0.6
+     }
+    ],
+    "far_sw": "unavailable (Expecting value: line 1 column 1 (char 0))",
+    "far_ne": [
+     {
+      "name": "m_3912253_sw_10_060_20220524",
+      "year": 2022,
+      "date": "2022-05-24",
+      "resolution_m": 0.6
+     }
+    ]
+   }
+  }
+ },
+ "validation": {
+  "elevation_vs_survey": {
+   "survey": "data/dem_site.png (2-ft site grid, Jan 2024 lidar bare earth)",
+   "method": "public minus survey at every near-grid node on valid survey ground (near nodes coincide with survey nodes)",
+   "n": 665962,
+   "median_ft": -0.09,
+   "iqr_ft": [
+    -0.23,
+    0.07
+   ],
+   "sd_ft": 0.571,
+   "mean_ft": -0.14,
+   "within_1ft": 0.9451,
+   "within_2ft": 0.9872,
+   "p05_p95_ft": [
+    -0.87,
+    0.39
+   ],
+   "sd_trimmed_1_99_ft": 0.393,
+   "shift_test": {
+    "note": "dx/dy = shift applied to the PUBLIC grid (ft); survey sampled at the matching offset",
+    "best": {
+     "dx_ft": 0,
+     "dy_ft": 0,
+     "sd_ft": 0.571,
+     "median_ft": -0.09
+    },
+    "zero": {
+     "dx_ft": 0,
+     "dy_ft": 0,
+     "sd_ft": 0.571
+    },
+    "all": [
+     {
+      "dx_ft": 8,
+      "dy_ft": 8,
+      "sd_ft": 2.542,
+      "median_ft": -0.17
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": 6,
+      "sd_ft": 2.23,
+      "median_ft": -0.09
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": 4,
+      "sd_ft": 1.988,
+      "median_ft": -0.01
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": 2,
+      "sd_ft": 1.845,
+      "median_ft": 0.07
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": 0,
+      "sd_ft": 1.827,
+      "median_ft": 0.13
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": -2,
+      "sd_ft": 1.939,
+      "median_ft": 0.2
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": -4,
+      "sd_ft": 2.159,
+      "median_ft": 0.29
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": -6,
+      "sd_ft": 2.455,
+      "median_ft": 0.38
+     },
+     {
+      "dx_ft": 8,
+      "dy_ft": -8,
+      "sd_ft": 2.801,
+      "median_ft": 0.46
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": 8,
+      "sd_ft": 2.285,
+      "median_ft": -0.25
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": 6,
+      "sd_ft": 1.925,
+      "median_ft": -0.16
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": 4,
+      "sd_ft": 1.631,
+      "median_ft": -0.07
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": 2,
+      "sd_ft": 1.448,
+      "median_ft": 0.01
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": 0,
+      "sd_ft": 1.421,
+      "median_ft": 0.08
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": -2,
+      "sd_ft": 1.562,
+      "median_ft": 0.16
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": -4,
+      "sd_ft": 1.829,
+      "median_ft": 0.25
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": -6,
+      "sd_ft": 2.173,
+      "median_ft": 0.33
+     },
+     {
+      "dx_ft": 6,
+      "dy_ft": -8,
+      "sd_ft": 2.56,
+      "median_ft": 0.4
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": 8,
+      "sd_ft": 2.084,
+      "median_ft": -0.33
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": 6,
+      "sd_ft": 1.675,
+      "median_ft": -0.24
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": 4,
+      "sd_ft": 1.317,
+      "median_ft": -0.14
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": 2,
+      "sd_ft": 1.073,
+      "median_ft": -0.05
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": 0,
+      "sd_ft": 1.033,
+      "median_ft": 0.03
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": -2,
+      "sd_ft": 1.218,
+      "median_ft": 0.12
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": -4,
+      "sd_ft": 1.546,
+      "median_ft": 0.2
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": -6,
+      "sd_ft": 1.943,
+      "median_ft": 0.27
+     },
+     {
+      "dx_ft": 4,
+      "dy_ft": -8,
+      "sd_ft": 2.37,
+      "median_ft": 0.34
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": 8,
+      "sd_ft": 1.96,
+      "median_ft": -0.42
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": 6,
+      "sd_ft": 1.51,
+      "median_ft": -0.33
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": 4,
+      "sd_ft": 1.092,
+      "median_ft": -0.23
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": 2,
+      "sd_ft": 0.769,
+      "median_ft": -0.13
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": 0,
+      "sd_ft": 0.703,
+      "median_ft": -0.02
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": -2,
+      "sd_ft": 0.953,
+      "median_ft": 0.06
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": -4,
+      "sd_ft": 1.348,
+      "median_ft": 0.13
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": -6,
+      "sd_ft": 1.789,
+      "median_ft": 0.19
+     },
+     {
+      "dx_ft": 2,
+      "dy_ft": -8,
+      "sd_ft": 2.246,
+      "median_ft": 0.26
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": 8,
+      "sd_ft": 1.929,
+      "median_ft": -0.51
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": 6,
+      "sd_ft": 1.466,
+      "median_ft": -0.42
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": 4,
+      "sd_ft": 1.023,
+      "median_ft": -0.32
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": 2,
+      "sd_ft": 0.659,
+      "median_ft": -0.22
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": 0,
+      "sd_ft": 0.571,
+      "median_ft": -0.09
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": -2,
+      "sd_ft": 0.855,
+      "median_ft": -0.04
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": -4,
+      "sd_ft": 1.278,
+      "median_ft": 0.03
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": -6,
+      "sd_ft": 1.735,
+      "median_ft": 0.1
+     },
+     {
+      "dx_ft": 0,
+      "dy_ft": -8,
+      "sd_ft": 2.202,
+      "median_ft": 0.17
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": 8,
+      "sd_ft": 1.995,
+      "median_ft": -0.6
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": 6,
+      "sd_ft": 1.552,
+      "median_ft": -0.51
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": 4,
+      "sd_ft": 1.142,
+      "median_ft": -0.4
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": 2,
+      "sd_ft": 0.827,
+      "median_ft": -0.29
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": 0,
+      "sd_ft": 0.755,
+      "median_ft": -0.21
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": -2,
+      "sd_ft": 0.98,
+      "median_ft": -0.13
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": -4,
+      "sd_ft": 1.359,
+      "median_ft": -0.06
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": -6,
+      "sd_ft": 1.791,
+      "median_ft": 0.01
+     },
+     {
+      "dx_ft": -2,
+      "dy_ft": -8,
+      "sd_ft": 2.243,
+      "median_ft": 0.08
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": 8,
+      "sd_ft": 2.149,
+      "median_ft": -0.68
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": 6,
+      "sd_ft": 1.747,
+      "median_ft": -0.58
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": 4,
+      "sd_ft": 1.397,
+      "median_ft": -0.46
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": 2,
+      "sd_ft": 1.153,
+      "median_ft": -0.36
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": 0,
+      "sd_ft": 1.099,
+      "median_ft": -0.29
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": -2,
+      "sd_ft": 1.259,
+      "median_ft": -0.22
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": -4,
+      "sd_ft": 1.565,
+      "median_ft": -0.14
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": -6,
+      "sd_ft": 1.946,
+      "median_ft": -0.07
+     },
+     {
+      "dx_ft": -4,
+      "dy_ft": -8,
+      "sd_ft": 2.364,
+      "median_ft": -0.01
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": 8,
+      "sd_ft": 2.371,
+      "median_ft": -0.74
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": 6,
+      "sd_ft": 2.016,
+      "median_ft": -0.63
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": 4,
+      "sd_ft": 1.724,
+      "median_ft": -0.52
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": 2,
+      "sd_ft": 1.534,
+      "median_ft": -0.43
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": 0,
+      "sd_ft": 1.491,
+      "median_ft": -0.37
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": -2,
+      "sd_ft": 1.608,
+      "median_ft": -0.3
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": -4,
+      "sd_ft": 1.851,
+      "median_ft": -0.22
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": -6,
+      "sd_ft": 2.177,
+      "median_ft": -0.16
+     },
+     {
+      "dx_ft": -6,
+      "dy_ft": -8,
+      "sd_ft": 2.553,
+      "median_ft": -0.09
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": 8,
+      "sd_ft": 2.642,
+      "median_ft": -0.8
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": 6,
+      "sd_ft": 2.331,
+      "median_ft": -0.68
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": 4,
+      "sd_ft": 2.086,
+      "median_ft": -0.58
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": 2,
+      "sd_ft": 1.933,
+      "median_ft": -0.5
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": 0,
+      "sd_ft": 1.897,
+      "median_ft": -0.44
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": -2,
+      "sd_ft": 1.986,
+      "median_ft": -0.37
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": -4,
+      "sd_ft": 2.183,
+      "median_ft": -0.3
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": -6,
+      "sd_ft": 2.461,
+      "median_ft": -0.23
+     },
+     {
+      "dx_ft": -8,
+      "dy_ft": -8,
+      "sd_ft": 2.793,
+      "median_ft": -0.17
+     }
+    ]
+   }
+  },
+  "imagery_vs_site_ortho": {
+   "reference": "data/ortho_site.jpg (1.5-ft site orthophoto, area bounds in data/ortho_site.json)",
+   "window": {
+    "x0": 6368148.0,
+    "y0": 2122852.0,
+    "x1": 6377736.0,
+    "y1": 2131624.0,
+    "res_ft": 4
+   },
+   "method": "phase correlation of gradient-magnitude images at 4 ft/px",
+   "shift_ft": {
+    "dx": 0.41,
+    "dy": 0.85,
+    "peak": 0.044,
+    "meaning": "displacement of the NAIP picture relative to the site ortho (+x east, +y north)"
+   },
+   "quadrants": [
+    {
+     "quadrant": "NW",
+     "dx_ft": 0.05,
+     "dy_ft": 0.61,
+     "peak": 0.031
+    },
+    {
+     "quadrant": "NE",
+     "dx_ft": 0.16,
+     "dy_ft": -0.01,
+     "peak": 0.032
+    },
+    {
+     "quadrant": "SW",
+     "dx_ft": 8.97,
+     "dy_ft": -4.4,
+     "peak": 0.016
+    },
+    {
+     "quadrant": "SE",
+     "dx_ft": 12.14,
+     "dy_ft": -7.08,
+     "peak": 0.029
+    }
+   ],
+   "figures": [
+    "tools/world/check_alignment.png",
+    "tools/world/check_alignment_zoom.png"
+   ]
+  },
+  "clear_lake": {
+   "mode_ft": 1321.45,
+   "nodes_within_0p25ft": 2366324,
+   "area_acres": 3476.7,
+   "min_ft": 1321.2,
+   "max_ft": 1321.65,
+   "note": "the most common elevation in the near grid; the lake surface is hydro-flattened in 3DEP"
+  },
+  "highest_far_node": {
+   "z_ft": 4694.3,
+   "x": 6350820.0,
+   "y": 2057264.0,
+   "lon": -122.73995,
+   "lat": 38.8089,
+   "from_origin_ft": [
+    -17280.0,
+    -65536.0
+   ]
+  },
+  "mount_konocti": {
+   "peak_within_2560ft_ft": 4302.0,
+   "note": "max of the far grid within 40 cells of 38.9758 N 122.7631 W"
+  },
+  "nodata": {
+   "near": 0,
+   "far": 0
+  }
+ }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "sbmm-compute"
+description = "The analyses, hosted: jobs over the survey's own nodes, run in a worker and fed tiles by the page."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sbmm-core = { path = "../sbmm-core" }
+sbmm-kernels = { path = "../sbmm-kernels" }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+# the design storm's setup travels deflated (as the core's own grids do)
+miniz_oxide.workspace = true
+
+# The wasm face only: the host itself is plain Rust and is tested natively.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+# The tests read the repository's own rasters through the kernels' test support.
+png = "0.17"
+serde_json = { workspace = true, features = ["float_roundtrip"] }
