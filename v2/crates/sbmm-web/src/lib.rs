@@ -18,6 +18,7 @@ mod rain;
 mod sheet;
 mod solids;
 mod standing;
+mod stand;
 mod strip;
 mod trees;
 mod underground;
@@ -1801,7 +1802,7 @@ impl Engine {
     fn with_ground<R>(&mut self, f: impl FnOnce(&mut Rig, &dyn Surface) -> R) -> R {
         self.dirty = true;
         match self.world.as_ref() {
-            Some(w) => f(&mut self.rig, &Lands(&w.sources, self.cfg.z_scale)),
+            Some(w) => f(&mut self.rig, &stand::Treads(w, self.cfg.z_scale, &self.built)),
             None => f(&mut self.rig, &NoGround),
         }
     }
@@ -1894,7 +1895,7 @@ impl Engine {
     /// True if the view was moved.
     fn bring_in_sight(&mut self, id: &str, feature: i32) -> bool {
         // a place the view is flying to frame is on its way into sight already
-        if self.framed.is_some() {
+        if self.framed.is_some() || self.rig.on_foot() || self.rig.is_carried() {
             return false;
         }
         let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
@@ -2194,7 +2195,7 @@ impl Engine {
         let dt = if self.last < 0.0 { 0.0 } else if self.moving { (t_ms - self.last) / 1000.0 } else { ((t_ms - self.last) / 1000.0).min(1.0 / 60.0) };
         self.last = t_ms;
         let moving = match self.world.as_ref() {
-            Some(w) => self.rig.update(dt, &Lands(&w.sources, self.cfg.z_scale)),
+            Some(w) => self.rig.update(dt, &stand::Treads(w, self.cfg.z_scale, &self.built)),
             None => self.rig.update(dt, &NoGround),
         };
         if moving && !self.moving {

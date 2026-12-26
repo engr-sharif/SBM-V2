@@ -6,6 +6,7 @@
 // CLICKS only: a drag still moves the view, so the view can be moved in the
 // middle of a sketch, in plan or in 3D.
 
+import { takeCarried, withCarried } from "./carry.ts";
 import { CAP_FILE } from "./cap.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
@@ -380,7 +381,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   redoBtn.after(unkept);
   const saveFile = () => {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([engine.work_session()], { type: "application/json" }));
+    a.href = URL.createObjectURL(new Blob([withCarried(engine.work_session())], { type: "application/json" }));
     a.download = `sbmm_v2_${new Date().toISOString().slice(0, 10)}.sbmm2.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -429,13 +430,16 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     const drawing = /\.dxf$/i.test(name) || /^\s*0\s*\r?\n\s*SECTION\b/.test(text);
     const table = /\.(csv|txt)$/i.test(name);
     try { r = JSON.parse(drawing ? engine.work_open_dxf(text, name) : table ? engine.work_open_csv(text, name) : engine.work_open(text)) as typeof r; } catch { r = { why: "not a session file" }; }
+    // (the views and the tours a session was saved with come with it)
+    const also = drawing || table ? "" : takeCarried(text);
     const left = (r.left ?? []).map(([what, n]) => `${n} ${what}`).join(", ");
+    if (also && !r.took) { toast(`Opened ${also} from ${name}`, 3200); return true; }
     if (r.why || !r.took) {
       toast(r.why ? `${name}: ${r.why}` : left ? `${name}: nothing this app keeps yet (${left})` : `${name}: no features in it`, 5000);
       return false;
     }
     after();
-    toast(`Opened ${r.took} from ${name}` + (left ? ` · left: ${left}` : ""), left ? 6000 : 2600);
+    toast(`Opened ${r.took}${also ? `, ${also}` : ""} from ${name}` + (left ? ` · left: ${left}` : ""), left ? 6000 : 2600);
     return true;
   };
   // a file dropped on the view is opened
@@ -779,7 +783,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); else lockedSays(id, "delete it"); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
-    session: () => engine.work_session(),
+    session: () => withCarried(engine.work_session()),
     saveFile,
     versions: () => kept.versions(),
     kept: () => ({ state: kept.state, at: kept.at }),

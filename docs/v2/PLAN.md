@@ -1468,6 +1468,18 @@ cubic yards over 190 acres, planning-level, and a base for an area's volume. Oth
 people's land is kept out by an allow-list of names and by position. Still to come:
 paste pH, acid-base and XRF by depth; positions for the 1991–2001 waste-rock samples.
 
+**On foot, tours and film.** V, the figure by the view's buttons, Ctrl+K or *Stand here* on
+a card goes down to eye level, 5.6 ft over the lidar, and Esc goes back. Walking keeps to
+the surveyed ground: still water, steep faces, buildings and the survey's edge stop it, and
+the line on the glass says which, with the ground's elevation, the bearing and the pace. A
+tour is an ordered list of saved views with a dwell and a caption, flown as one continuous
+path that clears the ground (`walk.rs`, `tour.rs`, `stand.rs`). Three are built in; one's
+own are kept beside the views and in session files. *Save video* draws a tour, or a view
+turning once, picture by picture at 30 a second, encodes it with WebCodecs into an MP4 or
+WebM written by the page (`video.ts`, `mux.ts`), or records it as it plays where there is
+no encoder, and signs every picture as the saved pictures are. At rest nothing is drawn,
+and under reduced motion flights are jumps.
+
 **Every shader is checked before a browser sees it** (`sbmm-core/tests/shaders.rs`): each
 module the engine makes is put together as it puts it, read, checked and turned into what
 WebGL2 is given, and no fragment may read more than the sixteen textures WebGL2 promises.

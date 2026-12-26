@@ -4,6 +4,7 @@
 // Everything here is read from the engine: the catalog declares each layer
 // once, and the panel, the chip and the card are three views of it.
 
+import { STAND, type StandAt } from "./walk.ts";
 import { asked as linkAsks } from "./link.ts";
 import { OUTS, sendOut } from "./sendout.ts";
 import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
@@ -1398,6 +1399,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.insertBefore(acts, table.nextSibling);
   }
 
+  /** The way down to what a card is about, to stand there (walk.ts). */
+  const standBtn = (where: () => StandAt): HTMLButtonElement => {
+    const b = el("button", "stand", "Stand here");
+    b.title = "Down to eye level, beside it";
+    b.onclick = () => { document.dispatchEvent(new CustomEvent<StandAt>(STAND, { detail: where() })); };
+    return b;
+  };
   /** The ground at a place on the view: its card. What a finger held on bare ground asks (a mouse reads the same
    *  at the foot of the view as it moves). `also`: what that place is inside, each a button to its own card. */
   function groundAt(x: number, y: number, also: Found[] = []): boolean {
@@ -1438,7 +1446,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       const id = engine.work_add("point", new Float64Array([gx, gy]), "Point");
       if (id) { tools.touched(); tools.onMade(id); }
     };
-    acts.append(keep);
+    acts.append(keep, standBtn(() => ({ x: gx, y: gy })));
     card.append(head, table, acts);
     if (also.length) {
       const foot = el("footer");
@@ -1505,7 +1513,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     };
     const x = el("button", "close", "×");
     x.onclick = () => { card.hidden = true; };
-    head.append(go, x);
+    head.append(go, standBtn(() => (at ? { x: at.x, y: at.y, off: f.building ? Math.sqrt(f.building.area_ft2) * 0.7 + 25 : Math.max(18, (f.tree?.height_ft ?? 0) * 0.9) } : { layer: f.layer, feature: placeOf(f) })), x);
     card.append(head);
     const table = el("dl");
     card.append(table);
