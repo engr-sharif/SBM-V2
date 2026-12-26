@@ -1073,12 +1073,18 @@ impl Layers {
         self.label_runs.clear();
         let Some(group) = rows.first().map(|r| r.0.group.clone()) else { return };
         let mut at = self.list.iter().rposition(|l| l.decl.group == group).map_or_else(|| self.find(WATER).unwrap_or(self.list.len()), |i| i + 1);
+        // in the listing they follow the rest of their group, whatever order that has been drawn in: room is made for them
+        let mut seat = self.list.iter().filter(|l| l.decl.group == group && l.seat != u32::MAX).map(|l| l.seat + 1).max().unwrap_or(0);
+        for l in self.list.iter_mut().filter(|l| l.seat >= seat && l.seat != u32::MAX) {
+            l.seat += rows.len() as u32;
+        }
         for (decl, geom) in rows {
             let left = was.get(&decl.id).cloned().unwrap_or(Left { on: decl.on, opacity: decl.opacity.unwrap_or(1.0), away: 0, tints: Vec::new() });
             let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, left.opacity, left.away, &left.tints)));
             let bind = self.bind(device, globals, depth, &style);
             let empty = decl.chunk.is_empty();
-            self.list.insert(at, Layer { on: left.on, opacity: left.opacity, decl, style, bind, loaded: None, pic: None, away: left.away, tints: left.tints, replaced: false });
+            self.list.insert(at, Layer { on: left.on, opacity: left.opacity, decl, style, bind, loaded: None, pic: None, away: left.away, tints: left.tints, replaced: false, seat });
+            seat += 1;
             match geom {
                 Some((v, z)) => self.install_at(device, at, v, z),
                 None if empty => self.install(device, at, VectorLayer::default()),

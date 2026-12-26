@@ -28,7 +28,8 @@ import { attachSection, type Section } from "./section.ts";
 import { attachLogSheet } from "./logsheet.ts";
 import { attachSheets, type Sheets } from "./sheets.ts";
 import { attachPhotos } from "./photo.ts";
-import { attachEarth } from "./earth.ts";
+import { attachEarth, type Earth } from "./earth.ts";
+import type { Listed } from "./against.ts";
 import { attachStorm } from "./storm.ts";
 import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
@@ -222,9 +223,10 @@ async function start(): Promise<void> {
   let panel: ReturnType<typeof attachLayers> | undefined;
   let section: Section | null = null;
   let sheets: Sheets | null = null;
+  let earth: Earth | null = null;
   attachNetLine(stream);
   settleLists();
-  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); panel?.follow(); section?.refresh(); sheets?.refresh(); });
+  const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); panel?.follow(); section?.refresh(); earth?.follow(); sheets?.refresh(); });
   // a finger and a pencil: in front of every other listener on the view
   const touch = attachTouch(canvas, engine, tools, kick);
   section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
@@ -237,7 +239,7 @@ async function start(): Promise<void> {
   sheets = attachSheets(engine, stream, kick, tools);
   const photos = attachPhotos(canvas, engine, { device: () => (locate.on() ? locate.last() : []), say: tools.say, made: id => { tools.touched(); tools.onMade(id); } });
   document.getElementById("photoBtn")!.onclick = () => photos.pick();
-  const earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep });
+  earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep, surfaces: () => stream.json<Listed[]>("g/surfaces") });
   const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));

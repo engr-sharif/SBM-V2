@@ -111,7 +111,7 @@ pub use network::{Link, Mouth, Network, Node};
 pub use raster::{raster, RasterError, RasterJob, RasterKind, RasterResult};
 pub use overtop::{analyse, overtop, OvertopConduit, OvertopJob, OvertopReason, OvertopResult};
 pub use design::{balance, design, eval_pad, prepare_pad, BalanceJob, BalanceResult, DesignJob, DesignResult, PadEval, PadKind, PadSide, PreparedPad};
-pub use sections::{end_area_volumes, sections, SectionsJob, SectionsResult};
+pub use sections::{end_area_volumes, sections, sections_with, SectionsJob, SectionsResult};
 pub use catchment::{catchment, CatchmentError, CatchmentJob, CatchmentResult};
 pub use hydraulics::{hydraulics, pipe_job, HydConduit, HydInlet, HydJob, HydNode, HydResult, PipeHost};
 pub use runoff::{route_one, runoff, RouteResult, RouteSpec, RunoffJob, RunoffResult, StageRow};

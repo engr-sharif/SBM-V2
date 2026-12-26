@@ -24,6 +24,8 @@ const pn = padNotes(pad);
 check(pn.lines.length === 7 && pn.lines[0].name === "daylight · pad at 1,382.7 ft" && pn.lines[1].name === "" && pn.marks.length === 0, "a pad's daylight line is named for the pad; a second loop is not named again; a line of one point is not drawn", pn.lines.map(l => l.name || "·").join(" | "));
 check(pn.lines.slice(2).map(l => l.name).join() === ",1,380,,1,385,", "of the graded surface's contours every fifth foot is named with its level", pn.lines.slice(2).map(l => l.name || "·").join(" "));
 
+check(padNotes(pad, 5, 2.5).lines[0].name === "daylight · pad at 1,382.7 ft, falling 2.5 %", "a pad that falls says so on its daylight line", padNotes(pad, 5, 2.5).lines[0].name);
+
 // ---- sections: seven stations along a line running east, 21 offsets 10 ft apart
 const N = 21, half = 100, step = 10;
 const st = (sta, f, d) => ({ sta, x: 1000 + sta, y: 2000, nx: 0, ny: 1, ground: Array.from({ length: N }, (_, i) => f(i)), ...(d ? { design: Array.from({ length: N }, (_, i) => d(i)), cut_ft2: 120.04, fill_ft2: 0 } : {}) });
@@ -75,6 +77,11 @@ const csv = sectionsCsv(S).split("\n");
 check(csv[0] === "station,station_ft,offset_ft,easting_ft,northing_ft,ground_ft,design_ft" && csv.length === 1 + 4 * N + 1, "the table is a row an offset of a station, with the design where any station has one", `${csv.length - 2} rows`);
 check(csv[1] === "0+00,0.00,-100.0,1000.00,1900.00,1400.00,1399.00" && csv[1 + N + 8] === "0+50,50.00,-20.0,1050.00,1980.00,,1401.00" && csv[1 + 2 * N] === "1+00,100.00,-100.0,1100.00,1900.00,,", "an offset is placed on the ground; a gap is an empty cell, not a zero", csv[1 + N + 8]);
 check(sectionsCsv({ ...S, stations: [S.stations[3]] }).split("\n")[0] === "station,station_ft,offset_ft,easting_ft,northing_ft,ground_ft", "sections of bare ground have no design column");
+
+// ---- against another survey of the ground: nothing is cut or filled, it stands above or below
+const check2 = { ...S, words: ["above", "below"], stations: [{ ...S.stations[0], fill_ft2: 3.2 }] };
+check(stationSvg(check2.stations[0], check2, range).includes(">above 120.0 · below 3.2 sq ft<"), "a station against another survey says how far the lidar is above and below it, not cut and fill");
+check(sectionsCsv(check2).startsWith("station,station_ft,offset_ft,easting_ft,northing_ft,ground_ft,survey_ft\n"), "and its column is a survey's");
 
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exit(fails ? 1 : 0);

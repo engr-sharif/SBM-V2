@@ -744,7 +744,7 @@ Lot 13's limit asked this way is the pack's own row for it to the last
 figure (846.4 yd³ over 22,848 ft², said as "850 cu yd over 22,848 sq ft");
 half of it is half of it. An area away from every surface is answered as
 before, and the surface's heights are fetched only when an area first lies
-on it. Not yet: the other three recovered surfaces, a surface of one's own.
+on it.
 
 ![The excavation against the lidar](img/isopach_webgpu.png)
 
@@ -1301,6 +1301,25 @@ and can be made with the default settings. The offline copy answers when the
 network is silent for four seconds, and is never half of one build and half of
 another. The idle lock counts every tab, and the password works on a plain http
 address.
+
+**Every surface, and a pad, as something to measure against.** The pack carries all four
+surfaces recovered from EA's files, each its own chunk, read back node for node. One is
+a design to dig to: the residential excavation bottom, 7,556 yd³ of cut. Two are EA's
+own surveys of the existing ground; less the lidar they are a check and not a quantity,
+so their layers say how far the two surveys stand apart (+0.01 ± 0.16 ft over 191 acres
+for the site's TIN, +0.16 ± 0.27 ft for the borrow area) and give no volume. The fourth,
+the finished grade, is the existing ground by EA's notes: nothing to draw, and a base
+like the rest. A pad can fall — a grade, and the bearing it falls towards — with the
+same slopes and the same Balance, which moves it bodily; six pads at the mean of their
+rim and balanced are the current app's to the last figure. An area's volume is taken
+against the four bases read off its own edge, or by name against any pad kept, any of
+EA's surfaces or the Northwest Pit cap's design; sections along a line draw any of them
+and keep the choice with the line. Every such comparison is the isopach kernel's, with
+its tolerance. A pad is worked out at the very places it is compared at, so a volume
+over all it disturbs is the pad's own cut and fill (2,055 and 2,341 cu yd against 2,056
+and 2,342), and Lot 13 against the finished grade is nothing, where the current app's
+volume finds 1.7 and 1.8 cu yd of difference in the interpolation. What is measured
+against a pad follows it.
 
 **The layers panel as a tool.** The panel changes in place: a row, a group and a strip
 are made once and told what has changed, so the keyboard stays on the switch it

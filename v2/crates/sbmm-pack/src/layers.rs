@@ -207,12 +207,13 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         Some(d) => design.extend(design_gis(d, read(repo, "data/design/surfaces.json")?.as_ref())),
         None => skip("EA design GIS", "data/design_gis.json"),
     }
-    // the excavation against the lidar (js/isopach.js), worked out here once
+    // the excavation against the lidar (js/isopach.js), worked out here once; and EA's own surveys of the ground against it
     if let Some(d) = &gis {
-        match crate::isopach::layers(repo, stack, origin, d)? {
-            Some(l) => design.push(l),
-            None => skip("the excavation isopach", "data/design/surfaces.json"),
+        let l = crate::isopach::layers(repo, stack, origin, d)?;
+        if l.is_empty() {
+            skip("the excavation isopach", "data/design/surfaces.json");
         }
+        design.extend(l);
     }
     match read_cad(repo)? {
         Some((core, feats)) => {
@@ -2291,8 +2292,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             let again = match d.id.as_str() {
                 crate::accum::RASTER => drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
                 crate::rain::COVER => drain.as_ref().and_then(|c| c.rain.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
-                crate::isopach::LAYER => iso.as_ref().is_some_and(|c| c.valued(g, &bytes)),
-                _ => false,
+                id => iso.as_ref().and_then(|c| c.valued(id, g, &bytes)).unwrap_or(false),
             };
             if !again {
                 bad.push("its values are not the grid made again".into());

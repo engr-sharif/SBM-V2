@@ -237,7 +237,7 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card > header b { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 #card > header span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-weight: 400; }
 #card > header button { flex: none; }
-#card dl { margin: 0; padding: 8px 12px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; overflow-y: auto; font-size: 12px; user-select: text; -webkit-user-select: text; }
+#card dl { margin: 0; padding: 8px 12px; display: grid; grid-template-columns: fit-content(54%) 1fr; /* a long name goes onto a second line before it takes the number's room */ gap: 4px 12px; overflow-y: auto; font-size: 12px; user-select: text; -webkit-user-select: text; }
 #card dt { color: var(--dim); }
 #card dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #card footer { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--dim); }
@@ -354,6 +354,8 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #section > header .what, #xsec > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
 #section > header label, #xsec > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
 #section select, #section > header button, #xsec select, #xsec > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#xsec select.ag { max-width: 190px; }
+#xsec select :is(option, optgroup) { background: #12181c; color: var(--text); }
 #section select:disabled, #xsec select:disabled { opacity: 0.5; cursor: default; }
 #section > header button:hover, #xsec > header button:hover { background: rgba(255, 255, 255, 0.12); }
 /* standing in the ground, the section is on the view: the drawer is only its header, and gives the view back */
@@ -531,8 +533,10 @@ body.sectioned #card { max-height: calc(54% - 28px); }
 /* A pad on an area's card: its elevation and slopes to change, and what to do with it. */
 #card .pad { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 2px 12px 8px; font-size: 11.5px; color: var(--dim); }
 #card .pad label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-#card .pad input { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.3); color: #fff; font: 12px/1.2 var(--mono); }
-#card .pad input.r { width: 48px; }
+#card .pad input { width: 86px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.3); color: #fff; font: 12px/1.2 var(--mono); }
+#card .pad input:is(.r, .g, .b) { width: 58px; }
+#card .pad label[hidden] { display: none; }
+#card .pad .rose { color: var(--text); min-width: 2.2em; }
 #card .pad button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #card .pad button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
 #card .pad button:disabled { opacity: 0.6; cursor: default; }
@@ -571,7 +575,8 @@ body.tooled #sheet .pane { cursor: crosshair; }
 #card .vol label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 #card .vol label[hidden] { display: none; }
 #card .vol select { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 6px; font: 400 11.5px/1.2 var(--sans); }
-#card .vol select option { background: #12181c; color: var(--text); }
+#card .vol select { max-width: 210px; }
+#card .vol select :is(option, optgroup) { background: #12181c; color: var(--text); }
 #card .vol input[type="number"] { width: 74px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.3); color: #fff; font: 12px/1.2 var(--mono); }
 #card .vol button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 10px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #card .vol button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }

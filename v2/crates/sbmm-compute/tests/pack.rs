@@ -843,7 +843,7 @@ fn a_pad_and_its_balance_are_the_current_apps() {
     let (hi, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"z":1390}}"#));
     assert!(f(&hi, "fill_yd3") > f(&p, "fill_yd3") * 2.0 && f(&hi, "cut_yd3") < f(&p, "cut_yd3"));
     let (tilt, _) = run(&mut h, &pack, &format!(r#"{{"kind":"pad","ring":{ring},"grade_pct":2,"grade_dir":90}}"#));
-    assert!(tilt["rows"][0][1].as_str().unwrap().contains("falling 2 % towards 90°"), "{}", tilt["rows"][0][1]);
+    assert_eq!((tilt["rows"][1][0].as_str(), tilt["rows"][1][1].as_str()), (Some("Falls"), Some("2 % towards 90°")), "{}", tilt["rows"]);
     // and the ground agrees with the words: on the pad, the graded surface's lower contours lie further east (the
     // current app's plane RISES towards its direction, and that counted from east: handed the bearing as it stood, this pad fell the other way about)
     let level_x = |v: &serde_json::Value, axis: usize| -> f64 {

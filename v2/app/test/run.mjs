@@ -1362,6 +1362,112 @@ for (const mode of modes) {
     const padGone = await S(() => JSON.parse(SBV2.engine.notes()).pad ?? null);
     check(mode, "a pad graded on an area is the current app's: at the mean of its rim it cuts 2,100 and fills 2,300 cu yd, and its daylight lines and contours are drawn, every line kept when asked; Balance finds 1,382.55 ft; the pad is kept with the area and its drawing goes with the card", padA.z === "1382.71" && padA.cut === "2,100 cu yd" && padA.fill === "2,300 cu yd" && /to bring in$/.test(padA.net ?? "") && padA.notes?.[0] > 5 && /3:1 side slopes/.test(padA.note) && padA.kept?.z === 1382.71 && Math.abs(Number(padB.z) - 1382.55) <= 0.05 && padB.rows === 1 && padB.cut === padB.fill && Math.abs(padB.kept?.z - Number(padB.z)) < 0.005 && dayl?.name === "Pad daylight 1" && dayl.sqft > 40000 && dayl.all === dayl.lines && dayl.lines >= 1 && padGone === null, JSON.stringify({ padA, padB, dayl, padGone }));
 
+    // ---- a design to be compared with, by name: a pad that falls, set on its area's card and balanced; the volume of
+    // another area taken against it from the base chooser; sections across it; and one of EA's own surveys of the
+    // ground, switched on as a layer and read under the pointer
+    {
+      const cardRows = () => S(() => Object.fromEntries([...document.querySelectorAll("#card > dl > dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])));
+      const until = (f, a, ms = 90000) => page.waitForFunction(f, a, { timeout: ms }).then(() => true, () => false);
+      const dw = await S(async () => {
+        const E = SBV2.engine, layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
+        window.__dw = { layers, cam: Array.from(E.camera()), n: SBV2.tools.made().length };
+        // nothing else under the pointer while the two areas are asked about
+        for (const [id] of layers) if (id !== "mywork/features") E.set_layer(id, false, 1);
+        E.set_layer("mywork/features", true, 1);
+        document.getElementById("card").hidden = true;
+        const sq = (x, y, a) => [[x - a, y - a], [x + a, y - a], [x + a, y + a], [x - a, y + a]];
+        const pad = SBV2.tools.keep("Laydown", sq(6371400, 2129100, 100), true);
+        E.fly(6371400, 2129100, 0, 90, 1100, 0); SBV2.kick(); await SBV2.settled(60000);
+        const r = SBV2.canvas.getBoundingClientRect(), at = (x, y) => { const s = E.screen_of(x, y, 1383); return [r.left + s[0], r.top + s[1]]; };
+        return { pad, mid: at(6371400, 2129100), yard: at(6371400, 2129325) };
+      });
+// (a card is drawn again when the finest ground under what it is of has come: the button is pressed on the one that stays)
+      const act = async name => { await until(() => { SBV2.kick(); return SBV2.engine.work_sure(); }, null, 30000); await page.waitForTimeout(400); await S(n => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === n)?.click(), name); };
+      await page.mouse.click(dw.mid[0], dw.mid[1]);
+      await until(() => /Laydown/.test(document.querySelector("#card header b")?.textContent ?? ""), null, 15000);
+      await act("Pad");
+      await until(() => [...document.querySelectorAll("#card dt")].some(d => d.textContent === "Pad at"));
+      const level = { rows: await cardRows(), toward: await S(() => document.querySelector("#card .pad .to")?.hidden) };
+      // the fall, by its own two boxes
+      await page.fill("#card .pad .g", "3"); await page.keyboard.press("Tab");
+      await until(() => [...document.querySelectorAll("#card dd")].some(d => /^3 % towards 0°$/.test(d.textContent)));
+      await page.fill("#card .pad .b", "135"); await page.keyboard.press("Tab");
+      await until(() => [...document.querySelectorAll("#card dd")].some(d => /^3 % towards 135°$/.test(d.textContent)));
+      const fell = { rows: await cardRows(), rose: await S(() => document.querySelector("#card .pad .rose")?.textContent), kept: await S(id => SBV2.tools.made().find(m => m.id === id)?.pad, dw.pad), notes: await S(() => JSON.parse(SBV2.engine.notes()).pad ?? null) };
+      await page.click("#card .pad .bal");
+      await until(() => /^cut and fill balanced/.test(document.querySelector("#card .pad + .note")?.textContent ?? ""));
+      const even = { rows: await cardRows(), kept: await S(id => SBV2.tools.made().find(m => m.id === id)?.pad, dw.pad) };
+      await page.screenshot({ path: `${SHOTS}/pad_falling_${mode}.png` });
+      check(mode, "a pad that falls is set on its area's card: 3 % towards 135°, with its edge at 1,387.0 and 1,378.5 ft; its cut, fill and net are said, it is kept with its fall, and a level pad asks for no bearing", level.toward === true && !("Its edge" in level.rows) && level.rows["Cut"] === "2,100 cu yd" && fell.rows["Pad at"] === "1,382.7 ft at its middle" && fell.rows["Falls"] === "3 % towards 135°" && fell.rows["Its edge"] === "1,387.0 ft down to 1,378.5 ft" && /^[\d,]+ cu yd$/.test(fell.rows["Cut"] ?? "") && fell.rows["Cut"] !== level.rows["Cut"] && / to (haul off|bring in)$/.test(fell.rows["Net"] ?? "") && fell.rose === "SE" && fell.kept?.grade_pct === 3 && fell.kept?.grade_dir === 135 && fell.notes?.[0] > 5, JSON.stringify({ level: level.rows["Cut"], fell }));
+      check(mode, "Balance moves it bodily: the cut comes to within 1 % of the fill, and the fall stays", parseFloat((even.rows["Net"] ?? "").replace(/,/g, "")) < 40 && parseFloat(even.rows["Cut"].replace(/,/g, "")) > 3000 && Math.abs(even.kept?.z - 1382.71) < 2 && even.kept?.z !== fell.kept?.z && even.kept?.grade_pct === 3 && even.kept?.grade_dir === 135 && even.rows["Falls"] === "3 % towards 135°", JSON.stringify({ rows: even.rows, kept: even.kept }));
+
+      // another area, round all the pad disturbs: against the pad its volume is the pad's own cut and fill
+      await S(() => { SBV2.tools.keep("Yard", [[6371140, 2128840], [6371660, 2128840], [6371660, 2129360], [6371140, 2129360]], true); document.getElementById("card").hidden = true; });
+      await page.mouse.click(dw.yard[0], dw.yard[1]);
+      await until(() => /Yard/.test(document.querySelector("#card header b")?.textContent ?? ""), null, 15000);
+      await act("Volume");
+      await until(() => !!document.querySelector("#card .vol select optgroup[label='EA']"));
+      const offered = await S(() => [...document.querySelectorAll("#card .vol select optgroup")].map(g => [g.label, [...g.children].map(o => o.textContent)]));
+      await page.selectOption("#card .vol select", `pad:${dw.pad}`);
+      await until(() => [...document.querySelectorAll("#card dt")].some(d => d.textContent === "Cut to the pad on Laydown 1"));
+      const against = await cardRows();
+      await page.check("#card .vol .map input");
+      const mapped = await until(() => JSON.parse(SBV2.engine.values_at(6371330, 2129170) || "[]").some(v => v.layer === "mywork/water"));
+      const read = await S(() => JSON.parse(SBV2.engine.values_at(6371330, 2129170) || "[]").find(v => v.layer === "mywork/water"));
+      await page.screenshot({ path: `${SHOTS}/volume_against_pad_${mode}.png` });
+      // the pad changed from elsewhere: the volume against it follows
+      await S(([id, z]) => { SBV2.engine.work_plan(id, JSON.stringify({ pad: { z, ratio: 3, grade_pct: 3, grade_dir: 135 } })); SBV2.tools.touched(); }, [dw.pad, 1390]);
+      await until(() => [...document.querySelectorAll("#card dd")].some(d => d.textContent === "pad on Laydown 1 at 1,390.0 ft"));
+      const moved = await cardRows();
+      await page.selectOption("#card .vol select", "ea:eg_ea");
+      await until(() => [...document.querySelectorAll("#card dd")].some(d => d.textContent === "EA: existing ground (Civil 3D TIN)"));
+      const tin = { rows: await cardRows(), note: await S(() => document.querySelector("#card > .note")?.textContent ?? "") };
+      check(mode, "a volume is taken against a pad from the base chooser: over all the pad disturbs it is the pad's own cut and fill, the map says design less ground, and a pad moved elsewhere is followed", offered.length === 2 && offered[0][1].includes("a pad: Laydown 1") && offered[1][1].includes("EA: existing ground (Civil 3D TIN)") && against["Cut to the pad on Laydown 1"] === even.rows["Cut"] && against["Fill to the pad on Laydown 1"] === even.rows["Fill"] && /^pad on Laydown 1 at 1,38\d\.\d ft$/.test(against["Base"] ?? "") && mapped && read?.unit === "ft, design less ground" && Math.abs(read.value) < 20 && moved["Base"] === "pad on Laydown 1 at 1,390.0 ft" && moved["Fill to the pad on Laydown 1"] !== against["Fill to the pad on Laydown 1"], JSON.stringify({ offered, against, read, moved }));
+      check(mode, "against EA's own survey of the ground it is a check: how far the two stand apart, and nothing dug or placed", /^(the two agree|the lidar is 0\.\d\d ft (above|below) it)$/.test(tin.rows["On the whole"] ?? "") && "Lidar standing above it" in tin.rows && !Object.keys(tin.rows).some(k => /^Cut to|^Fill to/.test(k)) && /a check, not a quantity/.test(tin.note), JSON.stringify(tin));
+
+      // sections across the pad, asked for in the drawer
+      const line = await S(async () => {
+        document.querySelector("#card .close")?.click();
+        const pts = [[6371200, 2129100], [6371600, 2129100]], id = SBV2.tools.keep("Across", pts, false);
+        document.getElementById("card").hidden = true;
+        await SBV2.earth.open(pts, id, "Across", { interval: 100, width: 400, against: "none" });
+        return { id, against: SBV2.earth.said().against, offered: [...document.querySelectorAll("#xsec select.ag option")].map(o => o.textContent) };
+      });
+      await page.selectOption("#xsec select.ag", `pad:${dw.pad}`);
+      await until(() => SBV2.earth.said().against === "Pad on Laydown 1");
+      const across = await S(id => ({ drawn: document.querySelectorAll("#xsec svg.xs").length, design: document.querySelectorAll("#xsec svg.xs path.design").length, fill: document.querySelectorAll("#xsec svg.xs path.fill").length, what: document.querySelector("#xsec .what").textContent, kept: SBV2.tools.made().find(m => m.id === id)?.sections }), line.id);
+      await page.screenshot({ path: `${SHOTS}/sections_against_pad_${mode}.png` });
+      await page.click("#xsec .close");
+      check(mode, "sections are drawn against a pad asked for by name, and it is kept with their line", line.against === null && line.offered[0] === "the design there" && line.offered[1] === "the ground alone" && line.offered.includes("a pad: Laydown 1") && across.drawn === 5 && across.design >= 3 && across.fill >= 2 && /fill to the pad on Laydown 1: [\d,]+ cu yd/.test(across.what) && across.kept?.against === `pad:${dw.pad}`, JSON.stringify({ line, across }));
+
+      // EA's existing ground, as a layer: by its row in the panel, read under the pointer
+      await S(async () => { const E = SBV2.engine; E.fly(6371744, 2128677, 0, 90, 700, 0); SBV2.kick(); await SBV2.settled(60000); });
+      await page.fill("#layers input", "less lidar");
+      await page.waitForTimeout(300);
+      const found = await S(() => { const rows = [...document.querySelectorAll("#layers .row")]; const r = rows.find(r => /^EA ground less lidar$/.test(r.querySelector(".name")?.textContent ?? "")); r?.querySelector("input")?.click(); return rows.map(r => r.querySelector(".name")?.textContent); });
+      await until(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "design/eg_ea"); return l?.on && l.values?.arrived && l.loaded; });
+      await S(async () => { SBV2.kick(); await SBV2.settled(60000); });
+      // somewhere the two differ: a difference within the rasters' own steps is not drawn
+      const spot = await S(() => { const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(); for (let k = 0; k < 4000; k++) { const x = 6371600 + (k % 80) * 4, y = 2128560 + Math.floor(k / 80) * 5, v = JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === "design/eg_ea"); if (v && Math.abs(v.value) > 0.15 && Math.abs(v.value) < 0.9) { const s = E.screen_of(x, y, 1390); if (document.elementFromPoint(r.left + s[0], r.top + s[1]) === SBV2.canvas) return { at: [r.left + s[0], r.top + s[1]], v }; } } return null; });
+      if (spot) await page.mouse.move(spot.at[0], spot.at[1]);
+      await until(() => /EA's survey less the lidar/.test(document.getElementById("coords").textContent), null, 15000);
+      const check3 = await S(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "design/eg_ea"), box = document.querySelector('#layers .scale[data-layer="design/eg_ea"]'); return { status: document.getElementById("coords").textContent, sub: l.sub, provenance: l.provenance, scale: [l.values.lo, l.values.hi], ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "" }; });
+      await page.screenshot({ path: `${SHOTS}/ea_ground_check_${mode}.png` });
+      const back = await S(async () => {
+        const E = SBV2.engine, w = window.__dw;
+        const find = document.querySelector("#layers input"); find.value = ""; find.dispatchEvent(new Event("input", { bubbles: true })); find.blur();
+        document.getElementById("card").hidden = true;
+        for (let k = 0; k < 40 && SBV2.tools.made().length > w.n; k++) E.work_undo();
+        SBV2.tools.touched();
+        for (const [id, on, op] of w.layers) E.set_layer(id, on, op);
+        E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        delete window.__dw;
+        return { left: SBV2.tools.made().length - w.n, layers: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.layers), notes: SBV2.engine.notes(), drawer: document.getElementById("xsec").hidden };
+      });
+      check(mode, "EA's own existing ground is a layer of its difference from the lidar, switched on in the panel and read under the pointer: a check of two surveys, so it says how far apart they are and no volume", !!spot && check3.sub === "EA's surveys against the lidar" && check3.scale.join() === "-1,1" && check3.ticks === "-1 -0.5 0 0.5 1" && /\+0\.01 ft on the mean, ±0\.16 ft \(one standard deviation\), 97\.8 % of 191 ac within 0\.5 ft\. A check of one survey/.test(check3.provenance) && !/yd³/.test(check3.provenance) && /≈ -?0\.\d+ ft, EA's survey less the lidar/.test(check3.status), JSON.stringify({ found, spot, check3 }));
+      check(mode, "and everything is left as it was found", back.left === 0 && back.layers && back.drawer && !/pad|xsec/.test(back.notes), JSON.stringify(back));
+    }
+
     // ---- cross-sections along a line: a drawing a station across the foot of the view, at one scale;
     // over the excavation, the design under the ground and the cut between them
     const xs = await S(async () => {
@@ -2947,7 +3053,7 @@ for (const mode of modes) {
         const rows = () => Object.fromEntries([...document.querySelectorAll("#card > dl > dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
         const pick = document.querySelector("#card .vol select"), z = document.querySelector("#card .vol input[type=number]");
         const until = async (f, n = 600) => { for (let k = 0; k < n && !f(); k++) await wait(100); return f(); };
-        const out = { tin: rows(), base: pick?.value, opts: [...(pick?.options ?? [])].map(o => o.textContent) };
+        const out = { tin: rows(), base: pick?.value, opts: [...(pick?.querySelectorAll(":scope > option") ?? [])].map(o => o.textContent) };
         const to = async (v, label) => { pick.value = v; pick.dispatchEvent(new Event("change")); await until(() => rows()["Base"] === label); return rows(); };
         out.plane = await to("plane", "best-fit plane");
         out.lowest = await to("lowest", "lowest rim (1,386.6 ft)");
@@ -3456,6 +3562,27 @@ for (const mode of modes) {
       await page.waitForFunction(() => document.getElementById("card").dataset.cap === "r7", null, { timeout: 60000 });
       const home = { cap: await cap(), kept: await S(() => localStorage.getItem("sbv2.cap.v1")), source: await S(() => SBV2.cap.source()) };
       check(mode, "what was opened is there at the next visit, until the built-in design is asked for again", again === "r9 test" && back === "Opened from newer.json · kept on this device" && home.cap.rev === "r7" && home.kept === '{"rev":"r7"}' && home.source === "Built in", JSON.stringify({ again, back, home }));
+
+      // the design as a base: an area round all of the cap, its volume to the cap's top is the design's own fill
+      const based = await S(async () => {
+        await SBV2.cap.use("r8"); await SBV2.cap.info();
+        const E = SBV2.engine, lim = Array.from(E.cap_limit()), xs = lim.filter((_, i) => i % 2 === 0), ys = lim.filter((_, i) => i % 2);
+        const [a, b, c, d] = [Math.min(...xs) - 40, Math.min(...ys) - 40, Math.max(...xs) + 40, Math.max(...ys) + 40];
+        const id = E.work_add("area", new Float64Array([a, b, c, b, c, d, a, d]), "Round the cap"); SBV2.tools.touched(); SBV2.tools.onMade(id);
+        const until = async f => { for (const t = performance.now(); performance.now() - t < 90000;) { if (f()) return true; SBV2.kick(); await new Promise(r => setTimeout(r, 100)); } return false; };
+        const acts = () => [...document.querySelectorAll("#card .acts button")];
+        const card = await until(() => /Round the cap/.test(document.querySelector("#card header b")?.textContent ?? "") && acts().some(b => b.textContent === "Volume") && E.work_sure());
+        acts().find(b => b.textContent === "Volume")?.click();
+        await until(() => !!document.querySelector('#card .vol select option[value="cap:r8"]'));
+        const sel = document.querySelector("#card .vol select"), said = sel?.querySelector('option[value="cap:r8"]')?.textContent;
+        if (sel) { sel.value = "cap:r8"; sel.dispatchEvent(new Event("change", { bubbles: true })); }
+        await until(() => [...document.querySelectorAll("#card dt")].some(x => /cap design r8/.test(x.textContent)) || [...document.querySelectorAll("#card dd")].some(x => /cap design r8/.test(x.textContent)));
+        const rows = Object.fromEntries([...document.querySelectorAll("#card dt")].map(x => [x.textContent, x.nextElementSibling?.textContent ?? ""]));
+        E.work_remove(id); SBV2.tools.touched(); document.getElementById("card").hidden = true;
+        return { card, said, rows };
+      });
+      const filled = Object.entries(based.rows).find(([k]) => /^Fill/.test(k))?.[1] ?? "";
+      check(mode, "an area's volume is taken against the cap's design by name, as the concept it is: round all of it, the fill is the design's own", based.card && based.said === "cap design r8 (concept)" && /^3[12]0,000 cu yd/.test(filled), JSON.stringify(based));
 
       // left as it was found
       await S(async w => {

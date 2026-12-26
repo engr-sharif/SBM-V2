@@ -15,6 +15,16 @@
 //! call for inside each limit), not an EA TIN: the delivered files hold no
 //! proposed-grade surface for the residential lots. The manifest says so and
 //! so does the layer.
+//!
+//! EA'S OTHER THREE SURFACES travel beside it, each its own chunk of the same
+//! format, for a volume or a section that asks for one by name. None of the
+//! three is a design to dig to. Two are the ground as EA had it surveyed (the
+//! TIN bound into its drawings, and the borrow area's surface store): less the
+//! lidar they are a CHECK of one survey against another, so their layers say
+//! how far the two stand apart and give no volume. The third, the residential
+//! finished grade, is the existing ground by EA's own notes: less the lidar it
+//! is nothing anywhere, so it has no layer at all — a picture of no change is
+//! an empty one — and is a base like the rest.
 
 use crate::layers::{class, depth_map, exc_depth, jstr, num, obj, path, st, stroke, Layer, RefF, J};
 use crate::{Grid, R};
@@ -28,10 +38,45 @@ use std::time::Instant;
 pub const LAYER: &str = "design/isopach";
 /// The picture's grid in the pack.
 pub const GRID: &str = "r/isopach";
-/// The surface of `data/design/surfaces.json` that is compared.
+/// The surface of `data/design/surfaces.json` that is dug to: the one whose cut is a quantity.
 pub const SURFACE: &str = "res_excbottom";
-/// The surface's own heights in the pack (listed in `g/surfaces`).
-pub const HEIGHTS: &str = "g/surf_res_excbottom";
+
+/// A surface as the pack lists it, beside what its manifest says of it.
+pub struct Carried {
+    pub id: &'static str,
+    pub note: &'static str,
+    /// Inside a sentence, where its label in small letters would not do.
+    pub short: &'static str,
+    pub asked: bool,
+    pub check: bool,
+    /// The layer of its difference from the lidar, and that layer's grid and name; none where there is nothing to draw.
+    pub layer: Option<(&'static str, &'static str, &'static str)>,
+}
+
+/// Every surface the pack carries, in the order they are offered.
+pub const CARRIED: [Carried; 4] = [
+    Carried { id: SURFACE, note: "the ground less the depth the sheets call for inside each limit of excavation; not an EA TIN", short: "", asked: false, check: false, layer: Some((LAYER, GRID, "Excavation — cut against the lidar")) },
+    Carried { id: "res_finish", note: "the existing ground again: the sheets call for the excavation to be filled back to it", short: "", asked: true, check: false, layer: None },
+    Carried { id: "eg_ea", note: "EA's own existing-ground TIN, as it is bound into the design drawings", short: "existing ground (Civil 3D TIN)", asked: true, check: true, layer: Some(("design/eg_ea", "r/eg_ea", "EA ground less lidar")) },
+    Carried { id: "borrow_eg", note: "EA's own surface of the borrow area as it was found", short: "borrow area existing ground", asked: true, check: true, layer: Some(("design/borrow_eg", "r/borrow_eg", "Borrow area less lidar")) },
+];
+
+impl Carried {
+    pub fn of(id: &str) -> Option<&'static Carried> {
+        CARRIED.iter().find(|c| c.id == id)
+    }
+    /// Its heights' key in the pack.
+    pub fn heights(&self) -> String {
+        format!("g/surf_{}", self.id)
+    }
+}
+
+/// The heading the two checks stand under.
+const CHECKS: &str = "EA's surveys against the lidar";
+/// The furthest apart a check's scale runs, feet either side: beyond it the two surveys are of different ground, and its end says so.
+const CHECK_FT: f64 = 1.0;
+/// How near the two are to be called the same, for the share of the ground that is.
+const NEAR_FT: f64 = 0.5;
 const MANIFEST: &str = "data/design/surfaces.json";
 const SUB: &str = "Design areas";
 /// js/isopach.js `RAMP_CUT`, `RAMP_FILL`, and how strongly its legend lays them on.
@@ -45,8 +90,9 @@ const PIC_CELLS: f64 = 2_000_000.0;
 const PIC_OPACITY: f32 = 0.7;
 const YD3: f64 = 27.0;
 
-/// The surface as its manifest gives it: the raster's own steps, and what it is.
+/// A surface as its manifest gives it: the raster's own steps, and what it is.
 pub struct Surface {
+    pub what: &'static Carried,
     pub label: String,
     pub grid: sbmm_core::surface::Surface,
     /// The box of the manifest's footprint.
@@ -54,12 +100,13 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn load(repo: &Path) -> R<Option<Surface>> {
+    pub fn load(repo: &Path, what: &'static Carried) -> R<Option<Surface>> {
+        let id = what.id;
         let Ok(text) = std::fs::read_to_string(repo.join(MANIFEST)) else { return Ok(None) };
         let m: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{MANIFEST}: {e}"))?;
-        let Some(s) = m["surfaces"].as_array().and_then(|a| a.iter().find(|s| s["id"] == SURFACE)) else { return Ok(None) };
+        let Some(s) = m["surfaces"].as_array().and_then(|a| a.iter().find(|s| s["id"] == id)) else { return Ok(None) };
         let r = &s["raster"];
-        let f = |k: &str| r[k].as_f64().ok_or(format!("{MANIFEST}: {SURFACE}: raster.{k}"));
+        let f = |k: &str| r[k].as_f64().ok_or(format!("{MANIFEST}: {id}: raster.{k}"));
         let (w, h, zmin, zstep) = (f("w")? as usize, f("h")? as usize, f("zmin")?, f("zstep")?);
         let png = repo.join("data/design").join(r["png"].as_str().unwrap_or(""));
         let Ok(bytes) = std::fs::read(&png) else { return Ok(None) };
@@ -70,7 +117,7 @@ impl Surface {
         let fp: Vec<[f64; 2]> = s["footprint"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect());
         let (x0, y0, cell) = (f("x0")?, f("y0")?, f("step")?);
         let bbox = if fp.len() >= 3 { bounds(&fp) } else { [x0, y0, x0 + w as f64 * cell, y0 + h as f64 * cell] };
-        Ok(Some(Surface { label: s["label"].as_str().unwrap_or(SURFACE).into(), grid: sbmm_core::surface::Surface { x0, y0, cell, w, h, zmin, zstep, v }, bbox }))
+        Ok(Some(Surface { what, label: s["label"].as_str().unwrap_or(id).into(), grid: sbmm_core::surface::Surface { x0, y0, cell, w, h, zmin, zstep, v }, bbox }))
     }
 
     /// The window a job is handed (js/refsurf.js `gridSpec(f, bbox)`).
@@ -80,7 +127,8 @@ impl Surface {
 
     /// How the surface is listed in the pack, for an analysis that compares it inside a ring of its own.
     pub fn listed(&self) -> Listed {
-        Listed { id: SURFACE.into(), label: self.label.clone(), chunk: HEIGHTS.into(), bbox: self.bbox, note: "the ground less the depth the sheets call for inside each limit of excavation; not an EA TIN".into() }
+        let w = self.what;
+        Listed { id: w.id.into(), label: self.label.clone(), chunk: w.heights(), bbox: self.bbox, note: w.note.into(), short: w.short.into(), asked: w.asked, check: w.check }
     }
 }
 
@@ -134,7 +182,7 @@ fn exc(gis: &J) -> Vec<&J> {
 
 /// The comparison (js/isopach.js `show`, and `volumeIn` per limit).
 pub fn run(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: &J) -> R<Option<Run>> {
-    let Some(s) = Surface::load(repo)? else { return Ok(None) };
+    let Some(s) = Surface::load(repo, &CARRIED[0])? else { return Ok(None) };
     let grids = crate::kernel_stack(stack, origin);
     let zstep_ground = stack.iter().map(|g| g.step).fold(0.0, f64::max);
     let t = Instant::now();
@@ -260,8 +308,7 @@ pub fn build(m: &Run) -> Layer {
         l.polygon(0, &x.name, &x.rings, obj(row));
     }
     // the surface itself, for an analysis that compares it inside a ring of its own
-    l.more.push((INDEX.into(), serde_json::to_vec(&vec![m.surface.listed()]).expect("the list serialises")));
-    l.more.push((HEIGHTS.into(), m.surface.grid.encode()));
+    l.more.push((m.surface.what.heights(), m.surface.grid.encode()));
     l.picture = Some(v.encode(&steps(&m.whole, &v)));
     l.decl.values = Some(v);
     // a foot of cut is one flat colour over a whole lot: the photograph under it has to stay readable
@@ -269,10 +316,114 @@ pub fn build(m: &Run) -> Layer {
     l
 }
 
-/// Build the layer (None without the surface or its raster).
-pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: &J) -> R<Option<Layer>> {
-    let Some(m) = run(repo, stack, origin, gis)? else { return Ok(None) };
-    let l = build(&m);
+// ------------------------------------------------- the checks, and the rest
+
+/// One survey of the ground against the lidar: how far the two stand apart, over every node both have.
+pub struct Apart {
+    pub surface: Surface,
+    /// The kernel's comparison (the volumes in it are of noise, and are recorded, not said).
+    pub whole: IsopachResult,
+    pub zstep_ground: f64,
+    pub n: usize,
+    pub mean: f64,
+    pub sd: f64,
+    /// Share of the nodes within `NEAR_FT`.
+    pub near: f64,
+    pub secs: f64,
+}
+
+/// The comparison of one surface with the ground, and what the two differ by at its nodes.
+pub fn apart(surface: Surface, stack: &[Grid], origin: [f64; 2]) -> R<Apart> {
+    let t = Instant::now();
+    let grids = crate::kernel_stack(stack, origin);
+    let zstep_ground = stack.iter().map(|g| g.step).fold(0.0, f64::max);
+    let (x0, y0, nx, ny, z) = surface.window(surface.bbox).ok_or(format!("{}: no heights in its own footprint", surface.what.id))?;
+    let d = DesignRaster { x0, y0, cell: surface.grid.cell, nx, ny, z: &z };
+    let whole = isopach(&IsopachJob { max_cells: PIC_CELLS, ..IsopachJob::new(d, &grids, surface.grid.zstep, zstep_ground) });
+    let (mut n, mut near, mut sum, mut sq) = (0usize, 0usize, 0.0f64, 0.0f64);
+    for j in 0..ny {
+        for i in 0..nx {
+            let v = z[j * nx + i];
+            if v.is_nan() {
+                continue;
+            }
+            let g = sbmm_kernels::elev_of(&grids, x0 + i as f64 * surface.grid.cell, y0 + j as f64 * surface.grid.cell);
+            if g.is_nan() {
+                continue;
+            }
+            let dz = v as f64 - g;
+            n += 1;
+            sum += dz;
+            sq += dz * dz;
+            near += (dz.abs() <= NEAR_FT) as usize;
+        }
+    }
+    if n == 0 {
+        return Err(format!("{}: no ground under any of it", surface.what.id));
+    }
+    let mean = sum / n as f64;
+    Ok(Apart { whole, zstep_ground, n, mean, sd: (sq / n as f64 - mean * mean).max(0.0).sqrt(), near: near as f64 / n as f64, secs: t.elapsed().as_secs_f64(), surface })
+}
+
+/// The scale of a check: to the furthest apart the two are, and no further than `CHECK_FT`.
+pub fn check_scale(a: &Apart, grid: &str) -> Values {
+    let v = scale(&a.whole);
+    let m = v.hi.min(CHECK_FT);
+    let stops = v.stops.iter().map(|s| Stop { at: s.at.signum() * if s.at == 0.0 { 0.0 } else { m }, color: s.color.clone() }).collect();
+    Values { chunk: grid.into(), lo: -m, hi: m, unit: "ft, EA's survey less the lidar".into(), stops, ..v }
+}
+
+fn signed(v: f64) -> String {
+    format!("{}{:.2}", if v < -0.005 { "−" } else if v >= 0.005 { "+" } else { "" }, v.abs())
+}
+
+/// What a check says of itself.
+pub fn apart_said(a: &Apart) -> String {
+    let acres = a.n as f64 * a.surface.grid.cell * a.surface.grid.cell / 43560.0;
+    format!(
+        "{}, less the lidar ground: {} ft on the mean, ±{:.2} ft (one standard deviation), {:.1} % of {} ac within {NEAR_FT} ft. A check of one survey of the ground against the other: not a design, and what lies between them is not a quantity. Drawn at {} ft; a difference within the two rasters' height steps ({} ft together) — and, where the lidar is the coarser grid, twice its slope times the cell it cannot resolve — is not drawn.",
+        a.surface.what.note,
+        signed(a.mean),
+        a.sd,
+        100.0 * a.near,
+        thousands(acres),
+        crate::layers::js_num(a.whole.cell),
+        crate::layers::js_num(js_to_fixed(a.surface.grid.zstep + a.zstep_ground, 3)),
+    )
+}
+
+/// The outline of the ground a surface covers, closed: its footprint's corners.
+fn outline(b: [f64; 4]) -> Vec<[f64; 2]> {
+    vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]
+}
+
+pub fn check_layer(a: &Apart) -> Option<Layer> {
+    let w = a.surface.what;
+    let (id, grid, label) = w.layer?;
+    let v = check_scale(a, grid);
+    let mut l = Layer::new(id, Some(CHECKS), label, false, vec![class("Extent of the survey", stroke("#7FD4A8", 0.9, 1.4, 0.8, None), None, None)], Some(apart_said(a)));
+    let b = a.surface.bbox;
+    // a line and not an area: the ground inside it is still the ground, for whoever points at it
+    l.line(0, &a.surface.label, &[outline(b)], obj(vec![
+        ("feature", st("EA's own survey of the existing ground")),
+        ("mean_difference_ft", fixed(a.mean, 3)),
+        ("standard_deviation_ft", fixed(a.sd, 3)),
+        ("within_half_a_foot_pct", fixed(100.0 * a.near, 1)),
+        ("compared_ac", fixed(a.n as f64 * a.surface.grid.cell * a.surface.grid.cell / 43560.0, 1)),
+        ("against", st("the January-2024 lidar ground: a check of the two surveys, not a design")),
+    ]));
+    l.picture = Some(v.encode(&steps(&a.whole, &v)));
+    l.decl.values = Some(v);
+    l.decl.opacity = Some(PIC_OPACITY);
+    Some(l)
+}
+
+/// Everything here for the pack: the excavation's layer, the two checks', and
+/// — as chunks of the first — every surface's heights and the list of them.
+/// None without the excavation's surface.
+pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: &J) -> R<Vec<Layer>> {
+    let Some(m) = run(repo, stack, origin, gis)? else { return Ok(Vec::new()) };
+    let mut l = build(&m);
     let r = &m.whole;
     println!(
         "layers: isopach: {SURFACE} less the ground: cut {:.1} yd3, fill {:.2} yd3, {} of {} cells changed, {} at the raster's edge left out; {} limits holding {:.1} yd3; picture {} x {} at {} ft, {} bytes; {:.1} s",
@@ -289,7 +440,23 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: &J) -> R<Optio
         l.picture.as_ref().map_or(0, |p| p.len()),
         m.secs
     );
-    Ok(Some(l))
+    let mut listed = vec![m.surface.listed()];
+    let mut out = Vec::new();
+    for c in &CARRIED[1..] {
+        let Some(s) = Surface::load(repo, c)? else {
+            println!("layers: isopach: no {} in {MANIFEST}: not carried", c.id);
+            continue;
+        };
+        listed.push(s.listed());
+        let heights = s.grid.encode();
+        let a = apart(s, stack, origin)?;
+        println!("layers: isopach: {} less the ground: {:+.3} ft on the mean, sd {:.3}, {:.2} % of {} nodes within {NEAR_FT} ft; {} bytes of heights; {:.1} s", c.id, a.mean, a.sd, 100.0 * a.near, a.n, heights.len(), a.secs);
+        l.more.push((c.heights(), heights));
+        out.extend(check_layer(&a));
+    }
+    l.more.push((INDEX.into(), serde_json::to_vec(&listed).expect("the list serialises")));
+    out.insert(0, l);
+    Ok(out)
 }
 
 // ------------------------------------------------------------ verify
@@ -308,9 +475,21 @@ const FILL_MOST_YD3: f64 = 0.5;
 const LIMIT_PCT: f64 = 5.0;
 
 /// The features as the verifier reads them from the source by its own code.
-pub fn refs(repo: &Path) -> Option<(String, Vec<RefF>)> {
+pub fn refs(repo: &Path) -> Vec<(String, Vec<RefF>)> {
+    let mut out: Vec<_> = exc_refs(repo).into_iter().collect();
+    // the checks: the box of each one's footprint, as a line round it
+    let m: Option<serde_json::Value> = std::fs::read_to_string(repo.join(MANIFEST)).ok().and_then(|t| serde_json::from_str(&t).ok());
+    for s in m.iter().flat_map(|m| m["surfaces"].as_array().into_iter().flatten()) {
+        let Some((id, ..)) = s["id"].as_str().and_then(Carried::of).filter(|c| c.check).and_then(|c| c.layer) else { continue };
+        let p: Vec<[f64; 2]> = s["footprint"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect());
+        out.push((id.into(), RefF::new(Kind::Line, 0, s["label"].as_str().unwrap_or("").into(), vec![(p, false)]).into_iter().collect()));
+    }
+    out
+}
+
+fn exc_refs(repo: &Path) -> Option<(String, Vec<RefF>)> {
     let g: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(repo.join("data/design_gis.json")).ok()?).ok()?;
-    Surface::load(repo).ok()??;
+    Surface::load(repo, &CARRIED[0]).ok()??;
     let out = g["features"].as_array()?.iter().filter(|f| f["properties"]["layer"] == "exc" && f["geometry"]["type"] == "Polygon").filter_map(|f| {
         let rings: Vec<(Vec<[f64; 2]>, bool)> = f["geometry"]["coordinates"].as_array()?.iter().enumerate().map(|(i, r)| (r.as_array().map_or(Vec::new(), |a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()), i > 0)).collect();
         let name = f["properties"]["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Limit of excavation");
@@ -323,7 +502,27 @@ pub fn refs(repo: &Path) -> Option<(String, Vec<RefF>)> {
 pub struct Check {
     m: Run,
     built: Layer,
+    /// The surfaces beside the excavation's, compared again, each with its layer if it has one.
+    rest: Vec<(Apart, Option<Layer>)>,
 }
+
+/// What the current app's own kernel answers for each surface over its footprint
+/// (tests/support/earthworks_ref.mjs: the `isopach` job at its own budgets): cut
+/// and fill, yd3; and the mean and the standard deviation of the difference at
+/// its nodes, recorded here. The volumes of a check are of its noise: they are
+/// held so that the comparison is known to be the same one, and are said nowhere.
+struct Rec {
+    id: &'static str,
+    cut_yd3: f64,
+    fill_yd3: f64,
+    mean: f64,
+    sd: f64,
+}
+const RECS: [Rec; 3] = [
+    Rec { id: "res_finish", cut_yd3: 0.0, fill_yd3: 0.0, mean: 0.0001, sd: 0.0070 },
+    Rec { id: "eg_ea", cut_yd3: 5379.4, fill_yd3: 6945.3, mean: 0.0097, sd: 0.1608 },
+    Rec { id: "borrow_eg", cut_yd3: 535.6, fill_yd3: 3755.9, mean: 0.1630, sd: 0.2715 },
+];
 
 impl Check {
     pub fn new(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog) -> R<Option<Check>> {
@@ -333,11 +532,20 @@ impl Check {
         let gis = crate::layers::read(repo, "data/design_gis.json")?.ok_or("the pack has the isopach and the source has no data/design_gis.json")?;
         let m = run(repo, stack, origin, &gis)?.ok_or(format!("the pack has {LAYER} and the source has no {SURFACE}"))?;
         let built = build(&m);
-        Ok(Some(Check { m, built }))
+        let mut rest = Vec::new();
+        for c in &CARRIED[1..] {
+            if let Some(s) = Surface::load(repo, c)? {
+                let a = apart(s, stack, origin)?;
+                let l = check_layer(&a);
+                rest.push((a, l));
+            }
+        }
+        Ok(Some(Check { m, built, rest }))
     }
-    /// Is the grid in the pack the grid made again?
-    pub fn valued(&self, v: &Values, bytes: &[u8]) -> bool {
-        self.built.decl.values.as_ref() == Some(v) && self.built.picture.as_deref() == Some(bytes)
+    /// Is the grid a layer of these has in the pack the grid made again? None for a layer that is not one of them.
+    pub fn valued(&self, id: &str, v: &Values, bytes: &[u8]) -> Option<bool> {
+        let l = std::iter::once(&self.built).chain(self.rest.iter().filter_map(|r| r.1.as_ref())).find(|l| l.decl.id == id)?;
+        Some(l.decl.values.as_ref() == Some(v) && l.picture.as_deref() == Some(bytes))
     }
     pub fn check(&self, file: &dyn Fn(&str) -> R<Vec<u8>>, cat: &Catalog) -> R<bool> {
         let (m, r) = (&self.m, &self.m.whole);
@@ -392,13 +600,36 @@ impl Check {
                 line(format!("a step read back is the difference to {far:.4} ft (half a step is {:.4})", step / 2.0), far <= step / 2.0 + 1e-9);
                 let rows: Vec<serde_json::Value> = serde_json::from_slice(&file(d.props.as_deref().unwrap_or(""))?).map_err(|e| format!("{LAYER}: {e}"))?;
                 let same = rows.len() == m.limits.len() && rows.iter().zip(&m.limits).all(|(row, l)| row["cut_yd3"].as_f64() == Some(js_to_fixed(l.cut_ft3 / YD3, 1)) && row["depth_ft"].as_f64() == Some(l.depth_ft));
-                // the surface itself: listed, and its heights the raster's own, step for step
+                // the surfaces themselves: each listed, and its heights the raster's own, step for step
                 let listed: Vec<Listed> = serde_json::from_slice(&file(INDEX)?).map_err(|e| format!("{INDEX}: {e}"))?;
-                let heights = file(HEIGHTS)?;
-                let back = sbmm_core::surface::Surface::decode(&heights).map_err(|e| format!("{HEIGHTS}: {e}"))?;
-                let have = back.v.iter().filter(|v| **v != 0).count();
-                line(format!("{HEIGHTS}: {} x {} heights at {} ft in {} bytes, {have} of them ground, the raster's own step for step; listed in {INDEX}", back.w, back.h, back.cell, heights.len()), back == m.surface.grid && listed == vec![m.surface.listed()] && have > 0);
+                let all: Vec<&Surface> = std::iter::once(&m.surface).chain(self.rest.iter().map(|r| &r.0.surface)).collect();
+                line(format!("{INDEX}: {} surfaces listed ({} of the manifest's), {} compared unasked", listed.len(), all.len(), listed.iter().filter(|l| !l.asked).count()), listed == all.iter().map(|s| s.listed()).collect::<Vec<_>>());
+                for s in all {
+                    let key = s.what.heights();
+                    let heights = file(&key)?;
+                    let back = sbmm_core::surface::Surface::decode(&heights).map_err(|e| format!("{key}: {e}"))?;
+                    let have = back.v.iter().filter(|v| **v != 0).count();
+                    line(format!("{key}: {} x {} heights at {} ft in {} bytes, {have} of them ground, the raster's own step for step", back.w, back.h, back.cell, heights.len()), back == s.grid && have > 0);
+                }
                 line(format!("{} rows, each its limit's cut and depth; off at first open, under {SUB:?}", rows.len()), same && !d.on && d.opacity == Some(PIC_OPACITY) && d.sub.as_deref() == Some(SUB) && d.provenance.as_deref() == Some(said(m).as_str()));
+            }
+        }
+        // the surfaces beside it: the same comparison the current app makes, and what each layer says of it
+        for (a, l) in &self.rest {
+            let id = a.surface.what.id;
+            let Some(rec) = RECS.iter().find(|r| r.id == id) else { continue };
+            let (cut, fill) = (a.whole.cut_ft3 / YD3, a.whole.fill_ft3 / YD3);
+            let same = |got: f64, want: f64| (got - want).abs() <= 0.0005 * want.abs() + 0.05;
+            println!("  {id} less the ground, over {} of its nodes: {:.1} s", a.n, a.secs);
+            line(format!("{:+.4} ft on the mean, sd {:.4}, {:.2} % within {NEAR_FT} ft (recorded {:+.4}, {:.4})", a.mean, a.sd, 100.0 * a.near, rec.mean, rec.sd), (a.mean - rec.mean).abs() < 0.0005 && (a.sd - rec.sd).abs() < 0.0005);
+            line(format!("the kernel sums {cut:.1} yd3 above it and {fill:.1} below, at {} ft (the current app {:.1} and {:.1})", a.whole.int_cell, rec.cut_yd3, rec.fill_yd3), same(cut, rec.cut_yd3) && same(fill, rec.fill_yd3));
+            match l {
+                None => line("nothing to draw: no layer".into(), a.whole.n_changed == 0 && !cat.layers.iter().any(|d| d.id.ends_with(id))),
+                Some(l) => {
+                    let d = cat.layers.iter().find(|d| d.id == l.decl.id);
+                    let ends = l.decl.values.as_ref().map_or(0.0, |v| v.hi);
+                    line(format!("{}: drawn at {} ft to ±{ends} ft, off at first open, and says it is a check", l.decl.id, a.whole.cell), d.is_some_and(|d| !d.on && d.provenance.as_deref() == Some(apart_said(a).as_str()) && d.sub.as_deref() == Some(CHECKS)) && apart_said(a).contains("not a design"));
+                }
             }
         }
         Ok(ok)

@@ -3,21 +3,25 @@
 //
 // The worker works both out (the current app's kernels, built the way it
 // builds them); this is what is shown of them. A pad: its numbers on the
-// area's card, with its elevation and side slopes to change and a button that
-// finds the elevation at which cut and fill balance, and on the view the line
+// area's card, with its elevation, its side slopes and its fall to change and a
+// button that finds the elevation at which cut and fill balance (which moves it
+// bodily: the fall stays), and on the view the line
 // where its slopes meet the ground and the contours of the graded surface.
 // Sections: a drawer across the foot of the view with a small drawing a
-// station, all at one vertical scale, and on the view the line each was cut on.
+// station, all at one vertical scale, and on the view the line each was cut on;
+// under the ground in them, the design the pack has there, or a pad or a surface
+// of EA's asked for by name (against.ts).
 //
 // What is drawn and written here is made by the pure functions at the top,
 // which node tests; the rest is the page.
 
 import { DRAWER } from "./table.ts";
 import { passing } from "./died.ts";
-import { tryAgain, whyOf } from "./load.ts";
+import { tried, tryAgain, whyOf } from "./load.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
 import { typingIn } from "./typing.ts";
+import { askOf, boxOf, choices, fillChoices, capNow, padsNow, rose, type Listed } from "./against.ts";
 
 type XY = [number, number];
 export type Pad = {
@@ -29,11 +33,11 @@ export type Pad = {
 export type Station = { sta: number; x: number; y: number; nx: number; ny: number; ground: (number | null)[]; design?: (number | null)[]; cut_ft2?: number; fill_ft2?: number };
 export type Sections = {
   rows: [string, string][]; note: string; stations: Station[]; offsets: number; off_step: number; half: number; total: number; interval: number;
-  against: string | null; cut_yd3: number | null; fill_yd3: number | null;
+  against: string | null; /** What stands above it and below it, in words: cut and fill to a design, above and below another survey. */ words?: [string, string] | null; cut_yd3: number | null; fill_yd3: number | null;
 };
 /** What is planned on a feature, as the store keeps it. */
 export type PadPlan = { z: number; ratio: number; grade_pct: number; grade_dir: number };
-export type SectionsPlan = { interval: number; width: number };
+export type SectionsPlan = { interval: number; width: number; /** What is drawn under the ground: nothing said, the design the pack has there; `none`; or a choice by name (against.ts). */ against?: string | null };
 /** Lines and places for the engine to draw: not features, nothing kept. */
 export type Notes = { lines: { pts: XY[]; name: string }[]; marks: { x: number; y: number; name: string }[] };
 
@@ -47,8 +51,8 @@ export function staLabel(s: number): string {
 
 /** A pad on the view: the daylight line named for the pad, and the graded
  *  surface's contours, every fifth one named with its level. */
-export function padNotes(p: Pad, every = 5): Notes {
-  const lines = p.daylight.filter(l => l.length >= 2).map((pts, i) => ({ pts, name: i === 0 ? `daylight · pad at ${ft1(p.z)} ft` : "" }));
+export function padNotes(p: Pad, every = 5, fall = 0): Notes {
+  const lines = p.daylight.filter(l => l.length >= 2).map((pts, i) => ({ pts, name: i === 0 ? `daylight · pad at ${ft1(p.z)} ft${fall ? `, falling ${fall} %` : ""}` : "" }));
   // a level is a whole number of feet when the contours are a foot apart; named where it is a multiple of `every`
   for (const c of p.contours) {
     if (c.pts.length < 2) continue;
@@ -128,16 +132,18 @@ export function stationSvg(st: Station, s: Sections, range: number): string {
   const foot = [[0, `-${s.half}`], [(s.offsets - 1) / 2, "0"], [s.offsets - 1, `${s.half}`]] as const;
   const offs = foot.map(([i, t], k) => `<text x="${f(X(i))}" y="${h - 5}" text-anchor="${["start", "middle", "end"][k]}" class="tick">${t}</text>`).join("");
   const centre = `<line class="mid" x1="${f(X((s.offsets - 1) / 2))}" x2="${f(X((s.offsets - 1) / 2))}" y1="${top}" y2="${top + ph}"/>`;
+  const [over, under] = s.words ?? ["cut", "fill"];
   const areas = st.cut_ft2 !== undefined
-    ? `<text x="${w - right}" y="13" text-anchor="end" class="area">${st.cut_ft2 >= 0.05 ? `cut ${ft1(st.cut_ft2)}` : ""}${st.cut_ft2 >= 0.05 && (st.fill_ft2 ?? 0) >= 0.05 ? " · " : ""}${(st.fill_ft2 ?? 0) >= 0.05 ? `fill ${ft1(st.fill_ft2!)}` : ""}${st.cut_ft2 >= 0.05 || (st.fill_ft2 ?? 0) >= 0.05 ? " sq ft" : ""}</text>`
+    ? `<text x="${w - right}" y="13" text-anchor="end" class="area">${st.cut_ft2 >= 0.05 ? `${over} ${ft1(st.cut_ft2)}` : ""}${st.cut_ft2 >= 0.05 && (st.fill_ft2 ?? 0) >= 0.05 ? " · " : ""}${(st.fill_ft2 ?? 0) >= 0.05 ? `${under} ${ft1(st.fill_ft2!)}` : ""}${st.cut_ft2 >= 0.05 || (st.fill_ft2 ?? 0) >= 0.05 ? " sq ft" : ""}</text>`
     : "";
   return `${head}${ticks}${centre}${shade}${st.design ? `<path class="design" d="${path(st.design)}"/>` : ""}<path class="ground" d="${path(st.ground)}"/>${title}${areas}${offs}</svg>`;
 }
 
-/** The sections as a table: a row an offset of a station. */
+/** The sections as a table: a row an offset of a station. What the ground is drawn against is named in its column's
+ *  heading: a design, or another survey of the same ground. */
 export function sectionsCsv(s: Sections): string {
   const has = s.stations.some(st => st.design);
-  let out = `station,station_ft,offset_ft,easting_ft,northing_ft,ground_ft${has ? ",design_ft" : ""}\n`;
+  let out = `station,station_ft,offset_ft,easting_ft,northing_ft,ground_ft${has ? (s.words?.[0] === "above" ? ",survey_ft" : ",design_ft") : ""}\n`;
   const n = (v: number | null | undefined) => (v == null ? "" : v.toFixed(2));
   for (const st of s.stations) {
     for (let i = 0; i < s.offsets; i++) {
@@ -157,6 +163,8 @@ export type Earth = {
   sections(line: XY[], id: number, name: string, plan: SectionsPlan | undefined, acts: HTMLElement): void;
   /** Open the sections of a line (the drawer). */
   open(line: XY[], id: number, name: string, plan?: SectionsPlan): Promise<void>;
+  /** Something the user has made changed: sections against a pad follow it, or say that it is gone. */
+  follow(): void;
   /** The card has gone: what it drew on the view goes with it. */
   cardGone(): void;
   said(): { open: boolean; stations: number; against: string | null; interval: number; width: number; /** The daylight lines of the pad last worked out. */ daylight: number };
@@ -170,7 +178,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   return e;
 };
 
-export function attachEarth(engine: Engine, compute: Compute, kick: () => void, hooks: { changed(): void; say(text: string, ms?: number): void; keep(name: string, pts: XY[], closed: boolean): number }): Earth {
+export function attachEarth(engine: Engine, compute: Compute, kick: () => void, hooks: { changed(): void; say(text: string, ms?: number): void; keep(name: string, pts: XY[], closed: boolean): number; /** The surfaces the pack lists. */ surfaces(): Promise<Listed[] | null> }): Earth {
   const save = (name: string, text: string, type: string) => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -183,15 +191,22 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
   const draw = (owner: string, n: Notes | null) => { engine.set_notes(owner, n && n.lines.length ? JSON.stringify(n) : ""); kick(); };
   const pad: Earth["pad"] = (ring, id, plan, acts, table, live) => {
     const b = el("button", "", "Pad");
-    b.title = "A level pad graded on this area: what it cuts and fills, and where its side slopes meet the ground";
+    b.title = "A pad graded on this area, level or falling: what it cuts and fills, and where its side slopes meet the ground";
     acts.append(b);
     const form = el("div", "pad");
     form.innerHTML =
       `<label>Pad at <input class="z" type="number" step="0.1" inputmode="decimal"> ft</label>` +
       `<label>Slopes <input class="r" type="number" step="0.5" min="0.25" max="20" inputmode="decimal">:1</label>` +
+      `<label title="How much it falls across, per cent: 0 is level">Falls <input class="g" type="number" step="0.5" min="0" max="50" inputmode="decimal"> %</label>` +
+      `<label class="to" title="The bearing it falls towards, degrees clockwise from north">towards <input class="b" type="number" step="5" inputmode="decimal">° <span class="rose"></span></label>` +
       `<button class="bal" title="Find the elevation at which what is cut is what is filled">Balance</button>` +
       `<button class="dl" title="Keep the line where the slopes meet the ground as an area of your own (every one, where there is more than one)">Keep daylight line</button>`;
     const [zin, rin] = [form.querySelector<HTMLInputElement>(".z")!, form.querySelector<HTMLInputElement>(".r")!];
+    const [gin, bin] = [form.querySelector<HTMLInputElement>(".g")!, form.querySelector<HTMLInputElement>(".b")!];
+    const toward = form.querySelector<HTMLElement>(".to")!, wind = form.querySelector<HTMLElement>(".rose")!;
+    /** The fall as it is set: a bearing goes once round and no further. */
+    const fall = () => ({ grade_pct: Math.abs(Number(gin.value)) || 0, grade_dir: ((((Number(bin.value) || 0) + (Number(gin.value) < 0 ? 180 : 0)) % 360) + 360) % 360 });
+    const showFall = () => { const f = fall(); toward.hidden = !f.grade_pct; wind.textContent = rose(f.grade_dir); };
     const [bal, dl] = [form.querySelector<HTMLButtonElement>(".bal")!, form.querySelector<HTMLButtonElement>(".dl")!];
     const note = el("p", "note");
     const mine: HTMLElement[] = [];
@@ -200,7 +215,8 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       const mineTurn = ++turn;
       const ask: Record<string, unknown> = { kind: "pad", ring: ring(), ratio: Number(rin.value) || 3, contours: 1, balance };
       if (!balance && zin.value.trim() !== "" && Number.isFinite(Number(zin.value))) ask["z"] = Number(zin.value);
-      if (plan?.grade_pct) { ask["grade_pct"] = plan.grade_pct; ask["grade_dir"] = plan.grade_dir; }
+      const tilt = fall();
+      if (tilt.grade_pct) Object.assign(ask, tilt);
       bal.disabled = true;
       note.textContent = balance ? "Balancing…" : "Working it out…";
       let r: Pad | null = null, why = "";
@@ -216,10 +232,10 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       note.textContent = r.note;
       padOn = true;
       padLines = r.daylight.filter(l => l.length >= 3).length;
-      draw("pad", padNotes(r));
+      draw("pad", padNotes(r, 5, tilt.grade_pct));
       // on the user's own area the pad is kept with it: the next visit opens on the same pad
       if (id !== null) {
-        const kept: PadPlan = { z: r.z, ratio: Number(rin.value) || 3, grade_pct: plan?.grade_pct ?? 0, grade_dir: plan?.grade_dir ?? 0 };
+        const kept: PadPlan = { z: r.z, ratio: Number(rin.value) || 3, grade_pct: tilt.grade_pct, grade_dir: tilt.grade_pct ? tilt.grade_dir : 0 };
         if (engine.work_plan(id, JSON.stringify({ pad: kept }))) { plan = kept; hooks.changed(); }
       }
     };
@@ -227,11 +243,21 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       b.remove();
       rin.value = String(plan?.ratio ?? 3);
       zin.value = plan ? plan.z.toFixed(2) : "";
+      gin.value = String(plan?.grade_pct ?? 0);
+      bin.value = String(plan?.grade_dir ?? 0);
+      showFall();
       table.after(form, note);
       void run(false);
     };
     b.onclick = begin;
     zin.onchange = rin.onchange = () => void run(false);
+    gin.onchange = bin.onchange = () => {
+      const f = fall();
+      if (gin.value !== "" && Number(gin.value) < 0) { gin.value = String(f.grade_pct); bin.value = String(f.grade_dir); }
+      showFall();
+      // a level pad has no bearing: turning one changes nothing
+      if (f.grade_pct || plan?.grade_pct) void run(false);
+    };
     bal.onclick = () => void run(true);
     dl.onclick = () => {
       const rings = (last?.daylight ?? []).filter(r => r.length >= 3);
@@ -256,16 +282,23 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     `<header><b></b><span class="what"></span>` +
     `<label>Every <select class="iv" title="How far apart the sections stand, feet"></select></label>` +
     `<label>Wide <select class="wd" title="How wide each section is, feet"></select></label>` +
-    `<button class="csv" title="Every section's ground (and design), a row an offset">CSV</button>` +
+    `<label>Against <select class="ag" title="What is drawn under the ground: a design, or another survey of it"><option value="">the design there</option><option value="none">the ground alone</option></select></label>` +
+    `<button class="csv" title="Every section's ground (and what it is against), a row an offset">CSV</button>` +
     `<button class="close" aria-label="Close">×</button></header><div class="draw"></div><p class="note"></p>`;
   document.body.append(box);
   const [bname, what] = [box.querySelector<HTMLElement>("b")!, box.querySelector<HTMLElement>(".what")!];
   const [iv, wd] = [box.querySelector<HTMLSelectElement>(".iv")!, box.querySelector<HTMLSelectElement>(".wd")!];
+  const ag = box.querySelector<HTMLSelectElement>(".ag")!;
   const [body, foot] = [box.querySelector<HTMLElement>(".draw")!, box.querySelector<HTMLElement>(".note")!];
   for (const v of INTERVALS) iv.append(new Option(`${v} ft`, String(v)));
   for (const v of WIDTHS) wd.append(new Option(`${v} ft`, String(v)));
   let cur: { line: XY[]; id: number; name: string } | null = null;
   let got: Sections | null = null, xturn = 0;
+  /** What there is to choose from here, and what the sections shown were asked against (a pad as it was then). */
+  let ea: Listed[] | null = [], listed = false, asked = "";
+  const offer = () => { if (cur) { const b = boxOf(cur.line), w = Number(wd.value) / 2; fillChoices(ag, choices(padsNow(engine), ea, [b[0] - w, b[1] - w, b[2] + w, b[3] + w], capNow(engine))); } };
+  /** What is asked against, as the worker takes it: nothing said, `none`, or a choice by name — null when that is a pad that is gone. */
+  const against = (): unknown => (ag.value === "" ? undefined : ag.value === "none" ? "none" : askOf(ag.value, padsNow(engine), capNow(engine)));
   const close = () => { box.hidden = true; document.body.classList.remove("xsected"); cur = null; got = null; xturn++; draw("xsec", null); engine.mark(NaN, NaN); };
   const cut = async () => {
     if (!cur) return;
@@ -273,33 +306,69 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     const [interval, width] = [Number(iv.value), Number(wd.value)];
     what.textContent = "cutting…";
     let r: Sections | null = null, why = "";
-    try { r = await compute.run<Sections>({ kind: "sections", align: at.line, interval, width }); } catch (e) { why = whyOf(e); if (passing(e) && mineTurn === xturn) { got = null; what.textContent = ""; foot.textContent = ""; draw("xsec", null); body.replaceChildren(tryAgain("No sections", why, cut)); return; } }
+    const to = against();
+    asked = JSON.stringify(to ?? null);
+    try { r = await compute.run<Sections>({ kind: "sections", align: at.line, interval, width, ...(to ? { against: to } : {}) }); } catch (e) { why = whyOf(e); if (passing(e) && mineTurn === xturn) { got = null; what.textContent = ""; foot.textContent = ""; draw("xsec", null); body.replaceChildren(tryAgain("No sections", why, cut)); return; } }
     if (mineTurn !== xturn) return;
     got = r;
     if (!r) { what.textContent = why; body.replaceChildren(); foot.textContent = ""; draw("xsec", null); return; }
-    what.textContent = r.rows.map(([k, v]) => (k === "Stations" || k === "Each" ? v : `${k.toLowerCase()}: ${v}`)).join(" · ");
+    what.textContent = r.rows.map(([k, v]) => (k === "Stations" || k === "Each" ? v : `${k.charAt(0).toLowerCase()}${k.slice(1)}: ${v}`)).join(" · ");
     foot.textContent = r.note;
     const range = commonRange(r);
     body.innerHTML = r.stations.map(st => stationSvg(st, r, range)).join("");
     draw("xsec", stationNotes(r));
     // the settings stay with the line
-    if (engine.work_plan(at.id, JSON.stringify({ sections: { interval, width } }))) hooks.changed();
+    if (engine.work_plan(at.id, JSON.stringify({ sections: { interval, width, against: ag.value || null } }))) hooks.changed();
   };
-  /** What each line's sections were last cut at, for the visit: its card may have been drawn before that. */
-  const cuts = new Map<number, { interval: number; width: number }>();
   const open: Earth["open"] = async (line, id, name, was) => {
-    const plan = cuts.get(id) ?? was;
+    // (as the line has them now: its card may have been drawn before they were changed, or an undo since)
+    const plan = (JSON.parse(engine.work()) as { id: number; sections?: SectionsPlan }[]).find(m => m.id === id)?.sections ?? was;
     document.dispatchEvent(new CustomEvent(DRAWER, { detail: "xsec" }));
     cur = { line, id, name };
     bname.textContent = name;
     const near = (list: number[], v: number) => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
     iv.value = String(near(INTERVALS, plan?.interval ?? 50));
     wd.value = String(near(WIDTHS, plan?.width ?? 200));
+    // (what it is against is kept by name: it has to be on the list to be chosen, and the list is the pack's to give)
+    ag.value = "";
+    offer();
     box.hidden = false;
     document.body.classList.add("xsected");
+    const kept = plan?.against ?? "";
+    if (!listed) {
+      const mineTurn = xturn;
+      // (a pack with none is not one whose list did not come)
+      const list = await tried(hooks.surfaces());
+      if (cur?.id !== id || mineTurn !== xturn) return;
+      listed = !list.why;
+      ea = list.why ? null : list.v ?? [];
+      offer();
+    }
+    choose(kept);
     await cut();
   };
-  iv.onchange = wd.onchange = () => { if (cur) cuts.set(cur.id, { interval: Number(iv.value), width: Number(wd.value) }); void cut(); };
+  /** Choose what the sections are against; what is not on the list — a pad that is gone, a surface that is not here — is said, and the ground is drawn alone. */
+  const choose = (v: string) => {
+    ag.value = v;
+    if (ag.selectedIndex >= 0) return;
+    ag.value = "none";
+    hooks.say(v.startsWith("pad:") ? "The pad these sections were against is gone: the ground alone." : "The surface these sections were against is not here: the ground alone.", 5000);
+  };
+  /** The list made again. False where what was chosen is no longer on it (and is then said, and put away). */
+  const offered = (): boolean => {
+    const was = ag.value;
+    offer();
+    if (ag.selectedIndex >= 0) return true;
+    choose(was);
+    return false;
+  };
+  const follow = () => {
+    if (box.hidden || !cur) return;
+    const was = ag.value;
+    if (!offered()) { void cut(); return; }
+    if (was.startsWith("pad:") && JSON.stringify(against() ?? null) !== asked) void cut();
+  };
+  iv.onchange = wd.onchange = ag.onchange = () => { offered(); void cut(); };
   document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "xsec" && !box.hidden) close(); });
   box.querySelector<HTMLButtonElement>(".close")!.onclick = close;
   box.querySelector<HTMLButtonElement>(".csv")!.onclick = () => { if (got && cur) save(`${cur.name.replace(/[^\w.-]+/g, "_")}_sections.csv`, sectionsCsv(got), "text/csv"); };
@@ -321,6 +390,7 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
       acts.append(b);
     },
     open,
+    follow,
     cardGone() { if (padOn) { padOn = false; draw("pad", null); } },
     said: () => ({ open: !box.hidden, stations: got?.stations.length ?? 0, against: got?.against ?? null, interval: Number(iv.value), width: Number(wd.value), daylight: padLines }),
   };

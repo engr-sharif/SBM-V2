@@ -124,8 +124,11 @@ pub enum Note {
     /// cent, towards a bearing in degrees clockwise from north; 0: level).
     /// What it cuts and fills is worked out when it is looked at, not kept.
     Pad { z: f64, ratio: f64, #[serde(default)] grade_pct: f64, #[serde(default)] grade_dir: f64 },
-    /// For a line: cross-sections along it — how far apart, how wide.
-    Sections { interval: f64, width: f64 },
+    /// For a line: cross-sections along it — how far apart, how wide, and what
+    /// is drawn under the ground in them: nothing said, the design the pack has
+    /// there; `none`, the ground alone; `ea:<id>`, a surface of the pack;
+    /// `pad:<id>`, the pad on another of these features.
+    Sections { interval: f64, width: f64, #[serde(default, skip_serializing_if = "Option::is_none")] against: Option<String> },
     /// For a point: a photograph taken there — the picture (a data URL, made
     /// small enough to keep), when it says it was taken, and how it was
     /// placed: `exif` (its own GPS tag), `device` (where the device was) or
@@ -745,7 +748,7 @@ impl Store {
         let fits = match (&plan, f.kind) {
             (None, _) => true,
             (Some(Note::Pad { z, ratio, grade_pct, grade_dir }), Kind::Area) => [*z, *ratio, *grade_pct, *grade_dir].iter().all(|v| v.is_finite()) && *ratio > 0.0,
-            (Some(Note::Sections { interval, width }), Kind::Line) => interval.is_finite() && width.is_finite() && *interval > 0.0 && *width > 0.0,
+            (Some(Note::Sections { interval, width, .. }), Kind::Line) => interval.is_finite() && width.is_finite() && *interval > 0.0 && *width > 0.0,
             _ => false,
         };
         let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink | Note::Photo { .. }));
@@ -938,6 +941,8 @@ impl Store {
         };
         let mut out = Opened::default();
         let mut edits = Vec::new();
+        // what each was called by in the file, and what it is called by here
+        let mut named: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         let leave = |out: &mut Opened, what: &str| match out.left.iter_mut().find(|l| l.0 == what) {
             Some(l) => l.1 += 1,
             None => out.left.push((what.to_string(), 1)),
@@ -1012,11 +1017,11 @@ impl Store {
                         });
                         Some((Kind::Area, name, pts, None, None, pad))
                     }
-                    // sections: their alignment, how far apart and how wide
-                    "section" if pts.len() >= 2 => {
+                    // sections: their alignment, how far apart and how wide, and the design under them
+                    "sections" | "section" if pts.len() >= 2 => {
                         let p = &f["props"];
                         let num = |k: &str, d: f64| p[k].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
-                        Some((Kind::Line, name, pts, None, None, Some(Box::new(Note::Sections { interval: num("interval", 50.0), width: num("width", 200.0) }))))
+                        Some((Kind::Line, name, pts, None, None, Some(Box::new(Note::Sections { interval: num("interval", 50.0), width: num("width", 200.0), against: p["designId"].as_str().map(|id| format!("pad:{id}")) }))))
                     }
                     // a dimension is its two points and how far off them it stands; words are a point
                     "dim" if pts.len() >= 2 => Some((Kind::Line, name, pts[..2].to_vec(), None, None, Some(Box::new(Note::Dim { off: f["props"]["off"].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0) })))),
@@ -1032,6 +1037,7 @@ impl Store {
                 }
             };
             let Some((kind, name, pts, flow, fence, note)) = read else { continue };
+            let was = f["id"].as_str().map(String::from).unwrap_or_else(|| f["id"].to_string());
             if pts.len() < fewest(kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
                 leave(&mut out, "without points");
                 continue;
@@ -1050,8 +1056,17 @@ impl Store {
                 }
             };
             let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs, colour: kept.0, hidden: kept.1, locked: kept.2, folder: kept.3 };
+            named.insert(was, f.id);
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
+        }
+        // sections against a pad name it by its id, and it has been given another; one that did not come is no design
+        for e in &mut edits {
+            let Edit::Add(f, at) = e else { continue };
+            let Some(Note::Sections { against: against @ Some(_), .. }) = f.note.as_deref_mut() else { continue };
+            let Some(old) = against.as_deref().and_then(|a| a.strip_prefix("pad:")) else { continue };
+            *against = named.get(old).filter(|id| self.features.iter().any(|p| p.id == **id && matches!(p.note.as_deref(), Some(Note::Pad { .. })))).map(|id| format!("pad:{id}"));
+            self.features[*at].note = f.note.clone();
         }
         // and its layers of one's own: this app's `layers`, the current app's `datasets`
         edits.extend(self.own_from_session(&v));
@@ -2548,7 +2563,7 @@ mod tests {
         assert_eq!(s.undo().as_deref(), Some("add Photo 2"));
         {
             let f = s.features();
-            assert_eq!((f[4].kind, f[4].note.as_deref()), (Kind::Line, Some(&Note::Sections { interval: 25.0, width: 200.0 })));
+            assert_eq!((f[4].kind, f[4].note.as_deref()), (Kind::Line, Some(&Note::Sections { interval: 25.0, width: 200.0, against: None })));
             assert_eq!((f[5].kind, f[5].note.as_deref()), (Kind::Area, Some(&Note::Pad { z: 1382.5, ratio: 2.0, grade_pct: 2.0, grade_dir: 180.0 })), "2 % up towards the north there is 2 % down to the south here");
             assert_eq!([fall_of_v1(2.0, 0.0), fall_of_v1(3.5, 120.0), fall_of_v1(-1.0, 0.0), fall_of_v1(0.0, 45.0)], [(2.0, 270.0), (3.5, 150.0), (1.0, 90.0), (0.0, 0.0)]);
             // (the pad under it, not the words: both put the same height at the same place)
@@ -2563,15 +2578,48 @@ mod tests {
         }
         // a plan is set on a plain feature, changed, and taken away, each one edit; drafting has none
         let (line, bench) = (s.features()[4].id, s.features()[5].id);
-        assert!(s.set_plan(bench, Some(Note::Pad { z: 1390.0, ratio: 3.0, grade_pct: 0.0, grade_dir: 0.0 })) && !s.set_plan(bench, Some(Note::Sections { interval: 50.0, width: 200.0 })));
+        assert!(s.set_plan(bench, Some(Note::Pad { z: 1390.0, ratio: 3.0, grade_pct: 0.0, grade_dir: 0.0 })) && !s.set_plan(bench, Some(Note::Sections { interval: 50.0, width: 200.0, against: None })));
         assert!(!s.set_plan(bench, Some(Note::Pad { z: 1390.0, ratio: 0.0, grade_pct: 0.0, grade_dir: 0.0 })));
-        assert!(s.set_plan(line, None) && !s.set_plan(line, None) && !s.set_plan(s.features()[0].id, Some(Note::Sections { interval: 50.0, width: 200.0 })));
+        assert!(s.set_plan(line, None) && !s.set_plan(line, None) && !s.set_plan(s.features()[0].id, Some(Note::Sections { interval: 50.0, width: 200.0, against: None })));
         assert_eq!(s.undo().as_deref(), Some("edit A-A"));
         let f = s.features();
         assert_eq!(f[0].note.as_deref(), Some(&Note::Dim { off: 15.0 }));
         assert_eq!((f[1].name.as_str(), f[1].note.as_deref()), ("Stockpile A", Some(&Note::Text { text: "Stockpile A".into(), size_ft: 12.0 })));
         assert_eq!((f[2].kind, f[2].note.as_deref()), (Kind::Line, Some(&Note::Ink)));
         assert_eq!(f[3].note.as_deref(), Some(&Note::Text { text: "old".into(), size_ft: TEXT_FT }));
+    }
+
+    #[test]
+    fn sections_keep_the_pad_they_are_against_when_it_is_given_another_id() {
+        let ring = "[[6371300,2129000],[6371500,2129000],[6371500,2129200],[6371300,2129200]]";
+        let mut s = Store::default();
+        // the current app's session: a pad, sections against it, and sections against a surface that is not in the file
+        s.add(Kind::Point, "here before", &[[6371000.0, 2129000.0]]);
+        let o = s.open(&format!(r#"{{"version":8,"features":[
+            {{"id":"f1","type":"sections","name":"A-A","pts":[[6371300,2129100],[6371500,2129100]],"props":{{"interval":25,"width":100,"designId":"f7"}}}},
+            {{"id":"f7","type":"surface","name":"Bench","pts":{ring},"props":{{"kind":"pad","padZ":1390,"ratio":3}}}},
+            {{"id":"f8","type":"sections","name":"B-B","pts":[[6371300,2129150],[6371500,2129150]],"props":{{"designId":"f99"}}}}]}}"#)).unwrap();
+        assert_eq!((o.took, o.left.len()), (3, 0), "{:?}", o.left);
+        let bench = s.features()[2].id;
+        assert_eq!(s.features()[1].note.as_deref(), Some(&Note::Sections { interval: 25.0, width: 100.0, against: Some(format!("pad:{bench}")) }));
+        assert_eq!(s.features()[3].note.as_deref(), Some(&Note::Sections { interval: 50.0, width: 200.0, against: None }));
+        // this app's own session, opened beside what is here: the same; undone and done again, the same
+        let file = s.session();
+        s.open(&file).unwrap();
+        let again = s.features()[6].id;
+        assert!(again != bench && matches!(s.features()[6].note.as_deref(), Some(Note::Pad { .. })));
+        assert_eq!(s.features()[5].note.as_deref(), Some(&Note::Sections { interval: 25.0, width: 100.0, against: Some(format!("pad:{again}")) }));
+        s.undo();
+        s.redo();
+        assert_eq!(s.features()[5].note.as_deref(), Some(&Note::Sections { interval: 25.0, width: 100.0, against: Some(format!("pad:{again}")) }));
+        // one kept before sections said what they are against reads as it always did, and says no more than it did
+        let old: Note = serde_json::from_str(r#"{"is":"sections","interval":50.0,"width":200.0}"#).unwrap();
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"is":"sections","interval":50.0,"width":200.0}"#);
+        // a surface of the pack is named by its own id and is left as it is
+        let line = s.features()[1].id;
+        assert!(s.set_plan(line, Some(Note::Sections { interval: 25.0, width: 100.0, against: Some("ea:eg_ea".into()) })));
+        s.open(&s.session()).unwrap();
+        assert!(s.features().iter().filter(|f| matches!(f.note.as_deref(), Some(Note::Sections { against: Some(a), .. }) if a == "ea:eg_ea")).count() == 2);
     }
 
     #[test]

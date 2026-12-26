@@ -19,7 +19,7 @@ export type Made = {
   pts?: [number, number][];
   /** What is planned on it: a pad on an area, sections along a line. */
   pad?: { z: number; ratio: number; grade_pct: number; grade_dir: number };
-  sections?: { interval: number; width: number };
+  sections?: { interval: number; width: number; against?: string | null };
   /** How it is kept: a colour of its own (`#RRGGBB`; null: its kind's), hidden (kept, and not on the view),
    *  locked (not reshaped, moved or deleted), the folder it is in (null: loose), and its kind's place among
    *  the layer's classes. */

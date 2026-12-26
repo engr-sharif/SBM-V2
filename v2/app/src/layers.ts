@@ -10,6 +10,7 @@ import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
+import { askOf, boxOf, byName as isByName, choices, fillChoices, capNow, padsNow, type Listed } from "./against.ts";
 import type { Sheets } from "./sheets.ts";
 import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
@@ -700,7 +701,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     return Array.from({ length: flat.length / 2 }, (_, k) => [flat[k * 2]!, flat[k * 2 + 1]!]);
   };
   /** What the open card is of, as it was drawn from it, and how to draw it again. */
-  let subject: { f: Found; sig: string; pad: { holds(p: Made["pad"]): boolean } | null; again: () => void } | null = null;
+  let subject: { f: Found; sig: string; pad: { holds(p: Made["pad"]): boolean } | null; /** Its volume, where it is taken against a pad: worked out again when the pad is another. */ vol?: () => void; again: () => void } | null = null;
   /** What of a made thing a card is drawn from, that somebody can change (not what the ground under it reads, which sharpens by itself; a pad is the card's own to change, and is asked of it). */
   const sigOf = (m: Made, f: Found): string => JSON.stringify([m.kind, m.name, m.at, m.pts, (m as { fence?: unknown }).fence, m.kind === "point" ? "" : m.text, m.kind === "text" ? m.rows : "", m.kind === "area" ? ringNow(f) : ""]);
   const follow = (ground = false) => {
@@ -708,18 +709,23 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (!s || card.hidden) return;
     // the finest ground under it has come: what it measures is said again
     if (ground && s.f.id !== undefined && tools.made()[placeOf(s.f)]) { s.again(); return; }
-    if (s.f.id === undefined) { if (!(JSON.parse(engine.layers()) as Tree).layers.some(l => l.id === s.f.layer)) card.hidden = true; return; }
+    if (s.f.id === undefined) { if (!(JSON.parse(engine.layers()) as Tree).layers.some(l => l.id === s.f.layer)) card.hidden = true; else s.vol?.(); return; }
     const i = placeOf(s.f), m = tools.made()[i];
     if (!m) { card.hidden = true; return; }
     if (sigOf(m, s.f) !== s.sig || (s.pad && !s.pad.holds(m.pad))) { s.again(); return; }
     if (i !== s.f.feature) { s.f.feature = i; engine.mark_feature(s.f.layer, i); kick(); }
+    s.vol?.();
   };
   const fmt = (v: unknown): string => (typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 })) : v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
   /** An area's volume as the worker answers it: the rows for the base asked for, what that base was, and — when asked — the range and the cut/fill map. */
-  type VolBase = "tin" | "plane" | "lowest" | "fixed";
+  type VolBase = "tin" | "plane" | "lowest" | "fixed" | "design";
   type Volume = { rows: [string, string][]; note: string; fill_yd3: number; cut_yd3: number; base: { mode: VolBase; label: string; z: number | null }; range: { said: string; row: [string, string]; rows: [string, string][]; note: string; low_yd3: number; best_yd3: number; high_yd3: number; bases: { said: string; row: [string, string]; rows: [string, string][]; note: string } | null } | null; map: { values: Scale & { rect: number[]; size: number[] }; cells: string } | null };
-  /** The base each area's volume was last asked against, for the visit (js/tools.js keeps it on the feature). */
-  const volBases = new Map<string, { base: VolBase; z: number | null }>();
+  /** The area whose volume the open card is showing, or is working out: a card drawn again — its ground has sharpened,
+   *  its shape or its name has changed — asks for it again, and does not drop what was asked. */
+  let volOf = "";
+  /** The base each area's volume was last asked against, for the visit (js/tools.js keeps it on the feature); a design
+   *  is `with`: a pad or a surface by name (against.ts). */
+  const volBases = new Map<string, { base: VolBase; z: number | null; with?: string }>();
   /** The cut/fill map on the view: it shares the analyses' own layer with an overtopping's rim band, the
    *  one asked for last holding it; `lost` is told when the band takes it. */
   let cutFill: { lost: () => void } | null = null;
@@ -736,14 +742,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
    *  nodes under the area are fetched if they are not here: the engine says "wait" until they are.
    *  Once answered, the base can be changed (js/tools.js's four terrain bases), the range across the
    *  five bases asked for, and the cut/fill map laid on the view. */
-  const volumeOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number) => {
+  const volumeOf = (f: Found, acts: HTMLElement, table: HTMLElement, turn: number, again: boolean) => {
     if (!engine.is_area(f.layer, f.feature)) return;
     const b = el("button", "", "Volume");
     b.title = "The ground standing above, and lying below, the surface across its own edge; and, where it lies on a design surface, the cut to it";
     const note = el("p", "note");
     const key = `${f.layer}#${f.id ?? f.feature}`;
-    const choice = () => volBases.get(key) ?? { base: "tin" as VolBase, z: null };
-    const job = (more: Record<string, unknown> = {}) => { const c = choice(); return { kind: "volume", ring: ringNow(f), base: c.base, ...(c.base === "fixed" ? { z: c.z } : {}), ...more }; };
+    const choice = (): { base: VolBase; z: number | null; with?: string } => volBases.get(key) ?? { base: "tin", z: null };
+    /** What the volume shown was asked against by name, as it was then. */
+    let against = "";
+    const job = (more: Record<string, unknown> = {}) => {
+      const c = choice(), to = c.base === "design" ? askOf(c.with ?? "", padsNow(engine), capNow(engine)) : null;
+      against = to ? JSON.stringify(to) : "";
+      return { kind: "volume", ring: ringNow(f), base: c.base, ...(c.base === "fixed" ? { z: c.z } : {}), ...(to ? { against: to } : {}), ...more };
+    };
     /** The last refusal was not of what was asked, but of something that did not come. */
     let passed = false;
     const ask = async (more: Record<string, unknown> = {}): Promise<Volume | string> => {
@@ -785,7 +797,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     ctl.append(baseLbl, zBox, rangeB, mapBox);
     const ranged = el("div", "vrange");
     const legend = el("div", "vlegend");
-    const sync = () => { const c = choice(); pick.value = c.base; zBox.hidden = c.base !== "fixed"; if (c.z !== null) z.value = String(c.z); };
+    // after the four, the pads that are kept and the surfaces of EA's that reach this area
+    let ea: Listed[] | null = [];
+    const offer = () => fillChoices(pick, choices(padsNow(engine), ea, boxOf(ringNow(f)), capNow(engine)));
+    const sync = () => { const c = choice(); offer(); pick.value = c.with && c.base === "design" ? c.with : c.base; zBox.hidden = c.base !== "fixed"; if (c.z !== null) z.value = String(c.z); };
+    /** The list of EA's surfaces, asked for when the bases are first offered. */
+    const surfaces = async () => {
+      const l = await tried(stream.json<Listed[]>("g/surfaces"));
+      ea = l.why ? null : l.v ?? [];
+      if (turn !== showing) return;
+      sync();
+      // (its shape has changed since, and the surface it was against does not reach it: the edge's own, and that said)
+      if (pick.selectedIndex < 0 && !l.why) { volBases.delete(key); sync(); tools.say("The surface this volume was against does not reach the area: against its own edge.", 5000); void redo(); }
+    };
     // the map, from an answer that carries one: on the analyses' layer, with its scale on the card
     const lay = (r: Volume) => {
       if (!r.map || !mapOn.checked) return;
@@ -808,8 +832,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       lay(r);
     };
     pick.onchange = () => {
-      const base = pick.value as VolBase;
-      volBases.set(key, { base, z: base === "fixed" ? (Number.isFinite(z.valueAsNumber) ? z.valueAsNumber : null) : choice().z });
+      const base = isByName(pick.value) ? "design" : (pick.value as VolBase);
+      volBases.set(key, { base, ...(base === "design" ? { with: pick.value } : {}), z: base === "fixed" ? (Number.isFinite(z.valueAsNumber) ? z.valueAsNumber : null) : choice().z });
       zBox.hidden = base !== "fixed";
       // a fixed base waits for its elevation
       if (base === "fixed" && !Number.isFinite(z.valueAsNumber)) { z.focus(); return; }
@@ -853,6 +877,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     b.onclick = async () => {
       b.disabled = true;
       b.textContent = "Working it out…";
+      volOf = key;
+      // (asked last against a pad that has gone since: against its own edge)
+      const had = choice().with;
+      if (had && !askOf(had, padsNow(engine), capNow(engine))) volBases.delete(key);
       // a job for the worker: the survey's own nodes under the area, fetched for it
       const r = await ask();
       if (turn !== showing) return;
@@ -861,9 +889,23 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       table.after(note);
       if (typeof r === "string" && choice().base === "tin") return;
       sync();
+      void surfaces();
       note.after(ctl, legend, ranged);
+      if (subject?.f === f) subject.vol = lookAgain;
+    };
+    /** Something made has changed: the pads offered are those there are now, and a volume against one that has moved is
+     *  worked out again; against one that is gone, it is the edge's own again, and that is said. */
+    const lookAgain = () => {
+      const c = choice();
+      offer();
+      if (c.base !== "design" || !c.with?.startsWith("pad:")) return;
+      const to = askOf(c.with, padsNow(engine), capNow(engine));
+      if (to && JSON.stringify(to) === against) return;
+      if (!to) { volBases.delete(key); sync(); tools.say(`${c.with?.startsWith("pad:") ? "The pad this volume was against is gone" : "What this volume was against is not here now"}: against its own edge again.`, 5000); }
+      void redo();
     };
     acts.append(b);
+    if (again && volOf === key) b.click(); else if (!again) volOf = "";
   };
 
   /** The sheet of what has been made: the view as it stands, and each feature with its card's rows. */
@@ -1553,7 +1595,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         });
         void fill();
       }
-      volumeOf(f, acts, table, turn);
+      volumeOf(f, acts, table, turn, again);
       if (m.kind === "area") padOf(f, acts, table, turn, m);
       if (m.kind === "area") standsOf(f, acts);
       if (m.kind === "area") overtopOf(f, acts, table, turn, m);
@@ -1601,7 +1643,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       table.append(el("dt", "", `At ${c.at_ft.toFixed(c.at_ft < 100 ? 1 : 0)} ft`), what);
     }
     const acts = el("div", "acts");
-    volumeOf(f, acts, table, turn);
+    volumeOf(f, acts, table, turn, again);
     padOf(f, acts, table, turn);
     standsOf(f, acts);
     overtopOf(f, acts, table, turn);

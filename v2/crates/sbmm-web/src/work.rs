@@ -895,7 +895,7 @@ impl Engine {
 
     /// Say what is planned on a feature, change it, or (an empty string) take
     /// it away: `{"pad": {"z", "ratio", "grade_pct", "grade_dir"}}` on an
-    /// area, `{"sections": {"interval", "width"}}` on a line. One edit.
+    /// area, `{"sections": {"interval", "width", "against"}}` on a line. One edit.
     pub fn work_plan(&mut self, id: f64, plan: &str) -> bool {
         let plan = if plan.trim().is_empty() {
             None
@@ -904,7 +904,7 @@ impl Engine {
             let num = |o: &serde_json::Value, k: &str, d: f64| o[k].as_f64().unwrap_or(d);
             match (v.get("pad"), v.get("sections")) {
                 (Some(p), None) => Some(Note::Pad { z: num(p, "z", f64::NAN), ratio: num(p, "ratio", 3.0), grade_pct: num(p, "grade_pct", 0.0), grade_dir: num(p, "grade_dir", 0.0) }),
-                (None, Some(x)) => Some(Note::Sections { interval: num(x, "interval", 50.0), width: num(x, "width", 200.0) }),
+                (None, Some(x)) => Some(Note::Sections { interval: num(x, "interval", 50.0), width: num(x, "width", 200.0), against: x["against"].as_str().filter(|a| !a.is_empty()).map(String::from) }),
                 _ => return false,
             }
         };
@@ -1259,7 +1259,7 @@ impl Engine {
                 }
                 match f.note.as_deref() {
                     Some(Note::Pad { z, ratio, grade_pct, grade_dir }) => o["pad"] = serde_json::json!({ "z": z, "ratio": ratio, "grade_pct": grade_pct, "grade_dir": grade_dir }),
-                    Some(Note::Sections { interval, width }) => o["sections"] = serde_json::json!({ "interval": interval, "width": width }),
+                    Some(Note::Sections { interval, width, against }) => o["sections"] = serde_json::json!({ "interval": interval, "width": width, "against": against }),
                     _ => {}
                 }
                 if let Some(x) = &f.fence {

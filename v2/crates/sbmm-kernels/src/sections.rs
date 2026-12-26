@@ -80,8 +80,24 @@ fn or(v: f64, d: f64) -> f64 { if v == 0.0 || v.is_nan() { d } else { v } }
 /// When the alignment has fewer than two vertices. The JavaScript throws a
 /// `TypeError` there (it reads the second vertex of the first segment); this
 /// is that failure as an `Err`.
-#[allow(clippy::needless_range_loop)]
 pub fn sections(job: &SectionsJob) -> Result<SectionsResult, String> {
+    match job.dgrid {
+        Some(d) => sections_with(job, Some((&|x, y| dgrid_at(d, x, y), or(d.cell, 1.0)))),
+        None => sections_with(job, None),
+    }
+}
+
+/// [`sections`] over a design that is worked out where it is asked for rather
+/// than read off a raster (`job.dgrid` is not looked at): its height at a
+/// point, NaN where it has none, and the spacing of the finest detail it can
+/// hold, for the tolerance. A pad graded on this very ground has all the
+/// detail the ground has: its spacing is infinite, and the slope allowance —
+/// which is for detail one of two rasters lacks — is then nothing.
+///
+/// # Errors
+/// As [`sections`].
+#[allow(clippy::needless_range_loop)]
+pub fn sections_with(job: &SectionsJob, under: Option<(&dyn Fn(f64, f64) -> f64, f64)>) -> Result<SectionsResult, String> {
     let a = &job.align;
     if a.len() < 2 { return Err("Cannot read properties of undefined (reading '0')".into()); }
     let mut seg_len = Vec::with_capacity(a.len() - 1);
@@ -102,7 +118,7 @@ pub fn sections(job: &SectionsJob) -> Result<SectionsResult, String> {
     let (mut sta, mut cx, mut cy) = (vec![0f64; ns], vec![0f64; ns], vec![0f64; ns]);
     let (mut dx_, mut dy_) = (vec![0f64; ns], vec![0f64; ns]);
     let mut ground = vec![0f32; ns * no];
-    let mut design = job.dgrid.map(|_| vec![0f32; ns * no]);
+    let mut design = under.map(|_| vec![0f32; ns * no]);
     let chm = job.chm.filter(|c| !c.is_empty());
     let mut canopy = chm.map(|_| vec![0f32; ns * no]);
 
@@ -125,17 +141,16 @@ pub fn sections(job: &SectionsJob) -> Result<SectionsResult, String> {
             let (px, py) = (x + nxx * off, y + nyy * off);
             let k = s * no + o;
             ground[k] = elev_of(job.grids, px, py) as f32;
-            if let (Some(dz), Some(dg)) = (design.as_mut(), job.dgrid) { dz[k] = dgrid_at(dg, px, py) as f32; }
+            if let (Some(dz), Some((at, _))) = (design.as_mut(), under) { dz[k] = at(px, py) as f32; }
             if let (Some(cz), Some(cg)) = (canopy.as_mut(), chm) { cz[k] = elev_of(cg, px, py) as f32; }
         }
     }
 
     let (mut cut_a, mut fill_a, mut tol) = (None, None, None);
-    if let (Some(dz), Some(dg)) = (design.as_ref(), job.dgrid) {
+    if let (Some(dz), Some((_, dcell))) = (design.as_ref(), under) {
         let mut ca = vec![0f64; ns];
         let mut fa = vec![0f64; ns];
         let mut tl = vec![0f32; ns * no];
-        let dcell = or(dg.cell, 1.0);
         let (zd, zg) = (or(job.zstep_design, 0.0), or(job.zstep_ground, 0.0));
         for kt in 0..ns * no {
             let (st, ot) = (kt / no, kt % no);
@@ -171,7 +186,6 @@ pub fn sections(job: &SectionsJob) -> Result<SectionsResult, String> {
         fill_a = Some(fa);
         tol = Some(tl);
     }
-    if job.dgrid.is_none() { design = None; }
     if chm.is_none() { canopy = None; }
     Ok(SectionsResult {
         ns, no, off_step, half, interval, total, sta, cx, cy, nx: dx_, ny: dy_,

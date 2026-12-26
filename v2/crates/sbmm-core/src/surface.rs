@@ -27,6 +27,29 @@ pub struct Listed {
     pub bbox: [f64; 4],
     /// What kind of surface it is, for whoever reads a number worked from it.
     pub note: String,
+    /// What it is called inside a sentence ("cut to the …"); empty: its label, small.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short: String,
+    /// Compared only when it is asked for by name. A design that is dug to is
+    /// compared with whatever lies on it; the ground as somebody else surveyed
+    /// it, or a finished grade that IS the ground, is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// The ground as it was found and not as it is to be: what differs from the
+    /// lidar is a difference between two surveys, and neither cut nor fill.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
+}
+
+impl Listed {
+    /// Its name inside a sentence.
+    pub fn said(&self) -> String {
+        if self.short.is_empty() { self.label.to_lowercase() } else { self.short.clone() }
+    }
+    /// Does its box overlap this one?
+    pub fn over(&self, b: [f64; 4]) -> bool {
+        self.bbox[0] < b[2] && self.bbox[2] > b[0] && self.bbox[1] < b[3] && self.bbox[3] > b[1]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +220,18 @@ mod tests {
         assert_eq!(s.z(3, 2), (1300.0 + 3.0 * 0.02) as f32);
         assert!(s.z(2, 1).is_nan());
         assert_eq!(s.z(0, 0), (1300.0 + 299.0 * 0.02) as f32);
+    }
+
+    #[test]
+    fn a_surface_is_listed_with_only_what_it_has_to_say() {
+        let old = r#"[{"id":"b","label":"Excavation bottom","chunk":"g/b","bbox":[0,0,10,10],"note":"n"}]"#;
+        let l: Vec<Listed> = serde_json::from_str(old).unwrap();
+        assert_eq!((l[0].said().as_str(), l[0].asked, l[0].check), ("excavation bottom", false, false));
+        assert_eq!(serde_json::to_string(&l).unwrap().contains("asked"), false);
+        assert!(l[0].over([9.0, 9.0, 20.0, 20.0]) && !l[0].over([10.0, 0.0, 20.0, 5.0]));
+        let g = Listed { short: "EA existing ground".into(), check: true, ..l[0].clone() };
+        assert_eq!(serde_json::from_str::<Listed>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
+        assert_eq!(g.said(), "EA existing ground");
     }
 
     #[test]
