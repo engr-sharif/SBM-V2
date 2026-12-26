@@ -1027,3 +1027,14 @@ body.touch #layers .earlier button { min-height: 40px; }
 @media (pointer: coarse) { .failed button, #net button { padding: 6px 12px; } }
 #fatal button { border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line)); background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-radius: 8px; padding: 7px 16px; margin: 4px 8px 0 0; font: 500 13px/1.2 var(--sans); cursor: pointer; }
 #fatal button.defaults { border-color: var(--line); background: none; }
+
+/* the brand and the tools share the top edge: where the tools' row, centred, would come over the brand's "?" and padlock,
+   the brand keeps to its name and the row starts beside it */
+@media (min-width: 901px) and (max-width: 1430px) {
+  body:not(.touch) #brand span, body:not(.touch) #brand em { display: none; }
+  body:not(.touch) #tools { left: max(50%, 545px); }
+}
+@media (min-width: 901px) and (max-width: 945px) {
+  body:not(.touch) #tools { left: max(50%, 520px); }
+  body:not(.touch) #tools button { padding: 0 7px; }
+}

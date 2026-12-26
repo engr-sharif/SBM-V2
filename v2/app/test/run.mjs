@@ -3294,9 +3294,10 @@ for (const mode of modes) {
     // holds only coarse tiles, a point and a line say what they say from close by; what is outside the survey says so
     {
       const wait = ms => page.waitForTimeout(ms);
+      const still = async () => { await wait(300); await page.waitForFunction(() => { const e = SBV2.engine.camera().join(), same = window.__eye === e; window.__eye = e; return same; }, null, { polling: 700, timeout: 60000 }); await S(() => SBV2.settled()); };
       const at = [6371742.4, 2128411.3], to = [6372391.7, 2128902.9], off = [6366900, 2121900];
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); SBV2.engine.fly(6372500, 2128000, NaN, NaN, 60000, NaN); });
-      await still(); await wait(300);
+      await still();
       const far = await S(async ([at, to, off]) => {
         const E = SBV2.engine, coarse = E.ground_at(...at);
         E.work_add("point", new Float64Array(at), "Far point"); E.work_add("distance", new Float64Array([...at, ...to]), "Far line"); E.work_add("point", new Float64Array(off), "Off the survey");
@@ -3307,7 +3308,7 @@ for (const mode of modes) {
       }, [at, to, off]);
       // from close by: the view itself holds the finest ground there
       await S(([x, y]) => SBV2.engine.fly(x, y, NaN, NaN, 300, NaN), at);
-      await still(); await wait(300);
+      await still();
       const near = await S(([x, y]) => SBV2.engine.ground_at(x, y), at);
       const again = await S(() => SBV2.engine.work_export("csv"));
       const z = far.geo[0].ground_ft;

@@ -12,6 +12,7 @@
 // What is drawn and written here is made by the pure functions at the top,
 // which node tests; the rest is the page.
 
+import { DRAWER } from "./table.ts";
 import { passing } from "./died.ts";
 import { tryAgain, whyOf } from "./load.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
@@ -284,7 +285,11 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     // the settings stay with the line
     if (engine.work_plan(at.id, JSON.stringify({ sections: { interval, width } }))) hooks.changed();
   };
-  const open: Earth["open"] = async (line, id, name, plan) => {
+  /** What each line's sections were last cut at, for the visit: its card may have been drawn before that. */
+  const cuts = new Map<number, { interval: number; width: number }>();
+  const open: Earth["open"] = async (line, id, name, was) => {
+    const plan = cuts.get(id) ?? was;
+    document.dispatchEvent(new CustomEvent(DRAWER, { detail: "xsec" }));
     cur = { line, id, name };
     bname.textContent = name;
     const near = (list: number[], v: number) => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
@@ -294,7 +299,8 @@ export function attachEarth(engine: Engine, compute: Compute, kick: () => void, 
     document.body.classList.add("xsected");
     await cut();
   };
-  iv.onchange = wd.onchange = () => void cut();
+  iv.onchange = wd.onchange = () => { if (cur) cuts.set(cur.id, { interval: Number(iv.value), width: Number(wd.value) }); void cut(); };
+  document.addEventListener(DRAWER, e => { if ((e as CustomEvent).detail !== "xsec" && !box.hidden) close(); });
   box.querySelector<HTMLButtonElement>(".close")!.onclick = close;
   box.querySelector<HTMLButtonElement>(".csv")!.onclick = () => { if (got && cur) save(`${cur.name.replace(/[^\w.-]+/g, "_")}_sections.csv`, sectionsCsv(got), "text/csv"); };
   // a section under the pointer is marked where it crosses the line
