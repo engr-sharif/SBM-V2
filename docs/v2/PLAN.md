@@ -1468,6 +1468,17 @@ cubic yards over 190 acres, planning-level, and a base for an area's volume. Oth
 people's land is kept out by an allow-list of names and by position. Still to come:
 paste pH, acid-base and XRF by depth; positions for the 1991–2001 waste-rock samples.
 
+**The water under the site.** The wells stand in the ground as pipes with their screens
+and the water in them on a date, and a water table runs through the shallow ones, kriged
+round by round (62 rounds, 2000 to 2025) in the worker. A bar moves the date or plays it.
+The table is held to the impoundment, the pit and Clear Lake where a gauge or survey gives
+their level, drawn only within the wells' hull plus 200 ft, and fades away from wells; its
+leave-one-out error is on the round's card. A well's card has its hydrograph, its chemistry
+from 2000 compared season with season, and its Stiff and Piper; every water of the site is
+on one Piper in a drawer. Runoff and pond samples are a layer with the same card. Source:
+`data/v2/`, made and checked by `tools/build_gwater.py`. Open: a survey of the two staff
+gauges' zeros; coordinates of the acid drainage pond.
+
 **On foot, tours and film.** V, the figure by the view's buttons, Ctrl+K or *Stand here* on
 a card goes down to eye level, 5.6 ft over the lidar, and Esc goes back. Walking keeps to
 the surveyed ground: still water, steep faces, buildings and the survey's edge stop it, and

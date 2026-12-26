@@ -61,6 +61,7 @@
 //! | [`hydraulics`] | Manning, HEC-22 grates, the steady HGL/EGL pass; the host job | `hydraulicsJob`, `js/pipes.js` `jobFor` |
 //! | [`smart`] | the smart boundaries: pile wand, contour snap, toe/crest, canopy stands | `pileWand`, `contourBoundary`, `toeCrest`, `canopyStands` |
 //! | [`temseep`] | the conductive ground in an elevation band and the least-resistive route across it | `temSeepJob` |
+//! | [`watertable`] | the water table through the shallow wells of a round, and its leave-one-out error | none: V2's own |
 //!
 //! The Delaunay triangulation of the volume job's perimeter is the host's job
 //! in V1 (d3-delaunay). It is ported here as the same algorithm, so the
@@ -98,6 +99,7 @@ pub mod temwaste;
 pub mod trace;
 pub mod treedetect;
 pub mod volume;
+pub mod watertable;
 
 pub use accum::{accum, AccumConduit, AccumError, AccumJob, AccumMethod, AccumResult, LabelRaster};
 pub use contours::{contours, Contours};

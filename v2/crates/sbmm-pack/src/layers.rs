@@ -30,8 +30,14 @@ use std::path::Path;
 pub use sbmm_core::layer::{col, js_num, Layer, J};
 pub(crate) use sbmm_core::layer::{class, num, obj, path, st, stroke, xy};
 
+/// Where a source of the pack is read from: a dataset that V2 has tidied (`data/v2/`, made by a script in `tools/`)
+/// is read in place of the current app's own, which is left as it is.
+pub(crate) fn source_of(repo: &Path, rel: &str) -> std::path::PathBuf {
+    rel.strip_prefix("data/datasets/").map(|f| repo.join("data/v2").join(f)).filter(|p| p.exists()).unwrap_or_else(|| repo.join(rel))
+}
+
 pub(crate) fn read(repo: &Path, rel: &str) -> R<Option<J>> {
-    let p = repo.join(rel);
+    let p = source_of(repo, rel);
     if !p.exists() {
         return Ok(None);
     }
@@ -127,7 +133,7 @@ pub fn groups() -> Vec<Group> {
 
 /// Layers whose features are named on the view: `(id, or a prefix ending in *;
 /// the coarsest scale at which the names show, feet per pixel; priority)`.
-const NAMED: [(&str, Option<f64>, f32); 12] = [
+const NAMED: [(&str, Option<f64>, f32); 13] = [
     ("framework/dus", None, 9.0),
     ("invest/site_areas", None, 8.0),
     ("framework/piles", Some(6.0), 7.0),
@@ -138,6 +144,7 @@ const NAMED: [(&str, Option<f64>, f32); 12] = [
     ("invest/ne_borrow_area*", Some(3.0), 3.0),
     ("invest/soil_ea_mine_area*", Some(2.0), 2.5),
     ("invest/northwest_pile*", Some(2.0), 2.5),
+    ("invest/surface_water_samples*", Some(3.0), 3.0),
     ("invest/samples", Some(1.6), 2.0),
     ("framework/storm_nodes", Some(1.6), 1.0),
 ];
@@ -308,6 +315,9 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     if let Some(s) = under {
         crate::isopach::list(&mut design, s)?;
     }
+    // the water under the site: the table through its wells, worked out round by round (gwater.rs)
+    let (table, groundwater) = crate::gwater::build(repo, stack, origin)?.map_or((None, Vec::new()), |(l, c)| (Some(l), c));
+    invest.extend(table);
     // the geophysics: the soundings as they were measured
     invest.extend(crate::tem::layers(repo)?);
 
@@ -342,6 +352,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         println!("layers: roads: which way each runs, {} bytes", bytes.len());
         extra.push((crate::roads::KEY.to_string(), bytes));
     }
+    extra.extend(groundwater);
     // the Northwest Pit cap designs: each a file of its own, its layers declared beside the rest
     let (designs, files) = crate::cap::build(repo, stack, origin)?;
     if designs.is_empty() {
@@ -1777,7 +1788,7 @@ fn vpath(v: &serde_json::Value) -> Vec<[f64; 2]> {
     v.as_array().map(|a| a.iter().filter_map(vpt).collect()).unwrap_or_default()
 }
 fn vread(repo: &Path, rel: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(&fs::read_to_string(repo.join(rel)).ok()?).ok()
+    serde_json::from_str(&fs::read_to_string(source_of(repo, rel)).ok()?).ok()
 }
 fn vs(v: &serde_json::Value) -> String {
     match v {
@@ -2020,7 +2031,7 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
     // a dataset is found by its row label in the catalog, so the slug rule is
     // not restated here: the row label is "<name> (<count>)". (The investigation's own
     // are read last, and take the place of those of the same label.)
-    for dir in ["data/datasets", "data/pdi"] {
+    for dir in ["data/datasets", "data/v2", "data/pdi"] {
         for e in fs::read_dir(repo.join(dir)).into_iter().flatten().flatten() {
             let f = e.file_name().into_string().unwrap_or_default();
             if !(f.starts_with("ds_") && f.ends_with(".json")) {
@@ -2538,6 +2549,13 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     println!("{:<44} {:>14} {:>14} {:>14} {:>9}", "layer", "triangles", "rings (1/128)", "rings (raw)", "rel");
     for (id, t, l, r, rel) in &areas {
         println!("{id:<44} {t:>14.6} {l:>14.6} {r:>14.6} {rel:>9.1e}");
+    }
+    match crate::gwater::check(repo, stack, origin, &file, &cat) {
+        Ok(said) => said.iter().for_each(|s| println!("\n{s}")),
+        Err(why) => {
+            println!("\ngroundwater: FAIL: {why}");
+            ok = false;
+        }
     }
     match crate::tem::check(repo, &file, &cat) {
         Ok(Some(said)) => println!("\n{said}"),

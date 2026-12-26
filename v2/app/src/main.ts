@@ -286,7 +286,7 @@ async function start(): Promise<void> {
   findBtn(palette);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #past, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #watch, #logsheet, #walk, #stick, #riser, #tour")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #past, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #watch, #logsheet, #gwbar, #piper, #walk, #stick, #riser, #tour")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -350,6 +350,7 @@ async function start(): Promise<void> {
     get presets() { return panel?.presets; },
     get trees() { return panel?.trees; },
     get underground() { return panel?.underground; },
+    get gwater() { return panel?.gwater; },
     /** Any layer as a file's text: `{text, name, why}` (layerout.ts). */
     layerText: (id: string, what: "geojson" | "geojson-6418" | "dxf") => layerText(engine, stream, kick, id, what),
     /** The report sheet of what has been made, as the document its button prints. */

@@ -47,6 +47,7 @@ pub mod terrain;
 pub mod tour;
 pub mod vector;
 pub mod walk;
+pub mod wells;
 pub mod work;
 
 pub use glam;

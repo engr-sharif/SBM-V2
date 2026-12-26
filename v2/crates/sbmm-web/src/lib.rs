@@ -8,6 +8,7 @@ mod analysis;
 mod cap;
 mod columns;
 mod pipes;
+mod gwater;
 mod layers;
 mod own;
 mod past;
@@ -359,6 +360,8 @@ pub struct Engine {
     storm: f32,
     /// What lies under the ground, and the ground seen through.
     under: underground::Under,
+    /// The wells with the water in them, and the water table through them.
+    water: gwater::Water,
     /// The Northwest Pit cap: the design in use, and its surface over the ground.
     cap: cap::Cap,
     /// The last pass: the scene's edges, and a view at rest gathered from several of it.
@@ -683,6 +686,7 @@ impl Engine {
         let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach, &under.uniform);
         let mains = pipes::Mains::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         let streaks = rain::Rain::new(&device, format, &globals, &reach);
+        let water = gwater::Water::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         Ok(Engine {
             reach,
             layers,
@@ -699,6 +703,7 @@ impl Engine {
             tree_table: None,
             storm: 0.0,
             under,
+            water,
             cap,
             post,
             light,
@@ -1275,6 +1280,7 @@ impl Engine {
         }
         // the holes its wall drew have their columns again
         self.holes.set_away(&[]);
+        self.water.set_away(&[]);
         stood
     }
 
@@ -1287,6 +1293,7 @@ impl Engine {
             return false;
         }
         self.holes.set_away(xy);
+        self.water.set_away(xy);
         self.dirty = true;
         true
     }
@@ -1428,7 +1435,14 @@ impl Engine {
     /// beyond" — unless the layer was handed numbers (an analysis's answer): then it is read between them.
     pub fn values_at(&self, x: f64, y: f64) -> String {
         let found = self.layers.values_at(x, y);
-        if found.is_empty() {
+        // the water under it, while the table is drawn: said in words, since it is two numbers
+        let water = self.water_at(x, y);
+        let water = (water.len() == 4).then(|| {
+            let deep = water[3] - water[0];
+            let said = if deep.is_nan() || deep > 0.05 { format!("water {:.1} ft down, at {:.1} ft", deep, water[0]) } else { format!("water at the ground, {:.1} ft", water[0]) };
+            serde_json::json!({ "layer": gwater::TABLE, "label": "Water table", "value": water[0], "unit": "ft", "along": 0.5, "exact": true, "name": said })
+        });
+        if found.is_empty() && water.is_none() {
             return String::new();
         }
         let one = |(i, v, exact): (usize, f64, bool)| {
@@ -1436,7 +1450,7 @@ impl Engine {
             let s = d.values.as_ref().expect("found by its values");
             serde_json::json!({ "layer": d.id, "label": d.label, "value": v, "unit": s.unit, "along": s.along(v), "exact": exact, "name": s.name_of(v as u8).filter(|_| s.kinds()) })
         };
-        serde_json::Value::Array(found.into_iter().map(one).collect()).to_string()
+        serde_json::Value::Array(found.into_iter().map(one).chain(water).collect()).to_string()
     }
 
     /// How far the trees' levels of detail reach, as a share of what a GPU is
@@ -1484,7 +1498,7 @@ impl Engine {
     /// is drawn. The page then asks for a frame at the animation's own pace;
     /// with nothing to move, a view at rest draws nothing.
     pub fn flowing(&self) -> bool {
-        (self.flow && (self.layers.flows() || self.raining() > 0.0)) || self.mains.running()
+        (self.flow && (self.layers.flows() || self.raining() > 0.0 || (self.layers.drawn(gwater::TABLE) && self.water.flows()))) || self.mains.running()
     }
 
     /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
@@ -1754,6 +1768,18 @@ impl Engine {
                     // (its symbol, if that was under the pointer too, is the same thing: said once)
                     out.retain(|f| !(f["layer"] == l.id.as_str() && f["feature"] == h.feature));
                     let at = out.iter().position(|f| f["px"].as_f64().is_none_or(|px| px > hit.px)).unwrap_or(out.len());
+                    out.insert(at, entry);
+                }
+            }
+            // a well, as the pipe it is: the same offer, in its own words
+            if let Some((w, at_ft, px, word, colour)) = self.water.pick(ro, rd, [fwd.x, fwd.y, fwd.z], zs, px_ft, COLUMN_REACH_PX) {
+                if let Some(l) = self.layers.list.iter().map(|l| &l.decl).find(|l| l.id.starts_with(gwater::WELLS)) {
+                    let entry = serde_json::json!({
+                        "layer": l.id, "label": l.label, "feature": w.feature, "name": w.name, "px": px, "inside": false, "props": l.props,
+                        "column": { "x": w.x, "y": w.y, "ground_ft": w.ground, "depth_ft": w.foot().map(|f| w.ground - f), "at_ft": at_ft, "class": "well", "word": word, "colour": colour },
+                    });
+                    out.retain(|f| !(f["layer"] == l.id.as_str() && f["feature"] == w.feature));
+                    let at = out.iter().position(|f| f["px"].as_f64().is_none_or(|q| q > px)).unwrap_or(out.len());
                     out.insert(at, entry);
                 }
             }
@@ -2178,6 +2204,7 @@ impl Engine {
         self.upright.rebind(&self.device, &self.globals, &self.reach);
         self.mains.rebind(&self.device, &self.globals, &self.reach);
         self.streaks.rebind(&self.device, &self.globals, &self.reach);
+        self.water.rebind(&self.device, &self.globals, &self.reach);
         self.post.resize(&self.device, self.config.width, self.config.height, &self.reach);
         self.rig.resize(DVec2::new(css_w, css_h), scale);
         self.dirty = true;
@@ -2503,13 +2530,18 @@ impl Engine {
             self.layers.stood = fenced.then(|| self.layers.find("design/gis_fence")).flatten();
             // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
             // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
-            let (holes, prisms) = self.holes.prepare(&self.device, &self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
+            // (the wells are no plain columns once the page has handed them over: they stand as pipes, with their water)
+            let pipes = self.water.has_wells();
+            let (holes, prisms) = self.holes.prepare(&self.device, &self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id) && !(pipes && id.starts_with(gwater::WELLS)));
+            let table = self.layers.find(gwater::TABLE).map_or(0.0, |i| if self.layers.list[i].on { self.layers.list[i].opacity } else { 0.0 });
+            self.water.walled = self.strip.count().is_some();
+            let (stand, tubes) = self.water.prepare(&self.queue, [w.origin.x, w.origin.y], self.layers.list.iter().any(|l| l.on && l.opacity > 0.0 && l.decl.id.starts_with(gwater::WELLS)), table, fade, ft_px);
             self.holes.ghosted = self.tilted() > 0.0 && prisms > 0;
             let tilt = self.tilted();
             let laid = self.mains.prepare(&self.queue, |l| self.layers.find(l).filter(|_| tilt > 0.0 && self.layers.drawn(l)).map(|_| layers::linear([79, 163, 247, 255])));
             self.mains.ghosted = laid > 0;
-            self.stats[18] = holes as f64;
-            self.stats[19] = (prisms * self.holes.faces()) as f64;
+            self.stats[18] = (holes + stand) as f64;
+            self.stats[19] = ((prisms + tubes) * self.holes.faces()) as f64;
             // the surface under the ground: in plan its colours lie on the ground, and as the view tilts they are on it
             let mut sunk = 0.0;
             if let Some((i, on)) = self.layers.under().map(|u| (u.0, u.2)) {
@@ -2639,6 +2671,7 @@ impl Engine {
             self.strip.draw(&mut pass);
             self.holes.draw(&mut pass);
             self.mains.draw(&mut pass);
+            self.water.draw(&mut pass);
             pass.set_pipeline(&self.sky);
             pass.set_bind_group(0, &self.sky_bind, &[]);
             pass.draw(0..3, 0..1);
@@ -2660,6 +2693,7 @@ impl Engine {
             self.layers.draw(&mut pass, ft_px, |pass| {
                 self.under.draw_ghost(pass);
                 self.mains.draw_ghost(pass);
+                self.water.draw_ghost(pass);
                 self.holes.draw_ghost(pass);
             });
             // the wire of a fence, and what stands but is thinner than a pixel can show

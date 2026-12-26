@@ -63,16 +63,18 @@ pub fn by_pile(repo: &Path) -> R<HashMap<String, Vec<(String, String)>>> {
     }).collect())
 }
 
-/// The dataset files, each as it is read, in the order of their names.
+/// The dataset files, each as it is read, in the order of their names: the investigation's own (`data/pdi`), what V2 has
+/// tidied (`data/v2`), and the current app's where neither has it.
 pub fn files(repo: &Path) -> Vec<String> {
     let list = |dir: &str| -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(repo.join(dir)) else { return Vec::new() };
         rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect()
     };
-    let own: HashSet<String> = list(DIR).into_iter().collect();
-    let mut all: Vec<String> = list("data/datasets").into_iter().chain(own.iter().cloned()).collect::<HashSet<_>>().into_iter().collect();
-    all.sort();
-    all.into_iter().map(|f| if own.contains(&f) { format!("{DIR}/{f}") } else { format!("data/datasets/{f}") }).collect()
+    let mut at: std::collections::BTreeMap<String, &str> = Default::default();
+    for dir in ["data/datasets", "data/v2", DIR] {
+        at.extend(list(dir).into_iter().map(|f| (f, dir)));
+    }
+    at.into_iter().map(|(f, dir)| format!("{dir}/{f}")).collect()
 }
 
 /// One section of the source as the pack carries it.
@@ -217,7 +219,7 @@ mod tests {
         }
         let f = files(&r);
         assert!(f.contains(&"data/pdi/ds_testpits2025.json".into()) && !f.contains(&"data/datasets/ds_testpits2025.json".into()));
-        assert!(f.contains(&"data/datasets/ds_wells.json".into()) && f.contains(&"data/pdi/ds_neba.json".into()));
+        assert!(f.contains(&"data/v2/ds_wells.json".into()) && f.contains(&"data/pdi/ds_neba.json".into()));
         // (in the order of the files' names, wherever each is)
         let names: Vec<&str> = f.iter().map(|p| p.rsplit('/').next().unwrap()).collect();
         assert!(names.windows(2).all(|w| w[0] < w[1]), "{names:?}");
