@@ -160,6 +160,7 @@ struct SourceUniform {
     pool: [f32; 4],
     cov: [f32; 4],
     land: [f32; 4],
+    roads: [f32; 4],
 }
 
 /// One streamed ground and its picture: the survey, or the country around it.
@@ -195,6 +196,8 @@ struct World {
     /// What the ground is (the land cover's kinds) and the rectangle it is known over, once it has come: it is asked for
     /// when the eye is close enough for it to matter, to what grows there and to the ground's own grain.
     land: (wgpu::Texture, Option<([f64; 4], [u32; 2])>),
+    /// Which way the roads run and where the map of it begins, once it has come: asked for when the land cover is.
+    roads: (wgpu::Texture, Option<[f64; 2]>),
     /// Where the survey has ground, for the country to tuck under.
     cover: wgpu::Texture,
     cover_at: Option<([f64; 2], [f64; 2])>,
@@ -212,6 +215,8 @@ struct World {
 /// The land cover's layer, and its grid in the pack.
 const COVER_LAYER: &str = "framework/cover";
 const COVER_CHUNK: &str = "r/cover";
+/// Which way the roads run (`sbmm_core::roads`).
+const ROADS_CHUNK: &str = "r/roads";
 
 /// The storm pipes' chunk, and the layers they are of.
 const PIPES_CHUNK: &str = "c/pipes";
@@ -332,10 +337,9 @@ pub struct Engine {
     forest: trees::Forest,
     /// The buildings.
     built: solids::Built,
-    /// The fences and the power poles; and the trees' table as it came, with whether the trees that are poles are out of
-    /// what is drawn of it.
+    /// The fences; the power poles and their wires.
     upright: standing::Standing,
-    tree_table: Option<(Vec<u8>, (bool, Option<String>))>,
+    tree_table: Option<(Vec<u8>, Option<String>)>,
     /// Grass and stones close to the eye; and the wind that moves them and the trees.
     meadow: meadow::Meadow,
     wind: Wind,
@@ -421,26 +425,22 @@ impl Engine {
         (if self.under.through > 0.0 { 0 } else { self.forest.shown() * 2 }) + self.built.count().unwrap_or(0) + of(FENCES, posts) * 100_003 + of(POLES, poles) * 1_000_003
     }
 
-    /// Trees that do not stand in what is shown. Most of the power poles are in the lidar's trees as well
-    /// (`Poles::known`): while the poles are shown, those trees are not. And inside the limit of a cap whose surface is
-    /// shown there are none: it is cleared before anything is placed. The table is laid out again when either changes,
-    /// and not otherwise.
+    /// Trees that do not stand in what is shown: inside the limit of a cap whose surface is shown there are none, for it
+    /// is cleared before anything is placed. The table is laid out again when that changes, and not otherwise.
     fn trees_that_stand(&mut self) {
-        let poles = self.layers.solid(POLES).is_some_and(|t| t.2) && self.upright.count().1.is_some();
         let cap = self.layers.sheet().is_some_and(|s| s.2).then(|| self.cap.cleared()).flatten();
-        let want = (poles, cap.as_ref().map(|c| c.0.clone()));
+        let want = cap.as_ref().map(|c| c.0.clone());
         let Some((bytes, out)) = self.tree_table.as_mut().filter(|t| t.1 != want) else { return };
         let Some(w) = self.world.as_ref() else { return };
         let origin = [w.origin.x, w.origin.y];
-        let less = (poles || cap.is_some()).then(|| {
-            let known = if poles { self.upright.known() } else { Default::default() };
+        let less = cap.and_then(|c| {
             let mut t = sbmm_core::trees::Trees::from_bytes(bytes).ok()?;
-            t.list.retain(|t| !known.contains(&t.id) && cap.as_ref().is_none_or(|c| !sbmm_core::ponds::inside(std::slice::from_ref(&c.1), t.x, t.y)));
+            t.list.retain(|t| !sbmm_core::ponds::inside(std::slice::from_ref(&c.1), t.x, t.y));
             t.to_bytes(origin).ok()
         });
         *out = want;
         // (what was read once reads again: were it not to, the table stays as it is)
-        let _ = self.forest.put(&self.device, &self.queue, less.flatten().as_deref().unwrap_or(bytes), origin);
+        let _ = self.forest.put(&self.device, &self.queue, less.as_deref().unwrap_or(bytes), origin);
     }
 
     /// Is the light another than the photograph's, on a ground that wears the photograph? Then shadows are cast:
@@ -538,7 +538,7 @@ impl Engine {
         let mut post = post::Post::new(&device, &adapter, format);
         post.resize(&device, config.width, config.height, &reach);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("source.wgsl"), include_str!("past.wgsl"), include_str!("terrain.wgsl")).into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("source.wgsl"), include_str!("past.wgsl"), include_str!("roads.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -567,6 +567,7 @@ impl Engine {
                 tex(6, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 tex(7, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
                 tex(8, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                tex(9, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         // the model under the ground: a block of colour, in a group of its own so that one arriving re-binds nothing else
@@ -687,7 +688,6 @@ impl Engine {
             forest,
             built,
             upright,
-            tree_table: None,
             meadow,
             wind: Wind::default(),
             strip,
@@ -695,6 +695,7 @@ impl Engine {
             holes,
             mains,
             streaks,
+            tree_table: None,
             storm: 0.0,
             under,
             cap,
@@ -835,6 +836,8 @@ impl Engine {
         // no land cover until it comes: one cell that is nothing
         let land = meadow::grid(&self.device, "land cover", 1, 1, wgpu::TextureFormat::R8Uint);
         meadow::write(&self.queue, &land, &[0], 1, 1, 1);
+        let roads = meadow::grid(&self.device, "roads", 1, 1, wgpu::TextureFormat::Rgba8Uint);
+        meadow::write(&self.queue, &roads, &[0; 4], 1, 1, 4);
 
         let mut sources = Vec::new();
         for (heights_name, images_name, around, hl, il, pin) in [("h", "ortho", false, HEIGHT_LAYERS, IMAGE_LAYERS, PIN_Z), ("w", "world", true, AROUND_HEIGHT_LAYERS, AROUND_IMAGE_LAYERS, AROUND_PIN_Z)] {
@@ -845,7 +848,7 @@ impl Engine {
                 return Err(JsValue::from_str("the pack has no survey layers"));
             };
             let water = m.layers[heights_name].water.unwrap_or(-1.0e9);
-            sources.push(self.make_source(heights_name, images_name, around, water, hi, ii, hl, il, pin, &cover, &ponds, &land));
+            sources.push(self.make_source(heights_name, images_name, around, water, hi, ii, hl, il, pin, &cover, &ponds, [&land, &roads]));
         }
 
         // open on the whole survey, in plan; the camera may go as far as the ground does
@@ -864,12 +867,12 @@ impl Engine {
         }
         self.past.set_manifest(&m, self.device.limits().max_texture_array_layers);
         self.dirty = true;
-        self.world = Some(World { origin, sources, ponds, land: (land, None), cover, cover_at: None, still, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
+        self.world = Some(World { origin, sources, ponds, land: (land, None), roads: (roads, None), cover, cover_at: None, still, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make_source(&self, heights_name: &str, images_name: &str, around: bool, water: f32, hi: TileIndex, ii: TileIndex, height_layers: u32, image_layers: u32, pin: i32, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: &wgpu::Texture) -> Source {
+    fn make_source(&self, heights_name: &str, images_name: &str, around: bool, water: f32, hi: TileIndex, ii: TileIndex, height_layers: u32, image_layers: u32, pin: i32, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: [&wgpu::Texture; 2]) -> Source {
         let array = |label, format, side, layers, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -941,7 +944,7 @@ impl Engine {
 
     /// One ground's bindings (`source.wgsl`).
     #[allow(clippy::too_many_arguments)]
-    fn bind_source(&self, heights: &wgpu::Texture, images: &wgpu::Texture, table: &wgpu::Texture, uniform: &wgpu::Buffer, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: &wgpu::Texture) -> wgpu::BindGroup {
+    fn bind_source(&self, heights: &wgpu::Texture, images: &wgpu::Texture, table: &wgpu::Texture, uniform: &wgpu::Buffer, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: [&wgpu::Texture; 2]) -> wgpu::BindGroup {
         let view = |t: &wgpu::Texture, d| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d), ..Default::default() });
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain"),
@@ -955,7 +958,8 @@ impl Engine {
                 wgpu::BindGroupEntry { binding: 5, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view(cover, wgpu::TextureViewDimension::D2)) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&view(ponds, wgpu::TextureViewDimension::D2)) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&view(land, wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&view(land[0], wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&view(land[1], wgpu::TextureViewDimension::D2)) },
             ],
         })
     }
@@ -969,10 +973,29 @@ impl Engine {
             meadow::write(&self.queue, &t, steps, size[0], size[1], 1);
             w.land = (t, Some((rect, size)));
             for s in w.sources.iter_mut() {
-                s.bind = self.bind_source(&s.heights, &s.images, &s.table, &s.uniform, &w.cover, &w.ponds, &w.land.0);
+                s.bind = self.bind_source(&s.heights, &s.images, &s.table, &s.uniform, &w.cover, &w.ponds, [&w.land.0, &w.roads.0]);
             }
         }
         self.world = Some(w);
+    }
+
+    /// Which way the roads run has come.
+    fn put_roads(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let r = sbmm_core::roads::Roads::from_bytes(bytes).map_err(|e| format!("roads: {e}"))?;
+        let most = self.device.limits().max_texture_dimension_2d;
+        let Some(mut w) = self.world.take() else { return Ok(()) };
+        // (a renderer with no room for the map has the ground without it: what is asked for once is not asked for again)
+        w.roads.1 = Some(r.at);
+        if r.w as u32 <= most && r.h as u32 <= most && r.w * r.h > 0 {
+            let t = meadow::grid(&self.device, "roads", r.w as u32, r.h as u32, wgpu::TextureFormat::Rgba8Uint);
+            meadow::write(&self.queue, &t, bytemuck::cast_slice(&r.nodes), r.w as u32, r.h as u32, 4);
+            w.roads.0 = t;
+            for s in w.sources.iter_mut() {
+                s.bind = self.bind_source(&s.heights, &s.images, &s.table, &s.uniform, &w.cover, &w.ponds, [&w.land.0, &w.roads.0]);
+            }
+        }
+        self.world = Some(w);
+        Ok(())
     }
 
     /// A height chunk of layer `name` has arrived. False when there is no room for it this frame.
@@ -1058,17 +1081,17 @@ impl Engine {
         if key == FENCES || key == POLES {
             let put = if key == FENCES { self.upright.put_fences(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) } else { self.upright.put_poles(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) };
             put.map_err(js_err)?;
-            self.trees_that_stand();
             self.dirty = true;
             return Ok(true);
         }
         if self.layers.solid(BUILDINGS).is_some_and(|t| t.1 == key) {
             self.built.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            self.upright.put_feet(&self.device, &self.queue, &self.built.feet([w.origin.x, w.origin.y]));
             return Ok(true);
         }
         if self.layers.trees().is_some_and(|t| t.1 == key) {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
-            self.tree_table = Some((bytes.to_vec(), (false, None)));
+            self.tree_table = Some((bytes.to_vec(), None));
             self.trees_that_stand();
             return Ok(true);
         }
@@ -1088,6 +1111,10 @@ impl Engine {
         }
         if self.layers.under().is_some_and(|u| u.1 == key) {
             self.under.put(bytes).map_err(js_err)?;
+            return Ok(true);
+        }
+        if key == ROADS_CHUNK {
+            self.put_roads(bytes).map_err(js_err)?;
             return Ok(true);
         }
         if key == COVER_CHUNK && w.land.1.is_none() {
@@ -1670,12 +1697,27 @@ impl Engine {
         // (a pole is thin: a few pixels beside it is on it)
         let px = 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
         if let Some((layer, _, true)) = self.layers.solid(POLES) {
-            if let Some((i, at, p)) = self.upright.pick_pole(ro, rd, zs, far, px * 4.0 * self.finger) {
+            if let Some((what, at, all)) = self.upright.pick_pole(ro, rd, zs, far, px * 4.0 * self.finger) {
+                use sbmm_core::standing::{Hung, FROM_SITE_LIDAR, FROM_USGS_LIDAR};
                 let l = &self.layers.list[layer].decl;
-                standing.push((at, serde_json::json!({
-                    "layer": l.id, "label": l.label, "feature": i, "name": "Power pole", "px": null, "inside": true, "props": null,
-                    "pole": { "x": p.p[0], "y": p.p[1], "ground_ft": p.p[2], "height_ft": sbmm_core::standing::POLE_FT },
-                })));
+                standing.push((at, match what {
+                    Hung::Pole(i) => {
+                        let p = &all.list[i];
+                        let from = match p.from { FROM_SITE_LIDAR => Some("site"), FROM_USGS_LIDAR => Some("usgs"), _ => None };
+                        serde_json::json!({
+                            "layer": l.id, "label": l.label, "feature": i, "name": "Power pole", "px": null, "inside": true, "props": null,
+                            "pole": { "x": p.p[0], "y": p.p[1], "ground_ft": p.p[2], "height_ft": p.h, "from": from },
+                        })
+                    }
+                    Hung::Wire(i, along) => {
+                        let (q, p) = (&all.wires[i], all.wires[i].at(along));
+                        let ends = q.poles.map(|k| all.list[k as usize].p);
+                        serde_json::json!({
+                            "layer": l.id, "label": l.label, "feature": all.list.len() + i, "name": "Wire", "px": null, "inside": true, "props": null,
+                            "wire": { "x": p[0], "y": p[1], "ground_ft": Sure(&w.sources).height(p[0], p[1]), "elev_ft": p[2], "span_ft": (ends[1][0] - ends[0][0]).hypot(ends[1][1] - ends[0][1]), "sag_ft": q.down, "seen": q.seen, "off_ft": q.rms, "band_ft": q.band },
+                        })
+                    }
+                }));
             }
         }
         standing.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2334,6 +2376,7 @@ impl Engine {
                         let a = rel([r[0], r[3]]);
                         [a[0], a[1], (n[0] as f64 / (r[2] - r[0])) as f32, (n[1] as f64 / (r[3] - r[1])) as f32]
                     }),
+                    roads: w.roads.1.filter(|_| !s.around).map_or([0.0; 4], |at| { let a = rel(at); [a[0], a[1], (1.0 / sbmm_core::roads::CELL_FT) as f32, 0.0] }),
                 };
                 self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -2376,10 +2419,12 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
-            // the land cover, once the eye is close enough to the ground for something to grow there
-            if w.land.1.is_none() && self.wear == 0 && (life > 0.0 || (self.aniso > 1.5 && self.rig.cam.range < 1500.0 && self.rig.cam.elevation < 1.4)) {
-                if let Some(file) = w.names.get(COVER_CHUNK) {
-                    w.wanted.push(format!("{COVER_CHUNK} {file}"));
+            // the land cover, once the eye is close enough to the ground for something to grow there; and which way the roads run
+            if self.wear == 0 && (life > 0.0 || (self.aniso > 1.5 && self.rig.cam.range < 1500.0 && self.rig.cam.elevation < 1.4)) {
+                for (key, here) in [(COVER_CHUNK, w.land.1.is_some()), (ROADS_CHUNK, w.roads.1.is_some())] {
+                    if let Some(file) = w.names.get(key).filter(|_| !here) {
+                        w.wanted.push(format!("{key} {file}"));
+                    }
                 }
             }
             // the trees' table, once their layer is on
@@ -2451,6 +2496,7 @@ impl Engine {
             self.built.shown = on(BUILDINGS);
             self.upright.poles_shown = on(POLES);
             self.upright.fences_shown = on(FENCES);
+            self.upright.feet_shown = self.built.shown;
             // (a fence that stands is not drawn a second time as a line at its own foot)
             let fenced = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
             self.layers.stood = fenced.then(|| self.layers.find("design/gis_fence")).flatten();

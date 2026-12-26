@@ -1439,9 +1439,22 @@ along a strip or held side by side. What is shown is always said, on the view an
 picture taken of it; nothing of them is fetched until the strip is opened.
 
 **Fences and poles stand** (`standing.rs`) where EA has them. How tall they are is not
-surveyed and is a common one of their kind. A thing thinner than a pixel is drawn as the
+surveyed: a fence has a common height, a pole the one the lidar has of it (66 of 86) or
+the common 34 ft, and each card says which. A thing thinner than a pixel is drawn as the
 share of the pixel it covers, so a chain-link fence is there from a mile and does not
-crawl.
+crawl. **Wires, and trees that were none.** EA drew no conductors, but the site's lidar
+of January 2024 saw them: in its canopy model the way between two poles is a ridge a few
+feet wide on one sag. A wire is drawn only where the model's tops lie on such a sag from
+pole to pole: 16 spans, 3,609 ft, at the heights measured. `--verify` looks for the same
+along every way moved 15, 20 and 25 ft aside and wants nothing. The tree table had taken
+53 poles and 77 pieces of wire for trees; they are left out of V2's pack, which has
+24,168 trees and says so.
+
+**Roads** have their own grain from beside them: asphalt with its stones, thin cracks and
+an edge where EA drew one; gravel with loose stones and ruts that run its way. An 8-ft
+map made from EA's edges says which way each road runs. Nothing the photograph could show
+is added, a road is no lighter or darker for it, and it is gone in plan and from far. The
+ground at the foot of a wall is softly darker.
 
 **What is in the ground.** The 2025 investigation's soil results, EA's mine-area soil
 (2022–23) and EPA's northwest pile (2009) are here by depth, every metal with its own
@@ -1454,6 +1467,10 @@ is kriged from 111 places with the ground's height over its surroundings as drif
 cubic yards over 190 acres, planning-level, and a base for an area's volume. Other
 people's land is kept out by an allow-list of names and by position. Still to come:
 paste pH, acid-base and XRF by depth; positions for the 1991–2001 waste-rock samples.
+
+**Every shader is checked before a browser sees it** (`sbmm-core/tests/shaders.rs`): each
+module the engine makes is put together as it puts it, read, checked and turned into what
+WebGL2 is given, and no fragment may read more than the sixteen textures WebGL2 promises.
 
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same

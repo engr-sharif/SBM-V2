@@ -511,7 +511,9 @@ for (const mode of modes) {
         // (read finely once first: the finer pictures that asks for are then in memory for every shot, and no shot differs by them)
         E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
         E.set_anisotropy(1); SBV2.kick(); await wait(300); await SBV2.settled(60000);
-        const bare = shot(), none = q().grown;
+        // (a picture that comes out twice: a machine that is late with the photograph is waited for)
+        const sure = async () => { let last = shot(); for (let k = 0; k < 6; k++) { await wait(1500); await SBV2.settled(60000); const now = shot(); if (differ(last, now) === 0) break; last = now; } return last; };
+        const bare = await sure(), none = q().grown;
         // the grain is the photograph's own light: finer, and no lighter
         E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
         const nap = shot(); E.set_anisotropy(1);
@@ -530,12 +532,21 @@ for (const mode of modes) {
         G.set("photo", false);
         E.fly(6374058, 2130278, 0, 90, 300, 0); SBV2.kick(); await SBV2.settled(60000);
         const mapOn = shot(), plan = q().grown; G.setGrass(false); const map = differ(mapOn, shot());
+        // and a road from beside it: a paved street and a gravel haul road, each with its own look, and as light as the photograph has it
+        const roads = [];
+        for (const at of [[6370710, 2129880, 28, 9, 30, 0], [6371272, 2128330, 5, 9, 45, 0]]) {
+          E.set_anisotropy(1); E.fly(...at); SBV2.kick(); await SBV2.settled(60000); const flat = shot();
+          E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000); const own = shot();
+          roads.push([differ(flat, own), +(mean(own) / mean(flat)).toFixed(3)]);
+        }
+        E.set_anisotropy(1);
         G.setGrass(was.grass); G.setFlow(was.flow);
         E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
-        return { none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
+        return { roads, none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
       });
       check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.1 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
       check(mode, "the ground's own grain comes back where the photograph has run out, and makes it no lighter or darker", life.nap > 0.1 && Math.abs(life.napLight - 1) < 0.03 && life.back === 0, `${life.nap} of the view, ${life.napLight} of its light`);
+      check(mode, "a paved street and a gravel road have a road's own grain from beside them, and are no lighter or darker for it", life.roads.every(r => r[0] > 0.05 && Math.abs(r[1] - 1) < 0.03), life.roads.map(r => `${r[0]} of the view, ${r[1]} of its light`).join("; "));
       check(mode, "the wind stirs while the view is in use and dies down; a view with grass on it rests", life.up > 0 && life.dies && life.still === 0 && life.rest === 0, `up to ${life.up}; ${life.rest} frames at rest; ${life.still} changed`);
     }
     // it is one edit: undone and redone like any other, and kept between visits
@@ -3786,18 +3797,18 @@ for (const mode of modes) {
       }, [FE, PO]);
       check(mode, "the fences and the power poles stand once the view is tilted, in plan the photograph is left alone, and off they leave nothing behind", up.first.every(f => f && f[0] && f[1] === 1) && up.n[0] === 5058 && up.n[1] === 86 && up.fence > 0.01 && up.pole > 0.0005 && up.again === 0 && up.plan === 0, JSON.stringify(up));
       check(mode, "a fence that stands is not drawn again as a line at its own foot", up.doubled === 0 && up.line > 0.0005, `with EA's line on as well ${(up.doubled * 100).toFixed(2)} % changed; the line alone ${(up.line * 100).toFixed(2)} %`);
-      // the trees that are poles: not drawn as trees while the poles stand, the whole table when they do not
-      const twins = await S(async id => { const E = SBV2.engine, n = () => JSON.parse(E.layers()).layers.find(l => l.id === "base/trees").trees; E.set_layer("base/trees", true, 1); for (let k = 0; k < 400 && n() < 0; k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); } const on = n(); E.set_layer(id, false, 1); const off = n(); E.set_layer(id, true, 1); E.set_layer("base/trees", false, 1); SBV2.kick(); return [on, off]; }, PO);
-      check(mode, "the lidar's trees that are power poles are not drawn as trees while the poles stand, and are the table's again when they do not", twins[1] === 24298 && twins[0] === 24298 - 53, twins.join(" of "));
+      // what the lidar's canopy took for trees and is poles, and wires between them, is not in the table, whether they stand or not
+      const twins = await S(async id => { const E = SBV2.engine, n = () => JSON.parse(E.layers()).layers.find(l => l.id === "base/trees").trees; E.set_layer("base/trees", true, 1); for (let k = 0; k < 400 && n() < 0; k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); } const on = n(); E.set_layer(id, false, 1); const off = n(); E.set_layer(id, true, 1); E.set_layer("base/trees", false, 1); SBV2.kick(); return [on, off, JSON.parse(E.layers()).layers.find(l => l.id === "base/trees").provenance ?? ""]; }, PO);
+      check(mode, "the trees are the table's less what is a power pole or a wire between two, and say how many that was", twins[0] === 24298 - 53 - 77 && twins[1] === twins[0] && /130 .*53 are power poles and 77 the wires/.test(twins[2]), twins.join(" · "));
       // pointed at, and carded
       const hits = await S(async () => {
         const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(), W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
         SBV2.kick(); await SBV2.settled(60000);
         const find = k => { for (let j = 0.15; j < 0.85; j += 0.01) for (let i = 0.28; i < 0.95; i += 0.004) { const x = i * W, y = j * H, f = JSON.parse(E.pick_features(x, y)); if (f[k === "fence" ? f.length - 1 : 0]?.[k] && (k === "fence" || f.length === 1 || !f[1].pole) && document.elementFromPoint(r.left + x, r.top + y) === SBV2.canvas) return { at: [r.left + x, r.top + y], f: f.find(o => o[k]), n: f.length }; } return null; };
-        return { fence: find("fence"), pole: find("pole") };
+        return { fence: find("fence"), pole: find("pole"), wire: find("wire") };
       });
       const cards = {};
-      for (const k of ["fence", "pole"]) {
+      for (const k of ["fence", "pole", "wire"]) {
         if (!hits[k]) continue;
         await page.mouse.click(hits[k].at[0], hits[k].at[1]);
         await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dt").length > 0, null, { timeout: 30000 }).catch(() => {});
@@ -3807,10 +3818,11 @@ for (const mode of modes) {
           const out = { head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" };
           document.querySelector("#card .close")?.click();
           return out;
-        }, k === "fence" ? "Fence" : "Power pole");
+        }, { fence: "Fence", pole: "Power pole", wire: "Wire" }[k]);
       }
-      const F = cards.fence, Q = cards.pole;
-      check(mode, "a fence and a power pole are pointed at as they stand; each card says where it is EA's and what about it is only typical", !!F && F.head.startsWith("Fence") && F.rows["Height"] === "4.5 ft · typical" && /^[\d,]+ ft$/.test(F.rows["This line"] ?? "") && /ft$/.test(F.rows["Ground"] ?? "") && /typical, not surveyed/.test(F.note) && !!Q && Q.head.startsWith("Power pole") && Q.rows["Height"] === "34 ft · typical" && /typical, not surveyed/.test(Q.note) && /no conductors/.test(Q.note), JSON.stringify({ hits, cards }));
+      const F = cards.fence, Q = cards.pole, V = cards.wire;
+      check(mode, "a fence and a power pole are pointed at as they stand; each card says where it is EA's, what the lidar has of it and what about it is only typical", !!F && F.head.startsWith("Fence") && F.rows["Height"] === "4.5 ft · typical" && /^[\d,]+ ft$/.test(F.rows["This line"] ?? "") && /ft$/.test(F.rows["Ground"] ?? "") && /typical, not surveyed/.test(F.note) && !!Q && Q.head.startsWith("Power pole") && /^4\d ft · lidar$/.test(Q.rows["Height"]) && /site lidar, January 2024 · crossarm typical/.test(Q.note), JSON.stringify({ hits, cards }));
+      check(mode, "a wire hangs where the lidar saw one: pointed at, it says so and how high and how far, and is not called EA's", !!V && V.head.startsWith("Wire") && /^\d+ ft$/.test(V.rows["Over the ground here"] ?? "") && parseFloat(V.rows["Over the ground here"]) > 25 && /^\d+\.\d ft$/.test(V.rows["Sag"] ?? "") && /% of the span$/.test(V.rows["Seen over"] ?? "") && /seen by the site lidar, January 2024 · not in EA's CAD/.test(V.note), JSON.stringify({ hit: hits.wire, card: V }));
       await S(async w => { const E = SBV2.engine; for (const id in w.on) if (w.on[id] !== undefined) E.set_layer(id, w.on[id], 1); E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); }, wasUp);
     }
     // ---- how the view is drawn: silhouettes smoothed, a view at rest gathered from several of itself and then left

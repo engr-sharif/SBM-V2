@@ -82,6 +82,11 @@ impl Built {
         s.pick(o, d, z_scale, far).map(|(i, at)| (i, at, &s.things[i]))
     }
 
+    /// Where its walls come to the ground (`Solids::feet`).
+    pub fn feet(&self, origin: [f64; 2]) -> Vec<[f32; 8]> {
+        self.solids.as_ref().map_or(Vec::new(), |s| s.feet(origin))
+    }
+
     /// How many triangles; `None` until the mesh has arrived.
     pub fn count(&self) -> Option<usize> {
         self.mesh.as_ref().map(|m| m.2 as usize / 3)

@@ -11,6 +11,7 @@ struct Source {
     pool: vec4<f32>, // where the map of them lies: xy = its corner node, relative to the view's origin; z = 1 / its cell
     cov: vec4<f32>,  // xy = the coverage map's south-west node, relative to the view's origin; zw = 1 / its size in feet
     land: vec4<f32>, // where the land cover lies: xy = its north-west corner, relative to the view's origin; zw = 1 / the feet a cell is across and down (0 = it has not come, or this is not its ground)
+    roads: vec4<f32>, // where the map of the roads lies: xy = its first node (south-west), relative to the view's origin; z = 1 / its cell (0 = the same)
 }
 
 @group(0) @binding(1) var H: texture_2d_array<u32>;
@@ -22,6 +23,7 @@ struct Source {
 @group(0) @binding(7) var W: texture_2d<u32>;   // which body of still water a place is in or beside, 0 = none
 
 @group(0) @binding(8) var Q: texture_2d<u32>;   // the land cover's kinds, the north row first (sbmm-pack/src/rain.rs), 0 = none
+@group(0) @binding(9) var WAYS: texture_2d<u32>;   // which way the roads run (sbmm-core/src/roads.rs), the south row first
 
 const PAVED: u32 = 2u;
 const ROOF: u32 = 3u;
