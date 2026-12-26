@@ -2,14 +2,14 @@
 //! (`js/compute.js`, pure JavaScript, no WASM core) and through this crate,
 //! compared value by value.
 //!
-//! The JavaScript half is produced outside the crate by a node script that
+//! The JavaScript half is `tests/support/compute_ref.mjs`, a node script that
 //! loads `js/compute.js` the way `test/kernels.mjs` loads it
 //! (`vm.runInThisContext`), builds each job the way that harness builds it,
 //! and writes every output as JSON (NaN as null). Point `SBMM_JS_REF` at that
 //! file and run
 //!
 //! ```text
-//! SBMM_JS_REF=/path/to/js_ref.json cargo test -p sbmm-kernels --test js_identity -- --ignored --nocapture
+//! SBMM_JS_REF=/path/to/compute_ref.json cargo test -p sbmm-kernels --test js_identity -- --ignored --nocapture
 //! ```
 //!
 //! The file's shape is documented by the readers below. Expectation: bit
@@ -107,7 +107,7 @@ fn cmp_flow(name: &str, r: &FlowResult, js: &Value, ids: &[String]) -> bool {
 }
 
 #[test]
-#[ignore = "needs SBMM_JS_REF: the JavaScript reference's outputs, written by a node script"]
+#[ignore = "needs SBMM_JS_REF: the JavaScript reference's outputs, of tests/support/compute_ref.mjs"]
 fn javascript_reference_identity() {
     let Some(js) = reference() else { panic!("set SBMM_JS_REF to the reference JSON") };
     let mut ok = true;

@@ -15,16 +15,20 @@
 #             fingers; then its shaders as a WebGPU browser reads them
 #   file      the portable build, opened from the disk
 #
+# Beside them, `identity` runs every analysis of V2 against the current app's
+# own code (v2/identity.sh): both sides do the jobs the cards do, and any value
+# that differs fails.
+#
 # The portable build — a folder that opens by double-clicking index.html — is
 # uploaded as the artifact `sbmm-v2-portable`.
 name: v2
 
 on:
   pull_request:
-    paths: ["v2/**", "data/world/**", ".github/workflows/v2.yml"]
+    paths: ["v2/**", "data/**", "js/**", "vendor/d3-delaunay.min.js", "test/lib/**", "test/fixtures/**", ".github/workflows/v2.yml"]
   push:
     branches: [main]
-    paths: ["v2/**", "data/world/**", ".github/workflows/v2.yml"]
+    paths: ["v2/**", "data/**", "js/**", "vendor/d3-delaunay.min.js", "test/lib/**", "test/fixtures/**", ".github/workflows/v2.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -98,6 +102,34 @@ jobs:
           path: v2/app/dist/portable
           retention-days: 14
           if-no-files-found: ignore
+
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            v2/target
+          key: v2-identity-${{ runner.os }}-${{ hashFiles('v2/Cargo.lock') }}
+          restore-keys: v2-identity-${{ runner.os }}-
+      - name: Data pack
+        run: cargo run --release -p sbmm-pack -- .. pack "$(git log -1 --format=%cs)"
+      - name: The analyses, against the current app's own code
+        run: ./identity.sh
 
   browser:
     needs: v2
