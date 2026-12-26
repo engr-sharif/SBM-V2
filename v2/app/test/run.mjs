@@ -49,7 +49,16 @@ const ARGS = {
 const modes = (process.argv[2] || "webgpu,gl,file").split(",");
 let failed = 0;
 const table = {};
-const check = (mode, name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} [${mode}] ${name}${detail ? "  " + detail : ""}`); };
+// a step that waits for something that never comes would otherwise use up the whole job and say nothing: with no check for
+// this long (the longest step of a slow machine is under three minutes), the suite says after which one it stopped, and stops
+const STUCK_MS = 12 * 60e3;
+let said = Date.now(), last = "the start";
+setInterval(() => { if (Date.now() - said > STUCK_MS) { console.log(`FAIL nothing for ${STUCK_MS / 60e3} minutes after: ${last}`); process.exit(1); } }, 15e3).unref();
+/** What is being waited for now, for when it never comes. */
+const doing = t => { last = `${last.split(" · then: ")[0]} · then: ${t}`; };
+/** Where a download was saved; one that never ends is an error, not a wait. */
+const savedAt = d => Promise.race([d.path(), new Promise((_, no) => setTimeout(() => no(new Error(`the download ${d.suggestedFilename()} never finished`)), 90e3).unref())]);
+const check = (mode, name, ok, detail = "") => { said = Date.now(); last = name; if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} [${mode}] ${name}${detail ? "  " + detail : ""}`); };
 const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
 
 for (const mode of modes) {
@@ -3080,7 +3089,7 @@ for (const mode of modes) {
         return { n, want, all, tall, row: document.querySelector('#layers .row[data-layer="base/trees"] em').textContent, said: document.querySelector("#layers .trees output").textContent, forms: document.querySelector("#layers .trees .forms").textContent, kept: localStorage.getItem("sbv2.trees.v1") };
       });
       const [lxDl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.click("#layers .trees .here")]);
-      const lxCsv = fs.readFileSync(await lxDl.path(), "utf8").trim().split(/\r?\n/);
+      const lxCsv = fs.readFileSync(await savedAt(lxDl), "utf8").trim().split(/\r?\n/);
       const lxHead = lxCsv[0].split(","), lxCells = lxCsv.slice(1).map(l => l.match(/("[^"]*"|[^,]*)(,|$)/g).map(c => c.replace(/,$/, "").replace(/"/g, "")));
       const lxSum = lxTrees.want.reduce((a, b) => a + b, 0), lxBy = f => lxCells.filter(c => c[5] === f).length, lxN = v => v.toLocaleString("en-US");
       // a tree under it is not there for the pointer either; every tree again, and it is
@@ -3886,11 +3895,17 @@ for (const mode of modes) {
       // ---- a project layer out as a file: the piles, by the strip's GeoJSON button (a download) and as a drawing
       const PILES = "framework/piles";
       const pl = await S(id => { const l = JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id); SBV2.engine.set_layer(id, true, 1); SBV2.kick(); return { on: l.on, label: l.label.replace(/\s*\(\d+\)$/, "") }; }, PILES);
+      doing("the piles' geometry");
       await page.waitForFunction(id => JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id)?.loaded, PILES, { timeout: 60000 });
+      doing("the panel drawn again");
       await S(() => SBV2.tools.touched());
+      doing("the row's more button");
       await page.locator("#layers label.row", { hasText: pl.label }).first().locator("button.more").click();
+      doing("the GeoJSON download");
       const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.locator(`#layers .lout[data-layer="${PILES}"] button`, { hasText: "GeoJSON" }).click()]);
-      const gj = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+      doing("the download saved");
+      const gj = JSON.parse(fs.readFileSync(await savedAt(dl), "utf8"));
+      doing("the layer as a drawing and in WGS84");
       const out = await S(async id => { const l = JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id); const d = await SBV2.layerText(id, "dxf"); const w = await SBV2.layerText(id, "geojson"); return { n: l.features, dxf: d.text, dname: d.name, w: JSON.parse(w.text || "{}") }; }, PILES);
       const polys = (out.dxf.match(/\r\nPOLYLINE\r\n/g) || []).length;
       check(mode, "a project layer leaves as a file: GeoJSON in State Plane feet with every feature's attributes, the same in WGS84, and a drawing with its features as polylines", dl.suggestedFilename().endsWith("_stateplane_6418.geojson") && gj.type === "FeatureCollection" && gj.features.length === out.n && gj.crs?.properties.name.endsWith("6418") && gj.features[0].properties.layer && Object.keys(gj.features[0].properties).length > 3 && gj.features[0].geometry.coordinates.flat(3)[0] > 6.36e6 && out.w.features?.length === out.n && out.w.features[0].geometry.coordinates.flat(3)[0] < -122 && /AC1009/.test(out.dxf) && polys >= out.n && out.dname.endsWith("_stateplane.dxf"), `${out.n} features, ${polys} polylines, ${dl.suggestedFilename()}`);
