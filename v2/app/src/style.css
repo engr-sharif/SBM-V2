@@ -1082,3 +1082,95 @@ body.touch #palette li > kbd { display: none; }
 #keys .other { margin: 12px 0 2px; font-size: 12.5px; }
 #keys .other a { color: var(--accent); text-decoration: none; }
 #keys .other a:hover { text-decoration: underline; }
+
+/* ---- the layers panel as a tool: presets, the way back, the order of the rows, the trees' inventory ----
+   (presets.ts, layerrow.ts, roworder.ts, treeinv.ts) Quiet until asked for: one word beside the panel's name; a line
+   under it only while the layers are not the usual ones; a row's second line only when its strip is open. */
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#layers > header .sets { border: 1px solid var(--line); background: none; color: var(--dim); border-radius: 99px; padding: 2px 9px; font: 400 11.5px/1.3 var(--sans); cursor: pointer; }
+#layers > header .sets:hover, #layers > header .sets[aria-expanded="true"] { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+#layers .stand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 11px; line-height: 1.35; color: var(--dim); }
+#layers .stand[hidden], #layers .setbox[hidden] { display: none; }
+#layers .stand span { flex: 0 1 auto; }
+#layers .stand button, #layers .order button { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; }
+#layers .stand button:hover, #layers .order button:hover { text-decoration-color: currentColor; }
+#layers .setbox { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 9px; border-bottom: 1px solid var(--line); }
+#layers .setbox .chip { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.3 var(--sans); cursor: pointer; }
+#layers .setbox .chip:hover { background: rgba(255, 255, 255, 0.12); }
+#layers .setbox .chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 65%, transparent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+#layers .setbox .chip.save { border-style: dashed; color: var(--dim); }
+#layers .setbox .own { display: inline-flex; max-width: 100%; }
+#layers .setbox .own .chip { border-radius: 99px 0 0 99px; border-right: 0; padding-right: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#layers .setbox .own .x { border: 1px solid var(--line); border-left: 0; border-radius: 0 99px 99px 0; background: rgba(255, 255, 255, 0.05); color: var(--dim); padding: 0 8px 0 4px; font: 400 13px/1 var(--sans); cursor: pointer; }
+#layers .setbox .own .chip[aria-pressed="true"] + .x { border-color: color-mix(in srgb, var(--accent) 65%, transparent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+#layers .setbox .own .x:hover { color: #ff8a7a; }
+#layers .setbox .naming { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; flex: 1 1 100%; margin: 0; }
+#layers .setbox .naming input { flex: 1; min-width: 0; padding: 4px 9px; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); border-radius: 7px; background: rgba(0, 0, 0, 0.3); color: var(--text); font: 400 12px/1.2 var(--sans); outline: none; }
+#layers .setbox .naming em { flex: 1 1 100%; font-style: normal; font-size: 11px; color: #ffb4a8; }
+#layers .setbox .naming em:empty { display: none; }
+/* the keyboard is seen wherever it is in the panel */
+#layers :is(.group, .more, .sheet, .sets, .chip, .x, .strip button, .reach button, .stand button, .order button, .key button, .out button, h4 button, p.live button, .close):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#layers .group:focus-visible { outline-offset: -2px; }
+#layers .strip input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+/* a row's second line: alone, over, under */
+#layers .strip:has(+ .reach) { padding-bottom: 4px; }
+#layers .reach { display: flex; align-items: center; gap: 5px; padding: 0 12px 7px 46px; }
+#layers .reach button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#layers .reach button[hidden] { display: none; }
+#layers .reach button.up { margin-left: auto; }
+#layers .reach button:hover { background: rgba(255, 255, 255, 0.12); }
+#layers .reach button[aria-disabled="true"] { opacity: 0.35; cursor: default; }
+/* a row in the hand, and where it would stand */
+#layers .row.drag { opacity: 0.55; cursor: grabbing; }
+#layers .row.over { box-shadow: inset 0 2px 0 var(--accent); }
+#layers .row.under { box-shadow: inset 0 -2px 0 var(--accent); }
+#layers .order { margin: 2px 12px 3px; font-size: 11px; line-height: 1.35; color: var(--dim); }
+#layers .worked.trees .least { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#layers .worked.trees .least input { flex: 1; min-width: 0; }
+
+/* ---- the legend on the view (legendcard.ts): over the scale bar, beside the panel while that is open. The pointer
+   goes through it to the view; its heading is the one part of it that is a control ---- */
+#legend { position: absolute; left: 14px; bottom: 52px; z-index: 1; width: max-content; max-width: 236px; pointer-events: none; font-size: 11.5px; color: var(--dim); background: rgba(13, 18, 21, 0.72); }
+#layers:not([hidden]) ~ #legend { left: 302px; }
+#legend[hidden], body.sectioned #legend { display: none; }
+#legend > button { pointer-events: auto; display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 11px; border: 0; background: none; color: var(--dim); font: 500 11px/1.2 var(--sans); text-align: left; cursor: pointer; }
+#legend > button:hover { color: var(--text); }
+#legend > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+#legend > button em { font: 400 11px/1 var(--mono); font-style: normal; }
+#legend .chev { width: 5px; height: 5px; margin-left: 1px; border-right: 1.5px solid var(--dim); border-bottom: 1.5px solid var(--dim); transform: rotate(-45deg); }
+#legend > button[aria-expanded="true"] .chev { transform: rotate(45deg); }
+#legend .body { max-height: min(38vh, 330px); overflow: hidden; padding: 0 11px 8px; display: flex; flex-direction: column; gap: 5px; }
+#legend .body[hidden], #legend .lay[hidden], #legend .more[hidden] { display: none; }
+#legend .lay { flex: none; }
+#legend .lay b { display: block; font-weight: 500; color: var(--text); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#legend .lay.one { display: flex; align-items: center; gap: 6px; }
+#legend .lay.one i { flex: none; display: grid; place-items: center; }
+#legend .key { display: flex; flex-wrap: wrap; gap: 1px 9px; }
+#legend .key span { display: inline-flex; align-items: center; gap: 4px; }
+#legend .key span.at { color: var(--text); }
+#legend svg { width: 14px; height: 14px; }
+#legend .more { flex: none; margin: 0; font-size: 11px; }
+#legend .scale { width: 206px; padding: 3px 4px 0; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+#legend .scale .bar { position: relative; height: 8px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1); }
+#legend .scale .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7); border-radius: 1px; }
+#legend .scale .ticks { position: relative; height: 13px; margin-top: 2px; }
+#legend .scale .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+#legend .scale .ticks span:first-child { transform: none; }
+#legend .scale .ticks span:last-child { transform: translateX(-100%); }
+/* between a phone and a desk the tools stand along the foot: the legend stands over them */
+@media (max-width: 900px) { #legend { bottom: 112px; } }
+@media (max-width: 600px) { #legend { display: none; } }
+/* under a finger */
+body.touch #layers > header .sets { min-height: 40px; min-width: 44px; padding: 0 14px; }
+body.touch #layers .setbox :is(.chip, .x) { min-height: 40px; padding-left: 13px; padding-right: 13px; }
+body.touch #layers .setbox .own .x { min-width: 40px; }
+body.touch #layers .setbox .naming input { min-height: 40px; box-sizing: border-box; }
+body.touch #layers .stand { column-gap: 14px; }
+body.touch #layers :is(.stand, .order) button { min-height: 40px; min-width: 44px; text-align: left; }
+body.touch #layers .reach { gap: 8px; }
+body.touch #layers .reach button { min-height: 40px; min-width: 44px; padding: 0 14px; font-size: 12.5px; }
+body.touch #legend > button { min-height: 40px; }
+@media (max-width: 600px) { body.touch #layers .find { order: -1; padding-right: 148px; } body.touch #layers > header .sets { padding: 0 11px; } body.touch #layers .stand, body.touch #layers .setbox { padding-right: 12px; } }
+body.touch #layers .kinds button { min-height: 40px; min-width: 40px; justify-content: center; }
+body.touch #layers .made.tree li button { min-width: 40px; min-height: 40px; }
+body.touch #layers .made.tree li { min-height: 44px; }

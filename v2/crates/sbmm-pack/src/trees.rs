@@ -52,14 +52,14 @@ pub fn source(repo: &Path) -> R<Option<Vec<Tree>>> {
     let num = |k: &str| d[k].as_f64().ok_or(format!("trees_site.json has no {k}"));
     let n = num("n")? as usize;
     let (x0, y0, qxy, qh, qr) = (num("x0")?, num("y0")?, num("q_xy")?, num("q_h")?, num("q_r")?);
-    let (x, y, h, r, form, tint) = (col("x")?, col("y")?, col("h")?, col("r")?, col("form")?, col("tint")?);
-    if x.len() != n * 2 || y.len() != n * 2 || h.len() != n * 2 || r.len() != n || form.len() != n || tint.len() != n * 3 {
+    let (x, y, h, r, form, tint, src) = (col("x")?, col("y")?, col("h")?, col("r")?, col("form")?, col("tint")?, col("src")?);
+    if x.len() != n * 2 || y.len() != n * 2 || h.len() != n * 2 || r.len() != n || form.len() != n || src.len() != n || tint.len() != n * 3 {
         return Err("trees_site.json: a column is not as long as the table".into());
     }
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as f64;
     Ok(Some(
         (0..n)
-            .map(|i| Tree { x: x0 + u(&x, i) * qxy, y: y0 + u(&y, i) * qxy, z: 0.0, h: (u(&h, i) * qh) as f32, r: (r[i] as f64 * qr) as f32, form: form[i], tint: [tint[i * 3], tint[i * 3 + 1], tint[i * 3 + 2]] })
+            .map(|i| Tree { x: x0 + u(&x, i) * qxy, y: y0 + u(&y, i) * qxy, z: 0.0, h: (u(&h, i) * qh) as f32, r: (r[i] as f64 * qr) as f32, form: form[i], tint: [tint[i * 3], tint[i * 3 + 1], tint[i * 3 + 2]], src: src[i], id: i as u32 + 1 })
             .collect(),
     ))
 }
@@ -87,7 +87,7 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], chunk: &[u8]) -> R<
     }
     let mut worst = 0.0f64;
     for (k, (g, (w, z))) in got.iter().zip(&want).enumerate() {
-        if (g.x - w.x).abs() > 1e-6 || (g.y - w.y).abs() > 1e-6 || (g.h - w.h).abs() > 0.051 || (g.r - w.r).abs() > 1e-6 || g.form != w.form || g.tint != w.tint {
+        if (g.x - w.x).abs() > 1e-6 || (g.y - w.y).abs() > 1e-6 || (g.h - w.h).abs() > 0.051 || (g.r - w.r).abs() > 1e-6 || g.form != w.form || g.tint != w.tint || g.src != w.src || g.id != w.id {
             return Err(format!("{KEY}: tree {k} is not the table's: {g:?} against {w:?}"));
         }
         worst = worst.max((g.z as f64 - z).abs());
@@ -96,7 +96,8 @@ pub fn verify(repo: &Path, stack: &[Grid], origin: [f64; 2], chunk: &[u8]) -> R<
         return Err(format!("{KEY}: a tree stands {worst:.3} ft off the ground the grids give"));
     }
     let by = |f: u8| got.iter().filter(|t| t.form == f).count();
-    Ok(format!("{} trees ({} broadleaf, {} conifer, {} brush), each the table's, on the grids' ground to {:.3} ft", got.len(), by(0), by(1), by(2), worst))
+    let from = |s: u8| got.iter().filter(|t| t.src == s).count();
+    Ok(format!("{} trees ({} broadleaf, {} conifer, {} brush; {} from the site's lidar, {} from the USGS's), each the table's, on the grids' ground to {:.3} ft", got.len(), by(0), by(1), by(2), from(0), from(1), worst))
 }
 
 // ------------------------------------------------------------- buildings

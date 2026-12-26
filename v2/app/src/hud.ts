@@ -59,7 +59,8 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
   let asked = false;
   const read = () => {
     asked = false;
-    if (!at) { coords.textContent = "—"; return; }
+    // (gone from the view: nothing is read, and the scales lose their mark)
+    if (!at) { coords.textContent = "—"; document.dispatchEvent(new CustomEvent<Reading[]>(READ, { detail: [] })); return; }
     let p = engine.pick(at[0], at[1]);
     // the cap, while any of it is on: where it is what the pointer meets, the place read is on it, and the ground is the ground under it
     const cap = engine.cap_under(at[0], at[1]);

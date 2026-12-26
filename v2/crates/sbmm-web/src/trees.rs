@@ -28,6 +28,11 @@ struct Inst {
 struct Stand {
     inst: wgpu::Buffer,
     cells: Vec<Cell>,
+    /// For each cell and form, where the run of those tall enough to be shown ends (`trees::taller`).
+    ends: Vec<[u32; FORMS]>,
+    /// The order the trees are laid out in, and how many are tall enough.
+    order: Vec<u32>,
+    shown: usize,
     count: usize,
     /// The table itself, in its own order: what a pointer is asked against.
     list: Vec<trees::Tree>,
@@ -53,6 +58,8 @@ pub struct Forest {
     draws: Vec<(usize, usize, u32, u32)>,
     /// How far the levels of detail reach, as a share of the distances a GPU is given.
     pub detail: f64,
+    /// The least height shown, feet (0: every tree).
+    least: f32,
 }
 
 impl Forest {
@@ -153,6 +160,7 @@ impl Forest {
             stand: None,
             draws: Vec::new(),
             detail: 1.0,
+            least: 0.0,
             leaves: true,
         }
     }
@@ -171,15 +179,41 @@ impl Forest {
             .collect();
         let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("trees"), size: (inst.len().max(1) * std::mem::size_of::<Inst>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         queue.write_buffer(&buf, 0, bytemuck::cast_slice(&inst));
-        self.stand = Some(Stand { inst: buf, cells, count: inst.len(), list: t.list });
+        self.stand = Some(Stand { inst: buf, ends: Vec::new(), order, shown: 0, cells, count: inst.len(), list: t.list });
+        self.set_least(self.least);
         Ok(inst.len())
     }
 
-    /// The tree a ray meets first within `far` feet (the ground behind it):
+    /// Show only the trees of a least height. Nothing goes to the GPU: the trees
+    /// of a cell and form are laid out tallest first, so each run ends sooner.
+    pub fn set_least(&mut self, ft: f32) {
+        self.least = ft.max(0.0);
+        if let Some(s) = self.stand.as_mut() {
+            s.ends = s.cells.iter().map(|c| trees::taller(&s.list, &s.order, c, self.least)).collect();
+            s.shown = s.cells.iter().zip(&s.ends).map(|(c, e)| (0..FORMS).map(|f| (e[f] - c.first[f]) as usize).sum::<usize>()).sum();
+        }
+    }
+
+    pub fn least(&self) -> f32 {
+        self.least
+    }
+
+    /// How many are tall enough to be shown (none until the table has arrived). A greater least height shows some of
+    /// the same trees and no others, so this says which are shown as well as how many.
+    pub fn shown(&self) -> usize {
+        self.stand.as_ref().map_or(0, |s| s.shown)
+    }
+
+    /// The table, once it has arrived.
+    pub fn list(&self) -> Option<&[trees::Tree]> {
+        self.stand.as_ref().map(|s| &s.list[..])
+    }
+
+    /// The tree a ray meets first within `far` feet (the ground behind it), of those that are shown:
     /// its place in the table, how far along the ray, and the tree.
     pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64, trees::Tree)> {
         let s = self.stand.as_ref()?;
-        trees::pick(&s.list, o, d, z_scale, far).map(|(i, at)| (i, at, s.list[i]))
+        trees::pick(&s.list, self.least, o, d, z_scale, far).map(|(i, at)| (i, at, s.list[i]))
     }
 
     /// How many trees there are; `None` until the table has arrived.
@@ -194,7 +228,7 @@ impl Forest {
         self.draws.clear();
         let Some(s) = self.stand.as_ref().filter(|_| shown) else { return (0, 0) };
         let (mut n, mut tris) = (0u32, 0u32);
-        for c in &s.cells {
+        for (c, ends) in s.cells.iter().zip(&s.ends) {
             // the cell's box as the view's planes read it: a crown reaches past its stem
             let reach = 40.0;
             let lo = Vec3::new((c.rect[0] - view.origin.x) as f32 - reach, (c.rect[1] - view.origin.y) as f32 - reach, c.z[0] * z_scale - view.origin.z as f32);
@@ -207,7 +241,7 @@ impl Forest {
             let d = (e - e.clamp(lo, hi)).length() as f64;
             let lod = trees::lod(d, self.detail);
             for form in 0..FORMS {
-                let (first, end) = (c.first[form], c.first[form + 1]);
+                let (first, end) = (c.first[form], ends[form]);
                 if end > first {
                     self.draws.push((form, lod, first, end - first));
                     n += end - first;
@@ -230,13 +264,13 @@ impl Forest {
         pass.set_vertex_buffer(0, self.vb.slice(..));
         pass.set_vertex_buffer(1, s.inst.slice(..));
         pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint16);
-        for c in &s.cells {
+        for (c, ends) in s.cells.iter().zip(&s.ends) {
             let away = |lo: f64, hi: f64, o: f64, m: f32| (((lo + hi) * 0.5 - o) as f32 - m).abs() - ((hi - lo) * 0.5) as f32;
             if away(c.rect[0], c.rect[2], origin[0], mid[0]) > far || away(c.rect[1], c.rect[3], origin[1], mid[1]) > far {
                 continue;
             }
             for form in 0..FORMS {
-                let (first, end) = (c.first[form], c.first[form + 1]);
+                let (first, end) = (c.first[form], ends[form]);
                 if end > first {
                     // (the plain shapes: a leaf is finer than the map)
                     let (i0, count) = self.meshes[0][form][lod];

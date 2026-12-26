@@ -397,6 +397,8 @@ pub struct Layer {
     pub tints: Vec<(usize, String)>,
     /// Its geometry was worked out on the page (`replace`), and is not the pack's chunk of the same key.
     replaced: bool,
+    /// Its place in the tree the page lists: the catalog's order, whatever order the layers are drawn in (`order`).
+    pub seat: u32,
 }
 
 /// A layer's picture: where it lies, and — once it has arrived — the picture.
@@ -702,7 +704,7 @@ impl Layers {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
                 Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
             });
-            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new(), replaced: false });
+            self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new(), replaced: false, seat: self.list.len() as u32 });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
             if self.list.last().unwrap().decl.chunk.is_empty() {
                 self.install(device, self.list.len() - 1, VectorLayer::default());
@@ -717,7 +719,8 @@ impl Layers {
         for decl in own_layers() {
             let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0, 0, &[])));
             let bind = self.bind(device, globals, depth, &style);
-            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false });
+            // (listed after everything, any layer of the user's own that comes later among it)
+            self.list.push(Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false, seat: u32::MAX });
             self.install(device, self.list.len() - 1, VectorLayer::default());
         }
     }
@@ -1012,7 +1015,8 @@ impl Layers {
                 let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, 1.0, 0, &[])));
                 let bind = self.bind(device, globals, depth, &style);
                 let at = self.find(WATER).unwrap_or(self.list.len());
-                self.list.insert(at, Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false });
+                let seat = self.list.iter().map(|l| l.seat).filter(|s| *s != u32::MAX).max().map_or(0, |s| s + 1);
+                self.list.insert(at, Layer { on: true, opacity: 1.0, decl, style, bind, loaded: None, pic: None, away: 0, tints: Vec::new(), replaced: false, seat });
                 at
             }
         };
@@ -1023,10 +1027,28 @@ impl Layers {
     pub fn drop_layer(&mut self, id: &str) -> bool {
         let Some(i) = self.find(id) else { return false };
         self.list.remove(i);
-        // what was shown last frame is counted afresh: the layers after it have moved up
+        self.moved();
+        true
+    }
+
+    /// Layers have changed places: what was shown last frame is counted afresh, since it was counted by them.
+    fn moved(&mut self) {
         self.label_shown.clear();
         self.label_last.clear();
         self.label_runs.clear();
+    }
+
+    /// Draw some layers over one another in an order of the user's: `top_down`, the one over the rest first. They
+    /// share out the places they hold now; every other layer stays where it is (`sbmm_core::order`). The engine's
+    /// own — what the user has made, the sketch in hand — stay over everything, whoever asks. What is drawn over is
+    /// what is picked first (`pick`). False if that is how they are drawn already.
+    pub fn order(&mut self, top_down: &[String]) -> bool {
+        let theirs: Vec<String> = top_down.iter().filter(|id| *id != WORK && !unlisted(id)).cloned().collect();
+        let ids: Vec<&str> = self.list.iter().map(|l| l.decl.id.as_str()).collect();
+        let Some(from) = sbmm_core::order::share_out(&ids, &theirs) else { return false };
+        let mut was: Vec<Option<Layer>> = std::mem::take(&mut self.list).into_iter().map(Some).collect();
+        self.list = from.into_iter().map(|i| was[i].take().expect("each layer has one place")).collect();
+        self.moved();
         true
     }
 

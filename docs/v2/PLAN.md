@@ -1302,6 +1302,25 @@ network is silent for four seconds, and is never half of one build and half of
 another. The idle lock counts every tab, and the password works on a plain http
 address.
 
+**The layers panel as a tool.** The panel changes in place: a row, a group and a strip
+are made once and told what has changed, so the keyboard stays on the switch it
+pressed and a slider in the hand stays that slider while chunks land. Beside its name,
+*Presets*: seven that come with the app — the site as it stands, mine waste, the
+residential design, water, investigations, geophysics, just the photograph — and one's
+own, kept under a name; each is a rule for which of the project's layers are on, and
+none touches what the user has made. A row's "⋯" has *Only this* (its group's others
+off; with Shift, the project's). Whatever switches many layers at once is a step with a
+*Back*, good while the switches stand as it left them; and when what is shown is not
+the usual, one line says how, with the way back to it. The rows under a heading can be
+ordered — dragged, or Alt+↑ and Alt+↓ — and from then on the top row is drawn over the
+rest and is the one a click finds (`order_layers`: the layers named share out the places
+they hold); *As shipped* gives the first order back. Over the scale bar a small legend
+has the layers that are on and have something to say, made of the panel's own symbols
+and scales and marked by the same reading at the pointer; the view goes on under it.
+The trees are an inventory: a least height (the trees are laid out tallest first in each
+cell, so it only ends each draw sooner), the count by form, and the table as CSV with
+each tree's number in the current app, its ground and the survey that found it.
+
 **The Northwest Pit cap.** The concept cap is read from one design file (schema 2;
 schema 1 still loads), and its rows, colours, words, numbers, perimeter notes and
 surface all come from it. r8 is in use to begin with, r7 is one press away, and a

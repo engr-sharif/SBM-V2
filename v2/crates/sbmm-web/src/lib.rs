@@ -1133,6 +1133,26 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// Show only the trees of a least height, feet (0: every tree): the others are not drawn, cast nothing and are
+    /// not picked. Kept for a table that has not arrived.
+    pub fn set_tree_least(&mut self, ft: f32) {
+        self.forest.set_least(ft);
+        self.dirty = true;
+    }
+
+    /// The trees shown, counted: `{"least": ft, "trees": of how many, "tallest": ft, "shown": [broadleaf, conifer,
+    /// brush]}`; empty until their table has arrived.
+    pub fn tree_stand(&self) -> String {
+        let Some(list) = self.forest.list() else { return String::new() };
+        let tallest = list.iter().map(|t| t.h).fold(0.0f32, f32::max);
+        serde_json::json!({ "least": self.forest.least(), "trees": list.len(), "tallest": (tallest as f64 * 10.0).round() / 10.0, "shown": sbmm_core::trees::by_form(list, self.forest.least()) }).to_string()
+    }
+
+    /// The trees shown as a table (CSV); empty until their table has arrived.
+    pub fn tree_csv(&self) -> String {
+        self.forest.list().map_or(String::new(), |l| sbmm_core::trees::csv(l, self.forest.least()))
+    }
+
     /// Whether water moves: a raindrop's run carries beads of light downhill,
     /// and its legs through the pipes march. Off, each is the line it is.
     pub fn set_flow(&mut self, on: bool) {
@@ -1223,6 +1243,16 @@ impl Engine {
         }
     }
 
+    /// Draw some layers over one another in an order of the user's: the one over the rest first. They share out the
+    /// places they hold among them and no other layer moves; where two overlap, the one drawn over is the one picked.
+    /// (Pictures lie under all linework and symbols stand over it, as they always do: the order is among like and like.)
+    /// False if that is how they are drawn already.
+    pub fn order_layers(&mut self, top_down: Vec<String>) -> bool {
+        let done = self.layers.order(&top_down);
+        self.dirty |= done;
+        done
+    }
+
     /// The layer tree as JSON: `{groups: [{id, label}], layers: [{id, group, sub,
     /// label, on, opacity, loaded, features, classes: [{name, stroke, fill, point}],
     /// picture, trees}]}`. `picture` is whether a layer's picture has arrived (null
@@ -1231,14 +1261,14 @@ impl Engine {
     /// until their table has arrived; null for any other layer); `solids` the same
     /// for a layer that is a mesh of buildings, in triangles; `logs` the key
     /// prefix under which a layer's features have their boring logs; `metals`
-    /// the key of the table its features' laboratory results are in.
+    /// the key of the table its features' laboratory results are in; `usual`
+    /// what the pack declares it as, `[on (1 or 0), opacity]`.
     pub fn layers(&self) -> String {
-        let layers: Vec<serde_json::Value> = self
-            .layers
-            .list
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| !layers::unlisted(&l.decl.id))
+        // listed in the catalog's order, whatever order they are drawn in
+        let mut listed: Vec<(usize, &layers::Layer)> = self.layers.list.iter().enumerate().filter(|(_, l)| !layers::unlisted(&l.decl.id)).collect();
+        listed.sort_by_key(|(_, l)| l.seat);
+        let layers: Vec<serde_json::Value> = listed
+            .into_iter()
             .map(|(i, l)| {
                 serde_json::json!({
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
@@ -1252,6 +1282,7 @@ impl Engine {
                     "classes": l.decl.classes,
                     "away": (0..l.decl.classes.len().min(16)).filter(|c| l.away >> c & 1 == 1).collect::<Vec<_>>(),
                     "tints": l.tints,
+                    "usual": [l.decl.on as u8 as f64, (l.decl.opacity.unwrap_or(1.0) as f64 * 1000.0).round() / 1000.0],
                 })
             })
             .collect();
@@ -1761,7 +1792,7 @@ impl Engine {
         // the piece of ground what stands on it casts over: as much of it as is in view, about its middle
         let fade = self.tree_fade();
         let standing = relit && self.light.things_cast && fade > 0.0;
-        let fit = sbmm_core::still::Fit::of((self.rig.cam.target - origin).as_vec3(), (self.rig.cam.range * 0.9) as f32, self.sun, self.forest.count().unwrap_or(0) * 2 + self.built.count().unwrap_or(0));
+        let fit = sbmm_core::still::Fit::of((self.rig.cam.target - origin).as_vec3(), (self.rig.cam.range * 0.9) as f32, self.sun, self.forest.shown() * 2 + self.built.count().unwrap_or(0));
         // a view at rest is drawn several times, each a part of a pixel over
         let (w, h) = (self.config.width as f32 * self.part, self.config.height as f32 * self.part);
         let off = sbmm_core::still::offset(self.still);

@@ -39,7 +39,13 @@ import { attachContours, type Contours } from "./contours.ts";
 import { listOf, tried, tryAgain, whyOf } from "./load.ts";
 import { passing } from "./died.ts";
 import { attachCap, CAP_DEPTH, CAP_LAYER, type Cap } from "./cap.ts";
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
+import { Kept, settle } from "./settle.ts";
+import { attachPresets, type Presets } from "./presets.ts";
+import { attachOrder, heading } from "./roworder.ts";
+import { LayerRow, type RowDeps } from "./layerrow.ts";
+import { attachLegend } from "./legendcard.ts";
+import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
@@ -151,7 +157,7 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -290,6 +296,40 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     shut: () => { card.hidden = true; },
   });
 
+  // the panel's own working parts: sets of layers and the way back (presets.ts), the order of the rows under a
+  // heading (roworder.ts), a row (layerrow.ts), the trees as an inventory (treeinv.ts), and the legend on the view
+  const layersNow = () => (JSON.parse(engine.layers()) as Tree).layers;
+  const setLayer = (id: string, on: boolean, opacity: number) => { engine.set_layer(id, on, opacity); kick(); };
+  const presets = attachPresets(panel, { rows: layersNow, set: setLayer, done: () => { remember(); render(); }, say: tools.say });
+  const order = attachOrder(engine, kick);
+  const trees = attachTrees(engine, kick, () => render(), tools.say);
+  const legend = attachLegend({ swatch, scale: (id, v) => scaleOf(id, v as Scale), word: classSaid });
+  const said = el("p", "sr");
+  said.setAttribute("role", "status");
+  panel.append(said);
+  const rowDeps: RowDeps = {
+    order, swatch, set: setLayer, remember, render: () => render(),
+    zoom: id => { if (engine.fly_to_layer(id, -1)) kick(); },
+    table: l => { if (l.props) void table.open(l.id, l.label, l.props); },
+    sheet: id => void sheets.open(id),
+    alone: (id, all) => presets.alone(id, all),
+    said: text => { said.textContent = text; },
+  };
+  /** What is on the page of the panel, by name, so that it is changed and not built again (settle.ts). */
+  const rows = new Map<string, LayerRow>(), kept = new Kept();
+  const sections = new Map<string, { sec: HTMLElement; head: HTMLButtonElement; name: HTMLElement; count: HTMLElement }>();
+  const sectionOf = (g: { id: string; label: string }) => {
+    let s = sections.get(g.id);
+    if (!s) {
+      const head = el("button", "group"), name = el("span"), count = el("em");
+      head.append(el("span", "chev"), name, count);
+      head.onclick = () => { open[g.id] = head.getAttribute("aria-expanded") !== "true"; render(); };
+      s = { sec: el("section"), head, name, count };
+      sections.set(g.id, s);
+    }
+    return s;
+  };
+
   /** Whether the classes have been put as they were left (once, when the layers are first known). */
   let classesBack = false;
   const render = () => {
@@ -309,13 +349,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const isOn = (id: string) => !!tree.layers.find(l => l.id === id)?.on;
     cap.sync(isOn, id => !!tree.layers.find(l => l.id === id)?.values);
     if (slice) tem.sync(slice.on, isOn(MAP), isOn(WASTE), isOn(SEEP));
-    body.replaceChildren();
+    presets.render(tree.layers);
+    legend.render(tree.layers);
+    /** What the panel shows, in order: put in place at the end, touching only what has changed. */
+    const parts: Element[] = [];
     const words = query.split(/\s+/).filter(Boolean);
     let shown = 0;
     if (words.length) {
       // a coordinate typed here is a place too, and the first one offered (goto.ts)
       const at = coordRow(q.value, engine, kick);
-      if (at) { body.append(at); shown++; }
+      if (at) { parts.push(kept.keep("at", at.textContent ?? "", at)); shown++; }
       void learnPlaces();
       // names that begin with what was typed first, then names that hold it; a dozen at most
       const hits = (places ?? []).filter(p => words.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(query)) - Number(a.low.startsWith(query)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })).slice(0, 12);
@@ -330,30 +373,40 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           b.onclick = () => goTo(p, l);
           sec.append(b);
         }
-        body.append(sec);
+        parts.push(kept.keep("places", JSON.stringify(hits.map(p => [p.layer, p.i, tree.layers.find(l => l.id === p.layer)?.opacity])), sec));
         shown += hits.length;
       }
       if (noPlaces && !places) { body.append(tryAgain("The places did not load", noPlaces, () => { noPlaces = ""; return learnPlaces(); })); shown++; }
     }
+    // under each heading, the rows as they have been ordered (roworder.ts), the engine told whether or not its group is
+    // open; what the user has made stays where it is, over everything
+    const heads = new Map<string, { shipped: string[]; listed: string[] }>();
+    for (const l of tree.layers) if (l.id !== WORK) { const h = heading(l), u = heads.get(h) ?? { shipped: [], listed: [] }; u.shipped.push(l.id); heads.set(h, u); }
+    const place = new Map<string, number>();
+    for (const [h, u] of heads) { u.listed = order.list(h, u.shipped); u.listed.forEach((id, i) => place.set(id, i)); }
+    const seat = (l: Layer) => place.get(l.id) ?? 1e6;
     for (const g of tree.groups) {
       const all = tree.layers.filter(l => l.group === g.id);
       const mine = words.length ? all.filter(l => matches(l, g.label, words)) : all;
       if (!mine.length) continue;
       shown += mine.length;
-      const sec = el("section");
-      const head = el("button", "group");
-      const isOpen = words.length > 0 || (open[g.id] ?? mine.some(l => l.on));
-      head.setAttribute("aria-expanded", String(isOpen));
-      head.append(el("span", "chev"), el("span", "", g.label), el("em", "", `${all.filter(l => l.on).length}/${all.length}`));
-      head.onclick = () => { open[g.id] = !isOpen; render(); };
-      sec.append(head);
+      const S = sectionOf(g), inside: Element[] = [S.head];
+      const sec = { append: (...e: Element[]) => { inside.push(...e); } };
+      // (a group something of which is on stands open, and stays so: the last switch in it put off does not shut it under the hand)
+      if (open[g.id] === undefined && all.some(l => l.on)) open[g.id] = true;
+      const isOpen = words.length > 0 || !!open[g.id];
+      const count = `${all.filter(l => l.on).length}/${all.length}`;
+      S.head.setAttribute("aria-expanded", String(isOpen));
+      if (S.name.textContent !== g.label) S.name.textContent = g.label;
+      if (S.count.textContent !== count) { S.count.textContent = count; S.head.setAttribute("aria-label", `${g.label}, ${count.replace("/", " of ")} on`); }
       if (isOpen) {
         let sub: string | null = null;
         // a sub-heading is said once: the layers under one stand together, where the heading first comes (the catalog
         // lists a layer worked out later — the cut to the excavation — after the group's other headings)
         const first = new Map<string | null, number>();
         for (const l of mine) if (!first.has(l.sub)) first.set(l.sub, first.size);
-        for (const l of [...mine].sort((a, b) => first.get(a.sub)! - first.get(b.sub)!)) {
+        const toldOrder = new Set<string>();
+        for (const l of [...mine].sort((a, b) => first.get(a.sub)! - first.get(b.sub)! || seat(a) - seat(b))) {
           if (l.sub !== sub) {
             sub = l.sub;
             if (sub) {
@@ -373,7 +426,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 open.onclick = () => showCap();
                 h.append(open);
               }
-              sec.append(h);
+              sec.append(kept.keep(`h:${g.id}|${sub}`, "", h));
               // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
               // so, and is worked out again for them when asked
               if ((DRAIN_LAYERS as readonly string[]).includes(l.id)) {
@@ -386,77 +439,42 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                     go.onclick = async () => { const why = await drains.run(); if (why) tools.say(why, 6000); };
                     p.append(" ", go);
                   }
-                  sec.append(p);
+                  sec.append(kept.keep(`live:${sub}`, `${line.text}|${line.ask ?? ""}`, p));
                 }
               }
             }
           }
-          const row = el("label", "row" + (l.on ? " on" : ""));
-          const box = el("input");
-          box.type = "checkbox";
-          box.checked = l.on;
-          box.onchange = () => { engine.set_layer(l.id, box.checked, l.opacity); kick(); remember(); render(); };
-          const sw = el("span", "sw");
-          sw.innerHTML = swatch(l.classes[0]!);
-          // the count has its own column
-          const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
-          row.title = l.provenance ? `${l.label} · ${l.provenance}` : l.label;
-          row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || l.sheet === -1 || (l.worked && !l.values && !(l.id === SLICE && tem.why()) && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why()) && !(l.id === CAP_DEPTH && cap.why())))) row.append(el("i", "wait"));
-          else if (l.worked) { /* worked out, not counted */ }
-          else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
-          else if (l.sheet !== null) { /* a surface is one thing */ }
-          else if (l.solids !== null) { /* a mesh has no count worth a number */ }
-          else if (l.features !== null && l.picture === null && l.values === null) row.append(el("em", "", String(l.features)));
-          // a drawing sheet can be laid out flat, to read closely and to measure on
-          if (l.picture !== null) {
-            const flat = el("button", "sheet", "⤢");
-            flat.title = "Lay this sheet out flat: read it closely, and measure on it";
-            flat.setAttribute("aria-label", `Lay ${l.label} out flat`);
-            flat.onclick = e => { e.preventDefault(); e.stopPropagation(); void sheets.open(l.id); };
-            row.append(flat);
+          // a heading whose rows have been ordered says that the list is what is on top, and gives the shipped order back
+          const H = heading(l), among = heads.get(H);
+          if (order.set(H) && among && !toldOrder.has(H)) {
+            toldOrder.add(H);
+            const p = el("p", "order", "The top row is drawn over the rest");
+            const asWas = el("button", "", "As shipped");
+            asWas.title = "The rows as they came, and drawn as they came";
+            asWas.onclick = () => { order.asShipped(H); render(); };
+            p.append(" ", asWas);
+            sec.append(kept.keep(`order:${H}`, "", p));
           }
-          if (l.on) {
-            const more = el("button", "more", "⋯");
-            more.title = "Opacity, zoom to";
-            more.setAttribute("aria-expanded", String(detail === l.id));
-            more.onclick = e => { e.preventDefault(); detail = detail === l.id ? null : l.id; render(); };
-            row.append(more);
-          }
-          sec.append(row);
+          let row = rows.get(l.id);
+          if (!row) rows.set(l.id, (row = new LayerRow(l, rowDeps, id => { detail = detail === id ? null : id; render(); })));
+          const waiting = l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || l.sheet === -1 || (!!l.worked && !l.values && !(l.id === SLICE && tem.why()) && !(l.id === CAP_DEPTH && cap.why()) && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())));
+          const stand = l.trees !== null && l.trees >= 0 ? trees.stand() : null;
+          // (worked out: not counted; a mesh, a picture, a grid: no count worth a number)
+          const counted = l.worked ? "" : l.trees !== null ? (stand ? rowSaid(stand) : "") : l.solids === null && l.sheet === null && l.features !== null && l.picture === null && l.values === null ? String(l.features) : "";
+          row.update(l, { waiting, count: counted, open: l.on && detail === l.id, among: !words.length && among && l.id !== WORK && l.trees === null && l.solids === null && l.sheet === null ? among.shipped : null }, among?.listed ?? []);
+          sec.append(row.el);
           if (l.on && detail === l.id) {
-            const strip = el("div", "strip");
-            const range = el("input");
-            range.type = "range";
-            range.min = "5";
-            range.max = "100";
-            range.value = String(Math.round(l.opacity * 100));
-            range.setAttribute("aria-label", `Opacity of ${l.label}`);
-            const pct = el("span", "", `${range.value}%`);
-            // a drag changes the view at once and re-renders nothing: the slider under the pointer must stay the same element
-            range.oninput = () => { pct.textContent = `${range.value}%`; engine.set_layer(l.id, true, Number(range.value) / 100); kick(); };
-            range.onchange = remember;
-            const zoom = el("button", "", "Zoom to");
-            zoom.disabled = !l.loaded;
-            zoom.onclick = () => { if (engine.fly_to_layer(l.id, -1)) kick(); };
-            strip.append(range, pct, zoom);
-            // its attributes as a table, where it has any
-            if (l.props) {
-              const tab = el("button", "", "Table");
-              tab.title = "Its attributes as a table: sort by a column, narrow by a word, a row goes to its feature";
-              tab.onclick = () => void table.open(l.id, l.label, l.props!);
-              strip.append(tab);
-            }
-            sec.append(strip);
+            sec.append(row.strip, row.reach);
+            if (l.trees !== null) sec.append(trees.controls());
             // a layer of one's own is drawn as it is set here; any layer leaves as a file (layerout.ts)
             const ctl = datasets.controls(l.id);
-            if (ctl) sec.append(ctl);
-            if (l.id !== WORK) sec.append(exportRow(engine, stream, kick, tools.say, l, id => cap.grid(id) ?? tem.grid(id)));
+            if (ctl) sec.append(kept.keep(`own:${l.id}`, ctl.outerHTML + [...ctl.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")].map(i => `${i.value}|${i instanceof HTMLInputElement && i.checked}`).join(), ctl));
+            if (l.id !== WORK && l.trees === null) sec.append(kept.keep(`out:${l.id}`, `${l.label}|${!!l.values}|${l.props}`, exportRow(engine, stream, kick, tools.say, l, id => cap.grid(id) ?? tem.grid(id))));
           }
           // what the user has made is listed under its layer
           if (l.id === WORK) {
             const made = tools.made();
-            if (!made.length) sec.append(el("p", "hint", "Nothing yet: measure with Distance, Area or Point."));
+            if (!made.length) sec.append(kept.keep("made:none", "", el("p", "hint", "Nothing yet: measure with Distance, Area or Point.")));
             if (made.length) {
               sec.append(madeList.render(l));
               // out of the app: the same features, for a GIS, for CAD's neighbours, for a spreadsheet
@@ -477,7 +495,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               rep.title = "A sheet to print of what has been made: the view as it stands, and each feature with what it measures";
               rep.onclick = () => printDoc(reportDoc());
               out.append(rep);
-              sec.append(out);
+              sec.append(kept.keep("made:out", l.label, out));
             }
             // the work as a file: kept, and opened again here or from the current app (.sbmm.json)
             const file = el("div", "out file");
@@ -503,7 +521,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             back.setAttribute("aria-expanded", String(earlier !== null));
             back.onclick = () => { if (earlier) { earlier = null; render(); return; } void tools.versions().then(v => { earlier = v; render(); }); };
             file.append(back);
-            sec.append(file);
+            sec.append(kept.keep("made:file", `${!!made.length}|${earlier !== null}`, file));
             if (earlier) {
               const list = el("div", "earlier");
               if (!earlier.length) list.append(el("span", "", "No earlier version kept yet."));
@@ -512,9 +530,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 b.onclick = () => { earlier = null; void tools.goBack(v.at); };
                 list.append(b);
               }
-              sec.append(list);
+              sec.append(kept.keep("made:earlier", earlier.map(v => v.at).join(), list));
             }
-            sec.append(datasets.row());
+            sec.append(kept.keep("made:own", "", datasets.row()));
             continue;
           }
           // a layer with several classes shows what each one is
@@ -570,10 +588,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               all.onclick = () => { l.classes.forEach((_, j) => set(j, true, "")); done(); };
               key.append(all);
             }
-            sec.append(key);
+            sec.append(kept.keep(`key:${l.id}`, JSON.stringify([l.classes, l.away, l.tints, own, found && words]), key));
           }
           // a layer of values shows its scale, and on it what the pointer is over
-          if (l.on && l.values && !l.values.names.length) sec.append(scaleOf(l.id, l.values));
+          if (l.on && l.values && !l.values.names.length) sec.append(kept.keep(`scale:${l.id}`, JSON.stringify(l.values), scaleOf(l.id, l.values)));
           // and one that is worked out has what it is worked out by under it: where the slice is cut
           if (l.on && l.id === SLICE) sec.append(tem.controls());
           if (l.on && l.id === MAP) sec.append(tem.map.controls());
@@ -581,9 +599,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           if (l.on && l.id === SEEP) sec.append(tem.seep.controls());
         }
       }
-      body.append(sec);
+      settle(S.sec, inside);
+      parts.push(S.sec);
     }
-    if (!shown && words.length) body.append(el("p", "none", "No layer matches."));
+    if (!shown && words.length) parts.push(kept.keep("none", "", el("p", "none", "No layer matches.")));
+    settle(body, parts);
+    kept.sweep();
   };
   stream.onLayers = render;
   toggle.onclick = () => { panel.hidden = !panel.hidden; toggle.setAttribute("aria-pressed", String(!panel.hidden)); };
@@ -600,14 +621,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // ---- what a layer of values says under the pointer, marked on its scale ------
   document.addEventListener(READ, e => {
     const said = (e as CustomEvent<Reading[]>).detail;
-    for (const box of panel.querySelectorAll<HTMLElement>(".scale")) {
+    // (the panel's scales and the legend card's are one kind of thing, and are marked together)
+    const every = (what: string) => [panel, legend.el].flatMap(p => [...p.querySelectorAll<HTMLElement>(what)]);
+    for (const box of every(".scale")) {
       const r = said.find(v => v.layer === box.dataset.layer);
       const mark = box.querySelector<HTMLElement>(".mark")!;
       mark.hidden = !r;
       if (r) mark.style.left = `${(r.along * 100).toFixed(1)}%`;
     }
     // a layer of kinds: the kind under the pointer is the one lit in its legend
-    for (const key of panel.querySelectorAll<HTMLElement>(".key[data-layer]")) {
+    for (const key of every(".key[data-layer]")) {
       const r = said.find(v => v.layer === key.dataset.layer && v.name !== null);
       [...key.children].forEach((k, i) => k.classList.toggle("at", !!r && i === r.value - 1));
     }
@@ -1716,5 +1739,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, report: reportDoc, datasets, contours, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours, presets, trees, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

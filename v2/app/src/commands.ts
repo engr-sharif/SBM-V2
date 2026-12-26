@@ -16,7 +16,7 @@ type Layer = { id: string; group: string; sub: string | null; label: string; on:
 type Hooks = {
   engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -116,6 +116,10 @@ export function commandsOf(h: Hooks): Command[] {
   app("layers", "Layers", "panel legend", () => press("#layersBtn"), "L", ["LA"]);
   app("keys", "Keys, gestures and settings", "help shortcuts offline idle lock", h.keys, "?", ["HELP"]);
   app("lock", "Lock", "password sign out", h.lock, "", ["LOCK"]);
+
+  // sets of layers
+  for (const s of h.panel.presets.sets()) out.push({ id: `set:${s.name}`, name: s.name, words: `preset layers show ${s.says}`, of: s.own ? "Your preset" : "Preset", lift: 1, run: () => { h.panel.presets.apply(s.name); } });
+  out.push({ id: "set:usual", name: "Back to the usual layers", words: "preset reset default layers", of: "Preset", run: () => h.panel.presets.usual() });
 
   // every layer, switched here
   for (const l of layers.layers) {

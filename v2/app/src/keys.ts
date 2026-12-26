@@ -23,6 +23,7 @@ const ROWS: [string, [string, string][]][] = [
     ["/", "a layer or a place by name"],
     ["E, N · lat, long", "typed there: go to a coordinate"],
     ["L", "the layers"],
+    ["Alt+↑ · Alt+↓", "there: a row over or under its neighbour"],
     ["G · C", "what the ground wears · contours"],
   ]],
   ["Measure", [

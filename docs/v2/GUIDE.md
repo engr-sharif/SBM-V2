@@ -54,6 +54,11 @@ A view that has come to rest sharpens over a moment. On a slow machine a moving 
 - Tick a row to show it; its tooltip says where the data came from.
 - **⋯** on a row that is on: opacity, **Zoom to**, and **Table** where it has attributes.
 - **/** finds a layer, a place in any layer (on or off) or one of EA's CAD layer names (`V-STRM`). A place found turns its layer on, flies to it and opens its card.
+- **Presets**, beside the panel's name: seven sets of layers, and your own under a name. None touches *My work*. **Back** undoes one; when what is on is not the usual, a line says how and takes you back to it.
+- **Only this** (in ⋯): the rest of its group off; Shift, the rest of the project.
+- Drag a row, or **Alt+↑ / Alt+↓** on it, to order the rows under a heading: the top row is then drawn over the rest. **As shipped** undoes that.
+- The **legend** over the scale bar is what is on, marked at the pointer; its heading folds it.
+- **Trees** (in ⋯): a least height, the count by form, and the table as CSV.
 - A CAD layer's legend is buttons, one a class: click hides or shows, Shift-click shows it alone, Alt-click recolours, **as drawn** resets. A hidden class is not drawn, named, picked or snapped to.
 - A grid of values shows its scale under the row, marked at the pointer's value.
 - **Table** opens in a drawer: sort by a column, *Narrow by a word*, **CSV** in the order shown; a row goes to its feature.

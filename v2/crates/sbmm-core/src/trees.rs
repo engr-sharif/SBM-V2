@@ -46,7 +46,15 @@ pub struct Tree {
     pub form: u8,
     /// The photograph's colour at the crown (sRGB), or black where it has none.
     pub tint: [u8; 3],
+    /// Which survey found it: its place in `SOURCES`; anything past them is not known.
+    pub src: u8,
+    /// Its number: its place in the source table, from one, as the current app numbers it. (Not its place in this
+    /// table, which leaves out a tree the survey has no ground under.)
+    pub id: u32,
 }
+
+/// The two lidar surveys the table was made from, as the current app names them.
+pub const SOURCES: [&str; 2] = ["Site lidar, Jan 2024 (1-ft canopy model)", "USGS 3DEP lidar (public)"];
 
 /// The table.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -75,6 +83,7 @@ impl Trees {
             }
             Ok(r as u16)
         };
+        let mut last = 0u32;
         for t in &self.list {
             out.extend_from_slice(&q((t.x - origin[0]) / XY_FT, "a tree stands off the table's lattice")?.to_le_bytes());
             out.extend_from_slice(&q((t.y - origin[1]) / XY_FT, "a tree stands off the table's lattice")?.to_le_bytes());
@@ -83,7 +92,11 @@ impl Trees {
             out.push(q((t.r / R_FT) as f64, "a crown is wider than the table holds")?.min(255) as u8);
             out.push(t.form.min(FORMS as u8 - 1));
             out.extend_from_slice(&t.tint);
-            out.push(0);
+            // the last byte: which survey, counted from one, and over it how many trees of the source table were
+            // left out just before this one. A table written before either was kept has nothing here, and says so
+            let gap = t.id.checked_sub(last + 1).filter(|g| *g < 64).ok_or(PackError::Corrupt("the trees are not in their table's order"))?;
+            last = t.id;
+            out.push(if (t.src as usize) < SOURCES.len() { t.src + 1 } else { 0 } | (gap as u8) << 2);
         }
         Ok(out)
     }
@@ -102,9 +115,11 @@ impl Trees {
             return Err(PackError::Corrupt("a tree table's length is not its count"));
         }
         let u = |r: &[u8], at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+        let mut id = 0u32;
         let list = b[28..]
             .chunks_exact(RECORD)
-            .map(|r| Tree {
+            .map(|r| (r, { id += 1 + (r[13] >> 2) as u32; id }))
+            .map(|(r, id)| Tree {
                 x: origin[0] + u(r, 0) as f64 * XY_FT,
                 y: origin[1] + u(r, 2) as f64 * XY_FT,
                 z: zbase + u(r, 4) as f32 * Z_FT,
@@ -112,6 +127,8 @@ impl Trees {
                 r: r[8] as f32 * R_FT,
                 form: r[9].min(FORMS as u8 - 1),
                 tint: [r[10], r[11], r[12]],
+                src: (r[13] & 3).wrapping_sub(1),
+                id,
             })
             .collect();
         Ok(Trees { list })
@@ -174,12 +191,17 @@ pub struct Cell {
     pub first: [u32; FORMS + 1],
 }
 
-/// The table's trees sorted by cell and, within a cell, by form: the order to
-/// lay them out in (indices into the table), and the cells.
+/// The table's trees sorted by cell and, within a cell, by form, and within a
+/// form the tallest first: the order to lay them out in (indices into the
+/// table), and the cells. Tallest first is what makes a least height cost
+/// nothing to draw by: the trees of it are the start of every run (`taller`).
 pub fn cells(trees: &Trees) -> (Vec<u32>, Vec<Cell>) {
     let key = |t: &Tree| ((t.y / CELL_FT).floor() as i64, (t.x / CELL_FT).floor() as i64, t.form.min(FORMS as u8 - 1));
     let mut order: Vec<u32> = (0..trees.list.len() as u32).collect();
-    order.sort_by_key(|&i| key(&trees.list[i as usize]));
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&trees.list[a as usize], &trees.list[b as usize]);
+        key(a).cmp(&key(b)).then(b.h.total_cmp(&a.h))
+    });
     let mut out: Vec<Cell> = Vec::new();
     let mut at: Option<(i64, i64)> = None;
     for (k, &i) in order.iter().enumerate() {
@@ -204,6 +226,43 @@ pub fn cells(trees: &Trees) -> (Vec<u32>, Vec<Cell>) {
     (order, out)
 }
 
+/// Whether a tree is of a least height: asked in the table's own tenths of a
+/// foot, so that a tree of 40.0 ft is one of 40 however its height is held.
+pub fn tall(t: &Tree, least: f32) -> bool {
+    (t.h / H_FT).round() >= (least / H_FT).round()
+}
+
+/// Of a cell's trees, those of a least height: for each form where its run ends
+/// (it begins at `first[form]`, the tallest first).
+pub fn taller(trees: &[Tree], order: &[u32], c: &Cell, least: f32) -> [u32; FORMS] {
+    std::array::from_fn(|f| {
+        let run = &order[c.first[f] as usize..c.first[f + 1] as usize];
+        c.first[f] + run.partition_point(|&i| tall(&trees[i as usize], least)) as u32
+    })
+}
+
+/// How many trees of a least height there are, of each form.
+pub fn by_form(trees: &[Tree], least: f32) -> [usize; FORMS] {
+    let mut n = [0; FORMS];
+    for t in trees.iter().filter(|t| tall(t, least)) {
+        n[(t.form as usize).min(FORMS - 1)] += 1;
+    }
+    n
+}
+
+/// The inventory as a table: a row a tree of a least height, in the table's own
+/// order and with its own number, which is the current app's. A height
+/// is of the canopy over the ground the tree stands on; a crown is said across.
+pub fn csv(trees: &[Tree], least: f32) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("id,easting_ft,northing_ft,height_ft,crown_diameter_ft,form,ground_elev_ft,source\r\n");
+    for t in trees.iter().filter(|t| tall(t, least)) {
+        let from = SOURCES.get(t.src as usize).map_or(String::new(), |s| format!("\"{s}\""));
+        let _ = write!(s, "{},{:.1},{:.1},{:.1},{:.1},{},{:.2},{from}\r\n", t.id, t.x, t.y, t.h, t.r * 2.0, form_name(t.form).to_lowercase(), t.z);
+    }
+    s
+}
+
 /// What a form is called.
 pub fn form_name(form: u8) -> &'static str {
     match form {
@@ -221,11 +280,11 @@ pub fn form_name(form: u8) -> &'static str {
 /// upright ellipsoid from a fifth of its height to its top, as wide as its
 /// crown is drawn (a conifer's two thirds of that: a cone is narrower than
 /// its base over most of its height), and never thinner than a yard, so a
-/// sapling can still be pointed at.
-pub fn pick(trees: &[Tree], o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64)> {
+/// sapling can still be pointed at. One under the least height is not there.
+pub fn pick(trees: &[Tree], least: f32, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64) -> Option<(usize, f64)> {
     let plan = (d[0] * d[0] + d[1] * d[1]).sqrt();
     let mut best: Option<(usize, f64)> = None;
-    for (i, t) in trees.iter().enumerate() {
+    for (i, t) in trees.iter().enumerate().filter(|(_, t)| tall(t, least)) {
         let a = ((t.r as f64 * 0.9).max(1.0) * if t.form == 1 { 0.67 } else { 1.0 }).max(1.5);
         let (px, py) = (t.x - o[0], t.y - o[1]);
         // the ray's line in plan passes farther from the stem than the crown reaches
@@ -693,43 +752,55 @@ mod tests {
 
     #[test]
     fn a_ray_meets_the_nearer_crown_and_misses_the_gap() {
-        let tree = |x: f64, h: f32, r: f32, form: u8| Tree { x, y: 0.0, z: 100.0, h, r, form, tint: [0; 3] };
+        let tree = |x: f64, h: f32, r: f32, form: u8| Tree { x, y: 0.0, z: 100.0, h, r, form, tint: [0; 3], src: 0, id: 1 };
         let trees = [tree(50.0, 40.0, 10.0, 0), tree(120.0, 80.0, 12.0, 1), tree(200.0, 6.0, 0.5, 2)];
         // level, at the height of the first crown's middle (100 + 0.6 x 40), along the row
-        let hit = pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        let hit = pick(&trees, 0.0, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
         assert_eq!(hit.0, 0);
         assert!((hit.1 - (50.0 - 9.0)).abs() < 1e-9, "the crown is drawn nine tenths of its radius wide: {}", hit.1);
         // above the first tree's top and it is the conifer behind, two thirds as wide
-        let over = pick(&trees, [0.0, 0.0, 148.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
+        let over = pick(&trees, 0.0, [0.0, 0.0, 148.0], [1.0, 0.0, 0.0], 1.0, 1e4).unwrap();
         assert_eq!(over.0, 1);
         assert!((over.1 - (120.0 - 12.0 * 0.9 * 0.67)).abs() < 1e-9, "{}", over.1);
         // beside the row by more than any crown: nothing; and nothing beyond `far`
-        assert_eq!(pick(&trees, [0.0, 20.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
-        assert_eq!(pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 30.0), None);
+        assert_eq!(pick(&trees, 0.0, [0.0, 20.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
+        assert_eq!(pick(&trees, 0.0, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 30.0), None);
         // straight down on the sapling: it is a yard thick whatever its crown, and met at its top
-        let down = pick(&trees, [200.5, 0.0, 500.0], [0.0, 0.0, -1.0], 1.0, 1e4).unwrap();
+        let down = pick(&trees, 0.0, [200.5, 0.0, 500.0], [0.0, 0.0, -1.0], 1.0, 1e4).unwrap();
         assert_eq!(down.0, 2);
         assert!(down.1 > 500.0 - 106.01 && down.1 < 500.0 - 103.0, "{}", down.1);
         // heights stretch with the ground's: at twice the relief the first crown's middle is at 248
-        assert_eq!(pick(&trees, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 2.0, 1e4), None);
-        assert_eq!(pick(&trees, [0.0, 0.0, 248.0], [1.0, 0.0, 0.0], 2.0, 1e4).map(|h| h.0), Some(0));
+        assert_eq!(pick(&trees, 0.0, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 2.0, 1e4), None);
+        assert_eq!(pick(&trees, 0.0, [0.0, 0.0, 248.0], [1.0, 0.0, 0.0], 2.0, 1e4).map(|h| h.0), Some(0));
+        // a tree too short to be shown is not met: the ray goes on to the next, or to nothing
+        assert_eq!(pick(&trees, 50.0, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4).map(|h| h.0), Some(1));
+        assert_eq!(pick(&trees, 90.0, [0.0, 0.0, 124.0], [1.0, 0.0, 0.0], 1.0, 1e4), None);
         assert_eq!((form_name(0), form_name(1), form_name(2)), ("Broadleaf", "Conifer", "Brush"));
     }
 
     fn tree(x: f64, y: f64, form: u8) -> Tree {
-        Tree { x, y, z: 1400.25, h: 46.3, r: 12.5, form, tint: [64, 51, 51] }
+        Tree { x, y, z: 1400.25, h: 46.3, r: 12.5, form, tint: [64, 51, 51], src: 0, id: 1 }
     }
 
     #[test]
     fn the_table_round_trips_to_its_own_steps() {
         let o = [6_368_100.0, 2_122_800.0];
-        let t = Trees { list: vec![tree(o[0] + 2811.5, o[1] + 4438.0, 0), Tree { z: 1326.4, h: 6.0, r: 1.75, form: 2, tint: [0, 0, 0], ..tree(o[0] + 9000.0, o[1] + 12.5, 2) }, tree(o[0], o[1], 1)] };
+        let t = Trees { list: vec![tree(o[0] + 2811.5, o[1] + 4438.0, 0), Tree { z: 1326.4, h: 6.0, r: 1.75, form: 2, tint: [0, 0, 0], src: 1, id: 2, ..tree(o[0] + 9000.0, o[1] + 12.5, 2) }, Tree { src: 9, id: 66, ..tree(o[0], o[1], 1) }] };
         let b = t.to_bytes(o).unwrap();
         assert_eq!(b.len(), 28 + 3 * 14);
         let back = Trees::from_bytes(&b).unwrap();
         for (a, c) in t.list.iter().zip(&back.list) {
             assert!((a.x - c.x).abs() < 1e-9 && (a.y - c.y).abs() < 1e-9 && (a.z - c.z).abs() <= 0.026 && (a.h - c.h).abs() <= 0.051 && a.r == c.r && a.form == c.form && a.tint == c.tint, "{a:?} {c:?}");
         }
+        // which survey found each is kept; one that is not of the two is not known, and nor is any of a table written before it was
+        assert_eq!(back.list.iter().map(|t| SOURCES.get(t.src as usize).is_some()).collect::<Vec<_>>(), [true, true, false]);
+        assert_eq!((back.list[0].src, back.list[1].src), (0, 1));
+        // and so is each one's number, over those the table had and this has not; out of order, it is not written
+        assert_eq!(back.list.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2, 66]);
+        assert!(Trees { list: vec![tree(o[0], o[1], 0), tree(o[0], o[1], 0)] }.to_bytes(o).is_err());
+        let mut old = b.clone();
+        old[28 + 13] = 0;
+        assert!(SOURCES.get(Trees::from_bytes(&old).unwrap().list[0].src as usize).is_none());
         // a table that is not one, or is cut short, is refused; a tree off the lattice cannot be written
         assert!(Trees::from_bytes(&b[..b.len() - 1]).is_err() && Trees::from_bytes(b"nope").is_err());
         assert!(Trees { list: vec![tree(o[0] - 10.0, o[1], 0)] }.to_bytes(o).is_err());
@@ -776,6 +847,33 @@ mod tests {
         }
         assert!(seen.iter().all(|&n| n == 1));
         assert_eq!([lod(100.0, 1.0), lod(1000.0, 1.0), lod(5000.0, 1.0), lod(300.0, 0.5)], [0, 1, 2, 1]);
+    }
+
+    #[test]
+    fn a_least_height_is_the_start_of_every_run_and_the_table_of_it_says_the_same_trees() {
+        let at = |x: f64, h: f32, form: u8, src: u8| Tree { h, src, ..tree(x, 20.0, form) };
+        let mut t = Trees { list: vec![at(10.0, 12.0, 0, 0), at(20.0, 40.0, 0, 0), at(30.0, 39.9, 0, 0), at(40.0, 71.3, 1, 1), at(50.0, 55.0, 0, 1), at(600.0, 41.0, 2, 9), at(610.0, 8.0, 2, 0)] };
+        t.list.iter_mut().enumerate().for_each(|(i, t)| t.id = i as u32 + 1 + (i as u32 >= 5) as u32);
+        let (order, cells) = cells(&t);
+        // within a form the tallest comes first
+        assert_eq!(order, [4, 1, 2, 0, 3, 5, 6]);
+        for least in [0.0, 12.0, 39.95, 40.0, 41.0, 60.0, 500.0] {
+            let runs: Vec<u32> = cells.iter().flat_map(|c| { let e = taller(&t.list, &order, c, least); (0..FORMS).flat_map(move |f| c.first[f]..e[f]).collect::<Vec<_>>() }).map(|k| order[k as usize]).collect();
+            let mut got = runs.clone();
+            got.sort();
+            let want: Vec<u32> = (0..t.list.len() as u32).filter(|&i| tall(&t.list[i as usize], least)).collect();
+            assert_eq!(got, want, "{least} ft");
+            assert_eq!(by_form(&t.list, least).iter().sum::<usize>(), want.len());
+            assert_eq!(csv(&t.list, least).lines().count(), want.len() + 1);
+        }
+        assert_eq!(by_form(&t.list, 40.0), [2, 1, 1]);
+        // forty is forty however a tenth of a foot is held
+        assert!(tall(&at(0.0, 400.0 * 0.1, 0, 0), 40.0) && !tall(&at(0.0, 399.0 * 0.1, 0, 0), 40.0));
+        let c = csv(&t.list, 41.0);
+        let rows: Vec<&str> = c.lines().collect();
+        assert_eq!(rows[0], "id,easting_ft,northing_ft,height_ft,crown_diameter_ft,form,ground_elev_ft,source");
+        assert_eq!(rows[1], "4,40.0,20.0,71.3,25.0,conifer,1400.25,\"USGS 3DEP lidar (public)\"");
+        assert_eq!(rows[3], "7,600.0,20.0,41.0,25.0,brush,1400.25,", "a survey that is not known is left empty");
     }
 
     #[test]
