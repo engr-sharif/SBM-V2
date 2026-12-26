@@ -58,7 +58,12 @@ is(bare.marks.length, 0); is(bare.built(0.99).over, 0);
 for (const x of [f, s, c]) for (const w of [260, 420, 700]) {
   const svg = track(x, w, 58);
   ok(!/NaN|undefined|Infinity/.test(svg));
-  const names = [...svg.matchAll(/<text class="name" x="([\d.-]+)" y="10"( text-anchor="end")?>([^<]*)</g)].map(m => { const l = m[3].length * 5.7, a = m[2] ? +m[1] - l : +m[1]; return [a, a + l]; }).sort((a, b) => a[0] - b[0]);
-  ok(names.every(b => b[0] >= -1 && b[1] <= w + 1) && names.every((b, i) => !i || b[0] >= names[i - 1][1]), `${x.id} at ${w}: ${JSON.stringify(names)}`);
+  const all = [...svg.matchAll(/<text class="name" x="([\d.-]+)" y="(\d+)"( text-anchor="end")?>([^<]*)</g)].map(m => { const l = m[4].length * 5.7, a = m[3] ? +m[1] - l : +m[1]; return [a, a + l, +m[2]]; });
+  for (const y of [10, 22]) {
+    const names = all.filter(n => n[2] === y).sort((a, b) => a[0] - b[0]);
+    ok(names.every(b => b[0] >= -1 && b[1] <= w + 1) && names.every((b, i) => !i || b[0] >= names[i - 1][1]), `${x.id} at ${w}: ${JSON.stringify(names)}`);
+  }
+  // as wide as the bar is, every mark has its name
+  if (w === 700) is(all.length, x.marks.length, x.id);
 }
 console.log("scenes: ok");

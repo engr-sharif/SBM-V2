@@ -324,7 +324,7 @@ pub struct Engine {
     /// The fences and the power poles; and the trees' table as it came, with whether the trees that are poles are out of
     /// what is drawn of it.
     upright: standing::Standing,
-    tree_table: Option<(Vec<u8>, bool)>,
+    tree_table: Option<(Vec<u8>, (bool, Option<String>))>,
     /// Grass and stones close to the eye; and the wind that moves them and the trees.
     meadow: meadow::Meadow,
     wind: Wind,
@@ -400,20 +400,24 @@ impl Engine {
         self.forest.shown() * 2 + self.built.count().unwrap_or(0) + of(FENCES, posts) * 100_003 + of(POLES, poles) * 1_000_003
     }
 
-    /// Most of the power poles are in the lidar's trees as well (`Poles::known`): while the poles are shown, those trees
-    /// are not. The table is laid out again when that changes, and not otherwise.
-    fn poles_are_not_trees(&mut self) {
-        let want = self.layers.solid(POLES).is_some_and(|t| t.2) && self.upright.count().1.is_some();
+    /// Trees that do not stand in what is shown. Most of the power poles are in the lidar's trees as well
+    /// (`Poles::known`): while the poles are shown, those trees are not. And inside the limit of a cap whose surface is
+    /// shown there are none: it is cleared before anything is placed. The table is laid out again when either changes,
+    /// and not otherwise.
+    fn trees_that_stand(&mut self) {
+        let poles = self.layers.solid(POLES).is_some_and(|t| t.2) && self.upright.count().1.is_some();
+        let cap = self.layers.sheet().is_some_and(|s| s.2).then(|| self.cap.cleared()).flatten();
+        let want = (poles, cap.as_ref().map(|c| c.0.clone()));
         let Some((bytes, out)) = self.tree_table.as_mut().filter(|t| t.1 != want) else { return };
         let Some(w) = self.world.as_ref() else { return };
         let origin = [w.origin.x, w.origin.y];
-        *out = want;
-        let less = want.then(|| {
-            let known = self.upright.known();
+        let less = (poles || cap.is_some()).then(|| {
+            let known = if poles { self.upright.known() } else { Default::default() };
             let mut t = sbmm_core::trees::Trees::from_bytes(bytes).ok()?;
-            t.list.retain(|t| !known.contains(&t.id));
+            t.list.retain(|t| !known.contains(&t.id) && cap.as_ref().is_none_or(|c| !sbmm_core::ponds::inside(std::slice::from_ref(&c.1), t.x, t.y)));
             t.to_bytes(origin).ok()
         });
+        *out = want;
         // (what was read once reads again: were it not to, the table stays as it is)
         let _ = self.forest.put(&self.device, &self.queue, less.flatten().as_deref().unwrap_or(bytes), origin);
     }
@@ -1025,7 +1029,7 @@ impl Engine {
         if key == FENCES || key == POLES {
             let put = if key == FENCES { self.upright.put_fences(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) } else { self.upright.put_poles(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) };
             put.map_err(js_err)?;
-            self.poles_are_not_trees();
+            self.trees_that_stand();
             self.dirty = true;
             return Ok(true);
         }
@@ -1035,8 +1039,8 @@ impl Engine {
         }
         if self.layers.trees().is_some_and(|t| t.1 == key) {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
-            self.tree_table = Some((bytes.to_vec(), false));
-            self.poles_are_not_trees();
+            self.tree_table = Some((bytes.to_vec(), (false, None)));
+            self.trees_that_stand();
             return Ok(true);
         }
         if key == PIPES_CHUNK {
@@ -1501,7 +1505,7 @@ impl Engine {
     pub fn set_layer(&mut self, id: &str, on: bool, opacity: f32) -> bool {
         let Some(i) = self.layers.find(id) else { return false };
         self.layers.set(&self.queue, i, on, opacity.clamp(0.0, 1.0));
-        self.poles_are_not_trees();
+        self.trees_that_stand();
         // the runs' pipes and ponds go with the runs
         if let Some(w) = self.layers.find(layers::WATER).filter(|_| id == layers::WORK) {
             self.layers.set(&self.queue, w, on, opacity.clamp(0.0, 1.0));
@@ -2281,6 +2285,7 @@ impl Engine {
         // what each layer draws this frame: the cells in view, laid on the ground where they need it,
         // for a few milliseconds a frame (what is left is owed a frame)
         self.cap_dress();
+        self.trees_that_stand();
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
         // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
         // tilted view the ground nearest the eye is about twice as fine as the target's
@@ -2297,8 +2302,8 @@ impl Engine {
             self.upright.poles_shown = on(POLES);
             self.upright.fences_shown = on(FENCES);
             // (a fence that stands is not drawn a second time as a line at its own foot)
-            let up = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
-            self.layers.stood = up.then(|| self.layers.find("design/gis_fence")).flatten();
+            let fenced = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
+            self.layers.stood = fenced.then(|| self.layers.find("design/gis_fence")).flatten();
             self.stats[16] = stood as f64;
             let ground = &w.sources[0].ground;
             self.meadow.prepare(&self.queue, &view, self.cfg.z_scale, if life > 0.0 && w.land.1.is_some() { up } else { f64::MAX }, |x, y| ground.height_at(x, y));

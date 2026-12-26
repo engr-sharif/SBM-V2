@@ -70,8 +70,13 @@ fn fs(i: TOut) -> TFrag {
     let stands = light_at(i.world.xy);
     let sun = past_hills(stands, i.up) * past_things(i.world + n, i.pos.xy);
     let now = (amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15)) * under;
-    let track = 0.5 + 0.5 * sin((i.world.x * 0.96 + i.world.y * 0.28) * 0.52);
-    let fill = vec3<f32>(0.205, 0.150, 0.098) * mix(0.90, 1.08, track);
+    // the tracks of what spreads it, faint, wandering, and gone where they are finer than a pixel; and its dampness in lumps
+    let px = max(length(dpdx(i.world.xy)), length(dpdy(i.world.xy)));
+    let along = i.world.y * 0.96 - i.world.x * 0.28;
+    let across = i.world.x * 0.96 + i.world.y * 0.28 + 2.2 * sin(along / 61.0) + 1.1 * sin(along / 23.0 + 1.7);
+    let track = sin(across * 0.45) * (1.0 - smoothstep(1.5, 5.0, px));
+    let lumps = sin(i.world.x / 37.0 + 1.3 * sin(i.world.y / 53.0)) * sin(i.world.y / 41.0 + 1.1 * sin(i.world.x / 67.0));
+    let fill = vec3<f32>(0.215, 0.165, 0.112) * (1.0 + 0.035 * track + 0.06 * lumps);
     let bare = max(working, select(0.0, smoothstep(0.0, 0.6, P.tint.w), P.how.z > 0.5));
     var col = mix(P.tint.rgb, fill, bare) * clamp(now, 0.2, 1.4);
     if (P.how.y > 0.5 && bare < 0.5) {

@@ -123,7 +123,8 @@ export function storming(r: StormRun, rain: Rain | null, note: string): (Script 
   const marks: Mark[] = [{ at: r.site.t_peak_h / to, name: `peak ${n(r.site.peak_cfs)} cfs` }];
   if (r.hours < to - 0.05 * to) marks.push({ at: r.hours / to, name: "rain ends" });
   for (const l of levels) {
-    if (l.p.overtops) marks.push({ at: l.xs[l.ys.findIndex(z => z >= l.p.rim_ft)]! / to, name: `${l.name} over its rim` });
+    // (one that stands at its rim before the rain has nothing to be marked)
+    if (l.p.overtops && l.p.start_ft < l.p.rim_ft - 0.005) marks.push({ at: l.xs[l.ys.findIndex(z => z >= l.p.rim_ft)]! / to, name: `${l.name} over its rim` });
   }
   const pts = (ys: number[], xs: number[]) => xs.map((x, i) => [x / to, ys[i]!] as [number, number]).filter(p => p[0] <= 1.0001);
   const many = Array.from({ length: 121 }, (_, i) => i / 120);
@@ -200,12 +201,14 @@ export function track(s: Script, w: number, h: number): string {
     if (at + wide / 2 < end) out += `<text x="${Math.max(at, 0).toFixed(1)}" y="${h - 3}" text-anchor="${at < wide / 2 ? "start" : "middle"}">${n(t, dp)}</text>`;
   }
   out += `<text class="u" x="${w}" y="${h - 3}" text-anchor="end">${esc(unit)}</text>`;
-  // a mark's name stands over its rule, the way there is room; one that would run into the last is left to its rule
-  let used = -1e9;
+  // a mark's name stands over its rule, the way there is room, or on a line under where the last one is in its way;
+  // one that neither line has room for is left to its rule
+  const used = [-1e9, -1e9];
   for (const m of s.marks) {
     const at = x(m.at), long = m.name.length * 5.7, back = at + long + 4 > w, a = back ? at - long - 4 : at + 4;
     out += `<line class="mark" x1="${at.toFixed(1)}" x2="${at.toFixed(1)}" y1="2" y2="${h - B}"><title>${esc(m.name)}</title></line>`;
-    if (a > used + 6) { out += `<text class="name" x="${(back ? at - 4 : at + 4).toFixed(1)}" y="10"${back ? ` text-anchor="end"` : ""}>${esc(m.name)}</text>`; used = a + long; }
+    const line = used.findIndex(end => a > end + 6);
+    if (line >= 0) { out += `<text class="name" x="${(back ? at - 4 : at + 4).toFixed(1)}" y="${10 + line * 12}"${back ? ` text-anchor="end"` : ""}>${esc(m.name)}</text>`; used[line] = a + long; }
   }
   return out + "</svg>";
 }

@@ -51,6 +51,8 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
   let on: Scene | null = null;
+  /** The list of layers was open, and is opened again afterwards: the view is what is being watched. */
+  let listed = false;
   let u = 0, playing = false, last = 0, rate = 1, asked = 0;
 
   const paint = () => {
@@ -89,6 +91,7 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
     if (el.hidden) return;
     el.hidden = true;
     document.body.classList.remove("watching");
+    if (listed) { listed = false; if (document.getElementById("layers")?.hidden) document.getElementById("layersBtn")?.click(); }
   };
 
   /** Layers put on for a scene, and what is to be put back. */
@@ -116,7 +119,12 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
   const bodies = (): Body[] => JSON.parse(engine.still_water()) as Body[];
   const box = (r: number[][]) => r.reduce((b, p) => [Math.min(b[0]!, p[0]!), Math.min(b[1]!, p[1]!), Math.max(b[2]!, p[0]!), Math.max(b[3]!, p[1]!)], [Infinity, Infinity, -Infinity, -Infinity]);
   /** A look at a place from low enough to see the water's edge move, and far enough to see all of it. */
-  const lookAt = (r: number[][], az: number, tilt: number, k = 1.35) => { const b = box(r); return { x: (b[0]! + b[2]!) / 2, y: (b[1]! + b[3]!) / 2, az, el: tilt, range: Math.max(b[2]! - b[0]!, b[3]! - b[1]!) * k }; };
+  const lookAt = (r: number[][], az: number, tilt: number, k = 1.35) => {
+    const b = box(r), range = Math.max(b[2]! - b[0]!, b[3]! - b[1]!) * k, a = (az * Math.PI) / 180;
+    // the bar has the foot of the view: what is watched stands a little over the middle of it
+    const back = range * 0.13;
+    return { x: (b[0]! + b[2]!) / 2 - Math.sin(a) * back, y: (b[1]! + b[3]!) / 2 - Math.cos(a) * back, az, el: tilt, range };
+  };
 
   const make: Record<Asked["what"], (a: Asked) => Promise<Scene | string>> = {
     // water brought up to its first way out, and on to its rim
@@ -174,10 +182,10 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
       if (!c || !i) return "the cap design could not be had";
       const f = await c.fill();
       if (typeof f === "string") return f;
-      const s = capping(`${i.title}, built`, f.lifts, `Concept ${i.rev} · level lifts, an order of work assumed here and not in the design · volumes on the January 2024 lidar`);
+      const s = capping("Northwest Pit, filled and capped", f.lifts, `Concept ${i.rev} · level lifts, an order of work assumed here and not in the design · volumes on the January 2024 lidar`);
       if (!s) return "there is no fill under that cap";
       const b = i.surface, rect = [[b.x0, b.y0], [b.x0 + (b.w - 1) * b.cell, b.y0 + (b.h - 1) * b.cell]];
-      const back = dress(id => (id === CAP_SURFACE ? { on: true, opacity: 1 } : id.startsWith(CAP_LAYER) ? { on: false } : null));
+      const back = dress(id => (id === CAP_SURFACE ? { on: true, opacity: 1 } : id.startsWith(CAP_LAYER) || id === "framework/dus" || id === "framework/piles" ? { on: false } : null));
       return { script: s, look: lookAt(rect, 30, 34, 1.25), show: v => { const n = s.built(v); engine.cap_built(n.level, n.over); }, end: () => { engine.cap_built(NaN, 0); back(); switched(); } };
     },
   };
@@ -200,6 +208,7 @@ export function attachWatch(engine: Engine, compute: Compute, tools: Tools, stor
     el.dataset["scene"] = s.script.id;
     el.hidden = false;
     document.body.classList.add("watching");
+    if (!document.getElementById("layers")?.hidden && innerWidth > 700) { listed = true; document.getElementById("layersBtn")?.click(); }
     draw();
     const l = s.look;
     engine.fly(l.x, l.y, l.az, l.el, l.range, calm.matches ? 0 : 1.6);

@@ -1214,12 +1214,13 @@ body.touch #layers .made.tree li { min-height: 44px; }
 #watch .at::after { content: ""; position: absolute; left: -4px; bottom: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.35); }
 #watch input[type="range"] { position: absolute; inset: 0 -8px; width: calc(100% + 16px); height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
 #watch .track:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
-#watch .note { margin: 5px 0 0 52px; font-size: 10.5px; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#watch .note { margin: 5px 0 0 52px; font-size: 10.5px; line-height: 1.35; color: var(--dim); }
+body.watching #legend { display: none; }
 @media (max-width: 700px) {
   #watch > header { flex-wrap: wrap; row-gap: 2px; }
   #watch > header b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #watch > header .more { order: 9; flex: 1 1 100%; }
-  #watch .note { margin-left: 0; white-space: normal; }
+  #watch .note { margin-left: 0; }
 }
 /* ---- the site through time: a strip of years at the foot of the view, and the line between two of them */
 #past { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(880px, calc(100% - 640px)); min-width: 560px; padding: 8px 14px 9px; z-index: 3; }

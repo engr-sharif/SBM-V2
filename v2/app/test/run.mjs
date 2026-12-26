@@ -499,6 +499,9 @@ for (const mode of modes) {
         // open grass on the north side, from a few feet over it
         G.setFlow(false); G.setGrass(false);
         E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000);
+        // (read finely once first: the finer pictures that asks for are then in memory for every shot, and no shot differs by them)
+        E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
+        E.set_anisotropy(1); SBV2.kick(); await wait(300); await SBV2.settled(60000);
         const bare = shot(), none = q().grown;
         // the grain is the photograph's own light: finer, and no lighter
         E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
@@ -508,7 +511,7 @@ for (const mode of modes) {
         const grown = shot(), n = q().grown, on = SBV2.engine.pick_features(450, 500);
         const f0 = SBV2.frames; await wait(1200); const rest = SBV2.frames - f0;
         // the wind: it blows while the view is in use, dies down, and the picture is the still one again
-        E.set_life(true, true); E.frame(performance.now());
+        E.set_life(true, true); E.fly(6374060, 2130278, 250, 14, 60, 0); E.frame(performance.now()); E.fly(6374058, 2130278, 250, 14, 60, 0.6);
         const t0 = performance.now(); let up = 0;
         for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
         E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());

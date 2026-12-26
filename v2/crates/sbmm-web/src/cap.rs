@@ -31,6 +31,10 @@ impl Cap {
     pub fn new(sheet: sheet::Sheet) -> Cap {
         Cap { designs: Vec::new(), built_in: None, key: String::new(), design: None, opened: 0, left: HashMap::new(), sheet }
     }
+    /// The design in use and its limit, inside which the ground is cleared; none until its file is here.
+    pub fn cleared(&self) -> Option<(String, Vec<[f64; 2]>)> {
+        Some((self.key.clone(), self.design.as_ref()?.limit()?.to_vec()))
+    }
     /// The key of the file that has to be fetched before anything of the design in use can be drawn.
     pub fn lacking(&self) -> Option<&str> {
         (self.design.is_none() && self.built_in.is_some()).then_some(self.key.as_str())
