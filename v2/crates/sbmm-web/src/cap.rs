@@ -137,6 +137,13 @@ impl Engine {
 
 #[wasm_bindgen]
 impl Engine {
+    /// The cap part built: level lifts up to an elevation, no higher anywhere than `over` feet under the top it is
+    /// designed to have (the cap's own layers go on last). A level that is not a number: all of it, as designed.
+    pub fn cap_built(&mut self, level: f32, over: f32) {
+        self.cap.sheet.built = level.is_finite().then_some((level, over.max(0.0)));
+        self.dirty = true;
+    }
+
     /// The designs the pack carries and the one in use: `{"designs": [{"rev",
     /// "date", "title", "chunk"}], "used": which of them (null: a file that was
     /// opened), "key", "arrived": whether the design in use is here to be read}`.

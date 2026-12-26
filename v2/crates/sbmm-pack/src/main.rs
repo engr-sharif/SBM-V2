@@ -16,6 +16,7 @@
 mod accum;
 mod cap;
 mod columns;
+mod pipes;
 mod drainage;
 mod isopach;
 mod rain;

@@ -30,6 +30,8 @@ pub struct Sheet {
     /// Drawn this frame; and whether it wears its values, which have to be handed over again.
     pub shown: bool,
     pub worn: bool,
+    /// The elevation it is built up to, and the feet still to be laid over that; none: all of it.
+    pub built: Option<(f32, f32)>,
 }
 
 impl Sheet {
@@ -74,7 +76,7 @@ impl Sheet {
             multiview_mask: None,
             cache: None,
         });
-        Sheet { pipeline, uniform, bind, mesh: None, was: [-1.0; 8], shown: false, worn: false }
+        Sheet { pipeline, uniform, bind, mesh: None, was: [-1.0; 8], shown: false, worn: false, built: None }
     }
 
     pub fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, corners: &[Corner], tris: &[u32]) {
@@ -118,7 +120,8 @@ impl Sheet {
 
     /// Before a frame it is drawn in: its colour (linear), how much of it, and whether it wears its values.
     pub fn set(&mut self, queue: &wgpu::Queue, tint: [f32; 4], opacity: f32, worn: bool) {
-        let u = Uniform { tint, how: [opacity, worn as u32 as f32, 0.0, 0.0] };
+        let (level, over) = self.built.unwrap_or((0.0, 0.0));
+        let u = Uniform { tint: [tint[0], tint[1], tint[2], over], how: [opacity, worn as u32 as f32, self.built.is_some() as u32 as f32, level] };
         let now: [f32; 8] = bytemuck::cast(u);
         if now != self.was {
             self.was = now;

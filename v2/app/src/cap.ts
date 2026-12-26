@@ -14,6 +14,7 @@ import type { Stream } from "./stream.ts";
 import type { Compute } from "./compute.ts";
 import type { Tools } from "./tools.ts";
 import type { ReportItem } from "./report.ts";
+import type { Lifts } from "./scenes.ts";
 import { gridZip, type Lies } from "./gridout.ts";
 import { fromBase64 } from "./pack.ts";
 
@@ -38,7 +39,7 @@ export type Info = {
 };
 type State = { designs: { rev: string; date: string; title: string; chunk: string }[]; used: number | null; key: string; arrived: boolean };
 /** What the worker answers of the fill (`capfill.rs`). */
-export type Fill = { values: Lies & Record<string, unknown>; cells: string; fill_yd3: number; cut_yd3: number; edge_cells: number; nodes_yd3: number; area_ac: number; ground_above: number; deepest_ft: number; cell: number };
+export type Fill = { lifts: Lifts; values: Lies & Record<string, unknown>; cells: string; fill_yd3: number; cut_yd3: number; edge_cells: number; nodes_yd3: number; area_ac: number; ground_above: number; deepest_ft: number; cell: number };
 type Kept = { rev?: string; file?: { name: string; text: string } };
 
 const fixed = (v: number, dp: number) => v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
@@ -162,7 +163,8 @@ export function attachCap(engine: Engine, stream: Stream, compute: Compute, tool
       const ring = Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2]!, flat[i * 2 + 1]!]);
       let top = "";
       for (const b of engine.cap_top()) top += String.fromCharCode(b);
-      w = compute.run<Fill>({ kind: "capfill", top: btoa(top), ring: ring.length ? ring : null }).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      const over = Number(info?.params.find(p => p.key === "tcap_ft")?.value) || 0;
+      w = compute.run<Fill>({ kind: "capfill", top: btoa(top), ring: ring.length ? ring : null, over }).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
       worked.set(key, w);
       // (one that failed can be asked again)
       void w.then(r => { if (typeof r === "string") worked.delete(key); });
@@ -287,6 +289,7 @@ export function attachCap(engine: Engine, stream: Stream, compute: Compute, tool
       const on = rows().some(l => l.on);
       button(on ? "Hide" : "Show", on ? "Every layer of the cap off" : "The layers its file shows together, and the surface", () => { set(id => (on ? false : i.shown.includes(id) ? true : null)); host.show(true); }, "show");
       button("Zoom to", "The cap, whole", () => { if (engine.fly_to_layer(CAP_SURFACE, -1)) kick(); }, "zoom");
+      button("Watch it built", "The pit filled in level lifts, then the cap's own layers: the volume as it goes", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "cap" } })), "watch");
       button("Open a design…", "A newer design file (.json) in place of this one: read in the browser, checked whole before anything changes", () => pick.click(), "open");
       if (file && s.designs.length) button("Built-in design", "Forget the file that was opened, and go back to the design that came with the app", () => { const k = read(); void use(s.designs.some(d => d.rev === k.rev) ? k.rev! : s.designs[0]!.rev); }, "builtin");
 

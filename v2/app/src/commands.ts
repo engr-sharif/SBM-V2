@@ -75,6 +75,10 @@ export function commandsOf(h: Hooks): Command[] {
     const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
     setTimeout(() => press2(60), 200);
   }));
+  const see = (id: string, name: string, words: string, what: string) => an(id, name, [], `watch animation play movie ${words}`, () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what } })));
+  see("watch:fill", "Watch — the impoundment fills", "herman overtopping water level rising spill", "fill");
+  see("watch:storm", "Watch — a storm over the site", "rain runoff ponds hydrograph", "storm");
+  if (h.panel.cap.any()) see("watch:cap", "Watch — the Northwest Pit filled and capped", "lifts construction sequence fill volume nw pit", "cap");
   if (h.panel.cap.any()) an("cap", "Northwest Pit cap — the design", ["CAP"], "nw pit cover fill concept r8 r7 parameters volume", () => h.panel.showCap());
   an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
 

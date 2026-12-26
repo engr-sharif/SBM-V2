@@ -4,7 +4,7 @@
 //! from the sun. With the sun where the photograph has it neither is made or
 //! read: the photograph has its own.
 
-use sbmm_core::relief::{half, Relief};
+use sbmm_core::relief::{half, Relief, MIRROR_NONE};
 use sbmm_core::still::Fit;
 
 /// The depth map's side, pixels.
@@ -20,6 +20,10 @@ pub struct Light {
     map: (wgpu::TextureView, wgpu::Texture),
     at: Option<([f64; 2], [f64; 2])>,
     things: wgpu::TextureView,
+    /// What water mirrors — the survey's ground and what stands on it — where that lies, and what it was made of.
+    mirror: (wgpu::TextureView, wgpu::Texture),
+    mirror_at: Option<([f64; 2], [f64; 2])>,
+    mirrors: Option<usize>,
     /// The survey's heights the shadows are swept over, and how much of the sky each of its nodes sees.
     relief: Option<(Relief, Vec<f32>)>,
     /// The level those heights are of.
@@ -42,6 +46,7 @@ impl Light {
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: both, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: both, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: both, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: both, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("light"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
@@ -56,8 +61,10 @@ impl Light {
         write(queue, &map.1, 1, 1, &[half(-200.0), half(1.0)]);
         // a map of nothing until the sun is moved: a view of one pixel stands for it
         let things = depth_map(device, 1);
-        let bind = bound(device, &layout, &map.0, &sampler, &things, &compare);
-        Light { layout, bind, sampler, compare, map, at: None, things, relief: None, level: i32::MAX, swept: None, things_cast: true, fit: None }
+        let mirror = ground_map(device, 1, 1);
+        write(queue, &mirror.1, 1, 1, &[half(MIRROR_NONE), half(MIRROR_NONE)]);
+        let bind = bound(device, &layout, &map.0, &sampler, &things, &compare, &mirror.0);
+        Light { layout, bind, sampler, compare, map, at: None, things, mirror, mirror_at: None, mirrors: None, relief: None, level: i32::MAX, swept: None, things_cast: true, fit: None }
     }
 
     /// Whether the heights held are of level `z` or finer.
@@ -84,13 +91,33 @@ impl Light {
         let size = self.map.1.size();
         if (size.width, size.height) != (r.w as u32, r.h as u32) {
             self.map = ground_map(device, r.w as u32, r.h as u32);
-            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare);
+            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.mirror.0);
         }
         write(queue, &self.map.1, r.w as u32, r.h as u32, &texels);
         // a node is a texel's middle: the map reaches half a cell beyond them
         self.at = Some(([r.origin[0] - 0.5 * r.cell, r.origin[1] - 0.5 * r.cell], [r.w as f64 * r.cell, r.h as f64 * r.cell]));
         self.swept = Some(sun);
         true
+    }
+
+    /// Is what water mirrors made with this many trees standing? (None of them when their layer is off.)
+    pub fn mirrored(&self, standing: usize) -> bool {
+        self.mirrors == Some(standing)
+    }
+
+    /// Make it: the ground at a level that is always in memory, and the trees on it.
+    pub fn put_mirror(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, r: &Relief, trees: &[sbmm_core::trees::Tree]) {
+        let texels: Vec<u16> = r.mirror(trees).iter().flat_map(|m| [half(m[0]), half(m[1])]).collect();
+        self.mirror = ground_map(device, r.w as u32, r.h as u32);
+        write(queue, &self.mirror.1, r.w as u32, r.h as u32, &texels);
+        self.mirror_at = Some(([r.origin[0] - 0.5 * r.cell, r.origin[1] - 0.5 * r.cell], [r.w as f64 * r.cell, r.h as f64 * r.cell]));
+        self.mirrors = Some(trees.len());
+        self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.mirror.0);
+    }
+
+    /// Where it lies, as `place` says of the map of the light.
+    pub fn mirror_place(&self, origin: [f64; 2]) -> [f32; 4] {
+        self.mirror_at.map_or([0.0; 4], |(o, s)| [(o[0] - origin[0]) as f32, (o[1] - origin[1]) as f32, (1.0 / s[0]) as f32, (1.0 / s[1]) as f32])
     }
 
     /// Where the map lies, for the frame's globals: its corner from `origin`, and one over its size.
@@ -105,7 +132,7 @@ impl Light {
         }
         if self.fit.is_none() {
             self.things = depth_map(device, SIDE);
-            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare);
+            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.mirror.0);
         }
         self.fit = Some(fit);
         Some(&self.things)
@@ -150,7 +177,7 @@ fn depth_map(device: &wgpu::Device, side: u32) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
-fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::TextureView, sampler: &wgpu::Sampler, things: &wgpu::TextureView, compare: &wgpu::Sampler) -> wgpu::BindGroup {
+fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::TextureView, sampler: &wgpu::Sampler, things: &wgpu::TextureView, compare: &wgpu::Sampler, mirror: &wgpu::TextureView) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("light"),
         layout,
@@ -159,6 +186,7 @@ fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::Text
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(things) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(compare) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(mirror) },
         ],
     })
 }

@@ -487,6 +487,45 @@ for (const mode of modes) {
     // what it found is on its card as soon as it lands
     const landed = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", acts: [...document.querySelectorAll("#card .acts button")].map(b => b.textContent) }));
     check(mode, "a run that has landed shows its card, with no handle to reshape it by", landed.shown && /Raindrop 1/.test(landed.head) && !landed.acts.includes("Edit shape") && landed.acts.includes("Delete"), `${landed.head} · ${landed.acts.join(", ")}`);
+    // ---- the ground close to the eye: grass and stones on it, its own grain back in the photograph, trees in the wind;
+    // none of it in a plan view, none of it offered under the pointer, and a view left alone comes to rest
+    {
+      const life = await S(async () => {
+        const E = SBV2.engine, G = SBV2.ground, cam = Array.from(E.camera()), q = () => JSON.parse(E.quality()), was = { grass: G.grass(), flow: G.flow() };
+        const shot = () => { const c = document.createElement("canvas"); c.width = 360; c.height = 225; const g = c.getContext("2d", { willReadFrequently: true }); E.redraw(); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 360, 225); return g.getImageData(0, 0, 360, 225).data; };
+        const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 12) n++; return +(n / (a.length / 4)).toFixed(3); };
+        const mean = a => { let s = 0; for (let i = 0; i < a.length; i += 4) s += a[i] + a[i + 1] + a[i + 2]; return s / (a.length / 4 * 3); };
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        // open grass on the north side, from a few feet over it
+        G.setFlow(false); G.setGrass(false);
+        E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000);
+        const bare = shot(), none = q().grown;
+        // the grain is the photograph's own light: finer, and no lighter
+        E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
+        const nap = shot(); E.set_anisotropy(1);
+        const back = differ(bare, shot());
+        G.setGrass(true); await wait(300); await SBV2.settled(60000);
+        const grown = shot(), n = q().grown, on = SBV2.engine.pick_features(450, 500);
+        const f0 = SBV2.frames; await wait(1200); const rest = SBV2.frames - f0;
+        // the wind: it blows while the view is in use, dies down, and the picture is the still one again
+        E.set_life(true, true); E.frame(performance.now());
+        const t0 = performance.now(); let up = 0;
+        for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
+        E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());
+        // contours are read off the ground, a slope is a reading of it: nothing grows over either; nor over a map
+        G.set("photo", true); shot(); const lines = q().grown;
+        G.set("slope", false); shot(); const slope = q().grown;
+        G.set("photo", false);
+        E.fly(6374058, 2130278, 0, 90, 300, 0); SBV2.kick(); await SBV2.settled(60000);
+        const mapOn = shot(), plan = q().grown; G.setGrass(false); const map = differ(mapOn, shot());
+        G.setGrass(was.grass); G.setFlow(was.flow);
+        E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        return { none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
+      });
+      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.1 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
+      check(mode, "the ground's own grain comes back where the photograph has run out, and makes it no lighter or darker", life.nap > 0.1 && Math.abs(life.napLight - 1) < 0.03 && life.back === 0, `${life.nap} of the view, ${life.napLight} of its light`);
+      check(mode, "the wind stirs while the view is in use and dies down; a view with grass on it rests", life.up > 0 && life.dies && life.still === 0 && life.rest === 0, `up to ${life.up}; ${life.rest} frames at rest; ${life.still} changed`);
+    }
     // it is one edit: undone and redone like any other, and kept between visits
     const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
     check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));
@@ -3457,6 +3496,47 @@ for (const mode of modes) {
       const blue = c => c[2] / (c[0] + c[1] + c[2]);
       check(mode, "still water has the sky in it, the more the lower it is looked along", blue(pond.far) > blue(pond.near) + 0.018, JSON.stringify(pond));
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
+    }
+
+    // ---- watch it happen: the impoundment brought up to its pipes and its rim, a storm by the clock, the pit filled in
+    // lifts and capped — each on the view as its table says, and all of it put back when the bar is closed
+    {
+      const seen = await S(async () => {
+        const E = SBV2.engine, W = SBV2.watch, out = {}, wait = ms => new Promise(r => setTimeout(r, ms));
+        const cam = Array.from(E.camera()), layers = () => JSON.parse(E.layers()).layers.map(l => `${l.id}${l.on}${l.opacity}`).join();
+        const was = layers();
+        const mean = (x, y, w, h) => { E.redraw(); E.frame(performance.now()); E.finish(performance.now(), 1); const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, x, y, w, h, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data; let r = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) r[k] += d[i + k]; return r.map(v => Math.round(v / (w * h))); };
+        const bar = document.getElementById("watch"), txt = s => bar.querySelector(s).textContent;
+        // the water
+        out.bodies = JSON.parse(E.still_water()).map(b => [b.name, +b.level.toFixed(2)]);
+        out.whyFill = await W.open({ what: "fill" }); W.seek(0);
+        const herman = JSON.parse(E.still_water()).find(b => /herman/i.test(b.name));
+        out.fill = { title: txt("b"), lead: txt(".lead"), names: [...bar.querySelectorAll(".chart .name")].map(t => t.textContent), notes: JSON.parse(E.notes()).watch };
+        // a place just outside the outline, where the ground is a few feet over the water as surveyed: dry, then under it
+        let at = null;
+        for (let a = 0; a < 360 && !at; a += 5) for (let r = 100; r < 1400; r += 10) { const x = herman.at[0] + r * Math.cos(a / 57.3), y = herman.at[1] + r * Math.sin(a / 57.3), z = E.ground_at ? E.ground_at(x, y) : E.pick_ground?.(x, y); if (z > herman.level + 3.5 && z < herman.level + 5) { at = [x, y]; break; } if (z > herman.level + 5) break; }
+        out.at = at;
+        if (at) { E.fly(at[0], at[1], 0, 90, 60, 0); SBV2.kick(); await SBV2.settled(60000); const c = SBV2.canvas; const dry = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(1); const wet = mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16); W.seek(0); out.pix = [dry, wet, mean(c.width / 2 - 8, c.height / 2 - 8, 16, 16)]; }
+        W.seek(1); out.full = [txt(".lead"), txt(".more")];
+        // it plays by itself from the button, and stops at the hand on the scrubber
+        W.seek(0); bar.querySelector(".go").click(); await wait(1500); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
+        // the storm: the default one
+        out.whyStorm = await W.open({ what: "storm" }); const st = SBV2.storm.all().find(x => x.id === SBV2.storm.data().default);
+        W.seek(0); out.storm0 = W.state(); W.seek(1); out.storm1 = W.state(); out.rain = [st.rain?.length, st.rain?.[0], st.rain?.at(-1), st.rain?.every((v, i) => !i || v >= st.rain[i - 1])];
+        // the pit
+        out.whyCap = await W.open({ what: "cap" }); W.seek(0.4); out.cap4 = W.state(); E.frame(performance.now()); W.seek(1); out.cap1 = W.state();
+        out.sheetOn = JSON.parse(E.layers()).layers.find(l => l.id === "framework/cap_3d_surface").on;
+        bar.querySelector(".close").click();
+        out.after = [bar.hidden, layers() === was, JSON.parse(E.notes()).watch ?? null, W.state()];
+        E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick();
+        return out;
+      });
+      check(mode, "watch: the impoundment is filled from where the survey found it, past its pipes to its rim", !seen.whyFill && /fills$/.test(seen.fill.title) && seen.fill.names.some(t => /leaves by/.test(t)) && seen.fill.names.includes("over the rim") && seen.fill.notes?.[1] >= 2 && /over the rim/.test(seen.full[1]), JSON.stringify([seen.whyFill, seen.fill, seen.full]));
+      check(mode, "watch: the bank it comes up over is under water on the view, and dry again when it goes down", !!seen.pix && Math.abs(seen.pix[0][0] - seen.pix[1][0]) + Math.abs(seen.pix[0][1] - seen.pix[1][1]) + Math.abs(seen.pix[0][2] - seen.pix[1][2]) > 12 && seen.pix[0].every((v, k) => Math.abs(v - seen.pix[2][k]) <= 3), JSON.stringify([seen.at, seen.pix]));
+      check(mode, "watch: the button runs it, a hand on the scrubber takes it", seen.ran > 0 && seen.ran < 0.5 && Math.abs(seen.held[0] - 0.5) < 1e-6 && seen.held[1] === false, JSON.stringify([seen.ran, seen.held]));
+      check(mode, "watch: a storm by the clock, all its rain fallen by the end", !seen.whyStorm && seen.storm0.lead === "0 cfs" && (([, a, b]) => a === b)(/([\d.]+) of ([\d.]+) in fallen/.exec(seen.storm1.more) ?? []) && seen.rain[1] === 0 && seen.rain[2] === 1 && seen.rain[3], JSON.stringify([seen.whyStorm, seen.storm0, seen.storm1, seen.rain]));
+      check(mode, "watch: the pit filled in lifts, then capped", !seen.whyCap && /fill to 1,\d{3} ft/.test(seen.cap4.more) && /filled and capped/.test(seen.cap1.more) && seen.sheetOn, JSON.stringify([seen.whyCap, seen.cap4, seen.cap1]));
+      check(mode, "watch: closed, everything is as it was", seen.after[0] && seen.after[1] && seen.after[2] === null && seen.after[3] === null, JSON.stringify(seen.after));
     }
 
     // ---- the Northwest Pit cap: a concept design read from its file — its layers, its surface over the ground, the depth of the fill under it, its card, and another file in its place
