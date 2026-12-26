@@ -28,7 +28,7 @@ check(none.ids.length === 0 && !none.hidden && !none.locked, "an empty folder is
 check(["Lot 10", "lot 2", "Lot 2", "Borrow"].sort(byName).join() === "Borrow,Lot 2,lot 2,Lot 10", "names sort without regard to case, a number as a number, and the same way every time");
 
 // what a row says a feature measures: what is written beside it on the view, less its own name
-check(valueOf(made[0]) === "228.0 ft" && valueOf(made[4]) === "550.4 ft" && valueOf(made[2]) === "" && valueOf({ name: "Check this toe", text: "Check this toe", kind: "text" }) === "" && valueOf({ name: "Photo 1", text: "Photo 1", kind: "photo" }) === "", "a row's value is the feature's measure, without its name said twice; a point, words and a photograph say none");
+check(valueOf(made[0]) === "228.0 ft" && valueOf(made[4]) === "550.4 ft" && valueOf(made[2]) === "1,380.7 ft" && valueOf({ name: "Check this toe", text: "Check this toe", kind: "text" }) === "" && valueOf({ name: "Photo 1", text: "Photo 1", kind: "photo" }) === "", "a row's value is the feature's measure, without its name said twice; a point's its ground; words and a photograph say none");
 
 // a range runs from one row to another, both ways, and through folders
 check(between(keys, "m:3", "m:2").join() === "m:3,f:lot 2,m:5,f:Lot 10,m:2" && between(keys, "m:2", "m:3").join() === "m:3,f:lot 2,m:5,f:Lot 10,m:2" && between(keys, "gone", "m:1").join() === "m:1" && between(keys, "m:1", "gone").length === 0, "a Shift-click's range is every row between the two, whichever is first; from a row that has gone it is the row clicked");

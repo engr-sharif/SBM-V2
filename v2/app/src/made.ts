@@ -52,9 +52,9 @@ export function rowsOf(made: Made[], shut: ReadonlySet<string>, empty: readonly 
 }
 
 /** What a row says a feature measures: what is written beside it on the view, less its own name (a fence, a
- *  run and words are written there with their names, and the row has the name already). A point says nothing. */
+ *  run and words are written there with their names, and the row has the name already). */
 export function valueOf(m: Pick<Made, "name" | "text" | "kind">): string {
-  if (m.kind === "point" || m.kind === "photo" || m.text === m.name) return "";
+  if (m.kind === "photo" || m.text === m.name) return "";
   return m.text.startsWith(`${m.name} · `) ? m.text.slice(m.name.length + 3) : m.text;
 }
 
