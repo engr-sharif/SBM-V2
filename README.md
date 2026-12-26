@@ -1,5 +1,12 @@
 # SBMM Site Explorer
 
+> **V2 is the app in this repository.** It opens at
+> <https://engr-sharif.github.io/SBM-V2/> and is described in
+> [`docs/v2/GUIDE.md`](docs/v2/GUIDE.md) (how to use it) and
+> [`v2/README.md`](v2/README.md) (how it is built, checked and published). What follows
+> describes the current app (V1), kept here as the reference V2 is held to; it is at
+> <https://engr-sharif.github.io/SBM-V2/?v1>.
+
 An in-browser terrain workbench for the Sulphur Bank Mercury Mine OU1 site, built on the
 **30 January 2024 aerial topographic survey** — the lidar-derived 1-ft gridded surface and
 the same-flight 3-inch orthophotography. Fully client-side — no server, no install, no

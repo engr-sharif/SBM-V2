@@ -27,7 +27,7 @@ struct Style {
     pcol: array<vec4<f32>, 16>,     // symbol colour
     pout: array<vec4<f32>, 16>,     // symbol outline
     pt: array<vec4<f32>, 16>,       // x = size across; y = shape
-    opts: vec4<f32>,                // x = the layer's opacity
+    opts: vec4<f32>,                // x = the layer's opacity; yzw = the colour its lines take over a design's surface (lines at levels of their own)
 }
 
 @group(0) @binding(1) var D: texture_2d<f32>;   // feet along the view to the ground at each pixel; 0 = sky
@@ -77,7 +77,7 @@ struct LineOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) clip: vec4<f32>,
     @location(1) @interpolate(flat) ab: vec4<f32>,
-    @location(2) @interpolate(flat) info: vec2<f32>,   // x = feet along the run at a; y = class
+    @location(2) @interpolate(flat) info: vec3<f32>,   // x = feet along the run at a; y = class; z = the elevation it lies at, for a line that is not laid on the ground (0 = it is)
     @location(3) @interpolate(flat) own: vec4<f32>,    // the feature's own colour, if it has one (`own_colour`)
 }
 
@@ -162,14 +162,30 @@ fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location
     if (!b.any || zr.x > zr.y) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }
     o.clip = o.pos;
     o.ab = ab;
-    o.info = vec2<f32>(zr.z, f32(c));
+    o.info = vec3<f32>(zr.z, f32(c), zr.w);
     o.own = own_colour(ids.y);
     return o;
 }
 
+// The point of the level plane at elevation `z` that a pixel looks at. It is hidden where something drawn stands
+// before it — the ground, or what stands on it, which wrote how far it is (below zero, but there) — by more than the
+// little a surface and a contour of it can differ by.
+fn at_level(frag: vec4<f32>, clip: vec4<f32>, z: f32) -> Ground {
+    var g: Ground;
+    let ndc = unshift(clip.xy / clip.w);
+    let ray = G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y;
+    g.vz = (z * G.hq.w - G.eye.z) / select(ray.z, -1e-6, abs(ray.z) < 1e-6);
+    let seen = abs(textureLoad(D, vec2<i32>(frag.xy), 0).r);
+    let before = (g.vz - seen) * abs(ray.z);   // feet of height by which what is seen there stands over the plane
+    g.hit = g.vz > 0.0 && (seen <= 0.0 || (before < 1.6 * G.hq.w && g.vz - seen < 80.0));
+    g.p = G.eye.xyz + ray * g.vz;
+    return g;
+}
+
 @fragment
 fn line_fs(i: LineOut) -> @location(0) vec4<f32> {
-    let g = ground(i.pos, i.clip);
+    var g: Ground;
+    if (i.info.z != 0.0) { g = at_level(i.pos, i.clip, i.info.z); } else { g = ground(i.pos, i.clip); }
     if (!g.hit) { discard; }
     let c = u32(i.info.y);
     let w = S.line[c] * G.misc.x;
@@ -187,6 +203,8 @@ fn line_fs(i: LineOut) -> @location(0) vec4<f32> {
     var run = 0.0;
     if (S.pt[c].z > 0.0 && G.solid.y >= 0.0) { run = G.solid.y * S.pt[c].z; }
     var col = S.stroke[c];
+    // (a line at a level of its own, where it crosses a design's surface: that pixel is the surface's, and says so)
+    if (i.info.z != 0.0 && textureLoad(D, vec2<i32>(i.pos.xy), 0).r < 0.0) { col = vec4<f32>(S.opts.yzw, col.a); }
     col = vec4<f32>(mix(col.rgb, i.own.rgb, i.own.a), col.a);
     if (w.z > 0.0) {
         let period = (w.z + w.w) * scale;

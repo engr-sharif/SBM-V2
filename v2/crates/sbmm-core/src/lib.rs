@@ -12,6 +12,7 @@
 
 pub mod batch;
 pub mod camera;
+pub mod capdesign;
 pub mod catalog;
 pub mod columns;
 pub mod csvin;

@@ -34,7 +34,7 @@ struct Style {
 }
 
 /// sRGB bytes to the linear colour the shaders work in (alpha stays straight).
-fn linear(c: [u8; 4]) -> [f32; 4] {
+pub fn linear(c: [u8; 4]) -> [f32; 4] {
     let f = |v: u8| {
         let s = v as f32 / 255.0;
         if s <= 0.04045 {
@@ -91,6 +91,10 @@ fn style_of(decl: &LayerDecl, opacity: f32, away: u16, tints: &[(usize, String)]
         s.pt[i][2] = c.stroke.as_ref().map_or(0.0, |st| st.flow);
     }
     s.opts = [opacity, 0.0, 0.0, 0.0];
+    // lines at levels of their own take another colour where they cross a design's surface; one the user has given holds there too
+    if let Some(c) = decl.level.as_deref().and_then(|l| tints.first().and_then(|t| colour(&t.1)).or(colour(l))) {
+        s.opts[1..].copy_from_slice(&linear(c)[..3]);
+    }
     s
 }
 
@@ -119,6 +123,9 @@ struct Loaded {
     atlas: Option<(wgpu::BindGroup, Vec<([f32; 4], [f32; 2])>)>,
     /// Whether any of its lines is water moving (a class with a `flow`).
     flows: bool,
+    /// The elevation each feature carries, for a layer that has them (a design's: a contour's level, a low
+    /// point's height); empty for every other. Its lines lie AT them where the layer says so (`decl.level`).
+    z: Vec<Option<f64>>,
 }
 
 struct Level {
@@ -325,6 +332,8 @@ fn own_layers() -> Vec<LayerDecl> {
         picture: None,
         trees: None,
         solids: None,
+        sheet: None,
+        level: None,
         logs: None,
         metals: None,
         columns: None,
@@ -401,6 +410,15 @@ struct Pic {
     steps: Option<Vec<u8>>,
     /// For a grid handed over as numbers (an analysis's answer): the numbers themselves, read in preference to the steps.
     exact: Option<Vec<f32>>,
+}
+
+/// How a layer was left when its design went out of use: it is as it was when the design comes back.
+#[derive(Clone, Debug)]
+pub struct Left {
+    pub on: bool,
+    pub opacity: f32,
+    pub away: u16,
+    pub tints: Vec<(usize, String)>,
 }
 
 /// `Pic` in picture.wgsl.
@@ -1012,6 +1030,58 @@ impl Layers {
         true
     }
 
+    /// The layers of a design take the places of the last one's (`prefix` is what
+    /// all of them begin with): `rows` is each one's declaration with its
+    /// geometry and elevations, or none while the design's file has not
+    /// arrived. They stand together at the end of their group. `was` has how
+    /// each layer of the name was last left — on, how strongly, its classes put
+    /// away and recoloured — and is told how the ones that go are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lay_design(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, globals: &wgpu::Buffer, depth: &wgpu::TextureView, prefix: &str, rows: Vec<(LayerDecl, Option<(VectorLayer, Vec<Option<f64>>)>)>, was: &mut std::collections::HashMap<String, Left>) {
+        self.list.retain(|l| {
+            let mine = l.decl.id.starts_with(prefix);
+            if mine {
+                was.insert(l.decl.id.clone(), Left { on: l.on, opacity: l.opacity, away: l.away, tints: l.tints.clone() });
+            }
+            !mine
+        });
+        // (what was shown last frame is counted afresh, as when a layer is dropped)
+        self.label_shown.clear();
+        self.label_last.clear();
+        self.label_runs.clear();
+        let Some(group) = rows.first().map(|r| r.0.group.clone()) else { return };
+        let mut at = self.list.iter().rposition(|l| l.decl.group == group).map_or_else(|| self.find(WATER).unwrap_or(self.list.len()), |i| i + 1);
+        for (decl, geom) in rows {
+            let left = was.get(&decl.id).cloned().unwrap_or(Left { on: decl.on, opacity: decl.opacity.unwrap_or(1.0), away: 0, tints: Vec::new() });
+            let style = buffer(device, queue, "style", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&style_of(&decl, left.opacity, left.away, &left.tints)));
+            let bind = self.bind(device, globals, depth, &style);
+            let empty = decl.chunk.is_empty();
+            self.list.insert(at, Layer { on: left.on, opacity: left.opacity, decl, style, bind, loaded: None, pic: None, away: left.away, tints: left.tints, replaced: false });
+            match geom {
+                Some((v, z)) => self.install_at(device, at, v, z),
+                None if empty => self.install(device, at, VectorLayer::default()),
+                None => {}
+            }
+            at += 1;
+        }
+    }
+
+    /// The elevations a layer's features carry, for a file of it.
+    pub fn elevations(&self, i: usize) -> &[Option<f64>] {
+        self.list.get(i).and_then(|l| l.loaded.as_ref()).map_or(&[], |l| &l.z)
+    }
+
+    /// The layer that is a design's surface: its place in the list, the design's key, and whether it is on.
+    pub fn sheet(&self) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.sheet.as_deref()?, l.on && l.opacity > 0.0)))
+    }
+
+    /// The numbers of a worked-out grid, while its layer is drawn.
+    pub fn numbers(&self, id: &str) -> Option<(&sbmm_core::catalog::Values, &[f32])> {
+        let l = self.list.iter().find(|l| l.decl.id == id && l.on && l.opacity > 0.0)?;
+        Some((l.decl.values.as_ref()?, l.pic.as_ref()?.exact.as_deref()?))
+    }
+
     /// A layer's geometry as it is held, once it has arrived: what a file of it is written from.
     pub fn vector(&self, i: usize) -> Option<&VectorLayer> {
         self.list.get(i).and_then(|l| l.loaded.as_ref()).map(|l| &l.vector)
@@ -1021,6 +1091,11 @@ impl Layers {
     /// the engine makes itself, the user's work and the sketch in hand —
     /// whatever they hold now.
     pub fn install(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer) {
+        self.install_at(device, i, vector, Vec::new());
+    }
+
+    /// The same for geometry whose features carry elevations of their own, one a feature.
+    fn install_at(&mut self, device: &wgpu::Device, i: usize, vector: VectorLayer, z: Vec<Option<f64>>) {
         let index = Index::new(&vector);
         // the features that are named: their distinct names, and where each name goes
         let decl = &self.list[i].decl;
@@ -1049,7 +1124,7 @@ impl Layers {
         }
         let (fills, points) = (Batch::new(device, "fills", fills), Batch::new(device, "points", points));
         let flows = vector.features.iter().any(|f| f.kind == sbmm_core::vector::Kind::Line && decl.classes.get(f.class as usize).and_then(|c| c.stroke.as_ref()).is_some_and(|st| st.flow > 0.0));
-        self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None, flows });
+        self.list[i].loaded = Some(Loaded { vector, index, lines, line_level: None, segments, fills, points, texts, named, named_z: Vec::new(), named_stale: true, atlas: None, flows, z });
     }
 
     /// The ground has changed inside a box (world feet): what is laid there is laid again when next in view.
@@ -1127,7 +1202,8 @@ impl Layers {
                         x.lines[i].state = if tol > 0.0 && segs.len() * 10 > x.segments * 7 {
                             LevelState::NotWorth
                         } else {
-                            Batch::new(device, "lines", drape::line_insts(&x.vector, &segs, origin)).map_or(LevelState::NotWorth, LevelState::Built)
+                            let inst = if l.decl.level.is_some() { drape::level_insts(&x.vector, &segs, origin, &x.z) } else { drape::line_insts(&x.vector, &segs, origin) };
+                            Batch::new(device, "lines", inst).map_or(LevelState::NotWorth, LevelState::Built)
                         };
                     }
                 }
@@ -1137,7 +1213,8 @@ impl Layers {
                 x.line_level = k;
             }
             if x.named_stale {
-                x.named_z = x.named.iter().map(|n| ground.height(n.2[0], n.2[1]).map(|h| h as f32)).collect();
+                let own = |f: u32| l.decl.level.as_ref().and(x.z.get(f as usize).copied().flatten());
+                x.named_z = x.named.iter().map(|n| own(n.0).or_else(|| ground.height(n.2[0], n.2[1])).map(|h| h as f32)).collect();
                 x.named_stale = false;
             }
         }
@@ -1207,11 +1284,18 @@ impl Layers {
         l.loaded.as_ref().and_then(|x| x.vector.features.get(feature as usize)).is_some_and(|f| f.kind == sbmm_core::vector::Kind::Point && l.decl.classes.get(f.class as usize).is_none_or(|c| c.point.is_none()))
     }
 
-    /// `at` is the pointer on the view, in the pixels names are placed in.
-    pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64, at: [f32; 2]) -> Vec<Found> {
+    /// `at` is the pointer on the view, in the pixels names are placed in. `up`
+    /// is where the pointer meets a design's surface, if it does before the
+    /// ground: lines at levels of their own lie there, and are asked for there.
+    pub fn pick(&self, x: f64, y: f64, reach: f64, ft_per_px: f64, at: [f32; 2], up: Option<[f64; 2]>) -> Vec<Found> {
         let mut out = Vec::new();
         for (li, l) in self.list.iter().enumerate().rev() {
             let (Some(x_), true) = (l.loaded.as_ref(), l.on && !unlisted(&l.decl.id) && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m)) else { continue };
+            let [x, y] = match (&l.decl.level, up) {
+                (None, _) => [x, y],
+                (Some(_), Some(p)) => p,
+                (Some(_), None) => continue,
+            };
             for h in x_.index.near(&x_.vector, x, y, reach) {
                 if self.only_a_name(li, h.feature) || self.put_away(li, h.feature) {
                     continue;

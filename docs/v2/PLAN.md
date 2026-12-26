@@ -1302,6 +1302,22 @@ network is silent for four seconds, and is never half of one build and half of
 another. The idle lock counts every tab, and the password works on a plain http
 address.
 
+**The Northwest Pit cap.** The concept cap is read from one design file (schema 2;
+schema 1 still loads), and its rows, colours, words, numbers, perimeter notes and
+surface all come from it. r8 is in use to begin with, r7 is one press away, and a
+newer file can be opened in their place: it is checked whole before anything changes,
+refused in words when it is wrong, and kept on the device until the built-in design is
+asked for again. The layers stand under *Northwest Pit cap* in Site framework, all off
+to begin with, and are fetched when first needed (`d/…` chunks, checked by `--verify`
+against `data/`). The top of the cap is a see-through surface drawn in the ground's
+pass (`sheet.wgsl`), lit like the ground and hidden by the ground in front of it, with
+its contours at their own elevations on it. The depth of the fill is a layer of values
+worked out by the worker (`capfill`). The volume is worked out on every 2-ft node
+inside the limit and comes to 315,382 CY against the file's 315,389 for r8, and
+316,705 against 316,714 for r7. The isopach kernel, which leaves out a raster's edge
+cells, gives 314,871 and 316,288; the card shows both. It is a concept, and the card
+and every export say so.
+
 **Find or do anything.** Ctrl+K, or the glass beside the layers' button: a command
 by its name, by the short name AutoCAD and the current app's command line give it, or
 by what an engineer would call it (`rank.ts`); a layer, switched there; anything named,

@@ -2,6 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!-- This repository's site is V2 (v2/, published to app/): its address opens that. This app, the reference V2 is
+     held to, is one word away: ?v1. Anywhere else (the disk, another site, a test) nothing happens here. -->
+<script>
+if (/\.github\.io$/.test(location.hostname) && /^\/sbm-v2\/(index\.html)?$/i.test(location.pathname) && !/[?&]v1\b/.test(location.search)) location.replace("app/" + location.search + location.hash);
+</script>
 <!-- v17 §2: viewport-fit=cover puts the page under the notch and the home
      indicator (the CSS then pads by env(safe-area-inset-*));
      interactive-widget=resizes-content keeps the layout above the on-screen

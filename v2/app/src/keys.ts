@@ -105,6 +105,16 @@ export function attachKeys(): { toggle(): void; panel: HTMLElement } {
     }
     el.append(h, dl);
   }
+  // where the current app is served beside this one, it is a press away
+  if (!__PORTABLE__ && /\/app\/(index\.html)?$/.test(location.pathname)) {
+    const p = document.createElement("p");
+    p.className = "other";
+    const a = document.createElement("a");
+    a.href = "../?v1";
+    a.textContent = "The current app (V1)";
+    p.append(a);
+    el.append(p);
+  }
   document.body.append(el);
   const toggle = () => {
     el.hidden = !el.hidden;

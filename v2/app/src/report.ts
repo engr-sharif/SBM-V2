@@ -16,14 +16,14 @@ export type ReportAsk = {
   /** What the figure shows, in a line. */
   caption?: string;
   items: ReportItem[];
-  /** What the layers on the view say that is worked out, not drawn by hand: the TEM's slice, a map derived from it, its two interpretations. */
+  /** What the layers on the view say that is worked out, not drawn by hand: the TEM's slice, a map derived from it, its two interpretations; a concept design that is shown. */
   says?: ReportItem[];
   /** Who drew it up, for the title block. */
   by?: string;
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph", tem: "TEM geophysics" };
+const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph", tem: "TEM geophysics", cap: "Concept design" };
 
 export const REPORT_CSS = `
 @page { size: letter portrait; margin: 0.5in; }

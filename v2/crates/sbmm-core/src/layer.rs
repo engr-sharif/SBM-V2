@@ -234,6 +234,8 @@ impl Layer {
                 picture: None,
                 trees: None,
                 solids: None,
+                sheet: None,
+                level: None,
                 logs: None,
                 metals: None,
                 columns: None,

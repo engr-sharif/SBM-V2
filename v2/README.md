@@ -52,3 +52,15 @@ app's. `?gl` forces WebGL2; `` ` `` (or `?perf`) shows the frame's numbers;
 WebGPU draws nothing in headless Chromium on a machine with no GPU; it needs
 a window, which is what `xvfb-run` gives it. The build machine has no GPU:
 every frame time in `docs/v2` is a software renderer's.
+
+## Publishing
+
+```
+v2/identity.sh      # every analysis against the current app's own code (CI runs it too)
+v2/publish.sh       # dist/hosted, as it was last built and tested -> app/ at the root
+```
+
+GitHub Pages serves the default branch's root, so `app/` there is the site; the root
+page sends a visitor to it (`?v1` stays on the current app). The pack's files are named
+by what is in them: a build that changes no data adds only the page, the engine and the
+pack's index.

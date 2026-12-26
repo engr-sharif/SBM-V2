@@ -125,6 +125,59 @@ impl Surface {
     }
 }
 
+/// A corner: its place (feet from the pack's origin, the height unscaled), the
+/// way the sheet faces there and, in the fourth byte, how far it is over the
+/// ground (a share of `UP` feet).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Corner {
+    pub p: [f32; 3],
+    pub n: [i8; 4],
+}
+
+/// Feet over the ground that a corner's fourth byte is a share of (`UP` in sheet.wgsl).
+const UP: f64 = 256.0;
+
+/// The mesh of a surface: a corner a node (one with no height is there, and in
+/// no triangle), and two triangles for each cell with a height at all four.
+pub fn mesh(s: &Surface, origin: [f64; 2], ground: impl Fn(f64, f64) -> Option<f64>) -> (Vec<Corner>, Vec<u32>) {
+    let z: Vec<f32> = (0..s.h).flat_map(|j| (0..s.w).map(move |i| (i, j))).map(|(i, j)| s.z(i, j)).collect();
+    let at = |i: usize, j: usize| z[j * s.w + i] as f64;
+    // the slope at a node: across its two neighbours, or the one that is there
+    let slope = |a: f64, m: f64, b: f64| match (a.is_nan(), b.is_nan()) {
+        (false, false) => (b - a) / (2.0 * s.cell),
+        (true, false) => (b - m) / s.cell,
+        (false, true) => (m - a) / s.cell,
+        _ => 0.0,
+    };
+    let mut corners = Vec::with_capacity(z.len());
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let (x, y, m) = (s.x0 + i as f64 * s.cell, s.y0 + j as f64 * s.cell, at(i, j));
+            if m.is_nan() {
+                corners.push(Corner { p: [(x - origin[0]) as f32, (y - origin[1]) as f32, 0.0], n: [0, 0, 127, 0] });
+                continue;
+            }
+            let gx = slope(if i > 0 { at(i - 1, j) } else { f64::NAN }, m, if i + 1 < s.w { at(i + 1, j) } else { f64::NAN });
+            let gy = slope(if j > 0 { at(i, j - 1) } else { f64::NAN }, m, if j + 1 < s.h { at(i, j + 1) } else { f64::NAN });
+            let k = 127.0 / (gx * gx + gy * gy + 1.0).sqrt();
+            let up = ground(x, y).map_or(0.0, |g| ((m - g) / UP * 127.0).clamp(0.0, 127.0));
+            corners.push(Corner { p: [(x - origin[0]) as f32, (y - origin[1]) as f32, m as f32], n: [(-gx * k).round() as i8, (-gy * k).round() as i8, k.round() as i8, up.round() as i8] });
+        }
+    }
+    let mut tris = Vec::new();
+    for j in 0..s.h - 1 {
+        for i in 0..s.w - 1 {
+            let a = j * s.w + i;
+            let c = [a, a + 1, a + s.w, a + s.w + 1];
+            if c.iter().all(|k| !z[*k].is_nan()) {
+                tris.extend([c[0], c[1], c[2], c[1], c[3], c[2]].map(|k| k as u32));
+            }
+        }
+    }
+    (corners, tris)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +223,24 @@ mod tests {
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(&[0u8; HEAD - 4]);
         assert!(Surface::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_sheet_s_mesh_is_its_nodes_facing_as_it_slopes_and_a_cell_with_a_gap_is_left_open() {
+        // 4 x 3 nodes, 2 ft apart, rising a foot a node eastwards; one node has no height
+        let v = |i: u16| 1 + i * 100;
+        let s = Surface { x0: 1000.0, y0: 2000.0, cell: 2.0, w: 4, h: 3, zmin: 1400.0, zstep: 0.01, v: vec![v(0), v(1), v(2), 0, v(0), v(1), v(2), v(3), v(0), v(1), v(2), v(3)] };
+        let (c, t) = mesh(&s, [900.0, 1900.0], |_, _| Some(1392.0));
+        assert_eq!(c.len(), 12);
+        // the picture's first row is the north one: the gap is at the north-east
+        assert_eq!(t.len() / 3, 5 * 2, "six cells, less the one that touches the gap");
+        assert!(t.iter().all(|k| *k != 11));
+        assert_eq!(c[0].p, [100.0, 100.0, 1400.0]);
+        assert_eq!(c[4 + 2].p, [104.0, 102.0, 1402.0]);
+        // one in two up to the east: it faces west and up
+        let n = c[5].n;
+        assert!((n[0] as f64 / 127.0 + 0.4472).abs() < 0.01 && n[1] == 0 && (n[2] as f64 / 127.0 - 0.8944).abs() < 0.01, "{n:?}");
+        // nine feet over the ground at a height of 1401
+        assert!((c[5].n[3] as f64 / 127.0 * UP - 9.0).abs() < 1.1);
     }
 }

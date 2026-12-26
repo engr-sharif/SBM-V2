@@ -299,7 +299,13 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     if let Some(bytes) = crate::columns::build(repo, stack, origin, &mut layers)? {
         extra.push((crate::columns::KEY.to_string(), bytes));
     }
-    let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
+    // the Northwest Pit cap designs: each a file of its own, its layers declared beside the rest
+    let (designs, files) = crate::cap::build(repo, stack, origin)?;
+    if designs.is_empty() {
+        skip("the Northwest Pit cap", "data/cap_design.json");
+    }
+    extra.extend(files);
+    let catalog = Catalog { groups: groups(), layers: layers.iter().map(|l| l.decl.clone()).collect(), designs };
     catalog.check()?;
     let mut names = HashSet::new();
     for l in &layers {
@@ -1679,6 +1685,16 @@ pub fn guard_cultural(repo: &Path, chunks: &[(String, Vec<u8>)], origin: [f64; 2
             if v.coords.iter().any(|c| points.contains(&(q(c[0], origin[0]), q(c[1], origin[1])))) {
                 return Err(format!("{k}: a vertex sits on a cultural-resources location"));
             }
+        } else if k.starts_with("d/") {
+            // a design file: its text, and every place in it
+            let text = sbmm_core::capdesign::unpack(b)?;
+            if hit(&text) {
+                return Err(format!("{k}: carries cultural-resources text"));
+            }
+            let d = sbmm_core::capdesign::read(&text, None)?;
+            if d.layers.iter().flat_map(|l| &l.features).flat_map(|f| &f.pts).any(|c| points.contains(&(q(c[0], origin[0]), q(c[1], origin[1])))) {
+                return Err(format!("{k}: a point sits on a cultural-resources location"));
+            }
         } else if k.starts_with("i/") || k.starts_with("t/") || k.starts_with("s/") {
             // a picture, or a table of numbers: not text, and a search of it for a word would only ever find noise
         } else if hit(&String::from_utf8_lossy(b)) {
@@ -2379,6 +2395,14 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         Err(why) => {
             ok = false;
             println!("lab metals: FAIL {why}");
+        }
+    }
+    // the cap designs: each the file in data/ byte for byte, its layers declared as the file has them
+    match crate::cap::verify(repo, stack, origin, &cat, &file, &man.boot) {
+        Ok(said) => println!("cap designs: {said}"),
+        Err(why) => {
+            ok = false;
+            println!("cap designs: FAIL {why}");
         }
     }
     // the holes as columns: each against the dataset, the log or the laboratory table it was read from

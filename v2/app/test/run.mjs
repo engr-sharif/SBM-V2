@@ -3144,6 +3144,137 @@ for (const mode of modes) {
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
     }
 
+    // ---- the Northwest Pit cap: a concept design read from its file — its layers, its surface over the ground, the depth of the fill under it, its card, and another file in its place
+    {
+      const IDS = "framework/cap_", TOP = "framework/cap_3d_surface", DEEP = "framework/cap_3d_depth";
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, kept: localStorage.getItem("sbv2.cap.v1"), on: Object.fromEntries(JSON.parse(SBV2.engine.layers()).layers.map(l => [l.id, [l.on, l.opacity]])) }));
+      if (was.panel) await page.click("#layersBtn");
+      const layers = () => S(p => JSON.parse(SBV2.engine.layers()).layers.filter(l => l.id.startsWith(p)).map(l => ({ id: l.id, label: l.label, on: l.on, n: l.features, sub: l.sub, group: l.group })), IDS);
+      const cap = () => S(() => { const s = JSON.parse(SBV2.engine.cap()); return { ...s, rev: s.arrived ? JSON.parse(SBV2.engine.cap_info()).rev : null }; });
+      const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
+      // the view as it stands, read in the breath it is drawn in: the colour of a box of the page about a place at a height
+      const seen = (x, y, z, r = 9) => S(a => {
+        const E = SBV2.engine; E.finish(performance.now(), 1);
+        const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height;
+        const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, 0, 0);
+        const k = c.width / SBV2.canvas.clientWidth, s = E.screen_of(a[0], a[1], a[2]);
+        const d = g.getImageData(Math.round((s[0] - a[3]) * k), Math.round((s[1] - a[3]) * k), Math.round(2 * a[3] * k), Math.round(2 * a[3] * k)).data, m = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / (d.length / 4);
+        return m.map(Math.round);
+      }, [x, y, z, r]);
+      const blue = c => c[2] - (c[0] + c[1]) / 2;
+
+      const [first, before] = [await layers(), await cap()];
+      const head = await S(() => !!document.querySelector('#layers [data-act="cap"]'));
+      check(mode, "the cap's rows stand under their own heading of Site framework, all off, and nothing of the design has been fetched", first.length === 18 && first.every(l => !l.on && l.group === "framework" && l.sub === "Northwest Pit cap") && !before.arrived && before.designs.map(d => d.rev).join() === "r8,r7" && before.used === 0 && head, JSON.stringify([first.length, before, head]));
+
+      // the design's card, by its button on the heading; the volume is worked out here beside the file's own
+      await page.click('#layers [data-act="cap"]');
+      await page.waitForFunction(() => document.getElementById("card").dataset.cap === "r8" && document.getElementById("card").dataset.fill, null, { timeout: 90000 });
+      const cardOf = () => S(() => { const c = document.getElementById("card"); return { title: c.querySelector("header b").textContent, said: c.querySelector(".said").textContent, rows: Object.fromEntries([...c.querySelectorAll(".capnums dt")].map(d => [d.textContent, d.nextElementSibling.textContent])), folds: [...c.querySelectorAll("details summary")].map(s => s.textContent), note: c.querySelector(".note").textContent, fill: +c.dataset.fill, pressed: c.querySelector('.capwhich [aria-pressed="true"]')?.dataset.rev ?? null, acts: [...c.querySelectorAll(".acts button")].map(b => b.dataset.act), words: c.textContent }; });
+      const r8 = await cardOf();
+      check(mode, "the design's card: a concept, its status, its numbers, and its volume worked out on the survey's nodes within ten cubic yards of the file's", r8.title === "Northwest Pit cap extent, concept" && r8.said === "Concept r8 · 2026-11-24 · DRAFT. Concept level, not a grading design." && r8.rows["Cap limit"] === "7.10 ac" && r8.rows["Space under top of cap, above lidar"] === "315,389 CY" && Math.abs(r8.fill - 315389) < 10 && /^315,382 CY · 7 under the file's/.test(r8.rows["worked out here"]) && /^314,871 CY/.test(r8.rows["the same, edge cells left out"]) && r8.folds.join() === "Parameters,Perimeter notes · 8" && /^Built in · /.test(r8.note) && r8.pressed === "r8" && !/click|drag|use the/i.test(r8.words), JSON.stringify({ ...r8, words: undefined }));
+
+      // shown: the layers its file shows together, and the surface over the ground, seen from the side
+      await S(() => { for (const l of JSON.parse(SBV2.engine.layers()).layers) if (l.on) SBV2.engine.set_layer(l.id, false, l.opacity); SBV2.kick(); });
+      await put(6371966, 2128930, 20, 35, 900);
+      const at = [6371966, 2128930], z = await S(a => SBV2.engine.cap_at(a[0], a[1])[0], at);
+      const bare = await seen(...at, z), none = await S(() => SBV2.engine.cap_drawn());
+      await page.click('#card [data-act="show"]');
+      await S(() => SBV2.settled(120000));
+      const shown = await layers(), full = await seen(...at, z), tris = await S(() => SBV2.engine.cap_drawn());
+      await page.screenshot({ path: path.join(SHOTS, `${mode}_cap.png`) });
+      await S(id => { SBV2.engine.set_layer(id, true, 0.15); SBV2.kick(); }, TOP); await S(() => SBV2.settled(120000));
+      const thin = await seen(...at, z);
+      await S(id => { SBV2.engine.set_layer(id, false, 0.62); SBV2.kick(); }, TOP); await S(() => SBV2.settled(120000));
+      const gone = await seen(...at, z), after = await S(() => SBV2.engine.cap_drawn());
+      check(mode, "its surface is drawn over the ground in the row's opacity, and costs nothing with the row off", none === 0 && tris > 100000 && after === 0 && blue(full) > blue(bare) + 25 && blue(thin) < blue(full) - 12 && blue(gone) < blue(full) - 20 && shown.filter(l => l.on).length > 5, JSON.stringify({ bare, full, thin, gone, tris, on: shown.filter(l => l.on).length }));
+
+      // a reading at the pointer, and the card of a place on it, in plan
+      await S(id => { SBV2.engine.set_layer(id, true, 0.62); SBV2.kick(); }, TOP);
+      await put(6371966, 2128930, 0, 90, 420);
+      const px = await S(a => { const r = SBV2.canvas.getBoundingClientRect(), E = SBV2.engine; for (let d = 0; d < 90; d += 6) for (let k = 0; k < 8; k++) { const s = E.screen_of(a[0], a[1], a[2]), x = s[0] + d * Math.cos(k * Math.PI / 4), y = s[1] + d * Math.sin(k * Math.PI / 4); if (!JSON.parse(E.pick_features(x, y)).some(f => f.layer.startsWith("framework/cap_") && f.px !== null)) return [r.left + x, r.top + y, ...E.cap_under(x, y)]; } return null; }, [...at, z]);
+      await page.mouse.move(px[0] - 3, px[1]); await page.mouse.move(px[0], px[1]);
+      await page.waitForFunction(() => /cap/i.test(document.getElementById("coords").textContent), null, { timeout: 20000 }).catch(() => {});
+      const line = await S(() => document.getElementById("coords").textContent);
+      await page.mouse.click(px[0], px[1]);
+      await page.waitForFunction(() => /Fill between/.test(document.getElementById("card").textContent), null, { timeout: 20000 }).catch(() => {});
+      const place = await S(() => ({ rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(d => [d.textContent, d.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" }));
+      const [, , , , top, ground, fill] = px, f1 = v => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      check(mode, "the top of the cap, the ground and the fill between are read at the pointer and on the card of a click", line.includes(f1(top)) && line.includes(f1(fill)) && Math.abs(top - ground - fill) < 0.02 && place.rows["Top of cap here"] === `${f1(top)} ft` && place.rows["Ground under it"] === `${f1(ground)} ft` && place.rows["Fill between"] === `${f1(fill)} ft` && /^Concept, r8\./.test(place.note), JSON.stringify({ px, line, place }));
+
+      // a feature of it: its card has the file's words, and says it is a concept
+      const onIt = await S(async () => {
+        const E = SBV2.engine; E.fly(NaN, NaN, NaN, 89, NaN, 0); E.fly_to_layer("framework/cap_segments", 0); SBV2.kick(); await SBV2.settled(120000);
+        const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+        for (let d = 0; d < 80; d += 3) for (let a = 0; a < 16; a++) { const x = W / 2 + d * Math.cos(a * Math.PI / 8), y = H / 2 + d * Math.sin(a * Math.PI / 8), f = JSON.parse(E.pick_features(x, y)); if (f[0]?.layer === "framework/cap_segments") return [r.left + x, r.top + y, f[0].name]; }
+        return null;
+      });
+      if (onIt) await page.mouse.click(onIt[0], onIt[1]);
+      await page.waitForFunction(() => /North notch/.test(document.getElementById("card").textContent), null, { timeout: 20000 }).catch(() => {});
+      const note = await S(() => document.getElementById("card").textContent);
+      check(mode, "a perimeter note's card has the file's words and that it is a concept", onIt?.[2] === "1. North notch" && note.includes("North notch") && /concept/i.test(note) && note.includes("r8"), JSON.stringify([onIt, note.slice(0, 400)]));
+
+      // the depth of the fill as a layer of values: worked out once, with a legend, a reading and a grid for a GIS
+      await S(id => { SBV2.engine.set_layer(id, true, 1); SBV2.tools.touched(); SBV2.kick(); }, DEEP);
+      await page.waitForFunction(id => { const l = JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === id); return l.values?.arrived && document.querySelector(`#layers .scale[data-layer="${id}"]`); }, DEEP, { timeout: 90000 });
+      const deep = await S(a => { const at = SBV2.engine.cap_at(a[0], a[1]); return { legend: document.querySelector(`#layers .scale[data-layer="${a[2]}"]`).textContent, v: JSON.parse(SBV2.engine.values_at(a[0], a[1])), fill: at[2] }; }, [...at, DEEP]);
+      const vals = deep.v.find(v => v.layer === DEEP);
+      check(mode, "the depth of the fill is a layer of values: a legend in feet, and at a node what the cap is over the ground", /ft/.test(deep.legend) && !!vals && Math.abs(vals.value - deep.fill) < 0.05, JSON.stringify(deep));
+
+      // everything that leaves says it is a concept, and has the design's own elevations
+      const out = await S(async a => {
+        const geo = await SBV2.layerText("framework/cap_contours", "geojson-6418"), dxf = await SBV2.layerText("framework/cap_contours", "dxf"), g = SBV2.cap.grid(a[0]), d = SBV2.cap.grid(a[1]);
+        const words = b => new TextDecoder("latin1").decode(b), f = JSON.parse(geo.text);
+        return { names: [geo.name, dxf.name, g.name, d.name], n: f.features.length, z: f.features.map(x => x.geometry.coordinates.flat(9)[2]), said: f.features.every(x => /concept/i.test(JSON.stringify(x.properties))), dxf: /CONCEPT/.test(dxf.text), grids: [g, d].map(q => /concept/i.test(words(q.bytes)) && /ncols/i.test(words(q.bytes))) };
+      }, [TOP, DEEP]);
+      check(mode, "what leaves of it says it is a concept: a layer as GeoJSON at the design's elevations and as a drawing, the surface and the depth as grids", out.n === 37 && out.said && out.dxf && out.grids.every(Boolean) && out.z.every(v => v >= 1380 && v < 1428 && v % 2 === 0), JSON.stringify(out));
+
+      // the other design that came with the app: the rows, the card and the numbers go over to it together
+      await page.click('#layers [data-act="cap"]');
+      await page.waitForSelector('#card .capwhich [data-rev="r7"]');
+      await page.click('#card .capwhich [data-rev="r7"]');
+      await page.waitForFunction(() => document.getElementById("card").dataset.cap === "r7" && document.getElementById("card").dataset.fill, null, { timeout: 90000 });
+      const [r7, rows7] = [await cardOf(), await layers()];
+      await S(() => SBV2.settled(120000));
+      const top7 = await S(() => [JSON.parse(SBV2.engine.cap_info()).surface.nodes, SBV2.engine.cap_drawn()]);
+      check(mode, "the other design in use: its rows, its numbers and its surface, and what was in view still is", r7.rows["Cap limit"] === "7.18 ac" && Math.abs(r7.fill - 316714) < 10 && r7.pressed === "r7" && rows7.length === 18 && !rows7.some(l => l.id.endsWith("r7limit")) && rows7.find(l => l.id === TOP).on && top7[0] === 78136 && top7[1] > 100000 && top7[1] !== tris, JSON.stringify([r7.rows["Cap limit"], r7.fill, rows7.map(l => l.id.slice(IDS.length)), top7]));
+
+      // files opened in its place: refused ones change nothing and say why; a good one is used, kept, and put back
+      const text = fs.readFileSync(path.resolve(HERE, "../../../data/cap_design.json"), "utf8");
+      const make = f => { const d = JSON.parse(text); f(d); return JSON.stringify(d); };
+      const send = async (name, body) => { await page.setInputFiles("#capfile", { name, mimeType: "application/json", buffer: Buffer.from(body) }); await page.waitForFunction(n => document.getElementById("toast").textContent.includes(n), name, { timeout: 30000 }).catch(() => {}); return S(() => document.getElementById("toast").textContent); };
+      const no = [];
+      for (const [name, body] of [["words.json", "{ not json"], ["schema.json", make(d => { d.schema = 9; })], ["short.json", make(d => { d.raster.w += 1; })], ["away.json", make(d => { d.raster.x0 += 90000; })]]) {
+        const say = await send(name, body), now = await cap();
+        no.push([name, say, now.rev]);
+      }
+      check(mode, "a file that cannot be read whole is refused with the reason, and the design in use is as it was", no.every(([n, say, rev]) => say.startsWith(`${n}: refused as a cap design — `) && say.length > n.length + 60 && rev === "r7") && new Set(no.map(n => n[1].slice(n[0].length))).size === 4, JSON.stringify(no));
+      const good = await send("newer.json", make(d => { d.rev = "r9 test"; d.layers.find(l => l.key === "rim").name = "Pit rim, walked"; d.layers = d.layers.filter(l => l.key !== "divide"); }));
+      const mine = { cap: await cap(), rows: await layers(), toast: good, card: await cardOf(), kept: await S(() => JSON.parse(localStorage.getItem("sbv2.cap.v1")).file?.name) };
+      check(mode, "a newer file is used in its place: its own rows and words, kept on this device", mine.cap.rev === "r9 test" && mine.cap.used === null && mine.rows.some(l => l.label === "Pit rim, walked") && !mine.rows.some(l => l.id.endsWith("_divide")) && /^Concept r9 test/.test(mine.card.said) && /^Opened from newer\.json · kept on this device/.test(mine.card.note) && mine.card.pressed === null && mine.kept === "newer.json", JSON.stringify({ ...mine, card: { said: mine.card.said, note: mine.card.note } }));
+      // as the page does when it starts; then the design that came with the app again
+      const back = await S(() => { SBV2.engine.cap_use("r8"); SBV2.cap.restore(); return SBV2.cap.source(); });
+      const again = (await cap()).rev;
+      await page.click('#card [data-act="builtin"]');
+      await page.waitForFunction(() => document.getElementById("card").dataset.cap === "r7", null, { timeout: 60000 });
+      const home = { cap: await cap(), kept: await S(() => localStorage.getItem("sbv2.cap.v1")), source: await S(() => SBV2.cap.source()) };
+      check(mode, "what was opened is there at the next visit, until the built-in design is asked for again", again === "r9 test" && back === "Opened from newer.json · kept on this device" && home.cap.rev === "r7" && home.kept === '{"rev":"r7"}' && home.source === "Built in", JSON.stringify({ again, back, home }));
+
+      // left as it was found
+      await S(async w => {
+        await SBV2.cap.use("r8");
+        if (w.kept === null) localStorage.removeItem("sbv2.cap.v1"); else localStorage.setItem("sbv2.cap.v1", w.kept);
+        for (const l of JSON.parse(SBV2.engine.layers()).layers) { const b = w.on[l.id]; if (b && (b[0] !== l.on || b[1] !== l.opacity)) SBV2.engine.set_layer(l.id, b[0], b[1]); }
+        SBV2.engine.unmark(); document.getElementById("card").hidden = true; SBV2.tools.touched();
+        SBV2.engine.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
+      }, was);
+      if (was.panel) await page.click("#layersBtn");
+      await S(() => SBV2.settled(120000));
+      const left = await S(() => Object.fromEntries(JSON.parse(SBV2.engine.layers()).layers.map(l => [l.id, [l.on, l.opacity]])));
+      check(mode, "the cap put away: every row as it was found", JSON.stringify(left) === JSON.stringify(was.on), Object.keys(was.on).filter(k => JSON.stringify(left[k]) !== JSON.stringify(was.on[k])).join());
+    }
+
     // ---- a table as ONE layer of one's own; any layer out as a file; contours at any interval kept as a layer
     {
       const csv = fs.readFileSync(path.resolve(HERE, "fixtures/pits.csv"), "utf8");

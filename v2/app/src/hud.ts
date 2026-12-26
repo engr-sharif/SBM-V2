@@ -4,6 +4,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { typingIn } from "./typing.ts";
+import { CAP_DEPTH } from "./cap.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -59,7 +60,10 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
   const read = () => {
     asked = false;
     if (!at) { coords.textContent = "—"; return; }
-    const p = engine.pick(at[0], at[1]);
+    let p = engine.pick(at[0], at[1]);
+    // the cap, while any of it is on: where it is what the pointer meets, the place read is on it, and the ground is the ground under it
+    const cap = engine.cap_under(at[0], at[1]);
+    if (cap[5] === 1) p = new Float64Array([cap[0]!, cap[1]!, cap[3]!, 1, NaN, NaN]);
     // beyond the survey the ground is public data: the reading says so
     // and while the ground wears a reading of itself, the reading at the pointer
     const wear = (JSON.parse(engine.ground()) as { wear: string }).wear;
@@ -70,7 +74,8 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     const vals = (said ? JSON.parse(said) : []) as Reading[];
     document.dispatchEvent(new CustomEvent<Reading[]>(READ, { detail: vals }));
     const also = vals.map(v => (v.name !== null ? `  ·  ${v.name}` : v.exact ? `  ·  <b>${exactly(v.value)}</b> ${v.unit}` : `  ·  ${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} <b>${sig2.format(v.value)}</b> ${v.unit}`)).join("");
-    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${also}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
+    const capped = !cap.length ? "" : `  ·  cap <b>${n1.format(cap[2]!)}</b> ft${vals.some(v => v.layer === CAP_DEPTH) || isNaN(cap[4]!) ? "" : `, fill <b>${n1.format(cap[4]!)}</b> ft`}`;
+    coords.innerHTML = p.length ? `E <b>${n0.format(p[0]!)}</b>  N <b>${n0.format(p[1]!)}</b>  ·  <b>${n1.format(p[2]!)}</b> ft${more}${capped}${also}${p[3] ? "" : "  · USGS 3DEP"}` : "—";
   };
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(read); } };
   canvas.addEventListener("pointermove", e => { const r = canvas.getBoundingClientRect(); at = [e.clientX - r.left, e.clientY - r.top]; ask(); });

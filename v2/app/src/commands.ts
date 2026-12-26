@@ -16,7 +16,7 @@ type Layer = { id: string; group: string; sub: string | null; label: string; on:
 type Hooks = {
   engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -75,6 +75,7 @@ export function commandsOf(h: Hooks): Command[] {
     const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
     setTimeout(() => press2(60), 200);
   }));
+  if (h.panel.cap.any()) an("cap", "Northwest Pit cap — the design", ["CAP"], "nw pit cover fill concept r8 r7 parameters volume", () => h.panel.showCap());
   an("contours", "Contours at an interval", ["CONTOUR"], "custom elevation lines layer", () => h.panel.contours.open());
 
   // the view

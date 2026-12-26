@@ -5,11 +5,13 @@
 //! browser has it, WebGL2 where it does not. The same shaders run on both.
 
 mod analysis;
+mod cap;
 mod columns;
 mod layers;
 mod own;
 mod light;
 mod post;
+mod sheet;
 mod solids;
 mod strip;
 mod trees;
@@ -276,6 +278,8 @@ pub struct Engine {
     trench: Option<(Cut, [f64; 2])>,
     /// The holes that have a depth, standing in the ground as columns.
     holes: columns::Holes,
+    /// The Northwest Pit cap: the design in use, and its surface over the ground.
+    cap: cap::Cap,
     /// The last pass: the scene's edges, and a view at rest gathered from several of it.
     post: post::Post,
     /// The light where it is not the photograph's.
@@ -548,6 +552,7 @@ impl Engine {
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
+        let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
         let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         Ok(Engine {
             reach,
@@ -557,6 +562,7 @@ impl Engine {
             strip,
             trench: None,
             holes,
+            cap,
             post,
             light,
             still: 0,
@@ -870,10 +876,15 @@ impl Engine {
         let Some(w) = self.world.as_ref() else { return Ok(false) };
         self.dirty = true;
         if key == "catalog" {
-            let c = Catalog::from_json(std::str::from_utf8(bytes).map_err(js_err)?).map_err(js_err)?;
+            let mut c = Catalog::from_json(std::str::from_utf8(bytes).map_err(js_err)?).map_err(js_err)?;
+            let designs = std::mem::take(&mut c.designs);
             self.layers.set_catalog(&self.device, &self.queue, &self.globals, &self.reach, c, [w.origin.x, w.origin.y]);
+            self.cap_catalog(designs);
             self.sync_work();
             return Ok(true);
+        }
+        if key.starts_with("d/") {
+            return self.cap_file(key, bytes).map_err(js_err);
         }
         if self.layers.solids().is_some_and(|t| t.1 == key) {
             self.built.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
@@ -916,6 +927,10 @@ impl Engine {
         let v: sbmm_core::catalog::Values = serde_json::from_str(values).map_err(js_err)?;
         let steps = cells.iter().map(|c| v.step_of(*c as f64)).collect();
         self.dirty = true;
+        // (the cap's surface wears the depth of its fill: handed over again, it is put on again)
+        if id == sbmm_core::capdesign::DEPTH {
+            self.cap.sheet.worn = false;
+        }
         self.layers.put_grid(&self.device, &self.queue, &self.globals, &self.reach, id, v, steps, Some(cells.to_vec())).map_err(js_err)
     }
 
@@ -1232,6 +1247,7 @@ impl Engine {
                     "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,
+                    "sheet": l.decl.sheet.as_ref().map(|_| self.cap.lacking().map_or(1, |_| -1)),
                     "columns": l.decl.columns.as_ref().map(|_| self.holes.table().map_or(-1, |c| c.holes.iter().filter(|h| c.layers[h.layer as usize] == l.decl.id).count() as i64)),
                     "classes": l.decl.classes,
                     "away": (0..l.decl.classes.len().min(16)).filter(|c| l.away >> c & 1 == 1).collect::<Vec<_>>(),
@@ -1294,7 +1310,8 @@ impl Engine {
             // feet across one pointer pixel where the ray lands
             let depth = (p - o).dot(cam.basis()[2]);
             let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
-            let found = self.layers.pick(p.x, p.y, ft_px * 7.0 * self.finger, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
+            let up = self.cap_hit(o, d, ground).map(|p| [p.x, p.y]);
+            let found = self.layers.pick(p.x, p.y, ft_px * 7.0 * self.finger, cam.ft_per_px() * self.scale, [x as f32, y as f32], up);
             out.extend(found.iter().map(|f| {
                 let l = &self.layers.list[f.layer].decl;
                 // `px` is how far the pointer is from the feature's linework, or null when it is only inside it
@@ -1522,7 +1539,7 @@ impl Engine {
     fn frame_place(&mut self, id: &str, feature: i32) -> bool {
         // (one of the user's own that is hidden has nothing on the view to frame: it is where its points are)
         let hidden = || (id == layers::WORK && feature >= 0).then(|| self.work.features().get(feature as usize)).flatten().filter(|f| f.hidden).map(|f| f.pts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]));
-        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))).or_else(hidden) else { return false };
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))).or_else(hidden).or_else(|| self.cap_extent(id)) else { return false };
         let size = self.rig.size();
         let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
         let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
@@ -1876,6 +1893,12 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
+            // a design's file, once its surface is on (its other layers ask for it as their geometry)
+            if let Some(key) = self.cap.lacking().filter(|_| self.layers.sheet().is_some_and(|s| s.2)) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
             // the buildings' mesh, once their layer is on
             if let Some((_, key, true)) = self.layers.solids().filter(|_| self.built.count().is_none()) {
                 if let Some(file) = w.names.get(key) {
@@ -1919,6 +1942,7 @@ impl Engine {
         }
         // what each layer draws this frame: the cells in view, laid on the ground where they need it,
         // for a few milliseconds a frame (what is left is owed a frame)
+        self.cap_dress();
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
         // three quarters of a pixel of ground, which no eye finds in a line a pixel wide; in a
         // tilted view the ground nearest the eye is about twice as fine as the target's
@@ -2026,6 +2050,7 @@ impl Engine {
             // what stands on the ground, against the ground's own depth
             self.forest.draw(&mut pass);
             self.built.draw(&mut pass);
+            self.cap.sheet.draw(&mut pass);
             self.strip.draw(&mut pass);
             self.holes.draw(&mut pass);
             pass.set_pipeline(&self.sky);

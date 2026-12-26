@@ -6,6 +6,7 @@
 // CLICKS only: a drag still moves the view, so the view can be moved in the
 // middle of a sketch, in plan or in 3D.
 
+import { CAP_FILE } from "./cap.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Compute } from "./compute.ts";
 import { parseTyped, tooFar, type Typed } from "./typed.ts";
@@ -421,6 +422,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
 
   // a file opened ADDS to what is here, as one edit; what this app does not keep yet is said, not dropped in silence
   const open = (text: string, name: string): boolean => {
+    // a cap design is not work to add: it goes to whoever keeps the design in use (cap.ts), a bad one included — it is refused there, in words
+    if (engine.cap_is(text)) { document.dispatchEvent(new CustomEvent(CAP_FILE, { detail: { text, name } })); return true; }
     let r: { took?: number; left?: [string, number][]; why?: string };
     // a drawing is read as a drawing; anything else as a session
     const drawing = /\.dxf$/i.test(name) || /^\s*0\s*\r?\n\s*SECTION\b/.test(text);

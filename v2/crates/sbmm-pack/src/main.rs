@@ -10,9 +10,11 @@
 //! world layers `w` and `world` (public elevation and imagery around the
 //! survey, on their own lattice origin) are built in `world.rs`. The read-only
 //! map layers — vector chunks `v/…`, their attributes `p/…` and the `catalog`
-//! that declares them — are built in `layers.rs`.
+//! that declares them — are built in `layers.rs`; the designs that come as one
+//! file each (`d/…`) in `cap.rs`.
 
 mod accum;
+mod cap;
 mod columns;
 mod drainage;
 mod isopach;

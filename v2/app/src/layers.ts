@@ -38,7 +38,8 @@ import { exportRow } from "./layerout.ts";
 import { attachContours, type Contours } from "./contours.ts";
 import { listOf, tried, tryAgain, whyOf } from "./load.ts";
 import { passing } from "./died.ts";
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
+import { attachCap, CAP_DEPTH, CAP_LAYER, type Cap } from "./cap.ts";
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
 type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
@@ -150,7 +151,7 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -190,6 +191,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // the layers of one's own: a table brought in as one layer, contours worked out (dataset.ts, contours.ts)
   const contours = attachContours(canvas, engine, compute, tools, kick);
   const datasets = attachDatasets(engine, stream, tools, kick, () => contours.open());
+  // the Northwest Pit cap, a concept design read from one file (cap.ts): the one in use at the last visit is in place before the layers are first listed
+  const cap = attachCap(engine, stream, compute, tools, kick, {
+    switched: () => { remember(); render(); },
+    render: () => render(),
+    show: only => { if (!only || (!card.hidden && card.dataset["cap"] !== undefined)) showCap(); },
+    gone: () => { if (cardOf.startsWith(CAP_LAYER)) card.hidden = true; if (table.shown()?.startsWith(CAP_LAYER)) table.close(); },
+  });
+  cap.restore();
 
   const find = el("div", "find");
   const q = el("input");
@@ -298,6 +307,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     toggle.querySelector("b")!.textContent = String(onCount);
     const slice = tree.layers.find(l => l.id === SLICE);
     const isOn = (id: string) => !!tree.layers.find(l => l.id === id)?.on;
+    cap.sync(isOn, id => !!tree.layers.find(l => l.id === id)?.values);
     if (slice) tem.sync(slice.on, isOn(MAP), isOn(WASTE), isOn(SEEP));
     body.replaceChildren();
     const words = query.split(/\s+/).filter(Boolean);
@@ -355,6 +365,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                 open.onclick = () => document.dispatchEvent(new CustomEvent(STORM));
                 h.append(open);
               }
+              // the cap's own numbers and words, and which design it is
+              if (l.id.startsWith(CAP_LAYER)) {
+                const open = el("button", "", "Design");
+                open.dataset["act"] = "cap";
+                open.title = "The cap design in use: its numbers, its parameters, the notes round its edge, and the other designs · a concept";
+                open.onclick = () => showCap();
+                h.append(open);
+              }
               sec.append(h);
               // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
               // so, and is worked out again for them when asked
@@ -384,9 +402,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const name = el("span", "name", l.label.replace(/\s*\(\d+\)$/, ""));
           row.title = l.provenance ? `${l.label} · ${l.provenance}` : l.label;
           row.append(box, sw, name);
-          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || (l.worked && !l.values && !(l.id === SLICE && tem.why()) && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why())))) row.append(el("i", "wait"));
+          if (l.on && (!l.loaded || l.picture === false || l.values?.arrived === false || l.trees === -1 || l.solids === -1 || l.sheet === -1 || (l.worked && !l.values && !(l.id === SLICE && tem.why()) && !(l.id === MAP && tem.map.why()) && !(l.id === WASTE && tem.waste.why()) && !(l.id === SEEP && tem.seep.why()) && !(l.id === CAP_DEPTH && cap.why())))) row.append(el("i", "wait"));
           else if (l.worked) { /* worked out, not counted */ }
           else if (l.trees !== null) { if (l.trees >= 0) row.append(el("em", "", l.trees.toLocaleString("en-US"))); }
+          else if (l.sheet !== null) { /* a surface is one thing */ }
           else if (l.solids !== null) { /* a mesh has no count worth a number */ }
           else if (l.features !== null && l.picture === null && l.values === null) row.append(el("em", "", String(l.features)));
           // a drawing sheet can be laid out flat, to read closely and to measure on
@@ -432,7 +451,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             // a layer of one's own is drawn as it is set here; any layer leaves as a file (layerout.ts)
             const ctl = datasets.controls(l.id);
             if (ctl) sec.append(ctl);
-            if (l.id !== WORK) sec.append(exportRow(engine, stream, kick, tools.say, l, id => tem.grid(id)));
+            if (l.id !== WORK) sec.append(exportRow(engine, stream, kick, tools.say, l, id => cap.grid(id) ?? tem.grid(id)));
           }
           // what the user has made is listed under its layer
           if (l.id === WORK) {
@@ -598,7 +617,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const tip = document.getElementById("tip")!;
   const card = document.getElementById("card")!;
   /** What a card said of the TEM for whoever reads it (the suite): gone with the card it was said on. */
-  const forget = () => { for (const k of ["temcal", "pins", "pinValue"]) delete card.dataset[k]; };
+  const forget = () => { for (const k of ["temcal", "pins", "pinValue", "cap", "fill"]) delete card.dataset[k]; };
   let at: [number, number] | null = null;
   let asked = false;
   let down: { x: number; y: number; t: number } | null = null;
@@ -637,6 +656,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (Math.hypot(x - d.x, y - d.y) > slop(pointerOf(e.pointerType)) || e.timeStamp - d.t > 350) return;
     if (tools.active()) { tools.click(x, y); return; }
     const found = under(x, y);
+    // the cap, where the pointer meets it: what it is there, unless a point or a line of something is what was clicked
+    capAt = Array.from(engine.cap_under(x, y));
+    if (capAt[5] === 1 && !found.some(f => f.px !== null || f.layer.startsWith(CAP_LAYER))) { capHere(capAt, found.filter(f => !f.tree && !f.building)); return; }
     // a click on a TEM map where nothing else is: what the model says down that point
     // (a tree is under every pointer where trees stand: it does not stand in the reading's way)
     const p = found.some(f => !f.tree && !f.building) ? [] : Array.from(engine.pick(x, y));
@@ -851,6 +873,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (on.has(MAP) && mp) says.push({ name: mp.title, kind: "tem", rows: [["Says", mp.said], ...mp.rows, ["Note", mp.note]] });
     if (on.has(WASTE) && ws) says.push({ name: "Base of waste", kind: "tem", rows: [["Says", ws.said], ...ws.rows, ["Note", ws.note]] });
     if (on.has(SEEP) && sp) says.push({ name: "Conductive zones", kind: "tem", rows: [["Says", sp.said], ...sp.rows, ["Note", sp.note]] });
+    const design = cap.says();
+    if (design) says.push(design);
     return reportHtml({
       title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
       caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,
@@ -1076,6 +1100,41 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.classList.add("haslog");
   };
 
+  /** What the cap is where the view was last clicked (`Engine.cap_under`). */
+  let capAt: number[] = [];
+  /** The layer the open card is about (none: a card that is no feature's). */
+  let cardOf = "";
+  const capRows = (to: HTMLElement) => { for (const [k, v] of cap.here(capAt)) to.append(el("dt", "", k), el("dd", "", v)); };
+  /** The cap at a place of it: its card. `inside`: what that place is within, each a button to its own card. */
+  function capHere(at: number[], inside: Found[]): void {
+    freshCard();
+    cardOf = CAP_LAYER;
+    engine.mark_place(at[0]!, at[1]!);
+    kick();
+    card.append(headOf("Top of the cap", `E ${Math.round(at[0]!).toLocaleString("en-US")}  N ${Math.round(at[1]!).toLocaleString("en-US")}`));
+    const dl = el("dl"), acts = el("div", "acts");
+    capRows(dl);
+    const b = el("button", "", "Design");
+    b.title = "The cap design in use: its numbers and its words";
+    b.onclick = () => showCap();
+    acts.append(b);
+    card.append(dl, acts, el("p", "note", cap.line()));
+    if (inside.length) {
+      const foot = el("footer");
+      foot.append(el("span", "", "inside"));
+      inside.forEach((o, i) => { const q = el("button", "", o.name || o.label); q.onclick = () => void show(inside, i); foot.append(q); });
+      card.append(foot);
+    }
+  }
+  /** The cap design in use: its card. */
+  function showCap(): void {
+    const turn = freshCard();
+    if (engine.marked().some(n => n > 0)) { engine.unmark(); kick(); }
+    card.dataset["cap"] = "";
+    card.append(headOf("Northwest Pit cap", "Concept"));
+    cap.card(card, () => turn === showing && !card.hidden);
+  }
+
   /** A text the page made, handed over as a file. */
   const saveText = (name: string, text: string, type = "text/csv") => {
     const a = el("a");
@@ -1100,6 +1159,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     forget();
     stageOn(null);
     earth.cardGone();
+    cardOf = "";
     card.classList.remove("haslog");
     card.hidden = false;
     card.replaceChildren();
@@ -1265,6 +1325,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     // what every layer of values that is on says there, as the foot of the view says it under a mouse
     for (const v of (JSON.parse(engine.values_at(gx, gy) || "[]") as Reading[])) row(v.label, v.name !== null ? v.name : v.exact ? `${exactly(v.value)} ${v.unit}` : `${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} ${sig2.format(v.value)} ${v.unit}`);
+    capAt = Array.from(engine.cap_at(gx, gy));
+    if (capAt.length) { capAt = [gx, gy, ...capAt, 0]; if (engine.cap_under(x, y).length) for (const [k, v] of cap.here(capAt)) row(k, v); }
     row("Ground from", own ? "the lidar survey" : "USGS 3DEP");
     const acts = el("div", "acts");
     const keep = el("button", "", "Keep as a point");
@@ -1315,6 +1377,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     stageOn(null);
     cutFillOff();
     earth.cardGone();
+    cardOf = f?.layer ?? "";
     if (!f || f.feature < 0) { card.hidden = true; return; }
     card.hidden = false;
     // what the card is about is marked on the view: its own shape, or — for what stands — its place
@@ -1561,6 +1624,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       dd.innerHTML = lab;
       table.append(dd);
     }
+    // a feature of the cap: what the cap is where it was clicked, and whose it is
+    if (f.layer.startsWith(CAP_LAYER)) {
+      capRows(table);
+      card.append(el("p", "note", cap.line()));
+    }
     if (!p) return;
     // a storm conduit can be taken as broken: a raindrop then does not go through it
     if (/^framework\/storm_(cad|inferred)$/.test(f.layer) && typeof p["id"] === "string") {
@@ -1648,5 +1716,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, report: reportDoc, datasets, contours, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

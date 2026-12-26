@@ -118,7 +118,9 @@ impl Engine {
         let Some(i) = self.layers.find(id) else { return String::new() };
         let Some(geom) = self.layers.vector(i).filter(|v| !v.features.is_empty()) else { return String::new() };
         let rows: Vec<J> = if props.trim().is_empty() { Vec::new() } else { serde_json::from_str(props).unwrap_or_default() };
-        to(&self.layers.list[i].decl, geom, &rows, &[])
+        // (a design's layer is named for the design, and its features carry their elevations)
+        let named = self.cap_out(i, what);
+        to(named.as_ref().unwrap_or(&self.layers.list[i].decl), geom, &rows, self.layers.elevations(i))
     }
 }
 

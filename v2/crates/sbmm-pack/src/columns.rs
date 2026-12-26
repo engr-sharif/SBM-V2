@@ -323,7 +323,7 @@ mod tests {
         let plain = cols.holes.iter().filter(|h| h.bands.len() == 1 && h.bands[0].2 == columns::NOT_LOGGED).count();
         assert!(plain > 0);
         let chunks: HashMap<String, Vec<u8>> = layers.iter().map(|l| (l.decl.chunk.clone(), l.geom.to_bytes(origin))).chain([(KEY.to_string(), cols.to_json().into_bytes())]).collect();
-        let cat = Catalog { groups: crate::layers::groups(), layers: layers.iter().map(|l| l.decl.clone()).collect() };
+        let cat = Catalog { groups: crate::layers::groups(), layers: layers.iter().map(|l| l.decl.clone()).collect(), designs: Vec::new() };
         let said = verify(&r, &stack, origin, &cat, &|k| chunks.get(k).cloned().ok_or(format!("no chunk {k}"))).unwrap();
         eprintln!("{said}");
 

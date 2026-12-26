@@ -14,7 +14,7 @@ import type { Stream } from "./stream.ts";
 import { whyOf } from "./load.ts";
 
 export type Out = "geojson" | "geojson-6418" | "dxf";
-type L = { id: string; label: string; on: boolean; opacity: number; loaded: boolean; props: string | null; values: unknown; worked: string | null; trees: number | null; solids: number | null };
+type L = { id: string; label: string; on: boolean; opacity: number; loaded: boolean; props: string | null; values: unknown; worked: string | null; trees: number | null; solids: number | null; sheet: number | null };
 
 /** A file name for a layer: its label in plain characters (the engine's `layerout::file_stem`). */
 export function fileStem(label: string): string {
@@ -35,6 +35,7 @@ export async function layerText(engine: Engine, stream: Stream, kick: () => void
   const name = fileName(l.label.replace(/\s*\(\d+\)$/, ""), what);
   if (l.trees !== null) return { text: "", name, why: `${l.label} is a table of trees, not linework: its table leaves as CSV.` };
   if (l.solids !== null) return { text: "", name, why: `${l.label} is a mesh of buildings, not linework.` };
+  if (l.sheet !== null) return { text: "", name, why: `${l.label} is a surface, not linework: it leaves as a grid.` };
   if (!l.loaded) {
     engine.set_layer(id, true, l.opacity);
     kick();
@@ -82,7 +83,7 @@ export function exportRow(engine: Engine, stream: Stream, kick: () => void, say:
     b.onclick = async e => { e.preventDefault(); b.disabled = true; try { await go(); } finally { b.disabled = false; } };
     out.append(b);
   };
-  if (l.values || l.worked) {
+  if (l.values || l.worked || l.sheet !== null) {
     button("Grid", "As a grid for a GIS: an ESRI ASCII grid, its projection and what it is, in one zip", () => {
       const g = grid(l.id);
       if (!g) { say(`${l.label.replace(/\s*\(\d+\)$/, "")} has no grid to give: it is drawn from the pack's picture of it.`, 5000); return; }

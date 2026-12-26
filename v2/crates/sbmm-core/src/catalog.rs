@@ -18,6 +18,24 @@ pub struct Catalog {
     /// Layers, in the order they are listed within their group. Later layers
     /// draw over earlier ones.
     pub layers: Vec<LayerDecl>,
+    /// Designs that each come as ONE file, a chunk of its own (`d/…`) that is
+    /// not read until a row of it is switched on. Their layers are declared
+    /// here so that the rows are there before the file is; one design is in use
+    /// at a time, the first of them to begin with, and its layers stand at the
+    /// end of their group (`capdesign.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<DesignDecl>,
+}
+
+/// A design the pack carries: what it is called, and its layers as its file makes them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DesignDecl {
+    /// Pack key of the file (`"d/cap_r8"`).
+    pub chunk: String,
+    pub rev: String,
+    pub date: String,
+    pub title: String,
+    pub layers: Vec<LayerDecl>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -64,6 +82,15 @@ pub struct LayerDecl {
     /// the layer is that mesh. It too has no geometry of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<String>,
+    /// The key of the design (`"d/cap_r8"`) whose surface this layer is: a
+    /// see-through sheet at its own heights over the ground. No geometry of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// The layer's lines lie at elevations of their own and not on the ground
+    /// (a cap's contours, which are up on the cap). The colour is the one they
+    /// take where they cross a design's surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     /// A key prefix (`"l/"`): the feature named N has a boring log — what was
     /// logged down the hole — in the pack chunk `<prefix>N`, where it has one.
     /// Read only when the feature is asked about.
@@ -492,8 +519,14 @@ impl Catalog {
     /// colour a colour, every layer with at least one class that draws something.
     pub fn check(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
-        for l in &self.layers {
-            if !seen.insert(&l.id) {
+        for d in &self.designs {
+            if !d.chunk.starts_with("d/") || d.rev.is_empty() || self.designs.iter().filter(|o| o.rev == d.rev || o.chunk == d.chunk).count() != 1 {
+                return Err(format!("design {:?} has no key under d/, or no revision of its own", d.chunk));
+            }
+        }
+        // (two designs share the names of their layers: one of them is in use at a time)
+        for (k, l) in self.layers.iter().map(|l| (0, l)).chain(self.designs.iter().enumerate().flat_map(|(k, d)| d.layers.iter().map(move |l| (k + 1, l)))) {
+            if !seen.insert((k, &l.id)) || (k > 0 && seen.contains(&(0, &l.id))) {
                 return Err(format!("layer {} is declared twice", l.id));
             }
             if !self.groups.iter().any(|g| g.id == l.group) || !l.id.starts_with(&format!("{}/", l.group)) {
@@ -513,8 +546,11 @@ impl Catalog {
                 }
                 v.check().map_err(|why| format!("layer {}: {why}", l.id))?;
             }
-            if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none() && l.worked.is_none()) {
-                return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/, or is worked out", l.id));
+            if l.trees.as_ref().is_some_and(|t| !t.starts_with("t/")) || l.solids.as_ref().is_some_and(|t| !t.starts_with("s/")) || (l.chunk.is_empty() && l.trees.is_none() && l.solids.is_none() && l.sheet.is_none() && l.worked.is_none()) {
+                return Err(format!("layer {}: a layer has geometry (`chunk`), or is a table of trees under t/, or a mesh under s/, or a design's surface, or is worked out", l.id));
+            }
+            if l.sheet.as_ref().is_some_and(|k| !k.starts_with("d/")) || l.level.as_ref().is_some_and(|c| colour(c).is_none()) {
+                return Err(format!("layer {}: a design's surface has the design's key under d/, and lines at levels of their own a colour", l.id));
             }
             if l.logs.as_ref().is_some_and(|k| !k.starts_with("l/")) {
                 return Err(format!("layer {}: its features' logs have keys under l/", l.id));
@@ -569,6 +605,8 @@ mod tests {
                 picture: None,
                 trees: None,
                 solids: None,
+                sheet: None,
+                level: None,
                 logs: None,
                 metals: None,
                 columns: None,
@@ -581,7 +619,29 @@ mod tests {
                 label_priority: 0.0,
                 provenance: Some("ABP memo".into()),
             }],
+            designs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_design_s_layers_are_declared_beside_the_others_and_only_one_design_s_are_in_use() {
+        let mut c = sample();
+        assert!(!c.to_json().contains("designs") && !c.to_json().contains("sheet"));
+        let mut l = c.layers[0].clone();
+        (l.id, l.chunk, l.level) = ("framework/cap_contours".into(), "d/cap_r8".into(), Some("#0B3D91".into()));
+        let mut top = l.clone();
+        (top.id, top.chunk, top.level, top.sheet) = ("framework/cap_3d_surface".into(), String::new(), None, Some("d/cap_r8".into()));
+        let d = |rev: &str| DesignDecl { chunk: format!("d/cap_{rev}"), rev: rev.into(), date: "2026-11-24".into(), title: "Cap".into(), layers: vec![l.clone(), top.clone()] };
+        c.designs = vec![d("r8"), d("r7")];
+        assert_eq!(Catalog::from_json(&c.to_json()).unwrap(), c, "two designs may share the names of their layers");
+        let mut same = c.clone();
+        same.designs[1].rev = "r8".into();
+        assert!(same.check().is_err(), "a revision is a design's own");
+        let mut taken = c.clone();
+        taken.designs[0].layers[0].id = "framework/dus".into();
+        assert!(taken.check().is_err(), "a design's layer may not take another layer's name");
+        c.designs[0].layers[1].sheet = Some("v/cap".into());
+        assert!(c.check().is_err());
     }
 
     #[test]

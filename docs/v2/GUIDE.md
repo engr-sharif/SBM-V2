@@ -99,6 +99,7 @@ From an area's card, or the Trace tool.
 - **Pad**: level at the mean ground round the edge, 3:1 slopes to daylight; cut, fill, net, disturbed ground, the daylight line and contours drawn. Change *Pad at* or *Slopes*; **Balance** finds cut = fill; **Keep daylight line** makes an area of each. Kept with your own areas. A 200-ft square at E 6,371,300, N 2,129,000 (SW corner) pads at 1,382.71 ft, cutting about 2,100 and filling 2,300 cu yd; balanced at 1,382.55 ft.
 - **Sections** (a distance's card): a drawer, a drawing a station (0+00 on). *Every* 10–200 ft, *Wide* 50–400 ft. Over the excavation bottom each shows the design and the cut, with the average-end-area volume in the head beside the corridor's own, cell by cell. **CSV**, a row an offset.
 - **Excavation — cut against the lidar** (*Design areas*): 7,556.1 yd³ of cut; each of EA's fifteen limits gives its own beside EA's area × depth. The surface is the ground less the sheets' depth, not an EA TIN.
+- **Northwest Pit cap** (*Site framework*; a concept): the cap's surface, its contours, its limit, drainage and perimeter notes, and **Cap fill depth** read at the pointer. *Design* beside the heading (or `CAP` in the box) opens its numbers and words, switches between r8 and r7, and opens a newer design file in their place. Filled to the survey's ground it is 315,382 cu yd for r8 against the file's 315,389.
 
 ## Water
 

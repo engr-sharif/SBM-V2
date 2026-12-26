@@ -36,7 +36,9 @@ pub struct LineInst {
     pub zmax: f32,
     /// Feet from the start of the run to `a`, for dashes.
     pub along: f32,
-    pub pad: f32,
+    /// The elevation the segment lies AT, for a line that is not laid on the
+    /// ground (a contour of a cap); 0 for every other.
+    pub level: f32,
     pub feature: u32,
     pub class: u32,
 }
@@ -95,6 +97,10 @@ impl Laid for LineInst {
         (self.zmin <= self.zmax).then_some((self.zmin, self.zmax))
     }
     fn lay(&mut self, origin: [f64; 2], ground: &dyn Surface) {
+        if self.level != 0.0 {
+            (self.zmin, self.zmax) = (self.level, self.level);
+            return;
+        }
         (self.zmin, self.zmax) = span(ground, along_segment(abs(self.a, origin), abs(self.b, origin))).unwrap_or(NO_GROUND);
     }
 }
@@ -204,8 +210,18 @@ pub fn line_insts(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2]) -
     let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
     segments
         .iter()
-        .map(|s| LineInst { a: rel(s.a), b: rel(s.b), zmin: NO_GROUND.0, zmax: NO_GROUND.1, along: s.along as f32, pad: 0.0, feature: s.feature, class: class_word(&layer.features[s.feature as usize]) })
+        .map(|s| LineInst { a: rel(s.a), b: rel(s.b), zmin: NO_GROUND.0, zmax: NO_GROUND.1, along: s.along as f32, level: 0.0, feature: s.feature, class: class_word(&layer.features[s.feature as usize]) })
         .collect()
+}
+
+/// The same for a layer whose features have elevations of their own (`z`, one
+/// a feature): a segment of one that has lies at it, and not on the ground.
+pub fn level_insts(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2], z: &[Option<f64>]) -> Vec<LineInst> {
+    let mut out = line_insts(layer, segments, origin);
+    for i in &mut out {
+        i.level = z.get(i.feature as usize).copied().flatten().unwrap_or(0.0) as f32;
+    }
+    out
 }
 
 /// The triangles of a layer's polygons and its points as instances, not yet
@@ -283,6 +299,19 @@ mod tests {
         assert_eq!((level.zmin, level.zmax, level.class, level.feature), (1400.0 - MARGIN, 1400.0 + MARGIN, 3, 0));
         assert_eq!((level.a, level.b), ([0.0, 100.0], [900.0, 100.0]), "relative to the origin");
         assert!(over.zmax >= 1490.0 - 20.0 + MARGIN && over.zmin == 1400.0 - MARGIN, "a single 1,000-ft segment still finds the knoll: {}", over.zmax);
+    }
+
+    #[test]
+    fn a_line_with_an_elevation_of_its_own_lies_at_it_whatever_is_under_it() {
+        let mut l = VectorLayer::default();
+        l.push_line(0, "1,410 ft", &[&[at(0.0, 500.0), at(1000.0, 500.0)]]);
+        l.push_line(0, "on the ground", &[&[at(0.0, 100.0), at(100.0, 100.0)]]);
+        l.push_line(0, "1,412 ft, out at sea", &[&[at(2500.0, 0.0), at(2600.0, 0.0)]]);
+        let mut i = level_insts(&l, &l.segments(), O, &[Some(1410.0), None, Some(1412.0)]);
+        for x in &mut i {
+            x.lay(O, &Knoll);
+        }
+        assert_eq!(i.iter().map(|x| x.heights()).collect::<Vec<_>>(), [Some((1410.0, 1410.0)), Some((1400.0 - MARGIN, 1400.0 + MARGIN)), Some((1412.0, 1412.0))]);
     }
 
     #[test]
