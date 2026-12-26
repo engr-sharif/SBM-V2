@@ -286,6 +286,7 @@ mod tests {
             // a grid that starts 20 nodes in from the lattice's corner
             grids: vec![SourceGrid { name: "g".into(), x0: O[0] + 20.0, y0: O[1] + 10.0, cell: 1.0, w: 480, h: 300, zmin: 0.0, step: 0.0 }],
             lonlat: None,
+            pools: Vec::new(),
         }
     }
     fn z(i: i64, j: i64) -> f32 {

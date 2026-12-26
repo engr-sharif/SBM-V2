@@ -49,11 +49,19 @@ function fatal(what: string, detail: unknown): void {
   el.querySelector("code")!.textContent = String(detail instanceof Error ? detail.message : detail);
 }
 
-/** The browser took the graphics away (a tab that ran out of memory, a driver that restarted): the view is black and
- *  will stay so. Said, with the one way on — what was made is kept as it is made, so a reload has it. */
-function lost(): void {
+const LOST = "sbv2.lost.v1";
+
+/** The browser took the graphics away (a tab that ran out of memory, a driver that restarted, a laptop that changed
+ *  cards), or the engine stopped: the view is black and will stay so. The page starts again by itself, the once: what
+ *  was made is kept as it is made, and the view opens where it was. If it happens again within a couple of minutes
+ *  starting again is not the answer, and it is said instead. */
+function lost(why = ""): void {
   const el = document.getElementById("fatal")!;
   if (!el.hidden) return;
+  console.warn("graphics lost", why);
+  let last = 0;
+  try { last = Number(sessionStorage.getItem(LOST)) || 0; sessionStorage.setItem(LOST, String(Date.now())); } catch { last = Date.now(); }
+  if (Date.now() - last > 120000) { location.reload(); return; }
   el.hidden = false;
   el.classList.add("lost");
   el.innerHTML = `<div><h1>The browser took the graphics away</h1><p>It does that when a tab runs short of memory, or a graphics driver restarts. What you have made is kept.</p><button type="button">Reload</button></div>`;
@@ -97,6 +105,11 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
   engine.set_anisotropy(Number(q.get("aniso")) || (software ? 1 : 8));
   // a renderer that counts triangles is given the trees' finer shapes over less ground
   engine.set_tree_detail(Number(q.get("trees")) || (software ? 0.45 : 1));
+  // a view at rest is drawn again and again, each time a part of a pixel over, and averaged: a GPU has nothing else to
+  // do then. A renderer in software draws it once, and what stands on the ground casts no shadow when the sun is moved
+  engine.set_stills(Number(q.get("still")) || (software ? 1 : 16));
+  engine.set_shadows(q.has("shadows") || !software);
+  engine.set_leaves(q.has("leaves") || !software);
   const stream = new Stream(engine, transport, heights, kick);
   // the catalog first: a layer's geometry means nothing until the layer is declared
   const taking: Promise<void>[] = [];
@@ -155,7 +168,8 @@ async function start(): Promise<void> {
   const { engine, stream, compute, software, extent } = up;
   // a WebGL context the browser takes away does not come back by itself: the engine's own buffers went with it
   // (and it is not asked back: a context restored is an empty one, which the engine would go on drawing into with what it made in the old)
-  canvas.addEventListener("webglcontextlost", () => lost());
+  canvas.addEventListener("webglcontextlost", () => lost("context"));
+  engine.on_lost((why: string) => lost(why));
   mark("first frame");
   T["total"] = +(performance.now() - t00).toFixed(1);
   T["bootBytes"] = boot.length;
@@ -189,7 +203,7 @@ async function start(): Promise<void> {
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box
   siteIs(extent && extent.length === 4 ? (extent as Box) : null);
-  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, redraw: () => engine.redraw() });
+  const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say });
 
   // the page's panels, as the engine needs to know them: no name is placed under one
   const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
@@ -228,7 +242,7 @@ async function start(): Promise<void> {
       lastDrawn = 0;
       hud.idle();
     }
-    if (stats[10] || fed || stream.waiting) kick();
+    if (stats[10] || stats[20] || fed || stream.waiting) kick();
     else if (engine.flowing()) beat();
   };
 
@@ -262,7 +276,7 @@ async function start(): Promise<void> {
       let calm = 0;
       while (performance.now() - t0 < maxMs) {
         await new Promise(r => setTimeout(r, 60));
-        const quiet = (!scheduled || paced) && !stats[10] && !stats[8] && !stream.inFlight && !stream.waiting;
+        const quiet = (!scheduled || paced) && !stats[10] && !stats[20] && !stats[8] && !stream.inFlight && !stream.waiting;
         calm = quiet ? calm + 1 : 0;
         if (calm >= 3) return true;
       }
@@ -273,5 +287,9 @@ async function start(): Promise<void> {
 
 // an engine fault is a trap inside WebAssembly: it reaches the page as an error event, not as a rejected promise
 let started = false;
-addEventListener("error", e => { if (!started) fatal("The view could not start", e.error ?? e.message); });
+addEventListener("error", e => {
+  if (!started) fatal("The view could not start", e.error ?? e.message);
+  // a trap once it is running leaves the engine in no state to go on in: every call after it traps too
+  else if (e.error instanceof WebAssembly.RuntimeError) lost(e.message);
+});
 start().then(() => { started = true; }, e => { console.error(e); fatal("The view could not start", e); });

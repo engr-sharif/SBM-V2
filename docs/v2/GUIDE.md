@@ -29,6 +29,10 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 
 **The sun** is the dome below: drag the dot, or arrow keys with it focused. **As photographed** returns it to south, 33° up — the photograph's own light.
 
+**The sun** (the dial in the layers panel): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
+
+A view that has come to rest sharpens over a moment. On a slow machine a moving view is drawn coarser, and in full once it stops.
+
 ## Layers
 
 **Layers** (**L**) opens the panel; the button counts what is on.

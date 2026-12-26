@@ -38,7 +38,7 @@ fn vs(@location(0) c: vec3<f32>) -> VOut {
 @fragment
 fn fs(i: VOut) -> @location(0) vec4<f32> {
     let vz = textureLoad(D, vec2<i32>(i.pos.xy), 0).r;
-    let ndc = i.clip.xy / i.clip.w;
+    let ndc = unshift(i.clip.xy / i.clip.w);
     let p = G.eye.xyz + (G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y) * vz;
     let uv = (p.xy - P.rect.xy) / (P.rect.zw - P.rect.xy);
     // WHICH SIZE OF THE PICTURE IS READ COMES FROM HOW FAR THE GROUND IS, not from how the picture's place

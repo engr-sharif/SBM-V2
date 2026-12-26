@@ -785,8 +785,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     // the view as a picture: drawn now, read in the same breath, with whose it is written in its corner
     let figure = "";
     try {
-      engine.redraw();
-      engine.frame(performance.now());
+      engine.finish(performance.now(), 4);
       const c = el("canvas");
       const k = Math.min(1, 1600 / canvas.width);
       c.width = Math.round(canvas.width * k);

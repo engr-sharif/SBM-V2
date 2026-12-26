@@ -19,6 +19,7 @@ mod isopach;
 mod rain;
 mod tem;
 mod layers;
+mod pools;
 mod trees;
 mod world;
 
@@ -714,6 +715,7 @@ fn run() -> R<()> {
         extent: ext[0].is_finite().then_some(ext),
         grids: stack.iter().map(|g| sbmm_core::pack::SourceGrid { name: g.name.clone(), x0: origin[0] + g.ox as f64, y0: origin[1] + g.oy as f64, cell: g.cell as f64, w: g.w as u32, h: g.h as u32, zmin: g.zmin, step: g.step }).collect(),
         lonlat: fs::read_to_string(repo.join("data/affine.json")).ok().and_then(|t| serde_json::from_str(&t).ok()),
+        pools: pools::source(&repo).map_or_else(Vec::new, |g| pools::build(&g, &stack, origin)),
         chunks: BTreeMap::new(),
         version: 1,
         built,
@@ -839,6 +841,15 @@ fn run() -> R<()> {
             ok &= world::verify(w, &out, &wchunks, &ichunks);
         }
         ok &= layers::verify(&repo, &out, &stack, origin, &man)?;
+        if let Some(g) = pools::source(&repo) {
+            match pools::verify(&man.pools, &g, &stack, origin) {
+                Ok(said) => println!("{said}"),
+                Err(why) => {
+                    println!("pools: {why}");
+                    ok = false;
+                }
+            }
+        }
         ok &= verify_storm(&repo, &out, &stack, origin, &man)?;
         ok &= verify_survey(&out, &stack, &man)?;
         ok &= verify_canopy(&repo, &out, &man)?;

@@ -17,6 +17,11 @@ struct Globals {
     cut: vec4<f32>,   // the ground cut open: the rectangle of it that is lowered, x0 y0 x1 y1 in the cut's own frame (`turn`)
     cut2: vec4<f32>,  // x = how far it is lowered, feet (y = 1), or the elevation it is lowered to (y = 2); y = 0: no cut; z = the depth the model under it reaches, feet
     vol: vec4<f32>,   // the rectangle the model under the ground covers, x0 y0 x1 y1 relative to the pack origin
+    jit: vec4<f32>,   // xy = how far this frame is shifted, in clip space (a view at rest is drawn several times, each a part of a pixel over); z = which of those it is; w = how finely the photograph is read (1 as it lies, under 1 finer, when there are samples to spare)
+    full: vec4<f32>,  // the glass itself, which names are drawn on whatever size the scene is drawn at: xy = its pixels, z = its pixels to a CSS pixel; w = how much of what stands about a place is taken off the light of its sky
+    lit: vec4<f32>,   // the map of the light on the ground (light.wgsl): xy = its corner relative to the pack origin; zw = 1 / its size in feet (0 = there is none)
+    shades: vec4<f32>,  // x = how much of a hill's shadow is laid; y = how much of a tree's or a building's; z = how far apart a shadow's edge is read, in its map; w = the least depth that is a shadow and not the thing itself
+    sun_proj: mat4x4<f32>, // the ground as the sun sees it: what a thing that stands casts through
     turn: vec4<f32>,  // the cut's own frame: xy = its x axis (a unit vector; 1, 0 when it lies with the grid), zw = the point its rectangle is counted from, relative to the pack origin
 }
 
@@ -49,6 +54,16 @@ fn sky(d: vec3<f32>) -> vec3<f32> {
     // below the horizon the haze thins into the dark beyond the survey
     let down = clamp(-d.z * 5.0, 0.0, 1.0);
     return mix(c, DEEP, down * down * (3.0 - 2.0 * down));
+}
+
+// where a fragment is on the view, -1 to 1, before the shift this frame was drawn with
+fn unshift(ndc: vec2<f32>) -> vec2<f32> {
+    return ndc - G.jit.xy;
+}
+
+// a screen of dots for what fades in: a different one each time a view at rest is drawn, so that at rest it is a wash
+fn screen(frag: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(frag), vec2<f32>(0.06711056, 0.00583715))) + G.jit.z * 0.618034);
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {

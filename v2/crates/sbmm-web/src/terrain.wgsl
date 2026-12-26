@@ -26,6 +26,8 @@ struct Source {
     hq: vec4<f32>,   // x = zmin; y = step; z = coarsest height level; w = 1 for the country around the survey
     img: vec4<f32>,  // x = finest image level; y = levels in the table; z = table side at the finest level; w = visibility range of a 1-ft level
     org: vec4<f32>,  // xy = this ground's lattice origin, relative to the view's; z = water level, feet (far below = none)
+    pools: array<vec4<f32>, 4>, // the level of each body of still water, feet: number n (from 1) at [(n - 1) / 4][(n - 1) % 4]
+    pool: vec4<f32>, // where the map of them lies: xy = its corner node, relative to the view's origin; z = 1 / its cell
     cov: vec4<f32>,  // xy = the coverage map's south-west node, relative to the view's origin; zw = 1 / its size in feet
 }
 
@@ -35,14 +37,15 @@ struct Source {
 @group(0) @binding(4) var T: texture_2d<u32>;
 @group(0) @binding(5) var<uniform> S: Source;
 @group(0) @binding(6) var C: texture_2d<f32>;
+@group(0) @binding(7) var W: texture_2d<u32>;   // which body of still water a place is in or beside, 0 = none
 // THE GROUND CUT OPEN. A model of what is under the ground (the TEM's resistivity, gridded) is
 // kept as a block of colour: across it the plan, down it the depth below ground. Inside the cut's
 // rectangle the survey's surface is lowered — by a depth, or to an elevation — and wears the
 // block where it now is: the floor of the cut is the slice at that depth, and its sides, which
 // are the cells that span the rectangle's edge, are the model down through the ground. Nothing
 // is fetched or worked out to move the cut or deepen it: both are numbers in the frame's globals.
-@group(1) @binding(0) var V: texture_3d<f32>;
-@group(1) @binding(1) var V_s: sampler;
+@group(2) @binding(0) var V: texture_3d<f32>;
+@group(2) @binding(1) var V_s: sampler;
 
 fn hq(n: vec2<i32>, layer: u32) -> u32 {
     return textureLoad(H, clamp(n, vec2<i32>(0), vec2<i32>(256)), i32(layer), 0).r;
@@ -178,15 +181,42 @@ fn grad_in(n: vec2<i32>, f: vec2<f32>, layer: u32, by: i32) -> vec2<f32> {
                mix(grad_at(n + vec2<i32>(0, by), layer, by), grad_at(n + vec2<i32>(by, by), layer, by), f.x), f.y);
 }
 
-// open water: the sky off a still surface, more of it the lower the eye
-fn water(world: vec3<f32>) -> vec3<f32> {
+// How a breath of wind tilts a water surface: a few trains of ripples, each left out where it is finer than a
+// pixel (its light is then in the average). They run when moving water is asked for, and are still when not.
+fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
+    let t = max(G.solid.y, 0.0);
+    var s = vec2<f32>(0.0);
+    var len = 2.6;
+    var a = 0.6;
+    for (var k = 0; k < 6; k++) {
+        let d = vec2<f32>(cos(a), sin(a));
+        // (the feet a train is long wander, so that the lines of one do not run straight across a lake)
+        let w = dot(xy, d) + 0.9 * len * sin(dot(xy, vec2<f32>(-d.y, d.x)) / (len * 2.7) + f32(k));
+        let seen = 1.0 - smoothstep(0.18, 0.5, px / len);
+        s += d * cos(6.2831853 * (w / len) - t * sqrt(200.0 / len)) * seen * 0.020;
+        len *= 1.83;
+        a += 2.1;
+    }
+    return s;
+}
+
+// what comes off a water surface at a place: rgb = the sky in it and the sun's glint; a = how much of what is seen that is
+fn mirror(world: vec3<f32>, px: f32, sunlit: f32) -> vec4<f32> {
     let v = normalize(world - G.eye.xyz);
-    let up = max(-v.z, 0.0);
-    let fresnel = 0.03 + 0.97 * pow(1.0 - up, 5.0);
+    let n = normalize(vec3<f32>(-ripples(world.xy, px), 1.0));
+    let up = max(-dot(v, n), 0.02);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - up, 5.0);
+    var r = reflect(v, n);
+    r.z = abs(r.z);
+    let glint = pow(max(dot(r, G.sun.xyz), 0.0), 420.0) * 3.0 * sunlit;
+    return vec4<f32>(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * glint, fresnel);
+}
+
+// open water, whose bed is never seen: the sky off its surface, more of it the lower the eye
+fn water(world: vec3<f32>, px: f32) -> vec3<f32> {
     let deep = vec3<f32>(0.012, 0.070, 0.095) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
-    let r = vec3<f32>(v.xy, -v.z);
-    let glint = pow(max(dot(normalize(r), G.sun.xyz), 0.0), 300.0) * 2.0;
-    return mix(deep, sky(normalize(r)), fresnel) + vec3<f32>(1.0, 0.92, 0.78) * glint;
+    let m = mirror(world, px, 1.0);
+    return mix(deep, m.rgb, m.a);
 }
 
 struct FOut {
@@ -202,6 +232,54 @@ fn page(at: vec2<f32>, li: f32) -> u32 {
     let tc = vec2<i32>(floor(at / (256.0 * exp2(S.img.x + li))));
     if (tc.x < 0 || tc.y < 0 || tc.x >= side || tc.y >= side) { return 0u; }
     return textureLoad(T, tc, i32(li)).r;
+}
+
+// even noise about zero, a foot or so to a lump
+fn grain(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(speck(i), speck(i + vec2<f32>(1.0, 0.0)), u.x), mix(speck(i + vec2<f32>(0.0, 1.0)), speck(i + vec2<f32>(1.0, 1.0)), u.x), u.y) - 0.5;
+}
+fn speck(i: vec2<f32>) -> f32 {
+    let p = fract((i % 512.0) * vec2<f32>(0.1031, 0.1030));
+    let q = p + dot(p, p.yx + 33.33);
+    return fract((q.x + q.y) * q.x * 7.13);
+}
+
+// The photograph at a place, from one page of it. Read between its pixels evenly while it is being
+// made smaller; where it is being made LARGER — the eye is nearer than the camera was — by the curve
+// through four of them each way (Catmull-Rom), which keeps an edge an edge where the even way smears it.
+fn picture(e: u32, at: vec2<f32>, wdx: vec2<f32>, wdy: vec2<f32>) -> vec3<f32> {
+    let psize = 256.0 * exp2(S.img.x + f32(e >> 16u));
+    let uv = fract(at / psize);
+    let pl = i32((e & 0xffffu) - 1u);
+    let puv = vec2<f32>(uv.x, 1.0 - uv.y);
+    if (G.img.w < 1.5) { return textureSampleLevel(P, P_s, puv, pl, 0.0).rgb; }
+    let long = max(length(wdx), length(wdy)) * 256.0 / psize;   // the page's pixels across one of the view's
+    if (long > 0.75) {
+        return textureSampleGrad(P, P_s, puv, pl, vec2<f32>(wdx.x, -wdx.y) / psize, vec2<f32>(wdy.x, -wdy.y) / psize).rgb;
+    }
+    let p = puv * 256.0;
+    let c = floor(p - 0.5) + 0.5;
+    let f = p - c;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (c - 1.0) / 256.0;
+    let t12 = (c + w2 / w12) / 256.0;
+    let t3 = (c + 2.0) / 256.0;
+    // (five reads of the nine: the corners weigh next to nothing)
+    var sum = textureSampleLevel(P, P_s, vec2<f32>(t12.x, t0.y), pl, 0.0).rgb * (w12.x * w0.y);
+    sum += textureSampleLevel(P, P_s, vec2<f32>(t0.x, t12.y), pl, 0.0).rgb * (w0.x * w12.y);
+    sum += textureSampleLevel(P, P_s, t12, pl, 0.0).rgb * (w12.x * w12.y);
+    sum += textureSampleLevel(P, P_s, vec2<f32>(t3.x, t12.y), pl, 0.0).rgb * (w3.x * w12.y);
+    sum += textureSampleLevel(P, P_s, vec2<f32>(t12.x, t3.y), pl, 0.0).rgb * (w12.x * w3.y);
+    let all = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    let sharp = max(sum / all, vec3<f32>(0.0));
+    return mix(sharp, textureSampleLevel(P, P_s, puv, pl, 0.0).rgb, smoothstep(0.5, 0.75, long));
 }
 
 @fragment
@@ -230,8 +308,10 @@ fn fs(i: VOut) -> FOut {
     let wear = i32(G.wear.x + 0.5);
     let fc = i.node - vec2<f32>(nb);
     var g = slope(f32(a), f32(b), f32(c), f32(d), fc) * (S.hq.y / cell);
-    if (wear != 0) {
-        // a reading of the ground's shape: its gradient, continuous from cell to cell
+    // a reading of the ground's shape takes its gradient, continuous from cell to cell; and so does light, wherever a
+    // cell is larger than a pixel (the country always: its cells are) or the lattice would be seen in it
+    let even = wear != 0 || S.hq.w > 0.5 || ft_per_px < cell * 0.8;
+    if (even) {
         g = grad_in(nb, fc, layer, 1) * (S.hq.y / cell);
     }
     if (i.morph > 0.002) {
@@ -243,13 +323,17 @@ fn fs(i: VOut) -> FOut {
         let d2 = hq(n2 + vec2<i32>(2, 2), layer);
         if (a2 != 0u && b2 != 0u && c2 != 0u && d2 != 0u) {
             var g2 = slope(f32(a2), f32(b2), f32(c2), f32(d2), (i.node - vec2<f32>(n2)) * 0.5) * (S.hq.y / (2.0 * cell));
-            if (wear != 0) { g2 = grad_in(n2, (i.node - vec2<f32>(n2)) * 0.5, layer, 2) * (S.hq.y / cell); }
+            if (even) { g2 = grad_in(n2, (i.node - vec2<f32>(n2)) * 0.5, layer, 2) * (S.hq.y / cell); }
             g = mix(g, g2, i.morph);
         }
     }
     let n = normalize(vec3<f32>(-g * G.hq.w, 1.0));
     let amb = G.sun.w;
-    let now = amb + (1.0 - amb) * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    // the light now: less what the hills and what stands on the ground keep off it (none of that, with the
+    // sun where the photograph has it: the photograph has its own shadows)
+    let stands = light_at(i.world.xy);
+    let sunlit = past_hills(stands, 0.0) * past_things(i.world, i.pos.xy);
+    let now = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sunlit * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
     let then = amb + (1.0 - amb) * max(dot(n, G.sun0.xyz), 0.0) / max(G.sun0.z, 0.15);
 
     // the photograph, through the page table
@@ -257,7 +341,7 @@ fn fs(i: VOut) -> FOut {
     // a colour that MEANS a value takes the relief lightly: level ground is exactly the legend's colour
     let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
-        col = water(i.world);
+        col = water(i.world, ft_per_px);
     } else if (wear == 1) {
         col = vec3<f32>(0.50, 0.50, 0.48) * min(now, 1.9);
     } else if (wear == 2) {
@@ -276,24 +360,41 @@ fn fs(i: VOut) -> FOut {
         // many levels coarser. A pixel of ground seen at a low angle is long, and the level its
         // SHORT side calls for is often in memory when the one its long side calls for is not:
         // then that finer page is the better stand-in, unless it is so much finer it would sparkle.
-        let li = clamp(floor(log2(max(ft_per_px, 0.0001))) - S.img.x, 0.0, S.img.y - 1.0);
+        let want = max(log2(max(ft_per_px, 0.0001)) - S.img.x, 0.0);
+        let li = min(floor(want), S.img.y - 1.0);
         let ls = clamp(floor(log2(max(min(length(wdx), length(wdy)), 0.0001))) - S.img.x, 0.0, S.img.y - 1.0);
         var e = page(at, li);
         if (ls < li && (e == 0u || f32(e >> 16u) > li)) {
             let finer = page(at, ls);
             if (finer != 0u && (e == 0u || finer >> 16u < e >> 16u) && li - f32(finer >> 16u) <= 3.0) { e = finer; }
         }
-        {
-            if (e != 0u) {
-                let psize = 256.0 * exp2(S.img.x + f32(e >> 16u));
-                let uv = fract(at / psize);
-                let pl = i32((e & 0xffffu) - 1u);
-                let puv = vec2<f32>(uv.x, 1.0 - uv.y);
-                var photo = textureSampleLevel(P, P_s, puv, pl, 0.0).rgb;
-                if (G.img.w > 1.5) {
-                    photo = textureSampleGrad(P, P_s, puv, pl, vec2<f32>(wdx.x, -wdx.y) / psize, vec2<f32>(wdy.x, -wdy.y) / psize).rgb;
-                }
-                col = photo * mix(1.0, clamp(now / then, 0.3, 1.7), G.sun0.w);
+        if (e != 0u) {
+            var photo = picture(e, at, wdx, wdy);
+            // The level changes where a pixel has grown to the next one's: over the last third of the way there
+            // the two are mixed, so no line runs across the ground where one picture gives way to the other. (A view
+            // at rest, drawn many times over, reads the finer one all the way: it has the samples for it.)
+            let t = smoothstep(0.66, 1.0, want - li) * G.jit.w;
+            if (t > 0.0 && G.img.w > 1.5 && f32(e >> 16u) <= li && li + 1.0 < S.img.y) {
+                let next = page(at, li + 1.0);
+                if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
+            }
+            // nearer than the photograph was taken from there is nothing more in it: a little of the grain ground has,
+            // too fine and too faint to be taken for something that is there, keeps it from reading as a blur
+            let near = (1.0 - smoothstep(0.03, 0.16, ft_per_px)) * step(1.5, G.img.w) * step(S.hq.w, 0.5);
+            if (near > 0.0) { photo *= 1.0 + near * 0.16 * (grain(i.world.xy * 1.7) + 0.6 * grain(i.world.xy * 5.3 + 7.0)); }
+            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
+        }
+    }
+    if (S.pool.z > 0.0 && wear == 0 && i.down <= 0.02) {
+        // still water: the photograph is the record of what colour it is and stays under it; what it wants is the sky
+        // in it. Its edge is where the ground rises through its level, whatever the outline it was mapped with
+        let which = textureLoad(W, vec2<i32>(floor((i.world.xy - S.pool.xy) * S.pool.z + 0.5)), 0).r;
+        if (which > 0u) {
+            let level = S.pools[(which - 1u) / 4u][(which - 1u) % 4u];
+            let wet = 1.0 - smoothstep(0.12, 0.45, i.elev - level);
+            if (wet > 0.0) {
+                let m = mirror(i.world, ft_per_px, sunlit);
+                col = mix(col, mix(col * 0.94, m.rgb, m.a), wet);
             }
         }
     }

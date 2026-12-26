@@ -46,7 +46,7 @@ export type Views = {
   picture(): string;
 };
 
-export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { site: number[] | null; url: string | null; say(text: string, ms?: number): void; redraw(): void }): Views {
+export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { site: number[] | null; url: string | null; say(text: string, ms?: number): void }): Views {
   const pose = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
   // the engine opens on the whole site: that pose is "home", and the measure of what a view of this site is
   const home = pose();
@@ -139,8 +139,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   // ---- the view as a picture: drawn now and read in the same task, signed in its corner as the report's figure is
   const drawn = (): HTMLCanvasElement | null => {
     try {
-      o.redraw();
-      engine.frame(performance.now());
+      engine.finish(performance.now(), 4);
       const c = document.createElement("canvas");
       c.width = canvas.width;
       c.height = canvas.height;

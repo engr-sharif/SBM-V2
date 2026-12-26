@@ -48,7 +48,7 @@ fn ground(frag: vec4<f32>, clip: vec4<f32>) -> Ground {
     var g: Ground;
     g.vz = textureLoad(D, vec2<i32>(frag.xy), 0).r;
     g.hit = g.vz > 0.0;
-    let ndc = clip.xy / clip.w;
+    let ndc = unshift(clip.xy / clip.w);
     g.p = G.eye.xyz + (G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y) * g.vz;
     return g;
 }

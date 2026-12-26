@@ -262,6 +262,17 @@ pub struct Manifest {
     /// across it): `lon = a[0] x + a[1] y + a[2]`, and the same for `lat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lonlat: Option<LonLat>,
+    /// The still water of the site, for the view to draw as water.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<Pool>,
+}
+
+/// A body of still water: its outline, world feet, and the level the lidar has its surface at.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Pool {
+    pub name: String,
+    pub level: f64,
+    pub ring: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -475,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_manifest_round_trips_as_json() {
-        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]), grids: Vec::new(), lonlat: None };
+        let mut m = Manifest { version: 1, built: "2026-11-30".into(), origin: [6368100.0, 2122800.0], tile: 256, layers: BTreeMap::new(), boot: vec!["h/6/0/0".into()], source: "test".into(), chunks: BTreeMap::new(), extent: Some([6368100.0, 2122800.0, 6377800.0, 2131700.0]), grids: Vec::new(), lonlat: None, pools: Vec::new() };
         let mut lv = BTreeMap::new();
         lv.insert(-1, Level { cell: 0.5, partial: true, tiles: vec![TileRef(3, 4, 1200, "abcd".into())] });
         m.layers.insert("ortho".into(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: lv, origin: None, water: None });

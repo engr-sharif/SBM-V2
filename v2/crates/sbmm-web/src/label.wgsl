@@ -19,10 +19,10 @@ struct LabelOut {
 fn vs(@location(0) corner: vec2<f32>, @location(1) rect: vec4<f32>, @location(2) uvr: vec4<f32>, @location(3) tint: vec4<f32>) -> LabelOut {
     // the picture's pixels on the screen's pixels: the corner is snapped, and the
     // size is a whole number of them already
-    let size = rect.zw * G.misc.x;
-    let px = round(rect.xy * G.misc.x - size * 0.5) + (corner * 0.5 + 0.5) * size;
+    let size = rect.zw * G.full.z;
+    let px = round(rect.xy * G.full.z - size * 0.5) + (corner * 0.5 + 0.5) * size;
     var o: LabelOut;
-    o.pos = vec4<f32>(px.x / G.fog.z * 2.0 - 1.0, 1.0 - px.y / G.fog.w * 2.0, 0.5, 1.0);
+    o.pos = vec4<f32>(px.x / G.full.x * 2.0 - 1.0, 1.0 - px.y / G.full.y * 2.0, 0.5, 1.0);
     o.uv = uvr.xy + (corner * 0.5 + 0.5) * uvr.zw;
     o.tint = tint;
     return o;

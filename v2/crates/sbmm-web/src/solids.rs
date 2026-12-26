@@ -5,6 +5,8 @@ use sbmm_core::solids::Solids;
 
 pub struct Built {
     pipeline: wgpu::RenderPipeline,
+    /// The same mesh as the sun sees it.
+    casts: wgpu::RenderPipeline,
     bind: wgpu::BindGroup,
     /// The mesh, once it has arrived: corners, indices, how many indices.
     mesh: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -14,8 +16,8 @@ pub struct Built {
 }
 
 impl Built {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer) -> Built {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("solids"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("solids.wgsl")).into()) });
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer, light: &wgpu::BindGroupLayout) -> Built {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("solids"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("solids.wgsl")).into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("solids"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -26,7 +28,10 @@ impl Built {
             }],
         });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("solids"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("solids"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("solids"), bind_group_layouts: &[Some(&layout), Some(light)], immediate_size: 0 });
+        // a corner as the pack carries it: place, facing (signed bytes), colour (bytes)
+        let buffers = [Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4] })];
+        let casts = crate::light::caster(device, "buildings from the sun", &shader, &layout, &buffers);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("solids"),
             layout: Some(&pl),
@@ -34,8 +39,7 @@ impl Built {
                 module: &shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                // a corner as the pack carries it: place, facing (signed bytes), colour (bytes)
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4] })],
+                buffers: &buffers,
             },
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: depth, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::GreaterEqual), stencil: Default::default(), bias: Default::default() }),
@@ -49,7 +53,7 @@ impl Built {
             multiview_mask: None,
             cache: None,
         });
-        Built { pipeline, bind, mesh: None, solids: None, shown: false }
+        Built { pipeline, casts, bind, mesh: None, solids: None, shown: false }
     }
 
     /// The mesh has arrived. The pack's corner is the GPU's corner, byte for
@@ -81,6 +85,16 @@ impl Built {
     /// How many triangles; `None` until the mesh has arrived.
     pub fn count(&self) -> Option<usize> {
         self.mesh.as_ref().map(|m| m.2 as usize / 3)
+    }
+
+    /// The buildings as the sun sees them.
+    pub fn cast<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some((vb, ib, n)) = self.mesh.as_ref() else { return };
+        pass.set_pipeline(&self.casts);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.set_vertex_buffer(0, vb.slice(..));
+        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..*n, 0, 0..1);
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {

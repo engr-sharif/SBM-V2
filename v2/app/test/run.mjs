@@ -3073,6 +3073,64 @@ for (const mode of modes) {
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
 
+    // ---- how the view is drawn: silhouettes smoothed, a view at rest gathered from several of itself and then left
+    // alone, a movement drawn with fewer pixels where the machine is slow and at rest with all of them, shadows once
+    // the sun is moved and none where the photograph has its own, still water that has the sky in it
+    {
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), sun: Array.from(SBV2.engine.sun()) }));
+      const q = () => S(() => JSON.parse(SBV2.engine.quality()));
+      const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
+      // the view as it stands, read in the breath it is drawn in: mean brightness of a box, and how many shades a row has
+      const read = box => S(b => {
+        const E = SBV2.engine; E.finish(performance.now(), 1);
+        const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height;
+        const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, 0, 0);
+        const k = c.width / SBV2.canvas.clientWidth, d = g.getImageData(b[0] * k, b[1] * k, b[2] * k, b[3] * k).data;
+        const l = []; for (let i = 0; i < d.length; i += 4) l.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        return { mean: l.reduce((a, v) => a + v, 0) / l.length, l, w: Math.round(b[2] * k) };
+      }, box);
+      await put(6371700, 2128200, 20, 14, 900);
+      const once = await q();
+      await S(() => { SBV2.engine.set_stills(4); SBV2.kick(); });
+      await S(() => SBV2.settled(120000));
+      const rest = await S(async () => { const a = SBV2.frames; await new Promise(r => setTimeout(r, 900)); return { q: JSON.parse(SBV2.engine.quality()), drawn: SBV2.frames - a }; });
+      check(mode, "a view at rest is drawn as many times as it is given, each a part of a pixel over, and then not again", once.still === once.stills && rest.q.still === 4 && rest.q.stills === 4 && rest.drawn === 0, JSON.stringify([once, rest]));
+      // the skyline: from sky to hill down a column there are shades between the two, where one sample a pixel has none
+      const edge = async n => {
+        await S(k => { SBV2.engine.set_stills(k); SBV2.kick(); }, n); await S(() => SBV2.settled(120000));
+        const r = await read([500, 60, 160, 260]); let between = 0;
+        for (let x = 0; x < r.w; x++) {
+          const col = []; for (let y = 0; y * r.w + x < r.l.length; y++) col.push(r.l[y * r.w + x]);
+          let at = 1; for (let y = 1; y < col.length; y++) if (Math.abs(col[y] - col[y - 1]) > Math.abs(col[at] - col[at - 1])) at = y;
+          const [a, b] = [col[Math.max(at - 3, 0)], col[Math.min(at + 2, col.length - 1)]];
+          if ([col[at - 1], col[at]].some(v => Math.abs(v - a) > 0.12 * Math.abs(b - a) && Math.abs(v - b) > 0.12 * Math.abs(b - a))) between++;
+        }
+        return between / r.w;
+      };
+      const [one, many] = [await edge(1), await edge(4)];
+      check(mode, "a hill against the sky has an edge with shades in it, drawn once or gathered", one > 0.3 && many > 0.45, `${(one * 100).toFixed(0)} % of columns drawn once, ${(many * 100).toFixed(0)} % gathered`);
+      await S(() => { SBV2.engine.set_stills(1); SBV2.kick(); });
+
+      // the sun low in the north-west: the ground west of the impoundment's rim goes into shade; put back, it is as it was
+      await put(6371700, 2128200, 0, 90, 900);
+      const noon = await read([300, 100, 700, 700]);
+      await S(() => { SBV2.engine.set_shadows(true); SBV2.engine.set_sun(300, 12); SBV2.kick(); }); await S(() => SBV2.settled(120000));
+      const low = await read([300, 100, 700, 700]);
+      const relit = await q();
+      await S(s => { SBV2.engine.set_sun(s[0], s[1]); SBV2.kick(); }, was.sun); await S(() => SBV2.settled(120000));
+      const again = await read([300, 100, 700, 700]);
+      const dark = low.l.filter((v, i) => v < noon.l[i] * 0.72).length / low.l.length;
+      const same = again.l.reduce((a, v, i) => a + Math.abs(v - noon.l[i]), 0) / again.l.length;
+      check(mode, "with the sun low, hills lay shadows on the photograph; with it where the photograph was taken there are none but the photograph's", relit.shadows && !(await q()).shadows && dark > 0.04 && dark < 0.7 && same < 0.5, `${(dark * 100).toFixed(1)} % of the ground in shade; back again within ${same.toFixed(2)} of 255`);
+
+      // the impoundment, looked along: it has the sky in it, more of it farther off
+      await put(6372700, 2127900, 270, 9, 700);
+      const pond = await S(() => { const E = SBV2.engine; const at = (x, y) => { E.finish(performance.now(), 1); const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, 0, 0); const k = c.width / SBV2.canvas.clientWidth; const r = E.screen_of(x, y, 1336.6); const d = g.getImageData(Math.round(r[0] * k) - 6, Math.round(r[1] * k) - 3, 13, 7).data; const m = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / (d.length / 4); return m.map(Math.round); }; return { near: at(6372900, 2127880), far: at(6372150, 2127880) }; });
+      const blue = c => c[2] / (c[0] + c[1] + c[2]);
+      check(mode, "still water has the sky in it, the more the lower it is looked along", blue(pond.far) > blue(pond.near) + 0.03, JSON.stringify(pond));
+      await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
+    }
+
     // ---- a table as ONE layer of one's own; any layer out as a file; contours at any interval kept as a layer
     {
       const csv = fs.readFileSync(path.resolve(HERE, "fixtures/pits.csv"), "utf8");

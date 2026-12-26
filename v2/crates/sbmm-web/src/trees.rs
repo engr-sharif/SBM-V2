@@ -33,13 +33,21 @@ struct Stand {
     list: Vec<trees::Tree>,
 }
 
+/// The leaves' picture, pixels high.
+const FOLIAGE: usize = 128;
+
 pub struct Forest {
     pipeline: wgpu::RenderPipeline,
+    /// The same shapes as the sun sees them.
+    casts: wgpu::RenderPipeline,
     bind: wgpu::BindGroup,
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     /// Where each form's mesh at each level is in the index buffer: `(first, count)`.
-    meshes: [[(u32, u32); LODS]; FORMS],
+    meshes: [[[(u32, u32); LODS]; FORMS]; 2],
+    /// Whether trees are drawn in leaf (`trees::leafy`), or as plain shapes, which a renderer that fills every
+    /// pixel by hand can afford.
+    pub leaves: bool,
     stand: Option<Stand>,
     /// This frame's draws: `(form, level, first tree, how many)`.
     draws: Vec<(usize, usize, u32, u32)>,
@@ -48,19 +56,49 @@ pub struct Forest {
 }
 
 impl Forest {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer) -> Forest {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trees"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("trees.wgsl")).into()) });
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer, light: &wgpu::BindGroupLayout) -> Forest {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("trees"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("trees.wgsl")).into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("trees"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trees"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        // the leaves' picture, every size of it: drawn here, once, from numbers
+        let sizes = trees::foliage(FOLIAGE);
+        let picture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("foliage"),
+            size: wgpu::Extent3d { width: sizes[0].0 as u32, height: sizes[0].1 as u32, depth_or_array_layers: 1 },
+            mip_level_count: sizes.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (k, (w, h, px)) in sizes.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &picture, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*w as u32 * 2), rows_per_image: Some(*h as u32) },
+                wgpu::Extent3d { width: *w as u32, height: *h as u32, depth_or_array_layers: 1 },
+            );
+        }
+        let leaves = picture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("foliage"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("trees"), layout: &layout, entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&leaves) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ] });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("trees"), bind_group_layouts: &[Some(&layout), Some(light)], immediate_size: 0 });
+        let buffers = [
+            Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 6 => Float32x2] }),
+            Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32, 5 => Unorm8x4] }),
+        ];
+        let casts = crate::light::caster(device, "trees from the sun", &shader, &layout, &buffers);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("trees"),
             layout: Some(&pl),
@@ -68,10 +106,7 @@ impl Forest {
                 module: &shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2] }),
-                    Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32, 5 => Unorm8x4] }),
-                ],
+                buffers: &buffers,
             },
             // every shape is closed, or open only underneath: the far side of one is never seen
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
@@ -86,17 +121,19 @@ impl Forest {
             multiview_mask: None,
             cache: None,
         });
-        // the nine shapes in one pair of buffers; an index counts from the start of the vertex
+        // the nine shapes, plain and in leaf, in one pair of buffers; an index counts from the start of the vertex
         // buffer (WebGL2 cannot be told to count from anywhere else)
-        let (mut verts, mut idx): (Vec<[f32; 8]>, Vec<u16>) = (Vec::new(), Vec::new());
-        let mut meshes = [[(0u32, 0u32); LODS]; FORMS];
-        for (form, row) in meshes.iter_mut().enumerate() {
-            for (lod, slot) in row.iter_mut().enumerate() {
-                let m = trees::mesh(form, lod);
-                let base = verts.len() as u16;
-                *slot = (idx.len() as u32, m.idx.len() as u32);
-                idx.extend(m.idx.iter().map(|i| base + i));
-                verts.extend_from_slice(&m.verts);
+        let (mut verts, mut idx): (Vec<[f32; 10]>, Vec<u16>) = (Vec::new(), Vec::new());
+        let mut meshes = [[[(0u32, 0u32); LODS]; FORMS]; 2];
+        for (leaf, set) in meshes.iter_mut().enumerate() {
+            for (form, row) in set.iter_mut().enumerate() {
+                for (lod, slot) in row.iter_mut().enumerate() {
+                    let m = if leaf == 1 { trees::leafy(form, lod) } else { trees::Leafy::from(&trees::mesh(form, lod)) };
+                    let base = verts.len() as u16;
+                    *slot = (idx.len() as u32, m.idx.len() as u32);
+                    idx.extend(m.idx.iter().map(|i| base + i));
+                    verts.extend_from_slice(&m.verts);
+                }
             }
         }
         let make = |label, usage, bytes: &[u8]| {
@@ -108,6 +145,7 @@ impl Forest {
         ib_bytes.resize(ib_bytes.len().next_multiple_of(4), 0);
         Forest {
             pipeline,
+            casts,
             bind,
             vb: make("tree shapes", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&verts)),
             ib: make("tree shapes", wgpu::BufferUsages::INDEX, &ib_bytes),
@@ -115,6 +153,7 @@ impl Forest {
             stand: None,
             draws: Vec::new(),
             detail: 1.0,
+            leaves: true,
         }
     }
 
@@ -172,11 +211,39 @@ impl Forest {
                 if end > first {
                     self.draws.push((form, lod, first, end - first));
                     n += end - first;
-                    tris += (end - first) * self.meshes[form][lod].1 / 3;
+                    tris += (end - first) * self.meshes[self.leaves as usize][form][lod].1 / 3;
                 }
             }
         }
         (n, tris)
+    }
+
+    /// Draw what casts into a square of ground `half` feet about `mid` (feet from the pack's origin), as the sun
+    /// sees it: every tree that stands in it or near enough to reach it, in a shape as fine as the map can hold.
+    pub fn cast<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, mid: [f32; 2], half: f32, origin: [f64; 2]) {
+        let Some(s) = self.stand.as_ref() else { return };
+        let lod = if half < 500.0 { 0 } else if half < 1600.0 { 1 } else { 2 };
+        // (a square on the map is a square on the ground stretched away from the sun: twice is enough to a sun 25 degrees up)
+        let far = half * 2.0;
+        pass.set_pipeline(&self.casts);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.set_vertex_buffer(0, self.vb.slice(..));
+        pass.set_vertex_buffer(1, s.inst.slice(..));
+        pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint16);
+        for c in &s.cells {
+            let away = |lo: f64, hi: f64, o: f64, m: f32| (((lo + hi) * 0.5 - o) as f32 - m).abs() - ((hi - lo) * 0.5) as f32;
+            if away(c.rect[0], c.rect[2], origin[0], mid[0]) > far || away(c.rect[1], c.rect[3], origin[1], mid[1]) > far {
+                continue;
+            }
+            for form in 0..FORMS {
+                let (first, end) = (c.first[form], c.first[form + 1]);
+                if end > first {
+                    // (the plain shapes: a leaf is finer than the map)
+                    let (i0, count) = self.meshes[0][form][lod];
+                    pass.draw_indexed(i0..i0 + count, 0, first..end);
+                }
+            }
+        }
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
@@ -187,7 +254,7 @@ impl Forest {
         pass.set_vertex_buffer(1, s.inst.slice(..));
         pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint16);
         for &(form, lod, first, n) in &self.draws {
-            let (i0, count) = self.meshes[form][lod];
+            let (i0, count) = self.meshes[self.leaves as usize][form][lod];
             pass.draw_indexed(i0..i0 + count, 0, first..first + n);
         }
     }

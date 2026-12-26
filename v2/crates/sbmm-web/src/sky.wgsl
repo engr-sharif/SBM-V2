@@ -23,7 +23,8 @@ struct SkyFrag {
 
 @fragment
 fn fs(i: SkyOut) -> SkyFrag {
-    let d = normalize(G.cam_f.xyz + G.cam_r.xyz * i.ndc.x + G.cam_u.xyz * i.ndc.y);
+    let ndc = unshift(i.ndc);
+    let d = normalize(G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y);
     var o: SkyFrag;
     o.color = vec4<f32>(encode(sky(d)), 1.0);
     o.depth = vec4<f32>(0.0);

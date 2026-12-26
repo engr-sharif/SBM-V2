@@ -32,11 +32,14 @@ struct SFrag {
 
 @fragment
 fn fs(i: SOut) -> SFrag {
-    let dots = fract(52.9829189 * fract(dot(floor(i.pos.xy), vec2<f32>(0.06711056, 0.00583715))));
+    let dots = screen(i.pos.xy);
     if (dots >= G.solid.x || in_cut(i.world.xy)) { discard; }   // (a roof over the cut goes with the ground)
     let n = normalize(i.n);
     let amb = G.sun.w;
-    let lit = amb + (1.0 - amb) * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    let stands = light_at(i.world.xy);
+    // (a wall is read a foot or two out from itself, or it would stand in its own shadow)
+    let sun = past_hills(stands, 6.0) * past_things(i.world + n * 1.5, i.pos.xy);
+    let lit = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
     var col = i.col * min(lit, 1.25);
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
     col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
@@ -45,4 +48,11 @@ fn fs(i: SOut) -> SFrag {
     // (how far it is, below zero: no layer is laid on it, and a hole's column behind it is seen through it)
     o.depth = vec4<f32>(-dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
     return o;
+}
+
+// the same building as the sun sees it: only its depth is kept
+@vertex
+fn vs_sun(@location(0) p: vec3<f32>, @location(1) n: vec4<f32>, @location(2) rgb: vec4<f32>) -> @builtin(position) vec4<f32> {
+    if (in_cut(p.xy)) { return vec4<f32>(2.0, 2.0, 2.0, 1.0); }
+    return G.sun_proj * vec4<f32>(p.xy, p.z * G.hq.w, 1.0);
 }

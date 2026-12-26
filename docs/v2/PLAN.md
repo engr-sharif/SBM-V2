@@ -1212,6 +1212,38 @@ works at 4.
 About 360 native tests cover the rules. Known and not yet done: the photograph is
 sharpened at grazing angles only on a real GPU.
 
+**How a frame is drawn, moving and at rest.** The scene goes to a picture of its
+own and from there to the glass (`post.wgsl`). *Silhouettes are smoothed, and
+nothing else is*: an edge is found by the ground's distance (over one surface the
+inverse of distance changes evenly from pixel to pixel, across an edge it jumps),
+so the photograph and the linework, which filter themselves, pass through as they
+were drawn; names are drawn afterwards, on the glass. *A view at rest is drawn
+again*, sixteen times on a GPU, each a part of a pixel over from the last, and
+averaged in light; the first picture is the one the movement ended on, so it comes
+into focus and then nothing is drawn at all. *A slow machine is given fewer pixels
+while it moves* (1, .8, .64, .5 each way, by the pace of its own frames, `still.rs`)
+and every one of them at rest. A renderer in software draws a view at rest once.
+
+**Light.** With the sun where the photograph has it the photograph is shown as it
+is, its own shadows in it. Moved, the ground is lit again and *shadows are cast*:
+the hills' from a sweep of the whole survey's heights away from the sun
+(`relief.rs`: two reads a node whatever a shadow's length, about 16 ms for the
+site on every step of the dial, so a hill outside the view shades what is in it),
+with how much of the sky each place sees off the same grid; those of trees and
+buildings from a depth map drawn from the sun, kept until the view leaves it. The
+country's light is even from cell to cell. Trees are *in leaf*: a dark crown in a
+shell of leaf clusters, each a small card cut from one picture made at start-up
+from numbers; a renderer in software draws the plain shapes. Still water has the
+sky in it: ten bodies EA mapped, each at the lidar's own flat return (the pack
+carries outline and level), the shore where the ground rises through that level,
+the photograph's colour under it. Nearer than the photograph was taken from, it is
+read by a cubic rather than a straight line; where one level of it gives way to
+the next the two are mixed.
+
+**When the graphics go.** A context lost, a device lost, or a trap in the engine
+starts the page again by itself, once; the view and what was made are where they
+were. A second within two minutes is said instead.
+
 ## 4. The scoreboard
 
 "10× faster" is these rows. Baselines are measured (`BASELINE.md`, software

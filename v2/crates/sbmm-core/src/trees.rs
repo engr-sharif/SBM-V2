@@ -439,6 +439,254 @@ pub fn mesh(form: usize, lod: usize) -> Mesh {
     m
 }
 
+// ------------------------------------------------------------------ in leaf
+
+/// A tree in leaf, for a GPU: a dark crown inside a shell of leaf clusters, each a small flat card the picture
+/// of a cluster (`foliage`) is cut out on. The outline is then the leaves' and not the shape's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leafy {
+    /// As a `Mesh`'s, and then where on its card a corner is. `part` is 2 on a card of leaves, 3 on one of needles.
+    pub verts: Vec<[f32; 10]>,
+    pub idx: Vec<u16>,
+}
+
+type V3 = [f32; 3];
+fn add(a: V3, b: V3, k: f32) -> V3 {
+    [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit3(a: V3) -> V3 {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-6);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+/// Evenly spread directions, the `k`th of `n`.
+fn spread(k: usize, n: usize) -> V3 {
+    let z = 1.0 - 2.0 * (k as f32 + 0.5) / n as f32;
+    let (s, c) = (k as f32 * 2.399_963_2).sin_cos();
+    let r = (1.0 - z * z).sqrt();
+    [r * c, r * s, z]
+}
+/// How far out a broad crown reaches in a direction: masses of leaf with hollows between them.
+fn masses(d: V3, seed: u32) -> f32 {
+    let mut most = 0.0f32;
+    for k in 0..7 {
+        let m = spread(k, 7);
+        let m = unit3([m[0] + (hash(k as u32, seed) as f32 - 0.5) * 0.9, m[1] + (hash(k as u32, seed + 1) as f32 - 0.5) * 0.9, m[2] * 0.8 + 0.12]);
+        most = most.max(((d[0] * m[0] + d[1] * m[1] + d[2] * m[2] - 1.0) * 5.0).exp());
+    }
+    0.70 + 0.30 * most
+}
+
+impl Leafy {
+    /// A shape with no cards, as it is.
+    pub fn from(m: &Mesh) -> Leafy {
+        Leafy { verts: m.verts.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 0.0, 0.0]).collect(), idx: m.idx.clone() }
+    }
+    /// A card with its middle at `c`, its sides along `u` and `v` (half of each), lit as if it faced `n`; seen from both sides.
+    fn card(&mut self, c: V3, u: V3, v: V3, n: V3, shade: [f32; 2], part: f32) {
+        let first = self.verts.len() as u16;
+        for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let p = add(add(c, u, a), v, b);
+            self.verts.push([p[0], p[1], p[2].max(0.0), n[0], n[1], n[2], if a < 0.0 { shade[0] } else { shade[1] }, part, a * 0.5 + 0.5, b * 0.5 + 0.5]);
+        }
+        let f = |k: u16| first + k;
+        self.idx.extend_from_slice(&[f(0), f(1), f(2), f(0), f(2), f(3), f(0), f(2), f(1), f(0), f(3), f(2)]);
+    }
+    /// A broad crown of `n` clusters about `centre`, `tall` from its middle to its top; `low` is how much of the
+    /// lower half it has (0: a dome standing on the ground).
+    fn crown(&mut self, n: usize, centre: f32, tall: f32, low: f32, size: f32, seed: u32) {
+        // a card is as wide on the ground as it is tall, though a tree's space is stretched upwards
+        let squat = tall * 0.95;
+        for k in 0..n {
+            let mut d = spread(k, n);
+            if low <= 0.0 {
+                d[2] = d[2].abs();
+            }
+            let i = k as u32;
+            let r = |j: u32| hash(i, seed + 10 + j) as f32 - 0.5;
+            let out = masses(d, seed) * (0.93 + 0.14 * r(0));
+            let down = if d[2] < 0.0 { low } else { 1.0 };
+            let c = [d[0] * out, d[1] * out, centre + d[2] * tall * out * down];
+            // it faces outwards, more or less, and is turned about that by chance
+            let face = unit3([d[0] + r(1) * 1.1, d[1] + r(2) * 1.1, d[2] + r(3) * 1.1 + 0.15]);
+            let side = unit3(cross(face, if face[2].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }));
+            let other = cross(face, side);
+            let (sn, cs) = (r(4) * std::f32::consts::TAU).sin_cos();
+            let (u, v) = (add([side[0] * cs, side[1] * cs, side[2] * cs], other, sn), add([other[0] * cs, other[1] * cs, other[2] * cs], side, -sn));
+            let s = size * (0.85 + 0.4 * (r(5) + 0.5));
+            let flat = |a: V3| [a[0] * s, a[1] * s, a[2] * s * squat];
+            // the light on it is the light on the crown there; hollows and the under side are darker
+            let shade = (0.42 + 0.40 * (d[2] * 0.5 + 0.5) + 0.55 * (out - 0.78)).clamp(0.34, 1.0);
+            self.card(c, flat(u), flat(v), unit3([d[0], d[1], d[2] * 0.8 + 0.25]), [shade, shade], 2.0);
+        }
+    }
+    /// The dark inside of a crown: what is seen between its leaves.
+    fn inside(&mut self, m: Mesh, dim: f32) {
+        let first = self.verts.len() as u16;
+        self.verts.extend(m.verts.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], if v[7] > 0.5 { (v[6] * dim).max(0.31) } else { v[6] }, v[7], 0.0, 0.0]));
+        self.idx.extend(m.idx.iter().map(|i| first + i));
+    }
+    /// Branches in whorls round a stem, `levels` of them of `most` branches at the foot, shorter and fewer upwards.
+    fn whorls(&mut self, levels: usize, most: usize) {
+        for l in 0..levels {
+            let t = l as f32 / levels as f32;
+            let z = 0.13 + 0.83 * t;
+            let n = (most as f32 * (1.0 - 0.45 * t)).round().max(3.0) as usize;
+            for k in 0..n {
+                let i = (l * 16 + k) as u32;
+                let r = |j: u32| hash(i, 40 + j) as f32 - 0.5;
+                let a = (k as f32 + 0.5 * (l % 2) as f32 + 0.5 * r(0)) / n as f32 * std::f32::consts::TAU;
+                let (s, c) = a.sin_cos();
+                let long = ((1.0 - t) * 0.98 + 0.07) * (0.9 + 0.25 * r(1));
+                // a branch goes out, and hangs: more the longer it is
+                let fall = 0.05 + 0.09 * long + 0.03 * r(2);
+                let (root, tip) = ([c * 0.02, s * 0.02, z + 0.03], [c * long, s * long, z - fall]);
+                let mid = [(root[0] + tip[0]) * 0.5, (root[1] + tip[1]) * 0.5, (root[2] + tip[2]) * 0.5];
+                let u = [(tip[0] - root[0]) * 0.5, (tip[1] - root[1]) * 0.5, (tip[2] - root[2]) * 0.5];
+                let wide = 0.27 * long + 0.06;
+                // two cards crossed along it, so that it has a breadth from every side
+                for roll in [0.62f32, -0.62] {
+                    let (rs, rc) = roll.sin_cos();
+                    let v = [-s * wide * rc, c * wide * rc, wide * rs * 0.30];
+                    let lit = 0.50 + 0.38 * t;
+                    self.card(mid, u, v, unit3([c * 0.8, s * 0.8, 0.7]), [lit * 0.62, lit + 0.10], 3.0);
+                }
+            }
+        }
+        // the leader
+        for (s, c) in [(0.0f32, 1.0f32), (1.0, 0.0)] {
+            self.card([0.0, 0.0, 0.93], [0.0, 0.0, 0.08], [c * 0.09, s * 0.09, 0.0], [0.0, 0.0, 1.0], [0.8, 1.0], 3.0);
+        }
+    }
+}
+
+/// The shape a tree of a form is drawn with, in leaf, at a level of detail.
+pub fn leafy(form: usize, lod: usize) -> Leafy {
+    let mut out = Leafy::default();
+    let mut m = Mesh::default();
+    match (form, lod) {
+        (0, 0) => {
+            m.trunk(6, 0.55);
+            m.ball(true, 0.65, 0.25, 0.10, false);
+            for v in m.verts.iter_mut().filter(|v| v[7] > 0.5) {
+                v[0] *= 0.72;
+                v[1] *= 0.72;
+            }
+            out.inside(m, 0.55);
+            out.crown(84, 0.64, 0.33, 0.62, 0.30, 100);
+        }
+        (0, 1) => {
+            m.trunk(3, 0.5);
+            m.ball(false, 0.65, 0.27, 0.0, false);
+            for v in m.verts.iter_mut().filter(|v| v[7] > 0.5) {
+                v[0] *= 0.76;
+                v[1] *= 0.76;
+            }
+            out.inside(m, 0.7);
+            out.crown(30, 0.64, 0.32, 0.62, 0.42, 100);
+        }
+        (1, 0) => {
+            m.trunk(6, 0.8);
+            m.cone(7, 0.20, 0.95, 0.42, [0.5, 0.7]);
+            out.inside(m, 0.62);
+            out.whorls(11, 8);
+        }
+        (1, 1) => {
+            m.trunk(3, 0.3);
+            m.cone(6, 0.16, 0.96, 0.52, [0.55, 0.8]);
+            out.inside(m, 0.75);
+            out.whorls(6, 5);
+        }
+        (2, 0) => {
+            m.ball(true, 0.0, 0.8, 0.1, true);
+            for v in m.verts.iter_mut() {
+                v[0] *= 0.76;
+                v[1] *= 0.76;
+            }
+            out.inside(m, 0.6);
+            out.crown(40, 0.08, 0.84, 0.0, 0.34, 200);
+        }
+        (2, 1) => {
+            m.ball(false, 0.0, 0.85, 0.0, true);
+            for v in m.verts.iter_mut() {
+                v[0] *= 0.8;
+                v[1] *= 0.8;
+            }
+            out.inside(m, 0.75);
+            out.crown(14, 0.08, 0.84, 0.0, 0.46, 200);
+        }
+        _ => return Leafy::from(&mesh(form, lod)),
+    }
+    out
+}
+
+/// The picture a card is cut from: a cluster of leaves on its left half, a branch of needles on its right, two
+/// bytes a pixel (how much of the pixel is leaf; how light that leaf is, 128 = as its tree). Every size of it
+/// down to a pixel, the largest `side` high and twice that wide.
+pub fn foliage(side: usize) -> Vec<(usize, usize, Vec<u8>)> {
+    // drawn four times as fine and made smaller, so that a leaf's edge is an edge
+    let big = side * 4;
+    let mut a = vec![0f32; big * 2 * big];
+    let mut l = vec![1f32; big * 2 * big];
+    let mut dab = |cx: f32, cy: f32, ang: f32, long: f32, wide: f32, light: f32, half: usize| {
+        let (s, c) = ang.sin_cos();
+        let reach = long.max(wide) * big as f32 + 1.0;
+        let (px, py) = (cx * big as f32, cy * big as f32);
+        for y in (py - reach).max(0.0) as usize..((py + reach) as usize + 1).min(big) {
+            for x in (px - reach).max(0.0) as usize..((px + reach) as usize + 1).min(big) {
+                let (dx, dy) = ((x as f32 + 0.5 - px) / big as f32, (y as f32 + 0.5 - py) / big as f32);
+                let (u, v) = ((dx * c + dy * s) / long, (dy * c - dx * s) / wide);
+                // a leaf is pointed at its ends
+                if u.abs() < 1.0 && v.abs() < (1.0 - u * u).powf(0.8) {
+                    let k = y * big * 2 + half * big + x;
+                    a[k] = 1.0;
+                    l[k] = light * (1.0 - 0.18 * (1.0 - v.abs()).powi(6)) * (0.94 + 0.12 * v.signum() * 0.5);
+                }
+            }
+        }
+    };
+    let h = |i: usize, k: u32| hash(i as u32, 300 + k) as f32;
+    for i in 0..120 {
+        // thick in the middle, loose at the edge
+        let (r, t) = (h(i, 0).powf(0.62) * 0.41, h(i, 1) * std::f32::consts::TAU);
+        let (x, y) = (0.5 + r * t.cos(), 0.5 + r * t.sin());
+        dab(x, y, t + (h(i, 2) - 0.5) * 2.4, 0.062 + 0.03 * h(i, 3), 0.026 + 0.014 * h(i, 4), 0.72 + 0.5 * h(i, 5) * (0.6 + r), 0);
+    }
+    for i in 0..230 {
+        // a branch along the middle from the left, its twigs fanning out and shortening to the tip
+        let x = 0.02 + 0.86 * (i as f32 / 230.0);
+        let up = if i % 2 == 0 { 1.0 } else { -1.0f32 };
+        let room = (0.44 * (1.0 - x).powf(0.55) * (x * 6.0).min(1.0)).max(0.03) * (0.72 + 0.5 * h(i, 7));
+        let ang = (0.95 - 0.35 * x + (h(i, 8) - 0.5) * 0.35) * up;
+        dab(x + room * 0.5 * ang.cos(), 0.5 + room * 0.5 * ang.sin(), ang, room * 0.56, 0.0095, 0.74 + 0.5 * h(i, 9), 1);
+    }
+    dab(0.46, 0.5, 0.0, 0.46, 0.014, 0.55, 1);
+    let mut out = Vec::new();
+    let (mut w, mut hh) = (big * 2, big);
+    loop {
+        if hh <= side {
+            out.push((w, hh, (0..w * hh).flat_map(|k| [(a[k] * 255.0) as u8, (l[k] * 128.0).min(255.0) as u8]).collect()));
+        }
+        if hh == 1 {
+            break;
+        }
+        let (nw, nh) = (w / 2, hh / 2);
+        let (mut na, mut nl) = (vec![0f32; nw * nh], vec![0f32; nw * nh]);
+        for y in 0..nh {
+            for x in 0..nw {
+                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| (y * 2 + j) * w + x * 2 + i);
+                let sum: f32 = four.iter().map(|&k| a[k]).sum();
+                na[y * nw + x] = sum * 0.25;
+                nl[y * nw + x] = if sum > 1e-4 { four.iter().map(|&k| a[k] * l[k]).sum::<f32>() / sum } else { 1.0 };
+            }
+        }
+        (a, l, w, hh) = (na, nl, nw, nh);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +804,43 @@ mod tests {
             }
         }
         assert!(most <= 100, "the heaviest shape is {most} triangles");
+    }
+
+    #[test]
+    fn a_tree_in_leaf_stays_in_its_own_space_and_costs_what_a_gpu_can_carry() {
+        for form in 0..FORMS {
+            let mut last = usize::MAX;
+            for l in 0..LODS {
+                let m = leafy(form, l);
+                assert!(m.verts.len() < 4096 && m.idx.len() % 3 == 0 && m.idx.iter().all(|&i| (i as usize) < m.verts.len()), "{form} {l}");
+                assert!(m.idx.len() <= last, "{form} {l}: a farther level is never heavier");
+                last = m.idx.len();
+                assert!(m.idx.len() / 3 <= 900, "{form} {l}: {} triangles", m.idx.len() / 3);
+                for v in &m.verts {
+                    // a crown is a unit out at its widest, less than half as much again with its leaves, and stands on the ground
+                    assert!(v[0].hypot(v[1]) < 1.5 && v[2] >= -1e-3 && v[2] < 1.45, "{form} {l} {v:?}");
+                    assert!(((v[3] * v[3] + v[4] * v[4] + v[5] * v[5]) - 1.0).abs() < 1e-3 && v[6] > 0.3 && v[6] <= 1.1, "{form} {l} {v:?}");
+                    assert!((0.0..=1.0).contains(&v[8]) && (0.0..=1.0).contains(&v[9]));
+                }
+            }
+        }
+        assert_eq!(leafy(0, 0), leafy(0, 0), "the same tree every time it is made");
+    }
+
+    #[test]
+    fn the_leaves_picture_has_every_size_and_holds_its_leaf_through_them() {
+        let f = foliage(64);
+        assert_eq!(f.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), [(128, 64), (64, 32), (32, 16), (16, 8), (8, 4), (4, 2), (2, 1)]);
+        let share = |p: &(usize, usize, Vec<u8>), half: usize| {
+            let (w, h) = (p.0 / 2, p.1);
+            (0..w * h).map(|k| p.2[((k / w) * p.0 + half * w + k % w) * 2] as f64).sum::<f64>() / (w * h) as f64 / 255.0
+        };
+        for half in 0..2 {
+            let first = share(&f[0], half);
+            assert!((0.25..0.75).contains(&first), "half {half}: {first} of the card is leaf");
+            assert!(f.iter().all(|p| (share(p, half) - first).abs() < 0.03), "half {half}");
+            // nothing touches the card's far edge: a cluster is not cut off square
+            assert!((0..64).all(|y| f[0].2[(y * 128 + half * 64 + 63) * 2] < 200));
+        }
     }
 }
