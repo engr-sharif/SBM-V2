@@ -5,7 +5,12 @@
 // joined hole to hole.
 //
 // A port of the current app's own fence, and its output is the reference:
-// the same projection, the same ground samples, the same drawing, CSV and DXF.
+// the same projection, the same ground samples, the same plot, CSV and DXF.
+// (The plot — bands, links, horizons, ground, columns — is held to it element
+// for element. The words round the plot are set differently, because the
+// current app's land on each other: the holes' headings are laid out so that
+// every hole is named and none is on another or on a neighbour's column,
+// nothing is under 10 px, and the foot is as tall as what it holds.)
 // It is PURE — the holes, the ground and the options in, plain data and
 // strings out, nothing read from a page or a global.
 //
@@ -340,57 +345,194 @@ export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Groun
 
 // ---- the drawing ---------------------------------------------------------------------------
 
-// The footer is SIX stacked rows, each at its own offset from the foot of the
-// plot: the station axis and its labels, the per-span distances, the scale
-// bar, the class key, the horizon key and the one-line rule. All at one y is
-// what an early cut drew; PADB is the last row plus a line, and it reserves
-// the rule's second line whether or not this width wraps it.
-export const FOOT = { axis: 12, staLab: 26, spanRule: 40, span: 50, bar: 68,
-                      keyClass: 88, keyHz: 104, note: 120, noteLine: 11 } as const;
-const PADL = 52, PADR = 46, PADT = 34, PADB = 144, CW = 78;
+// The foot of the drawing is two bands. The first is the station axis: its
+// line and ticks, the stations, and the true hole-to-hole distance of each
+// span (on a second row where two would meet). The drawer keeps that band in
+// sight while the plot scrolls under it. Under it is the key band — the scale
+// bar and the exaggeration, the class key, the horizon key, the TEM scale
+// where the model is behind, and the rule — laid out by what each needs at
+// this width, so its height is worked out, not fixed.
+export const FOOT = { axis: 12, staLab: 29, spanRule: 43, span: 56, spanLine: 13, row: 18, noteLine: 14 } as const;
+const PADL = 52, PADR = 46, HEADROOM = 34, CW = 78;
+/** Nothing in the drawing is set smaller than this, px; a hole's id is a size up. */
+const FS = 10, FS_ID = 11;
 const C = { ink: "#E8EEF1", ax: "#6C7F8A", hd: "#8FA3AE", grid: "rgba(44,59,69,.55)",
             ground: "#E8EEF1", tick: "#FFD34D", plate: "#0D1215" } as const;
+// A section standing in the ground is a cut face: a paper the colour of the
+// ground it is cut through, lighter where it is weathered near the top.
+const EARTH = { top: "#B19D81", foot: "#8A7963", grid: "rgba(24,17,10,.30)" } as const;
 
-// The order texts are placed in, the higher first: the drawing's furniture
-// (headings, keys, the rule, the scales), the elevation axes, the hole ids,
-// the span distances, the stations, the holes' station lines, the bar's own words.
-const PRI = { furn: 9, elev: 8, id: 7, span: 6, sta: 5, holeSta: 4, barFt: 3 } as const;
+// The order texts are placed in, the higher first: the holes' headings (a
+// name is never left out), the drawing's furniture (keys, the rule, the
+// scales), the elevation axes, the span distances, the stations, the bar's own words.
+const PRI = { head: 10, furn: 9, elev: 8, span: 6, staEnd: 5.5, sta: 5, barFt: 3 } as const;
 type Box = { x0: number; x1: number; y0: number; y1: number };
-// Two texts may share at most this much of a box, px, in both directions. A
-// pixel, not the strip log's half: the key's three horizon words, each with
-// " — none", meet at 0.7 px of the (deliberately wide) estimated box at every
-// width, and leaving a key entry out for that is a loss with nothing gained.
+// Two texts may share at most this much of a box, px, in both directions.
 const SLACK = 1;
-const hits = (a: Box, b: Box): boolean =>
-  Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > SLACK && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > SLACK;
+const hits = (a: Box, b: Box, slack: number = SLACK): boolean =>
+  Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > slack && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > slack;
+/** How wide a text is taken to be (the strip log's own estimate: a little wide). */
+const wide = (s: string, size: number): number => { const b = textBox(0, 0, s, size, null); return b.x1 - b.x0; };
 type Own = { head: string; notes: string[] };
 type Txt = { x: number; y: number; s: string; col: string; size: number; anchor: string | null; extra: string; pri: number; owner: Own | null };
-type Part = { k: "raw"; s: string } | { k: "text"; t: Txt } | { k: "own"; o: Own };
+/** Which band of the drawing a part is in: the plot, the station axis, the keys. */
+type Band = 0 | 1 | 2;
+type Part = ({ k: "raw"; s: string } | { k: "text"; t: Txt } | { k: "own"; o: Own }) & { b: Band };
 
+/** The colours a backdrop is painted in, for the scale drawn under the section: the stops evenly along it, and what its two ends and its middle are. */
+export type BackdropScale = { stops: readonly string[]; ends: [string, string]; mid: string; what: string; unit: string };
 /** A picture of the TEM model along the fence's own ground, elevation down
  *  the page, transparent above the ground and below the deepest layer. */
 export type Backdrop = (ground: Sample[], zTop: number, zBot: number) =>
-  { url: string; covered: number; label: string } | null;
+  { url: string; covered: number; label: string; scale?: BackdropScale } | null;
 
 export type DrawOpts = {
   /** the drawing's width, px (360 at least, 900 by default) */
   w?: number;
-  /** the plate behind the drawing: a colour, or false for none. The 3D strip
-   *  asks for a translucent one: an opaque section standing in the terrain
-   *  reads as a black wall. */
+  /** the plate behind the drawing: a colour, or false for none */
   bg?: string | false;
+  /** the section as a cut face, for the wall that stands in the ground: a
+   *  paper the colour of earth instead of the plate, and the class bands
+   *  stronger on it. A dark plate there reads as a hole in the ground. */
+  face?: boolean;
   /** the TEM model behind the section, when the fence asks for it */
   backdrop?: Backdrop;
 };
 export type Drawing = {
   svg: string;
+  /** The same drawing as three, cut across: the plot, the station axis under it, the keys. A drawer shows them one under
+   *  the other and holds the axis in sight. `cuts` is where the two cuts are, px down the drawing. */
+  parts: { plot: string; axis: string; key: string }; cuts: [number, number];
   /** the texts left out because they would have landed on another */
   left: string[]; w: number; h: number; drawH: number; hppf: number; vppf: number;
   xOf: (sta: number) => number; yOf: (z: number) => number;
   zTop: number; zBot: number; total: number; links: Record<string, number>; holes: Projected[];
   bands: number; units: number; pinch: number; spans: number;
+  /** how each hole's heading is set: over its collar, or moved up beside a leader; and how much of it is said */
+  heads: { id: string; how: "over" | "flag"; says: "all" | "station" | "name"; lift: number }[];
   padTop: number; padBot: number; padLeft: number; padRight: number;
 };
+
+// ---- the headings ------------------------------------------------------------------------------
+//
+// A hole's heading is its id and, under it, its station and its offset from
+// the line. Where it has the room it stands over its own collar. Where holes
+// are close — their headings would land on each other, or on a neighbour's
+// column — the heading is a flag instead: one line beside a leader that rises
+// from the collar, as high as it must to clear what is beside it. A run of
+// close holes flies its flags outward from its middle, the left half to the
+// left and the right half to the right, each placed from the outside in, so
+// the run reads as steps up to its middle and is half as tall as steps one
+// way. A flag that would have to climb too far says less — the offset goes
+// first, then the station — and the id is never left out.
+type Head = {
+  q: Projected; x: number; y0: number; how: "over" | "flag"; says: "all" | "station" | "name"; lift: number;
+  /** the texts of it, y relative to the top of the plot (negative: in the margin above) */
+  texts: { x: number; y: number; s: string; size: number; anchor: string | null; id: boolean }[];
+  /** the leader's top, relative to the top of the plot; null where there is none */
+  pole: number | null;
+};
+const FLAG_ROW = 13, FLAG_MOST = 6;
+
+/** Two headings side by side on one line read as one: they keep this much between them, px. */
+const HEAD_GAP = 10;
+const beside = (a: Box, b: Box): boolean => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > -HEAD_GAP && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0;
+
+function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: number) => number, yRel: (z: number) => number, vppf: number, left: number, right: number, through: boolean): Head[] {
+  // the ground line may rise beside a collar, and so may the top of a band, which runs straight from one collar to
+  // the next: a heading's words are kept above both
+  const gx = ground.filter(g => isFinite(g.z)).map(g => [xOf(g.sta), yRel(g.z)] as [number, number]);
+  for (let i = 0; i + 1 < holes.length; i++) {
+    const [a, b] = [B.byId(holes[i]!.id), B.byId(holes[i + 1]!.id)];
+    if (!a || !b || a.elev == null || b.elev == null) continue;
+    const [xa, xb, ya, yb] = [xOf(holes[i]!.sta), xOf(holes[i + 1]!.sta), yRel(a.elev), yRel(b.elev)];
+    for (let k = 0, n = Math.max(1, Math.ceil((xb - xa) / 4)); k <= n; k++) gx.push([xa + (xb - xa) * k / n, ya + (yb - ya) * k / n]);
+  }
+  // (by the pixel across the drawing: the question is asked for every place a flag is tried at)
+  const tops = new Float64Array(Math.ceil(right) + 64).fill(Infinity);
+  for (const [x, y] of gx) { const k = Math.round(x); if (k >= 0 && k < tops.length && y < tops[k]!) tops[k] = y; }
+  /** The highest the ground line stands between two x (the least y); +Infinity where it has none there. */
+  const groundTop = (x0: number, x1: number): number => { let top = Infinity; for (let k = Math.max(0, Math.floor(x0)), n = Math.min(tops.length - 1, Math.ceil(x1)); k <= n; k++) if (tops[k]! < top) top = tops[k]!; return top; };
+  const at = holes.map(q => {
+    const h = B.byId(q.id);
+    const x = xOf(q.sta), y0 = h && h.elev != null ? yRel(h.elev) : 0;
+    const off = `${fmt0(Math.abs(q.off))} ft${sideOf(q.off) ? " " + sideOf(q.off) : ""}`;
+    // (a fence through named holes has every hole on its line: an offset of nothing is not said)
+    const sub = through ? staLabel(q.sta) : `${staLabel(q.sta)} · ${off}`;
+    // the column as drawn: its class band to its sample boxes, the collar down to the hole's foot
+    const col: Box | null = h && h.elev != null ? { x0: x - CW / 2 + 17, x1: x + CW / 2 - 1, y0, y1: y0 + (h.depth || 0) * vppf } : null;
+    const half = Math.max(wide(q.id, FS_ID), wide(sub, FS)) / 2;
+    const over: Box = { x0: x - half, x1: x + half, y0: y0 - 19 - 0.8 * FS_ID, y1: y0 - 4 };
+    return { q, x, y0, sub, col, over };
+  });
+  // a heading stands over its collar only where it lands on nothing: not a neighbour's column or its heading, nor the
+  // air above a neighbour's collar (where that neighbour's leader would have to rise through it)
+  const crowded = at.map((a, i) => a.over.x0 < left || a.over.x1 > right || groundTop(a.over.x0, a.over.x1) < a.y0 - 7 || at.some((b, j) => j !== i && (
+    (b.col && hits(a.over, b.col, 0)) || beside(a.over, b.over) || (b.x > a.over.x0 - 3 && b.x < a.over.x1 + 3 && b.y0 >= a.over.y0))));
+  const out: Head[] = new Array(at.length);
+  // what is set so far: the words, and the leaders (a flag is not set on a leader, nor a leader through words; two
+  // leaders may run together, as those of two holes a few feet apart along the line must)
+  const placed: Box[] = [], poles: Box[] = [];
+  at.forEach((a, i) => {
+    if (crowded[i]) return;
+    out[i] = { q: a.q, x: a.x, y0: a.y0, how: "over", says: "all", lift: 0, pole: null, texts: [
+      { x: a.x, y: a.y0 - 19, s: a.q.id, size: FS_ID, anchor: "middle", id: true },
+      { x: a.x, y: a.y0 - 6, s: a.sub, size: FS, anchor: "middle", id: false }] };
+    placed.push(a.over);
+  });
+  const cols = at.map(a => a.col);
+  /** The close holes whose flags are still to be set: the air above each one's collar is kept clear for its leader. */
+  const todo = new Set<number>(at.map((_, i) => i).filter(i => crowded[i]));
+  /** One flag: the lowest row at which it and its leader land on nothing, to one side of the leader. */
+  const flag = (i: number, rest: string, side: 1 | -1, most: number): { k: number; box: Box; pole: Box; side: 1 | -1 } | null => {
+    const a = at[i]!;
+    const w = wide(a.q.id, FS_ID) + (rest ? 7 + wide(rest, FS) : 0);
+    if (side > 0 ? a.x + 5 + w > right : a.x - 5 - w < left) return null;
+    for (let k = 0; k <= most; k++) {
+      const yb = a.y0 - 7 - k * FLAG_ROW;
+      const box: Box = side > 0 ? { x0: a.x + 3, x1: a.x + 6 + w, y0: yb - 0.8 * FS_ID, y1: yb + 2.5 } : { x0: a.x - 6 - w, x1: a.x - 3, y0: yb - 0.8 * FS_ID, y1: yb + 2.5 };
+      const pole: Box = { x0: a.x - 2, x1: a.x + 2, y0: box.y0, y1: a.y0 - 1 };
+      if (cols.some((c, j) => j !== i && c && hits(box, c, 0))) continue;
+      if (placed.some(o => beside(box, o) || hits(pole, o, 0)) || poles.some(o => hits(box, o, 0))) continue;
+      if (groundTop(box.x0, box.x1) < yb - 1) continue;
+      if ([...todo].some(j => j !== i && at[j]!.x > box.x0 - 3 && at[j]!.x < box.x1 + 3)) continue;
+      return { k, box, pole, side };
+    }
+    return null;
+  };
+  const fly = (i: number, pref: 1 | -1): void => {
+    const a = at[i]!, station = staLabel(a.q.sta), wId = wide(a.q.id, FS_ID);
+    const other = (pref > 0 ? -1 : 1) as 1 | -1;
+    let says: Head["says"] = "all", rest = a.sub;
+    let got = flag(i, rest, pref, FLAG_MOST) ?? flag(i, rest, other, FLAG_MOST);
+    if (!got && a.sub !== station) { says = "station"; rest = station; got = flag(i, rest, pref, FLAG_MOST) ?? flag(i, rest, other, FLAG_MOST); }
+    if (!got) { says = "name"; rest = ""; got = flag(i, rest, pref, FLAG_MOST) ?? flag(i, rest, other, FLAG_MOST) ?? flag(i, rest, pref, 400) ?? flag(i, rest, other, 400); }
+    // (nothing is in the way a long way up: this is only for a drawing too narrow to hold an id beside its own leader)
+    got ??= { k: 0, side: 1, box: { x0: a.x + 3, x1: a.x + 6 + wId, y0: a.y0 - 7 - 0.8 * FS_ID, y1: a.y0 - 4.5 }, pole: { x0: a.x - 2, x1: a.x + 2, y0: a.y0 - 16, y1: a.y0 - 1 } };
+    const yb = a.y0 - 7 - got.k * FLAG_ROW;
+    // the id is beside the leader, whichever side the flag flies
+    const texts: Head["texts"] = got.side > 0
+      ? [{ x: a.x + 5, y: yb, s: a.q.id, size: FS_ID, anchor: null, id: true }]
+      : [{ x: a.x - 5, y: yb, s: a.q.id, size: FS_ID, anchor: "end", id: true }];
+    if (rest) texts.push(got.side > 0 ? { x: a.x + 5 + wId + 7, y: yb, s: rest, size: FS, anchor: null, id: false }
+                                      : { x: a.x - 5 - wId - 7, y: yb, s: rest, size: FS, anchor: "end", id: false });
+    out[i] = { q: a.q, x: a.x, y0: a.y0, how: "flag", says, lift: got.k, pole: got.box.y0, texts };
+    placed.push(got.box);
+    poles.push(got.pole);
+    todo.delete(i);
+  };
+  // each run of close holes: its right half from the right, then its left half from the left
+  for (let i = 0; i < at.length; i++) {
+    if (!crowded[i]) continue;
+    let j = i;
+    while (j + 1 < at.length && crowded[j + 1]) j++;
+    const mid = i + Math.floor((j - i + 1) / 2);
+    for (let k = j; k >= mid; k--) fly(k, 1);
+    for (let k = i; k < mid; k++) fly(k, -1);
+    i = j;
+  }
+  return out;
+}
 
 /** The fence as one SVG string. Every colour is a presentation attribute:
  *  the drawing is serialised into an image and a stylesheet does not travel. */
@@ -407,15 +549,21 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   const hppf = Math.max(1e-6, (W - PADL - PADR - 2 * inset) / total);
   const vppf = hppf * ve;
   const drawH = (R.zTop - R.zBot) * vppf;
-  const H = Math.ceil(PADT + drawH + PADB);
   const xOf = (s: number): number => PADL + inset + s * hppf;
+  // the headings are laid out first: the room they need above the plot is the top margin
+  // (kept clear of the two axes' own headings in the top corners)
+  const heads = headings(R.holes, B, R.ground, xOf, z => (R.zTop - z) * vppf, vppf, PADL - 2, W - PADR - 4, !!pr.through);
+  const headTop = Math.min(0, ...heads.flatMap(h => h.texts.map(t => t.y - 0.8 * t.size)));
+  const PADT = Math.max(HEADROOM, Math.ceil(8 - headTop));
   const yOf = (z: number): number => PADT + (R.zTop - z) * vppf;
-  const p: Part[] = [], defs: string[] = [];
-  const raw = (str: string): void => { p.push({ k: "raw", s: str }); };
+  const foot = PADT + drawH;
+  const p: Part[] = [], defs: string[] = [], keyDefs: string[] = [];
+  let band: Band = 0;
+  const raw = (str: string): void => { p.push({ k: "raw", s: str, b: band }); };
   // a shape that can carry the words of a text left out
   const own = (str: string): Own => {
     const o: Own = { head: str.replace(/\/>$/, ""), notes: [] };
-    p.push({ k: "own", o });
+    p.push({ k: "own", o, b: band });
     return o;
   };
   // obstacles drawn inside a column (its USCS symbols), placed before anything
@@ -425,44 +573,55 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     + ` x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${col}" stroke-width="${w || 1}"`
     + `${dash ? ` stroke-dasharray="${dash}"` : ""}${at}/>`;
   const text = (x: number, y: number, s: string, col: string, size: number, anchor: string | null, extra: string, pri: number, owner: Own | null): void => {
-    p.push({ k: "text", t: { x, y, s, col, size, anchor, extra, pri, owner } });
+    p.push({ k: "text", t: { x, y, s, col, size, anchor, extra, pri, owner }, b: band });
   };
-  const HALO = ` stroke="${C.plate}" stroke-width="2.6" paint-order="stroke" stroke-linejoin="round"`;
+  const face = !!o.face;
+  const plate = face ? EARTH.foot : C.plate;
+  const HALO = ` stroke="${plate}" stroke-width="2.6" paint-order="stroke" stroke-linejoin="round"`;
+  const gridInk = face ? EARTH.grid : C.grid;
 
   // ---- the elevation grid and the two elevation axes
   const stepFt = vppf >= 6 ? 5 : vppf >= 2.4 ? 10 : vppf >= 1 ? 25 : 50;
   for (let z = Math.ceil(R.zBot / stepFt) * stepFt; z <= R.zTop; z += stepFt) {
     const y = yOf(z);
-    const g = own(line(PADL - 6, y, W - PADR + 6, y, C.grid, .6));
-    text(PADL - 9, y + 3, fmt0(z), C.ax, 9, "end", "", PRI.elev, g);
-    text(W - PADR + 9, y + 3, fmt0(z), C.ax, 9, null, "", PRI.elev, g);
+    const g = own(line(PADL - 6, y, W - PADR + 6, y, gridInk, .6));
+    text(PADL - 9, y + 3.5, fmt0(z), C.ax, FS, "end", "", PRI.elev, g);
+    text(W - PADR + 9, y + 3.5, fmt0(z), C.ax, FS, null, "", PRI.elev, g);
   }
   // ---- the TEM model behind the section, when the fence asks for it
-  let temNote: string | null = null;
+  let temNote: string | null = null, temScale: BackdropScale | null = null;
   if (pr.tem && o.backdrop) {
     const img = o.backdrop(R.ground, R.zTop, R.zBot);
     if (img && img.url) {
       raw(`<image class="fntem" href="${img.url}" x="${xOf(0).toFixed(1)}" y="${yOf(R.zTop).toFixed(1)}"`
         + ` width="${(xOf(total) - xOf(0)).toFixed(1)}" height="${(yOf(R.zBot) - yOf(R.zTop)).toFixed(1)}"`
         + ` preserveAspectRatio="none" opacity=".78" data-covered="${img.covered.toFixed(2)}"/>`);
-      temNote = "TEM " + img.label.trim() + " behind";
+      // (with its scale drawn under the section, the rule has nothing to add about it)
+      if (img.scale) temScale = img.scale; else temNote = "TEM " + img.label.trim() + " behind";
     } else temNote = "outside the TEM survey";
   }
-  text(PADL - 9, PADT - 16, "ELEV ft", C.hd, 8, "end", ' letter-spacing=".06em"', PRI.furn, null);
-  text(W - PADR + 9, PADT - 16, "ELEV ft", C.hd, 8, null, ' letter-spacing=".06em"', PRI.furn, null);
+  // (each over its own axis, and set from the drawing's edge: the words are wider than the axis's numbers)
+  text(6, 13, "ELEV ft", C.hd, FS, null, "", PRI.furn, null);
+  text(W - 6, 13, "ELEV ft", C.hd, FS, "end", "", PRI.furn, null);
 
-  // ---- the station axis along the bottom
-  const yAx = PADT + drawH + FOOT.axis;
+  // ---- the station axis along the bottom: a station no closer than its own words are wide
+  band = 1;
+  const yAx = foot + FOOT.axis;
   raw(line(PADL, yAx, W - PADR, yAx, C.ax, 1));
-  const staStep = total > 4000 ? 500 : total > 1600 ? 200 : total > 700 ? 100 : total > 240 ? 50 : 25;
+  const staFit = [25, 50, 100, 200, 500, 1000, 2000, 5000].find(s2 => s2 * hppf >= 46) ?? 10000;
+  const staStep = Math.max(staFit, total > 4000 ? 500 : total > 1600 ? 200 : total > 700 ? 100 : total > 240 ? 50 : 25);
+  // (the end of the line is a station worth saying: a round one that would crowd it is a tick without its words)
+  const endSta = total % staStep > staStep * 0.35;
   for (let s = 0; s <= total + 1e-6; s += staStep) {
     const tk = own(line(xOf(s), yAx, xOf(s), yAx + 4, C.ax, 1));
-    text(xOf(s), PADT + drawH + FOOT.staLab, staLabel(s), C.ax, 8.5, "middle", "", PRI.sta, tk);
+    if (endSta && (total - s) * hppf < wide(staLabel(total), FS) + 10) { tk.notes.push(staLabel(s)); continue; }
+    text(xOf(s), foot + FOOT.staLab, staLabel(s), C.ax, FS, "middle", "", PRI.sta, tk);
   }
-  if (total % staStep > staStep * 0.35) {
+  if (endSta) {
     const tk = own(line(xOf(total), yAx, xOf(total), yAx + 4, C.ax, 1));
-    text(xOf(total), PADT + drawH + FOOT.staLab, staLabel(total), C.ax, 8.5, "middle", "", PRI.sta, tk);
+    text(xOf(total), foot + FOOT.staLab, staLabel(total), C.ax, FS, "middle", "", PRI.staEnd, tk);
   }
+  band = 0;
 
   // ---- the class bands, one filled polygon per class per span; a band that
   // stops at a hole's own bottom carries a dashed base
@@ -483,7 +642,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       raw(`<polygon class="fnband" data-cls="${esc(bd.cls)}"`
         + ` data-a="${esc(sp.a.id)}" data-b="${esc(sp.b.id)}"`
         + ` data-ended="${bd.ended ? 1 : 0}" points="${pts4.map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ")}"`
-        + ` fill="${col}" fill-opacity="${bd.cls === "bedrock" ? ".13" : ".17"}"`
+        + ` fill="${col}" fill-opacity="${face ? (bd.cls === "bedrock" ? ".38" : ".46") : (bd.cls === "bedrock" ? ".13" : ".17")}"`
         + ` stroke="none"/>`);
       raw(line(xa, yOf(bd.a.top), xb, yOf(bd.b.top), col, 1.1, null, "fnbandedge"));
       raw(line(xa, yOf(bd.a.base), xb, yOf(bd.b.base), col, 1.1,
@@ -547,16 +706,16 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   }
 
   // ---- each hole: its own logged ground as a tick, then its column
+  const ticks = new Map<string, Own>();
   for (const q of R.holes) {
     const h = B.byId(q.id);
     if (!h) continue;
     const x = xOf(q.sta);
     // the surveyed collar against the lidar: a disagreement is shown, not corrected
-    let tick: Own | null = null;
     if (h.elev != null) {
       const yz = yOf(h.elev);
-      tick = own(line(x - 7, yz, x + 7, yz, C.tick, 1.6, null, "fnelevtick",
-        ` data-hole="${esc(q.id)}" data-elev="${h.elev}"`));
+      ticks.set(q.id, own(line(x - 7, yz, x + 7, yz, C.tick, 1.6, null, "fnelevtick",
+        ` data-hole="${esc(q.id)}" data-elev="${h.elev}"`)));
     }
     const r = column(h, { tier: "stick", w: CW, ppf: vppf, datum: "elev",
       zTop: R.zTop, zBot: R.zBot, padTop: PADT, axes: false });
@@ -567,66 +726,124 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       + ` data-elev="${h.elev == null ? "" : h.elev}" data-sta="${q.sta.toFixed(2)}"`
       + ` data-off="${q.off.toFixed(2)}" transform="translate(${(x - CW / 2).toFixed(1)},0)">`
       + r.g + `</g>`);
-    // the id and the station above the collar, on a plate
-    text(x, Math.max(11, y0 - 14), q.id, C.ink, 10.5, "middle",
-      ' font-weight="700"' + HALO, PRI.id, tick);
-    text(x, Math.max(22, y0 - 3),
-      `${staLabel(q.sta)} · ${fmt0(Math.abs(q.off))} ft${sideOf(q.off) ? " " + sideOf(q.off) : ""}`,
-      C.hd, 8.2, "middle", HALO, PRI.holeSta, tick);
+  }
+  // ---- the headings, over the columns: a leader first where one was moved off its collar
+  for (const hd of heads) {
+    if (hd.pole != null)
+      raw(line(hd.x, PADT + hd.y0 - 1, hd.x, PADT + hd.pole, C.hd, .9, null, "fnlead", ` data-hole="${esc(hd.q.id)}"`));
+    for (const t of hd.texts)
+      text(t.x, PADT + t.y, t.s, t.id ? C.ink : C.hd, t.size, t.anchor,
+        ` class="fnhead" data-hole="${esc(hd.q.id)}"` + (t.id ? ' font-weight="700"' : "") + HALO, PRI.head, ticks.get(hd.q.id) ?? null);
   }
 
-  // ---- the true hole-to-hole distance, once per span
-  for (const sp of spans) {
-    const d = Math.hypot(sp.a.x - sp.b.x, sp.a.y - sp.b.y);
-    const xm = (xOf(sp.a.sta) + xOf(sp.b.sta)) / 2;
-    const rule = own(line(xOf(sp.a.sta) + 4, PADT + drawH + FOOT.spanRule,
-      xOf(sp.b.sta) - 4, PADT + drawH + FOOT.spanRule, C.grid, 1));
-    text(xm, PADT + drawH + FOOT.span, `${fmt0(d)} ft`, C.hd, 8.5, "middle", ` class="fnspan"`
-      + ` data-a="${esc(sp.a.id)}" data-b="${esc(sp.b.id)}" data-ft="${d.toFixed(1)}"`, PRI.span, rule);
+  // ---- the true hole-to-hole distance, once per span: on a second row where it would meet the one before
+  band = 1;
+  let spanRows = 0;
+  {
+    const rows: Box[][] = [[], []];
+    for (const sp of spans) {
+      const d = Math.hypot(sp.a.x - sp.b.x, sp.a.y - sp.b.y);
+      const xm = (xOf(sp.a.sta) + xOf(sp.b.sta)) / 2, words = `${fmt0(d)} ft`;
+      const rule = own(line(xOf(sp.a.sta) + 4, foot + FOOT.spanRule,
+        xOf(sp.b.sta) - 4, foot + FOOT.spanRule, C.grid, 1));
+      const boxAt = (k: number): Box => textBox(xm, foot + FOOT.span + k * FOOT.spanLine, words, FS, "middle");
+      const k = rows[0]!.some(b => hits(b, boxAt(0), -3)) && !rows[1]!.some(b => hits(b, boxAt(1), -3)) ? 1 : 0;
+      rows[k]!.push(boxAt(k));
+      spanRows = Math.max(spanRows, k + 1);
+      text(xm, foot + FOOT.span + k * FOOT.spanLine, words, C.hd, FS, "middle", ` class="fnspan"`
+        + ` data-a="${esc(sp.a.id)}" data-b="${esc(sp.b.id)}" data-ft="${d.toFixed(1)}"`, PRI.span, rule);
+    }
   }
+  // the axis band ends under what it holds, and the keys begin there
+  const cutAxis = Math.round(foot + 5);
+  const cutKey = Math.round(foot + (spanRows ? FOOT.span + (spanRows - 1) * FOOT.spanLine + 8 : FOOT.staLab + 8));
+  band = 2;
+  let y = cutKey + 16;
+  const RIGHT = W - PADR;
+  /** Key entries set along a row, each as wide as it is, onto another row where the drawing is too narrow. */
+  const flow = (items: { w: number; put: (x: number, y: number) => void }[]): void => {
+    let x = PADL;
+    for (const it of items) {
+      if (x > PADL && x + it.w > RIGHT) { x = PADL; y += FOOT.row; }
+      it.put(x, y);
+      x += it.w + 20;
+    }
+    if (items.length) y += FOOT.row;
+  };
 
   // ---- the scale bar: both scales, because a fence is exaggerated
   {
-    const y = PADT + drawH + FOOT.bar;
-    const barFt = staStep;
-    const bar = own(line(PADL, y, PADL + barFt * hppf, y, C.ax, 2));
-    raw(line(PADL, y - 3, PADL, y + 3, C.ax, 2));
-    raw(line(PADL + barFt * hppf, y - 3, PADL + barFt * hppf, y + 3, C.ax, 2));
-    // the exaggeration line carries both scales, so the bar's own words give way to it
-    text(PADL + barFt * hppf + 8, y + 3, `${fmt0(barFt)} ft horizontal`, C.ax, 8.5, null, "", PRI.barFt, bar);
-    text(W - PADR, y + 3, `${ve}× vertical exaggeration · `
-      + `1 in = ${fmt0(96 / hppf)} ft H · 1 in = ${fmt0(96 / vppf)} ft V`, C.ax, 8.5, "end", "", PRI.furn, bar);
+    const barFt = staStep, barPx = barFt * hppf;
+    const words = `${fmt0(barFt)} ft horizontal`;
+    const scales = `${ve}× vertical exaggeration · 1 in = ${fmt0(96 / hppf)} ft H · 1 in = ${fmt0(96 / vppf)} ft V`;
+    const bar = own(line(PADL, y - 3, PADL + barPx, y - 3, C.ax, 2));
+    raw(line(PADL, y - 6, PADL, y, C.ax, 2));
+    raw(line(PADL + barPx, y - 6, PADL + barPx, y, C.ax, 2));
+    text(PADL + barPx + 8, y, words, C.ax, FS, null, "", PRI.barFt, bar);
+    // the two scales in words: at the right of the bar's row where there is room, else on a row of their own
+    if (PADL + barPx + 8 + wide(words, FS) + 18 + wide(scales, FS) <= RIGHT) text(RIGHT, y, scales, C.ax, FS, "end", "", PRI.furn, bar);
+    else { y += FOOT.row; text(PADL, y, scales, C.ax, FS, null, "", PRI.furn, bar); }
+    y += FOOT.row;
   }
 
-  // ---- the keys, then the one `·` line that says what the drawing means
-  {
-    const yC = PADT + drawH + FOOT.keyClass;
-    let x = PADL;
-    for (const cls of CLASS_ORDER) {
-      raw(`<rect x="${x}" y="${(yC - 6).toFixed(1)}" width="16" height="7"`
-        + ` fill="${classColor(cls)}" fill-opacity=".45" stroke="${classColor(cls)}"`
-        + ` stroke-width=".8"/>`);
-      text(x + 20, yC, classWord(cls), C.ax, 8.5, null, "", PRI.furn, null);
-      x += 108;
-    }
-    const yH = PADT + drawH + FOOT.keyHz;
-    x = PADL;
-    for (const hz of HZ) {
-      const k = own(line(x, yH - 3, x + 18, yH - 3, hzColor(hz.tone), hz.w, hz.dash || ""));
-      text(x + 22, yH, hz.label + (links[hz.key] ? "" : " — none"), C.ax, 8.5, null, "", PRI.furn, k);
-      x += 110;
-    }
+  // ---- the keys: what is on the drawing, and nothing that is not. A fence with no boring has no class and no
+  // horizon to explain; a horizon no hole on it states is said to be none.
+  if (R.holes.length) {
+    // (the classes, then the horizons: on one row where the drawing is wide enough for both)
+    flow(CLASS_ORDER.map(cls => ({
+      w: 22 + wide(classWord(cls), FS),
+      put: (x: number, yy: number) => {
+        raw(`<rect x="${x}" y="${(yy - 8).toFixed(1)}" width="16" height="8"`
+          + ` fill="${classColor(cls)}" fill-opacity=".45" stroke="${classColor(cls)}"`
+          + ` stroke-width=".8"/>`);
+        text(x + 22, yy, classWord(cls), C.ax, FS, null, "", PRI.furn, null);
+      },
+    })).concat(HZ.map(hz => {
+      const stated = R.holes.some(q => horizonZ(hz, B.byId(q.id)) != null);
+      const words = hz.label + (stated ? "" : " — none");
+      return {
+        w: 24 + wide(words, FS),
+        put: (x: number, yy: number) => {
+          const k = own(line(x, yy - 3.5, x + 18, yy - 3.5, hzColor(hz.tone), hz.w, hz.dash || ""));
+          text(x + 24, yy, words, C.ax, FS, null, ` class="fnkey" data-hz="${hz.key}"`, PRI.furn, k);
+        },
+      };
+    })));
   }
+  // ---- the TEM model's colours: a bar with its two ends and its middle, in the drawing
+  if (temScale) {
+    const sc = temScale, title = `TEM ${sc.what} behind`;
+    const bx = PADL + wide(title, FS) + 12, bw = Math.max(90, Math.min(190, RIGHT - bx - 8 - wide(sc.unit, FS)));
+    keyDefs.push(`<linearGradient id="fntemscale" x1="0" y1="0" x2="1" y2="0">`
+      + sc.stops.map((c, i) => `<stop offset="${(i / Math.max(1, sc.stops.length - 1)).toFixed(3)}" stop-color="${c}"/>`).join("")
+      + `</linearGradient>`);
+    y += 2;
+    text(PADL, y, title, C.ax, FS, null, "", PRI.furn, null);
+    raw(`<rect class="fntemscale" x="${bx.toFixed(1)}" y="${(y - 8.5).toFixed(1)}" width="${bw.toFixed(1)}" height="9"`
+      + ` fill="url(#fntemscale)" fill-opacity=".78" stroke="${C.ax}" stroke-width=".6"/>`);
+    if (sc.unit && bx + bw + 8 + wide(sc.unit, FS) <= RIGHT) text(bx + bw + 8, y, sc.unit, C.ax, FS, null, "", PRI.furn, null);
+    for (const [fx, anchor, words] of [[0, null, sc.ends[0]], [0.5, "middle", sc.mid], [1, "end", sc.ends[1]]] as const) {
+      raw(line(bx + bw * fx, y + 0.5, bx + bw * fx, y + 4, C.ax, 1));
+      text(bx + bw * fx, y + 15, words, C.ax, FS, anchor, ` class="fntemtick"`, PRI.furn, null);
+    }
+    y += 15 + FOOT.row;
+  }
+  // ---- the one `·` line that says what the drawing means, on as many lines as this width needs
   {
-    const rule = ["class bands correlated linearly between adjacent holes",
-                  "units matched by USCS family", "pinch-outs at mid-span",
-                  "lidar ground Jan 2024"].concat(temNote ? [temNote] : []);
-    const rows = W >= 900 ? [rule.join(" · ")]
-                          : [rule.slice(0, 2).join(" · "), rule.slice(2).join(" · ")];
-    const y0 = PADT + drawH + FOOT.note;
+    const rule = (spans.length ? ["class bands correlated linearly between adjacent holes",
+                                   "units matched by USCS family", "pinch-outs at mid-span"] : [])
+      .concat(["lidar ground Jan 2024"], temNote ? [temNote] : []);
+    const rows: string[] = [];
+    for (const part of rule) {
+      const last = rows[rows.length - 1];
+      if (last !== undefined && wide(`${last} · ${part}`, FS) <= RIGHT - PADL) rows[rows.length - 1] = `${last} · ${part}`;
+      else rows.push(part);
+    }
     rows.forEach((r2, k) =>
-      text(PADL, y0 + k * FOOT.noteLine, r2, C.ax, 8.5, null, ` class="fnnote"`, PRI.furn, null));
+      text(PADL, y + k * FOOT.noteLine, r2, C.ax, FS, null, ` class="fnnote"`, PRI.furn, null));
+    y += (rows.length - 1) * FOOT.noteLine;
   }
+  const H = Math.ceil(y + 12);
 
   // place the texts: the column's own symbols first, then the most important;
   // a text that would land on one already placed is left out and its words go
@@ -638,11 +855,12 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   const left: string[] = [];
   for (const { t } of order) {
     const b = textBox(t.x, t.y, t.s, t.size, t.anchor);
-    if (boxes.some(o2 => hits(o2, b))) { if (t.owner) t.owner.notes.push(t.s); left.push(t.s); continue; }
+    // (the headings were laid out against each other and the columns already: they are what the rest gives way to)
+    if (t.pri !== PRI.head && boxes.some(o2 => hits(o2, b))) { if (t.owner) t.owner.notes.push(t.s); left.push(t.s); continue; }
     boxes.push(b);
     kept.add(t);
   }
-  const body = p.map(q => {
+  const mark = (q: Part): string => {
     if (q.k === "raw") return q.s;
     if (q.k === "own") {
       const o2 = q.o;
@@ -650,20 +868,32 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     }
     const t = q.t;
     if (!kept.has(t)) return "";
-    return `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" fill="${t.col}" font-size="${t.size || 9}"`
+    return `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" fill="${t.col}" font-size="${t.size || FS}"`
       + `${t.anchor ? ` text-anchor="${t.anchor}"` : ""}${t.extra}>${esc(t.s)}</text>`;
-  }).join("");
+  };
+  if (face) defs.push(`<linearGradient id="fnearth" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${EARTH.top}"/><stop offset="1" stop-color="${EARTH.foot}"/></linearGradient>`);
+  const STYLE = `<style>text{font-family:"SF Mono",ui-monospace,Consolas,Menlo,monospace}</style>`;
+  const paper = face
+    // the earth runs from the top of the plot to its foot; the margins round it are the foot's colour
+    ? `<rect x="0" y="0" width="${W}" height="${H}" fill="${EARTH.foot}"/><rect x="0" y="${PADT}" width="${W}" height="${drawH.toFixed(1)}" fill="url(#fnearth)"/>`
+    : o.bg === false ? "" : `<rect x="0" y="0" width="${W}" height="${H}" fill="${o.bg || "#12181C"}"/>`;
+  // (the patterns are the plot's, the TEM scale's colours the key's: each cut carries its own)
+  const defsOf = (d: string[]): string => `<defs>${d.join("").replace(/<\/?defs>/g, "")}</defs>`;
+  const cut = (cls: string, part: string, b: Band, y0: number, y1: number): string =>
+    `<svg class="fnsvg ${cls}" data-part="${part}" viewBox="0 ${y0} ${W} ${y1 - y0}" width="${W}" height="${y1 - y0}"`
+    + ` xmlns="http://www.w3.org/2000/svg"${b ? ` aria-hidden="true"` : ` role="img"`}>` + STYLE + paper
+    + (b === 0 ? defsOf(defs) : b === 2 && keyDefs.length ? defsOf(keyDefs) : "") + p.filter(q => q.b === b).map(mark).join("") + `</svg>`;
 
   const svg = `<svg class="fnsvg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"`
-    + ` xmlns="http://www.w3.org/2000/svg" role="img">`
-    + `<style>text{font-family:"SF Mono",ui-monospace,Consolas,Menlo,monospace}</style>`
-    + (o.bg === false ? "" : `<rect x="0" y="0" width="${W}" height="${H}" fill="${o.bg || "#12181C"}"/>`)
-    + `<defs>${defs.join("").replace(/<\/?defs>/g, "")}</defs>`
-    + body + `</svg>`;
+    + ` xmlns="http://www.w3.org/2000/svg" role="img">` + STYLE + paper + defsOf(defs.concat(keyDefs))
+    + p.map(mark).join("") + `</svg>`;
   return { svg, left, w: W, h: H, drawH, hppf, vppf, xOf, yOf,
+           parts: { plot: cut("fnplot", "plot", 0, 0, cutAxis), axis: cut("fnaxis", "axis", 1, cutAxis, cutKey), key: cut("fnkey", "key", 2, cutKey, H) },
+           cuts: [cutAxis, cutKey],
            zTop: R.zTop, zBot: R.zBot, total, links, holes: R.holes,
            bands: nBands, units: nUnits, pinch: nPinch, spans: spans.length,
-           padTop: PADT, padBot: PADB, padLeft: PADL, padRight: PADR };
+           heads: heads.map(h => ({ id: h.q.id, how: h.how, says: h.says, lift: h.lift })),
+           padTop: PADT, padBot: H - foot, padLeft: PADL, padRight: PADR };
 }
 
 // ---- the card ------------------------------------------------------------------------------

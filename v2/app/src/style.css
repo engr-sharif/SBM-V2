@@ -695,3 +695,24 @@ body.sectioned:not(.stood) #layers > header { position: sticky; top: 0; z-index:
 #layers .ownctl label { display: flex; align-items: center; gap: 4px; }
 #layers .ownctl select { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font: 400 11px/1.2 var(--sans); max-width: 130px; }
 #layers .ownctl button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 2px 8px; font: 400 11px/1.3 var(--sans); cursor: pointer; }
+
+/* ---- legibility: drawings and lists (one block; see each rule's own line) ---- */
+/* a fence's section: its station axis is held at the foot of the drawer while the plot scrolls under it */
+/* (the drawer's own padding is inside what the axis is held to: it is set down over it) */
+#section .draw svg.fnaxis { position: sticky; bottom: -8px; z-index: 1; box-shadow: 0 -6px 8px -6px rgba(0, 0, 0, 0.55); }
+/* a class's swatch: a light hairline round it, so a dark blue or a dark red line of EA's CAD can be seen on the panel
+   (not a class that is only names: its swatch is a letter, and a line round a letter fills it in) */
+#layers .sw svg:not(:has(text)), #layers .key svg:not(:has(text)) { overflow: visible; filter: drop-shadow(0.7px 0 0 rgba(226, 234, 238, 0.5)) drop-shadow(-0.7px 0 0 rgba(226, 234, 238, 0.5)) drop-shadow(0 0.7px 0 rgba(226, 234, 238, 0.5)) drop-shadow(0 -0.7px 0 rgba(226, 234, 238, 0.5)); }
+/* a card's buttons: a button's words stay on one line, and a row too long for the card goes onto another */
+#card .acts { flex-wrap: wrap; }
+#card .acts button { white-space: nowrap; }
+/* what was made, listed: the name gives way before what it measures does, and what it measures is not cut */
+#layers .made li em { flex: none; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the storms side by side: a pond's cell is its highest water over what became of it, so every pond is in the table's
+   width; the headings may take two lines */
+#storm table.cmp th { white-space: normal; vertical-align: bottom; }
+#storm table.cmp td { vertical-align: top; }
+#storm table.cmp td.pond { font-variant-numeric: tabular-nums; }
+#storm table.cmp td.pond i { display: none; }
+#storm table.cmp td.pond small { display: block; font-size: 10.5px; line-height: 1.3; color: var(--dim); white-space: normal; min-width: 76px; }
+#storm table.cmp tr.cur td.pond small { color: var(--text); }

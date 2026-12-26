@@ -174,7 +174,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     mode.hidden = !s;
     if (!s) return;
     const [b, v, d, hint] = mode.children as unknown as HTMLElement[];
-    b!.textContent = s.kind;
+    // (the tool is Trace on the bar and in the keys: the line says the same)
+    b!.textContent = s.kind === BOUNDARY ? "trace" : s.kind;
     v!.textContent = s.text;
     // what the pointer has snapped to is said, by its kind and whose it is: the point will be exactly there.
     // A point being typed in is read back as it is typed; a pointer held to a bearing says the bearing.

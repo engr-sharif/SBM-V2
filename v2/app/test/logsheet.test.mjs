@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseXml, flat } from "./svgcheck.mjs";
 import { compareSvg, nearest, MOST, SCALES } from "../src/logsheet.ts";
+import { textBox } from "../src/borelog.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOLES = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/borings_logs.json"), "utf8")).holes;
@@ -45,7 +46,7 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
   // (SB-11 logs no bedrock: nothing is joined to it that it did not meet)
   check(by("SB-11").contacts.bedrock_top == null && !c.links.some(l => l.key === "rock" && l.to === "SB-11"), "a hole that did not reach a horizon is not joined to it");
   // how far apart two neighbours are is said between them
-  const said = els.filter(e => e.tag === "text" && / ft$/.test(e.text ?? "") && e.attrs["text-anchor"] === "middle" && +e.attrs.y > c.h - 20).map(e => e.text);
+  const said = els.filter(e => e.tag === "text" && e.attrs.class === "apart").map(e => e.text);
   const apart = [0, 1].map(i => Math.round(Math.hypot(set[i + 1].x - set[i].x, set[i + 1].y - set[i].y)).toLocaleString("en-US") + " ft");
   check(said.join() === apart.join(), "the distance between two neighbours is said between them", said.join(", "));
 }
@@ -62,6 +63,48 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
   const els = flat(parseXml(c.svg));
   const out = els.filter(e => e.tag === "text" && (+e.attrs.x < 0 || +e.attrs.x > c.w || +e.attrs.y < 0 || +e.attrs.y > c.h)).length;
   check(els.length > 50 && out === 0, "the drawing parses and no text is placed outside it", `${els.length} elements`);
+}
+
+// ---- 2b. the scale said is the scale drawn; and the drawing's words can be read
+{
+  const sets = [["SB-9", "SB-8", "SB-7", "SB-10"], ["SB-9", "SB-10"], ["SB-36", "SB-37", "SB-40", "SB-45", "SB-39", "SB-46"], ["SB-1", "SB-2"]].map(ids => ids.map(by).filter(Boolean));
+  const asked = [{ ppf: 96 / 5, room: 700 }, { ppf: 96 / 5, room: 320 }, { ppf: 96 / 5 }, { ppf: 96 / 10 }, { ppf: 96 / 20 }];
+  let n = 0, texts = 0;
+  const wrong = [], small = [], over = [];
+  for (const set of sets) for (const o of asked) {
+    n++;
+    const c = compareSvg(set, o);
+    const root = parseXml(c.svg), els = flat(root);
+    // the scale in the drawing's foot is what a ruler on the drawing reads: 96 px to the inch, c.ppf px to the foot
+    const scale = els.find(e => e.tag === "text" && e.attrs.class === "scale")?.text ?? "";
+    const ft = +(/^1 in = ([\d.]+) ft/.exec(scale)?.[1] ?? NaN);
+    const y = z => +els.find(e => e.tag === "text" && e.attrs["text-anchor"] === "end" && e.text === Math.round(z).toLocaleString("en-US"))?.attrs.y;
+    const step = c.ppf >= 6 ? 5 : c.ppf >= 2 ? 10 : 25, z0 = Math.ceil(c.zBot / step) * step;
+    const drawn = (y(z0) - y(z0 + step)) / step;
+    if (!(Math.abs(ft - 96 / c.ppf) <= (ft >= 10 ? 0.5 : 0.05) + 1e-9) || Math.abs(drawn - c.ppf) > 0.02 || Math.abs(c.ft_per_in - 96 / c.ppf) > 1e-9 || (!o.room && Math.abs(c.ppf - o.ppf) > 1e-12))
+      wrong.push(`${set.map(h => h.id).join(" ")} ${JSON.stringify(o)}: says ${ft}, drawn ${(96 / drawn).toFixed(2)}`);
+    // every text, with its place on the drawing (a column's texts are inside its translate)
+    const boxes = [];
+    const walk = (el, dx, col) => {
+      const m = /translate\(([-\d.]+),/.exec(el.attrs.transform || "");
+      const ox = dx + (m ? +m[1] : 0);
+      if (m) col = ox;
+      if (el.tag === "text") {
+        const t = el.kids.filter(k => typeof k === "string").join(""), size = +(el.attrs["font-size"] || 9);
+        if (size < 10) small.push(`"${t}" ${size} px`);
+        boxes.push({ t, col, b: textBox(ox + +el.attrs.x, +el.attrs.y, t, size, el.attrs["text-anchor"] || null) });
+      }
+      for (const k of el.kids) if (typeof k !== "string") walk(k, ox, col);
+    };
+    walk(root, 0, null);
+    texts += boxes.length;
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const [a, b] = [boxes[i].b, boxes[j].b];
+      if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 1) over.push(`${set.map(h => h.id).join(" ")} ${JSON.stringify(o)}: "${boxes[i].t}" / "${boxes[j].t}"`);
+    }
+  }
+  check(wrong.length === 0, `the scale a comparison says in its foot is the scale it is drawn at — fitted to a room or at 1 in = 5, 10 and 20 ft (${n} drawings)`, wrong.slice(0, 3).join("; "));
+  check(small.length === 0 && over.length === 0, `no text of a comparison is under 10 px, and no two are on each other (${texts} texts)`, [...small, ...over].slice(0, 5).join("; "));
 }
 
 // ---- 3. the nearest holes, itself first

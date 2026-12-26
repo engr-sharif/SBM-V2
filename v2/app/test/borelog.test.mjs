@@ -13,7 +13,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseXml, flat, allText, sameAttrs } from "./svgcheck.mjs";
+import { parseXml, flat, allText, sameAttrs, barless } from "./svgcheck.mjs";
 import { summary, lead, stripLog, logCsv, classColor, textBox, PALETTE, columnSvg, headingBand, MONO_EM } from "../src/borelog.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -66,8 +66,9 @@ const PORT = new Map();
       && cl && +cl.attrs["data-ft"] === nc && cl.attrs["data-src"] === "remark",
     "SB-9: native contact read off the payload, labelled the remark on the card and on the line",
     `${nc} ft, ${row && row[1]}, line data-src=${cl && cl.attrs["data-src"]}`);
-  const label = P.els.find(e => e.tag === "text" && e.text.startsWith("native contact"));
-  check(label && label.text === `native contact ${nc.toFixed(1)} ft · remark`, "SB-9: the strip's contact label says remark", label && label.text);
+  // the contact is named in the gutter at the right end of its line: the word over the depth
+  const tag = P.els.filter(e => e.tag === "text" && e.attrs.class === "blhz" && e.attrs.fill === PALETTE.contact).map(e => e.text);
+  check(tag.join(" ") === `native ${nc.toFixed(1)} ft`, "SB-9: the strip names the native contact at the end of its line", tag.join(" "));
   const count = cls => P.els.filter(e => e.attrs.class === cls).length;
   const ph = h.tests.filter(t => t.key === "pH" && t.depth != null).length;
   check(count("blspt") === h.spt.length, "SB-9: one SPT bar per drive", count("blspt"), h.spt.length);
@@ -87,7 +88,37 @@ const PORT = new Map();
   check(carded === flagged, "every hole with a disagreement says so on its card", `${carded} of ${HOLES.length}`, `${flagged} flagged in the payload`);
 }
 
-// ---- 3. no two texts of one strip overlap -----------------------------------
+// ---- 3. no two texts of one strip overlap, and a horizon's words hide nothing ---
+// The horizons' tags are in the gutter right of the columns (x from the elevation axis on), so none is over a
+// stratum, a drive or a reading; and the water's triangle is clear of every stratum's symbol.
+{
+  let tags = 0, inColumns = [], onSymbol = [], named = 0, want = 0;
+  for (const h of HOLES) {
+    const els = PORT.get(h.id).els;
+    const hz = els.filter(e => e.tag === "text" && e.attrs.class === "blhz");
+    tags += hz.length;
+    for (const e of hz) if (+e.attrs.x < 248) inColumns.push(`${h.id} "${e.text}"`);
+    // every horizon the hole states is said, or is in its line's title
+    const said = hz.map(e => e.text).join(" ") + " " + els.filter(e => e.tag === "title").map(e => allText(e.el)).join(" ");
+    const c = h.contacts, w = h.water;
+    for (const [word, ft] of [["native", c.native_contact], ["strata", c.waste_base_strata != null && Math.abs(c.waste_base_strata - c.native_contact) > 0.01 ? c.waste_base_strata : null], ["water", w && w.encountered ? w.depth : null]]) {
+      if (ft == null) continue;
+      want++;
+      if (said.includes(word) && said.includes(`${ft.toFixed(1)} ft`)) named++;
+    }
+    const tri = els.find(e => e.attrs.class === "blwater");
+    if (tri) {
+      const xs = tri.attrs.points.split(/[ ,]+/).filter((_, i) => i % 2 === 0).map(Number), ys = tri.attrs.points.split(/[ ,]+/).filter((_, i) => i % 2 === 1).map(Number);
+      const t = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+      for (const e of els.filter(e2 => e2.tag === "text" && e2.attrs["font-weight"] === "600" && !e2.attrs.class)) {
+        const b = textBox(+e.attrs.x, +e.attrs.y, e.text, +e.attrs["font-size"], null);
+        if (Math.min(b.x1, t.x1) - Math.max(b.x0, t.x0) > 0 && Math.min(b.y1, t.y1) - Math.max(b.y0, t.y0) > 0) onSymbol.push(`${h.id} "${e.text}"`);
+      }
+    }
+  }
+  check(tags > 80 && inColumns.length === 0 && named === want, `a horizon's words are in the gutter beside the columns, never over them (${tags} tags on 44 strips; ${named} of ${want} horizons said)`, `${inColumns.length} over the columns`, inColumns.slice(0, 6).join("; "));
+  check(onSymbol.length === 0, "the water's triangle is clear of every stratum's symbol", `${onSymbol.length} on a symbol`, onSymbol.slice(0, 6).join("; "));
+}
 {
   let pairs = 0, texts = 0, worst = 0, hits = [];
   for (const [id, { els }] of PORT) {
@@ -142,10 +173,19 @@ let B = null;   // the current app's module, loaded in section 4
   // overlapped another) and may give the line it belongs to a <title> carrying
   // that text; every other element must match: tag, numeric attributes to
   // 0.01, every other attribute and the text exactly.
+  //
+  // But for the horizons' words and the water's triangle. The current app
+  // writes each horizon across the columns on a halo — "native contact 7.5 ft
+  // · remark" over the strata, "GW 32.0 ft (perched)" and its triangle over a
+  // unit's own symbol (js/borelogs.js `svgFor`) — the same defect in both, so
+  // those are left out of the comparison on both sides: the port's are checked
+  // for what they must be in section 3.
+  const horizonWords = e => e.tag === "text" && (/^(native contact |strata \d|GW \d)/.test(e.text) || e.attrs.class === "blhz");
+  const strip = els => els.filter(e => !horizonWords(e)).map(e => e.attrs.class === "blwater" ? { ...e, attrs: { ...e.attrs, points: "" } } : e);
   let compared = 0, matched = 0, elided = 0, titled = 0, holesWith = 0;
   const other = [], elidedList = [], unaccounted = [];
   for (const h of HOLES) {
-    const ref = flat(parseXml(B.svgFor(h.id))), mine = PORT.get(h.id).els;
+    const ref = strip(flat(parseXml(B.svgFor(h.id)))), mine = strip(PORT.get(h.id).els);
     const titles = mine.filter(e => e.tag === "title").map(e => allText(e.el));
     let i = 0, j = 0, here = 0;
     while (i < ref.length || j < mine.length) {
@@ -176,8 +216,9 @@ let B = null;   // the current app's module, loaded in section 4
 // every other attribute and the text exactly. Nothing may be left out here —
 // the sheet tier elides through its lanes in both, identically.
 {
+  // (the N bars' lengths apart: see `barless` in svgcheck.mjs, and the check on the bars below)
   const same = (refSvg, mySvg) => {
-    const ref = flat(parseXml(refSvg)), mine = flat(parseXml(mySvg));
+    const ref = flat(parseXml(barless(refSvg))), mine = flat(parseXml(barless(mySvg)));
     const n = Math.max(ref.length, mine.length);
     for (let i = 0; i < n; i++) {
       const r = ref[i], m = mine[i];
@@ -217,14 +258,42 @@ let B = null;   // the current app's module, loaded in section 4
     check(holes === HOLES.length, `sheet identity {"tier":"sheet","w":1240,"headings":true}: ${holes} of ${HOLES.length} holes, ${els} elements agree`,
       first ? "first difference" : "", first);
   }
-  // the mini and stick tiers stay what they were: the same string, byte for byte
+  // the mini tier stays what it was: the same string, byte for byte
   {
-    let ok = 0, n = 0, first = "";
-    for (const h of HOLES) for (const opts of [{ tier: "mini" }, { tier: "stick" }, { tier: "stick", datum: "elev", zTop: h.elev + 5, zBot: h.elev - 60 }]) {
+    let ok = 0, first = "";
+    for (const h of HOLES) { if (B.columnSvg(h, { tier: "mini" }) === columnSvg(h, { tier: "mini" })) ok++; else if (!first) first = h.id; }
+    check(ok === HOLES.length, `mini tier, byte for byte: ${ok} of ${HOLES.length}`, first ? "first difference" : "", first);
+  }
+  // The stick tier is the current app's element for element EXCEPT the USCS symbols inside its graphic log. The
+  // current app sets them at 8.5 px straight onto the pattern (js/borelogs.js `column`, "at stick width the USCS
+  // symbol goes INSIDE the graphic log"), where a symbol over a clay's ruling or a rock's brick cannot be read —
+  // the same defect in both, so identity is the wrong thing to keep for those texts. Here they are 10 px with the
+  // unit's own paper round the letters, and a unit must be 11 px tall to carry one (it was 9).
+  {
+    const sym = e => e.tag === "text" && e.attrs["text-anchor"] === "middle" && e.attrs["font-weight"] === "700";
+    let ok = 0, n = 0, first = "", mineSyms = 0, refSyms = 0;
+    const wrong = [], onEach = [];
+    for (const h of HOLES) for (const opts of [{ tier: "stick" }, { tier: "stick", w: 92, ppf: 4.4 }, { tier: "stick", datum: "elev", zTop: h.elev + 5, zBot: h.elev - 60 }]) {
       n++;
-      if (B.columnSvg(h, { ...opts }) === columnSvg(h, { ...opts })) ok++; else if (!first) first = `${h.id} ${opts.tier}${opts.datum ? " elev" : ""}`;
+      const ref = flat(parseXml(B.columnSvg(h, { ...opts }))), mine = flat(parseXml(columnSvg(h, { ...opts })));
+      const [r0, m0] = [ref.filter(e => !sym(e)), mine.filter(e => !sym(e))];
+      let diff = r0.length === m0.length ? "" : `${r0.length} / ${m0.length} elements`;
+      for (let i = 0; !diff && i < r0.length; i++) if (r0[i].tag !== m0[i].tag || r0[i].text !== m0[i].text || sameAttrs(r0[i].attrs, m0[i].attrs)) diff = `#${i} <${r0[i].tag}>`;
+      if (!diff) ok++; else if (!first) first = `${h.id} ${JSON.stringify(opts)} ${diff}`;
+      const ms = mine.filter(sym), rs = ref.filter(sym).map(e => e.text);
+      mineSyms += ms.length; refSyms += rs.length;
+      const boxes = [];
+      for (const e of ms) {
+        // a symbol the current app prints too, of a class's own paper, no smaller than 10 px
+        const cls = h.strata.find(s2 => s2.primary && String(s2.uscs || "").trim().toUpperCase() === e.text)?.cls;
+        if (!rs.includes(e.text) || +e.attrs["font-size"] < 10 || e.attrs["paint-order"] !== "stroke" || !/^#[0-9A-F]{6}$/.test(e.attrs.stroke) || !cls) wrong.push(`${h.id} "${e.text}"`);
+        const b = textBox(+e.attrs.x, +e.attrs.y, e.text, +e.attrs["font-size"], "middle");
+        if (boxes.some(o => Math.min(o.y1, b.y1) - Math.max(o.y0, b.y0) > 0.5)) onEach.push(`${h.id} "${e.text}"`);
+        boxes.push(b);
+      }
     }
-    check(ok === n, `mini and stick tiers, byte for byte: ${ok} of ${n} (44 holes x mini, stick, stick on an elevation window)`, first ? "first difference" : "", first);
+    check(ok === n, `stick tier, element for element but its USCS symbols: ${ok} of ${n} (44 holes x stick, a wider stick, stick on an elevation window)`, first ? "first difference" : "", first);
+    check(mineSyms > 300 && wrong.length === 0 && onEach.length === 0, `a stick's USCS symbols: 10 px, on the unit's own paper, no two on each other (${mineSyms} set; the current app sets ${refSyms} at 8.5 px)`, `${wrong.length} wrong, ${onEach.length} on another`, [...wrong, ...onEach].slice(0, 6).join("; "));
   }
   // the heading band
   {
@@ -246,8 +315,28 @@ let B = null;   // the current app's module, loaded in section 4
   // excluded
   for (const w of [560, 1240]) {
     let texts = 0, hits = [];
+    // and a drive's N bar stops short of its own number, a count's bar to one scale: 50 blows is the axis's end
+    let bars = 0, scaleBad = 0; const on = [];
     for (const h of HOLES) {
-      const bs = flat(parseXml(columnSvg(h, { tier: "sheet", w, headings: true }))).filter(e => e.tag === "text" && e.parent !== "title").map(e => {
+      const els = flat(parseXml(columnSvg(h, { tier: "sheet", w, headings: true })));
+      {
+        const rects = els.filter(e => e.attrs.class === "blspt");
+        const edge = Math.max(0, ...rects.map(r => +r.attrs.x)) + 58;
+        const nums = els.filter(e => e.tag === "text" && e.attrs["text-anchor"] === "end" && Math.abs(+e.attrs.x - edge) < 0.11);
+        const full = Math.max(0, ...rects.filter(r => r.attrs["data-refusal"] === "0" && +r.attrs["data-n"] >= 50).map(r => +r.attrs.width));
+        for (const r of rects) {
+          bars++;
+          const [x1, y0, y1] = [+r.attrs.x + +r.attrs.width, +r.attrs.y, +r.attrs.y + +r.attrs.height];
+          for (const t of nums) {
+            const b = textBox(+t.attrs.x, +t.attrs.y, t.text, +t.attrs["font-size"], "end");
+            if (Math.min(b.y1, y1) - Math.max(b.y0, y0) > 0.5 && x1 > b.x0 - 1) on.push(`${h.id} N ${r.attrs["data-n"] || "refusal"} / "${t.text}"`);
+          }
+          const n = +r.attrs["data-n"];
+          if (full && r.attrs["data-refusal"] === "0" && n > 0 && n < 50 && Math.abs(+r.attrs.width - Math.max(1.5, full * n / 50)) > 0.11) scaleBad++;
+        }
+        if (rects.length && !nums.length) on.push(`${h.id}: no numbers found at the column's edge`);
+      }
+      const bs = els.filter(e => e.tag === "text" && e.parent !== "title").map(e => {
         const s = allText(e.el), size = +(e.attrs["font-size"] || 9);
         const em = (/SBMM Inter/.test(e.attrs.style || "") ? 0.58 : MONO_EM) + (e.attrs["letter-spacing"] ? parseFloat(e.attrs["letter-spacing"]) : 0);
         const wd = [...s].length * size * em, x = +e.attrs.x, y = +e.attrs.y, an = e.attrs["text-anchor"];
@@ -264,6 +353,7 @@ let B = null;   // the current app's module, loaded in section 4
     }
     check(hits.length === 0, `no two texts of a sheet overlap at w ${w} (${texts} texts, 44 holes, headings drawn)`,
       `${hits.length} overlaps`, hits.slice(0, 6).join("; "));
+    check(bars > 400 && on.length === 0 && scaleBad === 0, `no N bar of a sheet reaches its own number at w ${w}, and every count's bar is to one scale (${bars} bars, 44 holes)`, `${on.length} reach, ${scaleBad} off the scale`, on.slice(0, 6).join("; "));
   }
 }
 

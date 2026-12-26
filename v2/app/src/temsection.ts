@@ -15,7 +15,7 @@
 // tested is pure: numbers in, numbers out. Only `pixelsUrl` (the pixels as a
 // PNG through a canvas) and `backdropOf` (which calls it) need a page.
 
-import type { Backdrop, Sample } from "./fence.ts";
+import type { Backdrop, BackdropScale, Sample } from "./fence.ts";
 
 /** The `temgrid` answer as the worker sends it. */
 export type GridAnswer = { nx: number; ny: number; x0: number; y0: number; dx: number; nl: number; top_ft: number[]; bot_ft: number[]; method: string; surf: string; mask: string; log: string };
@@ -192,6 +192,11 @@ export const fmtV = (v: number): string => (!isFinite(v) ? "—" : Math.abs(v) >
 /** What the drawing's rule line says of the picture behind it (the current app's label). */
 export const sectionLabel = (range: readonly [number, number]): string => `resistivity ${fmtV(range[0])}–${fmtV(range[1])} Ω·m`;
 
+/** The picture's colours as a scale the drawing can set under it: the map's own stops, the range's two ends and — the
+ *  scale being even in the logarithm — the value at its middle, their geometric mean. */
+export const sectionScale = (range: readonly [number, number]): BackdropScale =>
+  ({ stops: HYDRO, ends: [fmtV(range[0]), fmtV(range[1])], mid: fmtV(Math.sqrt(range[0] * range[1])), what: "resistivity", unit: "Ω·m" });
+
 // ---- on a page -------------------------------------------------------------------------
 
 /** Pixels as a PNG data URL, through a canvas. */
@@ -213,6 +218,6 @@ export function backdropOf(m: Model, o: SectionOpts, seen?: (covered: number) =>
     const p = sectionPixels(m, ground, zTop, zBot, w, h, o);
     seen?.(p ? p.covered : 0);
     if (!p) return null;
-    return { url: p.rgba ? pixelsUrl(p.rgba, p.w, p.h) : "", covered: p.covered, label: sectionLabel(o.range) };
+    return { url: p.rgba ? pixelsUrl(p.rgba, p.w, p.h) : "", covered: p.covered, label: sectionLabel(o.range), scale: sectionScale(o.range) };
   };
 }

@@ -88,3 +88,11 @@ export function sameAttrs(a, b) {
   }
   return "";
 }
+
+// The sheet tier's N bars are NOT the current app's, and the tests that hold a sheet to it leave them out with
+// this. The current app runs the N axis to within 4 px of the sample column's right edge, where each drive's own
+// number is set: the bar of N = 47 covers its "47", and a refusal's full bar the whole of its "33/5 in" — on the
+// window and on the printed page alike. The port stops the axis short of the numbers (the strip log's own rule),
+// so a bar's length and the line that joins the bars' ends differ; everything else is still held element for
+// element. What the bars must be instead is checked in borelog.test.mjs.
+export const barless = s => s.replace(/(<rect class="blspt"[^>]*? width=")[^"]*"/g, '$1*"').replace(/(<polyline class="blnline" points=")[^"]*"/g, '$1*"');

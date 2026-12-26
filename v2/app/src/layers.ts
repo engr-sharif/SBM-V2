@@ -108,6 +108,38 @@ function swatch(c: Class): string {
 /** The layer that holds what the user has made (the engine's own). */
 const WORK = "mywork/features";
 
+/** A class as its legend says it: a kind the network's builder keys by its drafting abbreviation is said in words. */
+const CLASS_WORDS: Record<string, string> = { fes: "flared end section", grate: "grate inlet" };
+const classSaid = (name: string): string => CLASS_WORDS[name] ?? name;
+
+/** What a made feature's row in the list says beside its name: what it measures. The engine's `text` is the label
+ *  drawn on the view, which for a point, a run or a fence leads with the name the row already says. */
+export const besideName = (m: { name: string; text: string }): string =>
+  m.text === m.name ? "" : m.text.startsWith(`${m.name} · `) ? m.text.slice(m.name.length + 3) : m.text;
+
+/** A fact the engine gives no name continues the one above it on a card; as a column of a table it is named for what
+ *  it holds: an area's second line is its square feet, a run's is the pipes it went through. */
+export const columnOf = (label: string, above: string | undefined): string =>
+  label || (above === "Area" ? "Area in sq ft" : above === "In pipes" ? "Through" : above ? `${above}, more` : "More");
+
+/** A run's pipes by the storm network's own names. A run says its pipes by their ids, spaced ("herman pipe s →
+ *  herman main s"); `names` has each conduit's name in the storm layers, which is the structure at each of its ends
+ *  ("A → B"). A chain of pipes is then the structures the water passes, each said once. */
+export function pipesSaid(value: string, names: ReadonlyMap<string, string>): string {
+  const parts = value.split(" → ");
+  if (parts.every(p2 => names.has(p2))) {
+    const chain: string[] = [];
+    for (const p2 of parts) for (const end of names.get(p2)!.split(" → ")) if (chain[chain.length - 1] !== end) chain.push(end);
+    return chain.join(" → ");
+  }
+  // a pond's row names the one pipe that drains it: the structure it leaves by
+  const m = / · drained by (.+)$/.exec(value);
+  return m && names.has(m[1]!) ? `${value.slice(0, m.index)} · drained by ${names.get(m[1]!)!.split(" → ")[0]}` : value;
+}
+
+/** A length the way the engine says one: to the tenth of a foot under a thousand feet, to the foot from there. */
+const feetSaid = (ft: number): string => `${ft < 1000 ? ft.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : Math.round(ft).toLocaleString("en-US")} ft`;
+
 /** Units a property's key carries in its name: said after the number on a card. */
 const UNITS: [RegExp, string][] = [[/_ft2$/, "sq ft"], [/_sf$/, "sq ft"], [/_yd3$/, "cu yd"], [/_ft$/, "ft"], [/_in$/, "in"], [/_ac$/, "ac"], [/_cfs$/, "cfs"], [/_pct$/, "%"]];
 /** What the storm network keeps of a conduit or a structure for its own working: not shown on its card. */
@@ -178,13 +210,36 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     places = Object.entries(by).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
     render();
   };
+  /** The storm network's own names for its conduits, by what a run calls them (a conduit's id, spaced): each one's
+   *  name in the storm layers. Read once, from the two chunks a search and a conduit's card already read. */
+  let pipeNames: Map<string, string> | null = null;
+  let pipesAsked: Promise<void> | null = null;
+  const learnPipes = (): Promise<void> => (pipesAsked ??= (async () => {
+    const by = await stream.fetchChunk("names").then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Record<string, string[]>) : {})).catch(() => ({} as Record<string, string[]>));
+    const out = new Map<string, string>();
+    for (const l of (JSON.parse(engine.layers()) as Tree).layers) {
+      if (!/^framework\/storm_(cad|inferred)$/.test(l.id) || !l.props) continue;
+      const rows = await stream.fetchChunk(l.props).then(b => (b ? (JSON.parse(new TextDecoder().decode(b)) as Record<string, unknown>[]) : [])).catch(() => []);
+      rows.forEach((r, i) => { const [id, name] = [r["id"], by[l.id]?.[i]]; if (typeof id === "string" && name) out.set(id.replace(/_/g, " "), name); });
+    }
+    pipeNames = out;
+    // the table of what was made, if it is open, says its runs' pipes by their names now
+    if (out.size && table.shown() === WORK) render();
+  })());
+  /** A made feature's rows as they are shown: a run's pipes by the network's names once those are here, and the row
+   *  that lists them named. */
+  const rowsOf = (m: Made): [string, string][] => {
+    if (m.kind !== "raindrop") return m.rows;
+    if (!pipeNames) void learnPipes();
+    return m.rows.map(([k, v], i) => [columnOf(k, m.rows[i - 1]?.[0]), pipeNames ? pipesSaid(v, pipeNames) : v] as [string, string]);
+  };
   /** Go to a place: its layer on, the view on it, its card open. */
   // a row of a layer's table goes to its feature, as a place found by name does
   /** What has been made as rows of a table: each feature's name and kind, then what it measures and carries, a column a thing. */
   const madeRows = (): Record<string, unknown>[] => tools.made().map(m => {
     const row: Record<string, unknown> = { name: m.name, kind: m.kind };
     // (a thing said twice of one feature — two ponds on a run — is numbered, so neither is lost)
-    for (const [k, v] of m.rows) { let key = k, n = 2; while (key in row) key = `${k} ${n++}`; row[key] = v; }
+    rowsOf(m).forEach(([k0, v], i, all) => { const k = columnOf(k0, all[i - 1]?.[0]); let key = k, n = 2; while (key in row) key = `${k} ${n++}`; row[key] = v; });
     return row;
   });
   const table: Table = attachTable(engine, stream, kick, (layer, _label, feature, name) => {
@@ -263,7 +318,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       sec.append(head);
       if (isOpen) {
         let sub: string | null = null;
-        for (const l of mine) {
+        // a sub-heading is said once: the layers under one stand together, where the heading first comes (the catalog
+        // lists a layer worked out later — the cut to the excavation — after the group's other headings)
+        const first = new Map<string | null, number>();
+        for (const l of mine) if (!first.has(l.sub)) first.set(l.sub, first.size);
+        for (const l of [...mine].sort((a, b) => first.get(a.sub)! - first.get(b.sub)!)) {
           if (l.sub !== sub) {
             sub = l.sub;
             if (sub) {
@@ -361,7 +420,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
             const list = el("ul", "made");
             made.forEach((m, i) => {
               const li = el("li");
-              li.append(el("span", "", m.name), el("em", "", m.kind === "point" ? "" : m.text));
+              li.append(el("span", "", m.name), el("em", "", besideName(m)));
               const x = el("button", "", "×");
               x.title = `Delete ${m.name}`;
               x.onclick = e => { e.stopPropagation(); tools.remove(m.id); };
@@ -431,7 +490,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           // — each a button where the classes are the layer's own geometry: one is put away or brought back with a
           // click, shown alone with Shift, given another colour with Alt. A layer found by a class's name shows its
           // classes though it is off, the ones that were typed lit.
-          const found = words.length > 0 && l.classes.some(c => c.name && words.some(w => c.name.toLowerCase().includes(w)));
+          const found = words.length > 0 && l.classes.some(c => c.name && words.some(w => c.name.toLowerCase().includes(w) || classSaid(c.name).includes(w)));
           if ((l.on || found) && l.classes.length > 1) {
             const key = el("div", "key");
             key.dataset.layer = l.id;
@@ -443,16 +502,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
               if (!own) {
                 const k = el("span");
                 k.innerHTML = swatch(c);
-                k.append(c.name || "—");
+                k.append(classSaid(c.name) || "—");
                 key.append(k);
                 return;
               }
               const k = el("button");
               k.innerHTML = swatch(tinted(c, hex));
-              k.append(c.name || "—");
+              k.append(classSaid(c.name) || "—");
               k.setAttribute("aria-pressed", String(!off));
               k.title = `${off ? "Put away" : "Drawn"} · click: ${off ? "bring back" : "put away"} · Shift-click: only this · Alt-click: another colour`;
-              if (found && c.name && words.some(w => c.name.toLowerCase().includes(w))) k.classList.add("hit");
+              if (found && c.name && words.some(w => c.name.toLowerCase().includes(w) || classSaid(c.name).includes(w))) k.classList.add("hit");
               k.onclick = e => {
                 e.preventDefault();
                 if (e.altKey) {
@@ -460,7 +519,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
                   const pick = el("input") as HTMLInputElement;
                   pick.type = "color";
                   pick.value = hex ?? colourOf(c);
-                  pick.oninput = () => { set(i, true, pick.value); keepClasses({ ...l, away: l.away.filter(a => a !== i), tints: [...l.tints.filter(t => t[0] !== i), [i, pick.value]] }); k.innerHTML = swatch(tinted(c, pick.value)); k.append(c.name || "—"); kick(); };
+                  pick.oninput = () => { set(i, true, pick.value); keepClasses({ ...l, away: l.away.filter(a => a !== i), tints: [...l.tints.filter(t => t[0] !== i), [i, pick.value]] }); k.innerHTML = swatch(tinted(c, pick.value)); k.append(classSaid(c.name) || "—"); kick(); };
                   pick.onchange = () => render();
                   pick.click();
                   return;
@@ -748,7 +807,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       figure = c.toDataURL("image/jpeg", 0.88);
     } catch { /* a view that cannot be read is left off the sheet */ }
     const cam = engine.camera();
-    const items = tools.made().map(m => ({ name: m.name, kind: m.kind, rows: m.rows, ...(m.kind === "photo" ? { img: engine.work_photo(m.id) } : {}) }));
+    const items = tools.made().map(m => ({ name: m.name, kind: m.kind, rows: rowsOf(m), ...(m.kind === "photo" ? { img: engine.work_photo(m.id) } : {}) }));
     // and what the TEM's layers on the view say: the slice as it is cut, a map derived from it, the two interpretations
     const on = new Set((JSON.parse(engine.layers()) as Tree).layers.filter(l => l.on).map(l => l.id));
     const says: { name: string; kind: string; rows: [string, string][] }[] = [];
@@ -1202,7 +1261,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (f.layer === WORK) {
       const m = tools.made()[f.feature];
       if (!m) { card.hidden = true; return; }
-      for (const [k, v] of m.rows) table.append(el("dt", "", k), el("dd", "", v));
+      const mine = rowsOf(m).map(([k, v]) => [el("dt", "", k), el("dd", "", v)] as const);
+      table.append(...mine.flat());
+      // (a run's pipes are said by the network's own names as soon as those are read)
+      if (m.kind === "raindrop" && !pipeNames) void learnPipes().then(() => { if (turn === showing && pipeNames?.size) rowsOf(m).forEach(([, v], i) => { mine[i]![1].textContent = v; }); });
       // a kept TEM probe: what the model says there now, at the depth it was read
       const pin = m.kind === "point" ? pinOf(m.rows) : null;
       if (pin) {
@@ -1263,7 +1325,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
         acts.prepend(w);
       }
       // what can be done to it: moved, copied, turned, mirrored, offset, taken apart, joined
-      const can = m.can ?? [];
+      // (a raindrop's run is what its trace found: a copy or a mirror image of it is a run no water took)
+      const can = m.kind === "raindrop" ? [] : m.can ?? [];
       if (can.length) {
         const mod = el("div", "acts modify");
         const WORDS: [string, string, string][] = [
@@ -1356,6 +1419,19 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       card.insertBefore(fig, table);
       const here = mark === null ? null : soundingAt(model, f.feature, mark, tem.setting().blend);
       if (mark !== null && here !== null) table.append(el("dt", "", "At the slice"), el("dd", "", `${here >= 100 ? here.toFixed(0) : here >= 10 ? here.toFixed(1) : here.toFixed(2)} Ω·m measured here, ${mark.toFixed(0)} ft down`));
+    }
+    // an area whose own row says nothing of its size (a decision unit is a name and an outline) says it from its
+    // outline: what the outline encloses, and how long it is
+    if (engine.is_area(f.layer, f.feature) && !Object.keys(p ?? {}).some(k => /area|acre|_ac$|_ft2$|perimeter/i.test(k))) {
+      const flat = engine.ring(f.layer, f.feature);
+      let a2 = 0, around = 0;
+      for (let i = 0, n = flat.length / 2; i < n; i++) {
+        const j = (i + 1) % n, [x0, y0, x1, y1] = [flat[i * 2]!, flat[i * 2 + 1]!, flat[j * 2]!, flat[j * 2 + 1]!];
+        a2 += x0 * y1 - x1 * y0;
+        around += Math.hypot(x1 - x0, y1 - y0);
+      }
+      const sqft = Math.abs(a2) / 2;
+      if (sqft > 0) table.append(el("dt", "", "Area (outline)"), el("dd", "", `${(sqft / 43560).toFixed(3)} ac · ${Math.round(sqft).toLocaleString("en-US")} sq ft`), el("dt", "", "Perimeter"), el("dd", "", feetSaid(around)));
     }
     // the log is the record; the dataset's row, which was made from it, folds away under it
     let rows: HTMLElement[] | null = null;

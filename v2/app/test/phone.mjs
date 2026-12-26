@@ -35,7 +35,7 @@ await new Promise(r => srv.listen(0, r));
 let failed = 0;
 const check = (name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} [phone] ${name}${detail ? "  " + detail : ""}`); };
 
-const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"], headless: false, executablePath: CHROME });
+const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-watchdog"], headless: false, executablePath: CHROME });
 const ctx = await browser.newContext({ ...devices["iPhone 14 Pro"] });
 const page = await ctx.newPage();
 await page.addInitScript(h => { try { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, GATE_HASH);

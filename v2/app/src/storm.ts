@@ -169,7 +169,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     if (comparing) {
       const t = compare(all());
       what.textContent = `${t.rows.length} storms`;
-      body.innerHTML = `<div class="left wide"><table class="cmp"><thead><tr>${t.head.map((h, i) => `<th${i && i < 6 ? ` class="n"` : ""}>${esc(h)}</th>`).join("")}</tr></thead><tbody>${t.rows.map((row, k) => `<tr${all()[k]!.id === r.id ? ` class="cur"` : ""}>${row.map((c, i) => `<td${i && i < 6 ? ` class="n"` : ""}>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table><p class="rules">The same catchments, cover and ponds under each storm; a pond starts every storm at the level it stands at.</p></div>`;
+      body.innerHTML = `<div class="left wide"><table class="cmp"><thead><tr>${t.head.map((h, i) => `<th${i && i < 6 ? ` class="n"` : ""}>${esc(h)}</th>`).join("")}</tr></thead><tbody>${t.rows.map((row, k) => `<tr${all()[k]!.id === r.id ? ` class="cur"` : ""}>${row.map((c, i) => i >= 6 ? `<td class="pond">${esc(c.split(" · ")[0]!)}${c.includes(" · ") ? `<i> · </i><small>${esc(c.split(" · ").slice(1).join(" · "))}</small>` : ""}</td>` : `<td${i ? ` class="n"` : ""}>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table><p class="rules">The same catchments, cover and ponds under each storm; a pond starts every storm at the level it stands at.</p></div>`;
       return;
     }
     const asked = mine.find(m => m.id === r.id)?.asked;

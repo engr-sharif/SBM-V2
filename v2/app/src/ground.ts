@@ -29,7 +29,7 @@ export function attachGround(engine: Engine, kick: () => void, moves: boolean): 
   const panel = document.getElementById("layers")!;
   const sec = document.createElement("section");
   sec.id = "ground";
-  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours</span><em></em></label><label class="ct mv"><input type="checkbox"><span>Moving water</span></label>`;
+  sec.innerHTML = `<div class="pick" role="radiogroup" aria-label="What the ground wears"></div><div class="lg" hidden><i></i><div class="t"></div></div><label class="ct"><input type="checkbox"><span>Contours at this zoom</span><em></em></label><label class="ct mv"><input type="checkbox"><span>Moving water</span></label>`;
   panel.insertBefore(sec, panel.querySelector(".body"));
   const pick = sec.querySelector<HTMLElement>(".pick")!;
   const lg = sec.querySelector<HTMLElement>(".lg")!;
@@ -87,7 +87,7 @@ export function attachGround(engine: Engine, kick: () => void, moves: boolean): 
     pick.append(b);
   }
   box.onchange = () => set(said().wear, box.checked);
-  box.parentElement!.title = "Contours of the lidar, at an interval that follows the zoom (C)";
+  box.parentElement!.title = "Contour lines the view draws from the lidar ground, at an interval that follows the zoom (C) · the survey's own contours, at 10 ft and 2 ft, are layers under Base";
 
   // G: the next thing to wear; C: contours
   addEventListener("keydown", e => {

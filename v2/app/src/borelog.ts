@@ -2,7 +2,11 @@
 // the strip log drawn as one SVG string, and the hole's four tables as CSV.
 //
 // A port of the current app's own drawing, and its output is the reference:
-// the same columns, the same colours, the same words and the same numbers.
+// the same columns, the same colours, the same words and the same numbers —
+// but for three things the current app's drawings get wrong the same way,
+// each said where it is done: the strip's horizons are named in the gutter
+// beside the columns, not across them; a sheet's N bars stop short of their
+// own numbers; and a stick's USCS symbols are set on paper, at 10 px.
 // It is PURE — a hole of the payload in, strings and plain data out, nothing
 // read from a page or a global — so it runs in node as it is.
 //
@@ -232,8 +236,6 @@ const SPT_TXT = 28;            // room kept at its right for the N
 const PHC = [194, 244] as const; // pH, 2–8
 const EAX = 248;               // elevation labels start here
 const N_MAX = 50, PP_MAX = 4.5, PH_LO = 2, PH_HI = 8, PH_ACID = 4;
-// a dark halo under any label that crosses a column
-const HALO = ' stroke="#0D1215" stroke-width="2.6" paint-order="stroke" stroke-linejoin="round"';
 
 /** The depth axis's tick spacing, ft. */
 export const tickStep = (depth: number): number => depth <= 30 ? 5 : depth <= 80 ? 10 : 20;
@@ -391,20 +393,25 @@ export function stripLog(h: Hole, width: number = W): string {
       + `<title>pH ${fmt(t.value, 1)} @ ${fmt(t.depth, 2)} ft</title></circle>`);
   }
 
-  // --- the two contact statements
+  // --- the horizons: the two contact statements and the water level, each a line across the strip.
+  // What each is and where is said in the GUTTER at the line's right end — the word over the depth, in the
+  // line's own colour — because that is the one lane of the strip that carries nothing else but the elevations
+  // (which give way to it). The current app writes each across the columns on a dark halo ("native contact
+  // 7.5 ft · remark" over the strata, "GW 32.0 ft (perched)" over a unit's symbol): a label that hides the log
+  // it labels. The source of the contact and whether the water is perched are in the card's rows, right above.
   const c = h.contacts;
   const nc = c.native_contact, sc = c.waste_base_strata;
+  const tags: { y: number; word: string; value: string; col: string; bold: boolean; pri: number; o: Own }[] = [];
   if (sc != null && differs(sc, nc)) {
     const y = Y(clamp(sc, 0, depth));
     const o = line(AX + 1, y, EAX - 3, y, "#C3D0D7", 1, "5 3", "blstrataline", ` data-ft="${sc}"`);
-    text(EAX - 4, y - 3, `strata ${fmt(sc, 1)} ft`, "#C3D0D7", 8, "end", PRI.strata, o, HALO);
+    tags.push({ y, word: "strata", value: `${fmt(sc, 1)} ft`, col: "#C3D0D7", bold: false, pri: PRI.strata, o });
   }
   if (nc != null) {
     const y = Y(clamp(nc, 0, depth));
     const o = line(AX + 1, y, EAX - 3, y, classColor("contact"), 2, null, "blcontact",
       ` data-ft="${nc}" data-src="${esc(c.source || "")}"`);
-    text(AX + 3, y - 4, `native contact ${fmt(nc, 1)} ft · ${c.source === "remark" ? "remark" : "strata"}`,
-      classColor("contact"), 8.5, null, PRI.contact, o, ' font-weight="600"' + HALO);
+    tags.push({ y, word: "native", value: `${fmt(nc, 1)} ft`, col: classColor("contact"), bold: true, pri: PRI.contact, o });
   }
 
   // --- the water level
@@ -412,13 +419,32 @@ export function stripLog(h: Hole, width: number = W): string {
   if (w && w.encountered && w.depth != null) {
     const y = Y(clamp(w.depth, 0, depth));
     const o = line(AX + 1, y, EAX - 3, y, "#55C1FF", 1, "4 2");
-    // the standard inverted triangle, sitting on the level it marks
-    const wx = STR[0] + 2;
+    // the standard inverted triangle, sitting on the level it marks — at the right of the strata's boxes, clear of
+    // the symbols at their left
+    const wx = STR[1] - 13;
     raw(`<polygon class="blwater" data-ft="${w.depth}" points="${wx},${(y - 6).toFixed(1)} `
       + `${(wx + 10)},${(y - 6).toFixed(1)} ${(wx + 5)},${y.toFixed(1)}" fill="#55C1FF">`
       + `<title>groundwater ${fmt(w.depth, 1)} ft bgs${w.perched ? " (perched)" : ""}`
       + `${w.event ? " — " + esc(w.event) : ""}</title></polygon>`);
-    text(wx + 13, y - 1, `GW ${fmt(w.depth, 1)} ft${w.perched ? " (perched)" : ""}`, "#9FDCFF", 8, null, PRI.water, o, HALO);
+    tags.push({ y, word: "water", value: `${fmt(w.depth, 1)} ft`, col: "#9FDCFF", bold: false, pri: PRI.water, o });
+  }
+  // the tags down one lane, in depth order: two horizons a foot apart keep both their tags, the lower set down a
+  // line; and a tag that would land on an elevation of the axis is set just clear of it, above or below
+  {
+    const tl = lane(1.5);
+    const clear = (top: number): boolean => { for (let ft = 0; ft <= depth + 1e-6; ft += step) { const yt = Y(Math.min(ft, depth)); if (el != null && top < yt + 5.5 && top + 20 > yt - 5.5) return false; } return true; };
+    for (const t of tags.sort((a, b) => a.y - b.y)) {
+      let want = t.y - 10;
+      if (!clear(want)) {
+        const tries = [1, -1].flatMap(sgn => { for (let d = 1; d <= 16; d++) if (clear(want + sgn * d)) return [want + sgn * d]; return []; });
+        if (tries.length) want = tries.sort((a, b) => Math.abs(a - (t.y - 10)) - Math.abs(b - (t.y - 10)))[0]!;
+      }
+      const top = tl.at(want, 20, H - 1);
+      if (top == null) { t.o.notes.push(`${t.word} ${t.value}`); continue; }
+      const extra = ` class="blhz"${t.bold ? ' font-weight="600"' : ""}`;
+      text(EAX, top + 7.5, t.word, t.col, 8.5, null, t.pri, t.o, extra);
+      text(EAX, top + 17.5, t.value, t.col, 8.5, null, t.pri, t.o, extra);
+    }
   }
 
   // --- place the texts, the most important first
@@ -525,6 +551,13 @@ const PAT: Record<string, (k: string) => string> = {
   // described but not classified: a diagonal hatch, so a blank is never read
   none: k => `<path d="M-6 6L6 -6M0 24L24 0M18 30L30 18" stroke="${k}" stroke-width=".8" fill="none"/>`,
 };
+
+/** The paper of a class's graphic log as one colour: the pattern tile's paper under its tint (see `defsFor`). */
+export function paperOf(cls: string): string {
+  const c = classColor(cls), k = 0.34;
+  const mix = (i: number): string => Math.round(parseInt(PAPER.slice(i, i + 2), 16) * (1 - k) + parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, "0");
+  return `#${mix(1)}${mix(3)}${mix(5)}`.toUpperCase();
+}
 
 /** The pattern family of one stratum, from its USCS symbol and its type. */
 export function famOf(s: Pick<Stratum, "uscs" | "desc" | "name" | "legend" | "cls" | "type">): string {
@@ -884,13 +917,19 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
         + `<title>${esc(fmt(s.top, 1) + "–" + fmt(s.base, 1) + " ft  " + (s.uscs || "no USCS")
             + "  " + (s.desc || s.name || ""))}</title></rect>`);
       // at sheet width the symbol has its own column; inside the graphic log
-      // it is a symbol, never a word: the brick pattern already says rock
-      if (L.uscs == null && s.uscs && hh > 9) {
+      // it is a symbol, never a word: the brick pattern already says rock.
+      // It is set at 10 px with the unit's own paper round it: the pattern's
+      // lines stop short of the letters instead of running through them (the
+      // current app sets it at 8.5 px straight onto the pattern, where "CL"
+      // over a clay's ruling cannot be read).
+      if (L.uscs == null && s.uscs && hh > 11) {
         const sym = uscsSymbol(s.uscs);
         if (sym !== "—") {
-          const gy = gLane.at(yOf((a + b) / 2) - 4.6, 9.4, null);
+          // (pushed down by the symbol above, it stays inside its own unit or is left out: the box's title has it)
+          const gy = gLane.at(yOf((a + b) / 2) - 5.5, 11, yOf(b) + 0.5);
           if (gy != null)
-            p.push(text(gl[0] + gw / 2, gy + 7.8, sym, PINK, 8.5, "middle", ' font-weight="700"'));
+            p.push(text(gl[0] + gw / 2, gy + 9, sym, PINK, 10, "middle",
+              ` font-weight="700" stroke="${paperOf(cls)}" stroke-width="3" paint-order="stroke" stroke-linejoin="round"`));
         }
       }
     });
@@ -968,7 +1007,11 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
   // sheet width the N bars and their numbers
   if (L.smp) {
     const smp = L.smp;
-    const nw = smp[1] - smp[0] - 20;
+    // The N axis stops short of the room its numbers are set in at the column's right edge, so a 50-blow bar and
+    // its number never meet (the strip log's rule). The current app runs the axis to within 4 px of that edge:
+    // the bar of N = 47 covers its own "47", and a refusal's full bar the whole of its "33/5 in".
+    const numW = (t: string): number => [...t].length * 8.5 * MONO_EM;
+    const nw = smp[1] - smp[0] - 16 - numW("50") - 4;
     const nLane = lane(1.6);
     const nPts: [number, number][] = [];
     for (const s of (h.spt || [])) {
@@ -993,7 +1036,8 @@ export function column(h: Hole, opts: ColumnOpts = {}): Column {
       if (smp[1] - smp[0] > 30) {
         const ref = s.refusal || s.n == null;
         const ym = (ya + yb) / 2;
-        const bw = ref || s.n == null ? nw : Math.max(1.5, nw * clamp(s.n / N_MAX, 0, 1));
+        // (a refusal's bar is as long as its own words leave it: it is a refusal, not a count)
+        const bw = Math.min(ref || s.n == null ? nw : Math.max(1.5, nw * clamp(s.n / N_MAX, 0, 1)), Math.max(6, smp[1] - smp[0] - 16 - numW(s.n_text || "—") - 4));
         nPts.push([smp[0] + 16 + bw, ym]);
         p.push(`<rect class="blspt" data-n="${s.n == null ? "" : s.n}" data-refusal="${ref ? 1 : 0}"`
           + ` x="${smp[0] + 16}" y="${(ym - 3).toFixed(1)}" width="${bw.toFixed(1)}" height="6"`

@@ -203,8 +203,9 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
   let asked = 0;
   const stand = async (f: Fence, pts: XY[], face: boolean, bd: Backdrop | null): Promise<boolean> => {
     const [mine, whose] = [++asked, shown];
-    // drawn for the wall, not the drawer: wide enough for its length, and with a plate behind it (a wall is not see-through)
-    const d = drawFence(withTem(f, bd), { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), bg: "#12181C", ...drawOpts(bd) });
+    // drawn for the wall, not the drawer: wide enough for its length, and as a cut face — on a paper the colour of the
+    // ground it is cut through (a wall is not see-through, and a dark plate there reads as a hole)
+    const d = drawFence(withTem(f, bd), { w: Math.round(Math.min(2000, Math.max(900, f.total * 2.5))), face: true, ...drawOpts(bd) });
     // (a picture that will not decode stands nothing; nor does one that comes after the fence has changed)
     let bmp: ImageBitmap;
     try { bmp = await picture(d.svg, d.w, d.h, Math.min(2, 4096 / Math.max(d.w, d.h))); } catch { return false; }
@@ -266,7 +267,10 @@ export function attachSection(engine: Engine, stream: Stream, tools: Tools, kick
     if (mine !== turn || shown !== id) return;
     const w = Math.max(NARROWEST, room());
     const d = drawFence(withTem(f, bd), { w, ...drawOpts(bd) });
-    draw.innerHTML = d.svg;
+    // the drawing in three, one under the other: the plot scrolls under its station axis, which is held at the foot of
+    // the drawer, and the keys come up from under the axis at the end. (Fitted to the drawer instead, a section at 2x
+    // or 5x would be shrunk until its words could not be read, or be drawn at a scale other than the one it states.)
+    draw.innerHTML = d.parts.plot + d.parts.axis + d.parts.key;
     const n = f.holes.length;
     what.textContent = `${n} ${n === 1 ? "boring" : "borings"} · ${Math.round(f.total).toLocaleString("en-US")} ft` + (k.through.length ? " · through the holes named" : "") + (n ? "" : ` · none within ${k.swath_ft} ft of the line`);
     last = { id, holes: f.holes.map(h => ({ id: h.id, sta: h.sta, off: h.off })), total: f.total, bands: d.bands, units: d.units, pinch: d.pinch, left: d.left.length, w: d.w, h: d.h, tem: !!bd && covered > 0, covered: bd ? covered : 0 };

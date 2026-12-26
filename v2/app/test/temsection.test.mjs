@@ -14,7 +14,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { blendOf, colourOf, decodeGrid, gridValue, sectionLabel, sectionPixels, sectionSize } from "../src/temsection.ts";
+import { blendOf, colourOf, decodeGrid, gridValue, HYDRO, sectionLabel, sectionPixels, sectionScale, sectionSize } from "../src/temsection.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
@@ -170,6 +170,16 @@ const r1 = V1.sectionImage(away, 1310, 1200), g1 = sectionPixels(M, away, 1310, 
 check("a fence outside the model: no picture and nothing covered, as the current app says", r1 && r1.url === null && r1.covered === 0 && g1 && g1.rgba === null && g1.covered === 0);
 check("a profile of one sample, or a window upside down, is no section, as the current app says", V1.sectionImage(profile(1), 1310, 1200) === null && sectionPixels(M, profile(1), 1310, 1200, 2, 220, { blend: true, range: RANGE }) === null && V1.sectionImage(profile(10), 1200, 1310) === null && sectionPixels(M, profile(10), 1200, 1310, 10, 220, { blend: true, range: RANGE }) === null);
 check("the size is the current app's: a column a sample, 480 at most, 220 rows", JSON.stringify(sectionSize(profile(37))) === '{"w":37,"h":220}' && JSON.stringify(sectionSize(profile(700))) === '{"w":480,"h":220}');
+
+// the scale the drawing sets under the section: the picture's own colours, and the value its middle colour is
+{
+  const sc = sectionScale([4, 48]), mid = Math.sqrt(4 * 48);
+  // (a colour of the 256-step table against a stop of the map: within a step of each channel)
+  const near = (c, hex) => c.every((v, i) => Math.abs(v - parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16)) <= 2);
+  const [a, m, b] = [colourOf(4, [4, 48]), colourOf(mid, [4, 48]), colourOf(48, [4, 48])];
+  check("the scale under a section: the slice's colours end to end, its two ends and the value at its middle (the geometric mean of a log scale)",
+    sc.stops === HYDRO && sc.ends.join() === "4.00,48.0" && sc.mid === "13.9" && sc.unit === "Ω·m" && near(a, HYDRO[0]) && near(b, HYDRO.at(-1)) && near(m, HYDRO[5]), `${sc.ends[0]} · ${sc.mid} · ${sc.ends[1]} ${sc.unit}; the middle colour ${m}`);
+}
 
 console.log(bad ? `${bad} failed` : "all passed");
 process.exit(bad ? 1 : 0);

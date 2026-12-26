@@ -7,9 +7,19 @@
 // and the module is handed the SAME function. For each case both are asked
 // for the same fence and compared: the projected holes, the ground profile,
 // the correlation, the derived props, the card's rows, the CSV and the DXF
-// exactly, and the SVG element by element. Then the numbers the handover file
-// records for FENCE SB-9 SB-10 SB-11, and that no two texts of a drawing
-// overlap. Prints PASS/FAIL lines; any FAIL exits 1.
+// exactly, and the drawing's PLOT element by element — the bands, the links
+// and pinch-outs, the horizons, the ground, each collar tick and each column.
+//
+// The drawing's WORDS are no longer the current app's, on purpose, and the
+// current app's own drawing has each defect they were changed for: its
+// headings are set over their collars whatever is beside them (close holes
+// print theirs on each other and on each other's columns), its key and rule
+// are 8 to 8.5 px, its horizon key is set on a fixed pitch its words do not
+// fit, and its foot is one fixed height. So the words are checked here for
+// what they must be instead: every hole named at every width, no two texts
+// on each other, no heading on a neighbour's column, nothing under 10 px.
+// Then the numbers the handover file records for FENCE SB-9 SB-10 SB-11.
+// Prints PASS/FAIL lines; any FAIL exits 1.
 
 import fs from "node:fs";
 import vm from "node:vm";
@@ -80,7 +90,14 @@ CASES.push({ name: "a bend, 300 ft, 2x", spec: { pts: [[a9[0] - 60, a9[1] + 30],
 CASES.push({ name: "one hole, 50 ft, 5x", spec: { pts: [[a9[0] - 100, a9[1] - 10], [a9[0] + 100, a9[1] + 10]], swath_ft: 50, ve: 5 } });
 CASES.push({ name: "no hole, 2x", spec: { pts: [[a9[0], a9[1] + 6000], [a11[0], a11[1] + 6000]], swath_ft: 150, ve: 2 } });
 CASES.push({ name: "through an unknown id and SB-9", spec: { pts: [[a9[0] - 100, a9[1]], [a9[0] + 100, a9[1]]], through: ["SB-999", "sb9"], swath_ft: 0, ve: 2 } });
-const WIDTHS = [900, 600, 360];
+// close holes: the line a walk through the app drew across SB-36 to SB-42, where nine holes stand within 600 ft
+// (two of them 4 ft apart along it), and the same ground with a swath that takes in twelve
+const [a36, a42] = [xy("SB-36"), xy("SB-42")];
+const along = Math.hypot(a42[0] - a36[0], a42[1] - a36[1]), [cx, cy] = [(a42[0] - a36[0]) / along, (a42[1] - a36[1]) / along];
+CASES.push({ name: "close holes, SB-36 to SB-42, 150 ft, 2x", spec: { pts: [[a36[0] - 140 * cx, a36[1] - 140 * cy], [a42[0] + 600, a42[1] + 120]], swath_ft: 150, ve: 2 } });
+CASES.push({ name: "close holes, 400 ft, 2x", spec: { pts: [[a36[0] - 60 * cx, a36[1] - 60 * cy], [a42[0] + 60 * cx, a42[1] + 60 * cy]], swath_ft: 400, ve: 2 } });
+CASES.push({ name: "close holes, 150 ft, 5x", spec: { pts: [[a36[0] - 60 * cx, a36[1] - 60 * cy], [a42[0] + 60 * cx, a42[1] + 60 * cy]], swath_ft: 150, ve: 5 } });
+const WIDTHS = [1380, 620, 360];
 
 const origFence = spec => {
   const f = { pts: spec.pts.map(q => q.slice()), props: { ...spec, pts: undefined } };
@@ -93,55 +110,87 @@ const origFence = spec => {
 // every text with its absolute box: a column's texts sit inside a translate()
 function textBoxes(root) {
   const out = [];
-  const walk = (el, dx) => {
+  const walk = (el, dx, col) => {
     const m = /translate\(([-\d.]+),([-\d.]+)\)/.exec(el.attrs.transform || "");
     const ox = dx + (m ? +m[1] : 0);
+    if (el.attrs.class === "fncol") col = el.attrs["data-hole"];
     if (el.tag === "text") {
       const s = allText(el);
-      out.push({ s, b: textBox(ox + +el.attrs.x, +el.attrs.y, s, +(el.attrs["font-size"] || 9), el.attrs["text-anchor"] || null) });
+      out.push({ s, col, b: textBox(ox + +el.attrs.x, +el.attrs.y, s, +(el.attrs["font-size"] || 9), el.attrs["text-anchor"] || null) });
     }
-    for (const k of el.kids) if (typeof k !== "string") walk(k, ox);
+    for (const k of el.kids) if (typeof k !== "string") walk(k, ox, col);
   };
-  walk(root, 0);
+  walk(root, 0, null);
   return out;
 }
 function overlaps(root) {
   const bs = textBoxes(root), hits = [];
   for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+    // (two holes closer along the line than a column is wide are drawn with their columns on each other — that is
+    // where they are — and a symbol inside one can then lie on a symbol inside the other: not a text the drawing sets)
+    if (bs[i].col && bs[j].col && bs[i].col !== bs[j].col) continue;
     const a = bs[i].b, b = bs[j].b;
     const ov = Math.min(Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
     if (ov > 1) hits.push(`"${bs[i].s}" / "${bs[j].s}" ${ov.toFixed(1)} px`);
   }
   return { n: bs.length, hits };
 }
-// The port may leave a text out (one that would land on another) and give the
-// line it belongs to a <title> carrying it; every other element must match:
-// tag, numeric attributes to 0.01, every other attribute and the text exactly.
-function compareSvg(refSvg, mineSvg) {
-  const ref = flat(parseXml(refSvg)), mine = flat(parseXml(mineSvg));
-  const titles = mine.filter(e => e.tag === "title").map(e => allText(e.el));
-  const diffs = [], elided = [], unaccounted = [];
-  let i = 0, j = 0, titled = 0;
-  while (i < ref.length || j < mine.length) {
-    const r = ref[i], m = mine[j];
-    if (r && m && r.tag === m.tag && r.text === m.text && !sameAttrs(r.attrs, m.attrs)) { i++; j++; continue; }
-    if (m && m.tag === "title" && m.parent === "line" && !(r && r.tag === "title")) { titled++; j++; continue; }
-    if (r && r.tag === "text" && (!m || m.tag !== "text" || m.text !== r.text)) {
-      elided.push(r.text);
-      if (!titles.some(t => t.split(" · ").includes(r.text) || t.includes(r.text))) unaccounted.push(r.text);
-      i++; continue;
-    }
-    diffs.push(`#${i} <${r ? r.tag : "-"}>/<${m ? m.tag : "-"}>: ${r && m ? (r.tag !== m.tag ? "tag" : r.text !== m.text ? `text "${r.text}" / "${m.text}"` : sameAttrs(r.attrs, m.attrs)) : "missing"}`);
-    i++; j++;
+// The plot of a drawing: every element the correlation and the columns draw, in document order, with its y's taken
+// from the top of the plot (the two drawings keep different room above it: the port's is what its headings need).
+const PLOT = new Set(["fnband", "fnbandedge", "fnunit", "fnpinch", "fncorr", "fnground", "fnelevtick", "fncol"]);
+const NUM = /-?\d*\.?\d+/g;
+function plotOf(svg, pad) {
+  const out = [];
+  const up = v => (+v - pad).toFixed(2);
+  const pairs = v => { let k = 0; return v.replace(NUM, n => (k++ % 2 ? up(n) : n)); };
+  const norm = el => {
+    const a = { ...el.attrs };
+    for (const k of ["y", "y1", "y2", "cy", "data-y0"]) if (k in a) a[k] = up(a[k]);
+    if ("points" in a) a.points = pairs(a.points);
+    if ("d" in a) a.d = pairs(a.d);
+    return a;
+  };
+  const take = (el, still) => {
+    // (a column's own USCS symbols are checked apart: test/borelog.test.mjs says how they differ from the current app's)
+    if (el.tag === "text" && el.attrs["text-anchor"] === "middle" && el.attrs["font-weight"] === "700") return;
+    out.push({ tag: el.tag, attrs: still ? el.attrs : norm(el), text: el.kids.filter(k => typeof k === "string").join("") });
+    for (const k of el.kids) if (typeof k !== "string") take(k, still);
+  };
+  const walk = el => {
+    if (PLOT.has((el.attrs.class || "").split(" ")[0])) { take(el, false); return; }
+    // the patterns the columns fill with (a tile's own frame: nothing in it moves with the plot)
+    if (el.tag === "pattern") { take(el, true); return; }
+    for (const k of el.kids) if (typeof k !== "string") walk(k);
+  };
+  walk(typeof svg === "string" ? parseXml(svg) : svg);
+  return out;
+}
+function comparePlot(refSvg, refPad, mineSvg, minePad) {
+  const ref = plotOf(refSvg, refPad), mine = plotOf(mineSvg, minePad);
+  const diffs = [];
+  for (let i = 0; i < Math.max(ref.length, mine.length) && diffs.length < 4; i++) {
+    const r = ref[i], m = mine[i];
+    const why = !r || !m ? "missing" : r.tag !== m.tag ? "tag" : r.text !== m.text ? `text "${r.text}" / "${m.text}"` : sameAttrs(r.attrs, m.attrs);
+    if (why) diffs.push(`#${i} <${r ? r.tag : "-"}>/<${m ? m.tag : "-"}>: ${why}`);
   }
-  return { n: ref.length, diffs, elided, unaccounted, titled };
+  return { n: ref.length, diffs };
+}
+// a column's graphic log, as boxes on the drawing: what a neighbour's heading must not be set on
+function columnBoxes(root) {
+  const out = [];
+  for (const e of flat(root)) {
+    if (e.attrs.class !== "fncol") continue;
+    const dx = +/translate\(([-\d.]+),/.exec(e.attrs.transform)[1];
+    for (const k of flat(e.el)) if (k.attrs.class === "blgl") out.push({ hole: e.attrs["data-hole"], x0: dx + +k.attrs.x, x1: dx + +k.attrs.x + +k.attrs.width, y0: +k.attrs.y, y1: +k.attrs.y + +k.attrs.height });
+  }
+  return out;
 }
 
 // ---- 1. identity, case by case -----------------------------------------------------------
 const tally = { proj: 0, ground: 0, corr: 0, props: 0, rows: 0, csv: 0, dxfEnt: 0, dxf: 0, svg: 0, svgEls: 0 };
 const bad = Object.fromEntries(Object.keys(tally).map(k => [k, []]));
-const over = [], elidedAll = [], unaccountedAll = [];
-let drawings = 0, textsSeen = 0, titledAll = 0;
+const over = [], unnamed = [], onColumn = [], small = [], untitled = [], cutBad = [];
+let drawings = 0, textsSeen = 0, leftOut = 0, flags = 0, lifted = 0, said = { all: 0, station: 0, name: 0 };
 for (const c of CASES) {
   const s = c.spec;
   const fo = origFence(s);
@@ -169,21 +218,48 @@ for (const c of CASES) {
   if (DXF.writeEntities(eO.layers, eO.entities) === fenceDxf(fm)) tally.dxf++; else bad.dxf.push(c.name);
   for (const w of WIDTHS) {
     const dO = F.drawSvg(fo, { w }), dM = drawFence(fm, { w });
-    const cmp = compareSvg(dO.svg, dM.svg);
+    const root = parseXml(dM.svg), els = flat(root);
+    const cmp = comparePlot(dO.svg, dO.padTop, root, dM.padTop);
     tally.svgEls += cmp.n;
     drawings++;
-    titledAll += cmp.titled;
-    for (const t of cmp.elided) elidedAll.push(`${c.name} @${w}: "${t}"`);
-    for (const t of cmp.unaccounted) unaccountedAll.push(`${c.name} @${w}: "${t}"`);
-    const left = dM.left.slice().sort().join("|"), el = cmp.elided.slice().sort().join("|");
-    if (left !== el) cmp.diffs.push(`left out ${left} / elided ${el}`);
-    const nums = ["w", "h", "drawH", "hppf", "vppf", "zTop", "zBot", "total", "bands", "units", "pinch", "spans"];
+    // (the height is not the current app's: the room above the plot and the foot under it are what this drawing's words need)
+    const nums = ["w", "drawH", "hppf", "vppf", "zTop", "zBot", "total", "bands", "units", "pinch", "spans"];
     const numDiff = nums.filter(k => dO[k] !== dM[k]);
     if (!cmp.diffs.length && !numDiff.length && J(plain(dO.links)) === J(dM.links)) tally.svg++;
     else bad.svg.push(`${c.name} @${w}: ${[...numDiff, ...cmp.diffs.slice(0, 3)].join("; ")}`);
-    const ov = overlaps(parseXml(dM.svg));
+    const ov = overlaps(root);
     textsSeen += ov.n;
     for (const h of ov.hits) over.push(`${c.name} @${w}: ${h}`);
+    // every hole is named, whatever was said beside its name
+    const names = new Set(els.filter(e => e.tag === "text" && e.attrs.class === "fnhead").map(e => e.text));
+    for (const q of fm.holes) if (!names.has(q.id)) unnamed.push(`${c.name} @${w}: ${q.id}`);
+    for (const h of dM.heads) { if (h.how === "flag") flags++; if (h.lift) lifted++; said[h.says]++; }
+    // no heading is set on a column that is not its own (at 360 px the columns themselves stand on each other:
+    // a drawing that narrow is the floor, and is held only to naming every hole with no two texts on each other)
+    if (w > 360) {
+      const cols = columnBoxes(root);
+      for (const e of els.filter(e2 => e2.tag === "text" && e2.attrs.class === "fnhead")) {
+        const b = textBox(+e.attrs.x, +e.attrs.y, e.text, +e.attrs["font-size"], e.attrs["text-anchor"] || null);
+        for (const k of cols) if (k.hole !== e.attrs["data-hole"] && Math.min(b.x1, k.x1) - Math.max(b.x0, k.x0) > 1 && Math.min(b.y1, k.y1) - Math.max(b.y0, k.y0) > 1) onColumn.push(`${c.name} @${w}: "${e.text}" on ${k.hole}`);
+      }
+    }
+    for (const e of els) if (e.tag === "text" && +(e.attrs["font-size"] || 0) < 10) small.push(`${c.name} @${w}: "${e.text}" ${e.attrs["font-size"]} px`);
+    // what was left out is in a <title> of the line it belongs to
+    const titles = els.filter(e => e.tag === "title").map(e => allText(e.el));
+    leftOut += dM.left.length;
+    for (const t of dM.left) if (!titles.some(x => x.split(" · ").includes(t) || x.includes(t))) untitled.push(`${c.name} @${w}: "${t}"`);
+    // the three cuts are the one drawing: they are in order, and between them they hold every text once (at one
+    // width a case they are parsed, each on its own: a cut is a drawing that stands by itself)
+    const texts = x => (x.match(/<text[ >]/g) ?? []).length;
+    let cutOk = dM.cuts[0] < dM.cuts[1] && dM.cuts[1] < dM.h && texts(dM.parts.plot) + texts(dM.parts.axis) + texts(dM.parts.key) === texts(dM.svg);
+    if (cutOk && w === 620) {
+      const parts = [dM.parts.plot, dM.parts.axis, dM.parts.key].map(x => flat(parseXml(x)));
+      const words = x => x.filter(e => e.tag === "text").map(e => allText(e.el));
+      const axisWords = words(parts[1]);
+      const stations = els.filter(e => e.tag === "text" && /^\d+\+\d\d$/.test(e.text) && !e.attrs.class).map(e => e.text);
+      cutOk = J(parts.flatMap(words).sort()) === J(words(els).sort()) && stations.length > 0 && stations.every(t => axisWords.includes(t)) && parts[0].some(e => e.attrs.class === "fnground");
+    }
+    if (!cutOk) cutBad.push(`${c.name} @${w}`);
   }
 }
 const N = CASES.length;
@@ -195,23 +271,39 @@ check(tally.rows === N, "identity: the card's rows", `${tally.rows} of ${N}`, ba
 check(tally.csv === N, "identity: the CSV, character for character", `${tally.csv} of ${N}`, bad.csv.join("; "));
 check(tally.dxfEnt === N, "identity: the DXF's layers and entities", `${tally.dxfEnt} of ${N}`, bad.dxfEnt.join("; "));
 check(tally.dxf === N, "identity: the DXF text, character for character", `${tally.dxf} of ${N}`, bad.dxf.join("; "));
-check(tally.svg === drawings, `identity: the SVG element by element (${tally.svgEls} elements in ${drawings} drawings at ${WIDTHS.join(", ")} px)`,
+check(tally.svg === drawings, `identity: the plot element by element — bands, links, pinch-outs, horizons, ground, collar ticks, columns (${tally.svgEls} elements in ${drawings} drawings at ${WIDTHS.join(", ")} px)`,
   `${tally.svg} of ${drawings}`, bad.svg.slice(0, 4).join(" | "));
 check(over.length === 0, `no two texts of a drawing overlap by more than a pixel (${textsSeen} texts, ${drawings} drawings)`,
-  `${over.length} overlaps`, over.join("; "));
-check(unaccountedAll.length === 0, "every text left out is in a <title> of the line it belongs to",
-  `${elidedAll.length - unaccountedAll.length} of ${elidedAll.length}`, unaccountedAll.join("; "));
-console.log(`     left out where the current app overprints, ${elidedAll.length} texts (${titledAll} titles added):`);
-for (const e of elidedAll) console.log(`       ${e}`);
+  `${over.length} overlaps`, over.slice(0, 8).join("; "));
+check(unnamed.length === 0, `every hole on a fence is named on its drawing at every width (${flags} headings set beside a leader, ${lifted} of them moved up; ${said.all} say station and offset, ${said.station} the station, ${said.name} the name alone)`,
+  `${unnamed.length} not named`, unnamed.slice(0, 8).join("; "));
+check(onColumn.length === 0, "no heading is set on a neighbour's column", `${onColumn.length} on a column`, onColumn.slice(0, 8).join("; "));
+check(small.length === 0, "nothing in a drawing is set under 10 px", `${small.length} smaller`, small.slice(0, 8).join("; "));
+check(untitled.length === 0, "every text left out is in a <title> of the line it belongs to", `${leftOut - untitled.length} of ${leftOut}`, untitled.join("; "));
+check(cutBad.length === 0, "the drawing cut in three (plot, station axis, keys) is the one drawing: every text once, the stations in the axis's cut", `${drawings - cutBad.length} of ${drawings}`, cutBad.slice(0, 6).join("; "));
 
-// ---- 2. the plate, the backdrop hook, and no alignment -------------------------------------
+// ---- 2. the plate, the cut face, the keys, the backdrop hook, and no alignment -----------------
 {
   const s = CASES[0].spec;
   const fo = origFence(s), fm = derive(s, IDX, groundZ);
   const plate = "rgba(11,16,19,.62)";
-  const a = compareSvg(F.drawSvg(fo, { w: 900, bg: plate }).svg, drawFence(fm, { w: 900, bg: plate }).svg);
-  const b = compareSvg(F.drawSvg(fo, { w: 900, bg: false }).svg, drawFence(fm, { w: 900, bg: false }).svg);
-  check(!a.diffs.length && !b.diffs.length, "identity: a translucent plate, and no plate", `${a.diffs.length + b.diffs.length} differences`, [...a.diffs, ...b.diffs].slice(0, 3).join("; "));
+  const a = drawFence(fm, { w: 900, bg: plate }), b = drawFence(fm, { w: 900, bg: false }), d0 = drawFence(fm, { w: 900 });
+  const ref = F.drawSvg(fo, { w: 900 });
+  check(a.svg.includes(`fill="${plate}"`) && !b.svg.includes('height="' + b.h + '" fill=') && !comparePlot(ref.svg, ref.padTop, a.svg, a.padTop).diffs.length && !comparePlot(ref.svg, ref.padTop, b.svg, b.padTop).diffs.length,
+    "a plate of another colour, and no plate: the plot is the same plot");
+  // the wall that stands in the ground: an earth-coloured paper, not the dark plate, and the same geometry on it
+  const wall = drawFence(fm, { w: 900, face: true });
+  const g = s2 => flat(parseXml(s2)).filter(e => PLOT.has(e.attrs.class)).map(e => J({ ...e.attrs, "fill-opacity": undefined, stroke: e.attrs.class === "fnband" ? e.attrs.stroke : undefined }));
+  check(wall.svg.includes('id="fnearth"') && wall.svg.includes('fill="url(#fnearth)"') && !wall.svg.includes('fill="#12181C"') && wall.h === d0.h && J(g(wall.svg)) === J(g(d0.svg)),
+    "the section as a cut face: a paper the colour of earth in place of the plate, the same drawing on it");
+  // the keys say what is on the drawing: with no hole, no class and no horizon; a horizon no hole states is said to be none
+  const none = drawFence(derive(CASES.find(c => c.name === "no hole, 2x").spec, IDX, groundZ), { w: 620 });
+  const keyWords = d => flat(parseXml(d.svg)).filter(e => e.tag === "text" && e.attrs.class === "fnkey").map(e => e.text);
+  check(keyWords(none).length === 0 && !/mine waste|— none/.test(none.svg) && /lidar ground Jan 2024/.test(none.svg) && !/correlated/.test(none.svg),
+    "a fence with no boring: its key names no class and no horizon, and its rule says only what is drawn", keyWords(none).join(" | "));
+  const k3 = keyWords(d0);
+  check(k3.join(" | ") === "native contact | top of bedrock | water level" && keyWords(drawFence(derive(CASES.find(c => c.name === "one hole, 50 ft, 5x").spec, IDX, groundZ), { w: 620 })).every(t => !/none/.test(t) || !hole("SB-9").contacts.bedrock_top),
+    "the horizon key: each horizon the fence's holes state, by its own width", k3.join(" | "));
   // the TEM hook is not exercised against the original (it reads a model the
   // sandbox does not have); asked with no picture it says so on the rule line
   const fmT = derive({ ...s, tem: true }, IDX, groundZ);
@@ -219,6 +311,18 @@ for (const e of elidedAll) console.log(`       ${e}`);
   check(d.svg.includes("outside the TEM survey") && !d.svg.includes("<image"), "the TEM hook: no picture, and the rule says the fence is outside the survey");
   const d2 = drawFence(fmT, { w: 900, backdrop: () => ({ url: "data:image/png;base64,AA==", covered: 0.5, label: " resistivity " }) });
   check(d2.svg.includes('class="fntem"') && d2.svg.includes("TEM resistivity behind"), "the TEM hook: a picture behind the section, named on the rule line");
+  // with the picture's scale: a colour bar in the drawing, its two ends and its middle said under it
+  const scale = { stops: ["#1b2a8f", "#7fd857", "#6f2a8c"], ends: ["4.00", "48.0"], mid: "13.9", what: "resistivity", unit: "Ω·m" };
+  for (const w of [1380, 620, 360]) {
+    const d3 = drawFence(fmT, { w, backdrop: () => ({ url: "data:image/png;base64,AA==", covered: 0.5, label: "resistivity 4.00–48.0 Ω·m", scale }) });
+    const els = flat(parseXml(d3.svg)), bar = els.find(e => e.attrs.class === "fntemscale"), ticks = els.filter(e => e.attrs.class === "fntemtick");
+    const stops = els.filter(e => e.tag === "stop" && e.parent === "linearGradient").map(e => e.attrs["stop-color"]);
+    const xs = ticks.map(e => +e.attrs.x);
+    check(!!bar && bar.attrs.fill === "url(#fntemscale)" && J(stops) === J(scale.stops) && ticks.map(e => e.text).join() === "4.00,13.9,48.0"
+      && Math.abs(xs[0] - +bar.attrs.x) < 0.11 && Math.abs(xs[2] - (+bar.attrs.x + +bar.attrs.width)) < 0.11 && Math.abs(xs[1] - (+bar.attrs.x + +bar.attrs.width / 2)) < 0.11
+      && +bar.attrs.x + +bar.attrs.width <= w - 46 + 0.1 && !/Ω·m behind/.test(d3.svg) && d3.parts.key.includes("fntemscale") && !overlaps(parseXml(d3.svg)).hits.length,
+      `the TEM's colours are a bar in the drawing with its two ends and its middle, at ${w} px`, ticks.map(e => e.text).join(" · "));
+  }
   const short = { pts: [a9], swath_ft: 150, ve: 2 };
   check(derive(short, IDX, groundZ) === null && F.derive({ pts: [a9], props: {} }) === null
     && J(fenceRows(null)) === J(plain(F.rows({ _fen: null, props: {} }))) && fenceCsv(null) === "" && fenceDxf(null) === "",
@@ -245,6 +349,18 @@ for (const e of elidedAll) console.log(`       ${e}`);
 }
 
 // ---- 4. the column renderer, against the original's, beyond what the fence asks -----------
+// element for element: the same tags in the same order, numeric attributes to 0.01, the rest and the text exactly
+// (but for the USCS symbols inside a stick's graphic log, which the port sets larger and on paper: borelog.test.mjs)
+const symbol = e => e.tag === "text" && e.attrs["text-anchor"] === "middle" && e.attrs["font-weight"] === "700";
+function sameSvg(refSvg, mineSvg) {
+  const ref = flat(parseXml(refSvg)).filter(e => !symbol(e)), mine = flat(parseXml(mineSvg)).filter(e => !symbol(e)), diffs = [];
+  for (let i = 0; i < Math.max(ref.length, mine.length) && diffs.length < 3; i++) {
+    const r = ref[i], m = mine[i];
+    const why = !r || !m ? "missing" : r.tag !== m.tag ? "tag" : r.text !== m.text ? `text "${r.text}" / "${m.text}"` : sameAttrs(r.attrs, m.attrs);
+    if (why) diffs.push(`#${i} <${r ? r.tag : "-"}>/<${m ? m.tag : "-"}>: ${why}`);
+  }
+  return { diffs };
+}
 {
   let same = 0, n = 0;
   const diffs = [];
@@ -255,12 +371,12 @@ for (const e of elidedAll) console.log(`       ${e}`);
   ]) {
     n++;
     const a = BL.columnSvg(h, o), b = columnSvg(h, o);
-    const cm = compareSvg(a, b);
+    const cm = sameSvg(a, b);
     const r0 = BL.column(h, o), r1 = column(h, o);
     if (!cm.diffs.length && r0.h === r1.h && r0.top === r1.top && r0.bot === r1.bot && J(plain(r0.pairs)) === J(r1.pairs)) same++;
     else diffs.push(`${h.id} ${J(o)}: ${cm.diffs.slice(0, 2).join("; ")}`);
   }
-  check(same === n, "identity: column() and columnSvg(), mini and stick, both datums, the print theme", `${same} of ${n}`, diffs.slice(0, 4).join(" | "));
+  check(same === n, "identity: column() and columnSvg(), mini and stick, both datums, the print theme (a stick's USCS symbols apart)", `${same} of ${n}`, diffs.slice(0, 4).join(" | "));
   // the sheet tier is ported now; its element-by-element identity is in
   // test/borelog.test.mjs, here only that it draws the hole it is given
   let sheet = null;

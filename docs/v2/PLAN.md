@@ -910,6 +910,37 @@ from the rim's low point which is not let fall back into the water it left
 (the drop job takes the water body's ring as ground it may not enter), kept as
 a feature named for what it assumes.
 
+**Holes standing in the ground.** A boring, a test pit or a well that has a
+depth stands in the ground as a column: 180 holes of five layers in one chunk of
+19 kB (where each is, the ground there, how deep it went, its bands). A hole with
+a log is mine waste to the native contact the logger wrote down, native soil to
+the top of bedrock, bedrock to its foot: the rule a section's class bands are
+drawn by. A 2025 test pit is its mercury against the ROD and PMB levels, the
+worst of the samples that cover a depth; any other hole is one band, "not
+logged". `--verify` reads the chunk back against its sources by other code at
+every quarter foot of every hole, 33,725 depths. A column is a twelve-sided prism
+a band, with a wider collar at the native contact and at the water level: one
+mesh, one buffer written when a row is switched or a section stands, never when
+the view moves; never thinner than 2.4 ft on the ground nor three pixels on the
+screen. It is drawn twice: with the ground, against its depth, so it is solid
+exactly where the ground is cut open; and with the layers, faint, where the
+ground hides it, so a hole is seen through the ground once the view is tilted.
+A pointer on it names the hole and says what the hole is at that depth. While a
+section stands, the holes on its wall are not columns: a hole is drawn once.
+
+**Legible drawings.** A section's plot is held to the current app element for
+element; its words are not. A hole's heading sits over its collar where there is
+room and otherwise as a one-line flag beside a leader, staggered so that no two
+texts meet, and every hole is named at every width. Nothing in the section or in
+Compare is under 10 px. The drawing is three pieces (plot, station axis, keys)
+and the drawer pins the axis at its foot, so a tall section scrolls under its
+stations rather than being shrunk off the scale it states. The TEM behind it has
+its own colour bar; the standing wall is drawn on an earth-coloured face. The
+card's strip log states its horizons in the right gutter, and Compare prints the
+scale it is drawn at. The list of what was made says a thing's name once, with
+what it measures beside it; a traced run's card offers no geometry edits and
+names its pipes in the network's words. Legends say kinds in words.
+
 **Tables as layers, layers as files, contours at any interval.** A CSV can
 also come in as ONE layer of the user's own. A dialog shows how its columns
 were guessed (easting and northing or latitude and longitude, the id, an

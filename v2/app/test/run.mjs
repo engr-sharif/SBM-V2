@@ -43,8 +43,8 @@ const HOSTED = `http://localhost:${srv.address().port}/index.html`;
 const PORTABLE = pathToFileURL(path.join(DIST, "portable/index.html")).href;
 
 const ARGS = {
-  webgpu: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--no-sandbox"],
-  gl: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"],
+  webgpu: ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-watchdog"],
+  gl: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-watchdog"],
 };
 const modes = (process.argv[2] || "webgpu,gl,file").split(",");
 let failed = 0;
@@ -1334,7 +1334,7 @@ for (const mode of modes) {
     await page.keyboard.press("s");
     const nextHow = await S(() => document.querySelector("#mode .d").textContent);
     await page.keyboard.press("Escape");
-    check(mode, "the Trace tool reads a pile's edge off the ground at a click and keeps it as an area: the current app's wand, to its recorded area; S turns to the next kind of shape", traceSaid.kind === "boundary" && traceSaid.how === "a pile's edge" && traceSaid.pressed === "true" && traced.name === "Pile boundary 1" && traced.kind === "area" && Math.abs(traced.ac - 0.2248) < 0.2248 * 0.03 && traced.card === "Pile boundary 1" && /stands .* above the ground round it/.test(traced.toast) && nextHow === "the contour round a place", JSON.stringify({ traceSaid, traced, nextHow }));
+    check(mode, "the Trace tool reads a pile's edge off the ground at a click and keeps it as an area: the current app's wand, to its recorded area; S turns to the next kind of shape", traceSaid.kind === "trace" && traceSaid.how === "a pile's edge" && traceSaid.pressed === "true" && traced.name === "Pile boundary 1" && traced.kind === "area" && Math.abs(traced.ac - 0.2248) < 0.2248 * 0.03 && traced.card === "Pile boundary 1" && /stands .* above the ground round it/.test(traced.toast) && nextHow === "the contour round a place", JSON.stringify({ traceSaid, traced, nextHow }));
 
     // ---- a pad graded on an area: asked from the area's card, worked by the kernels, drawn where its
     // slopes meet the ground; Balance finds the elevation at which cut is fill; it is kept with the area
@@ -2264,6 +2264,136 @@ for (const mode of modes) {
         return { before, on, off, wall: differ(withTem, without), left: SBV2.tools.made().length - was.n };
       });
       check(mode, "the TEM model is drawn behind a fence across its survey, down the line's own ground, and stands with it in the ground", !tf.before.hidden && !tf.before.tem && !tf.before.img && tf.on.pressed === "true" && tf.on.tem === true && tf.on.covered > 0.5 && tf.on.img === "data:image/png;base64," && tf.wall > 0.02 && tf.off.pressed === "false" && tf.off.tem === false && tf.off.standing && tf.left === 0, JSON.stringify(tf));
+    }
+
+    // ---- legibility: what was made reads at a glance in its list and its table, a card offers only what means
+    // something for what it is about, a thing is called by one name, and a section's station axis stays in sight
+    {
+      const lg = await S(async () => {
+        const E = SBV2.engine, T = SBV2.tools, wait = ms => new Promise(r => setTimeout(r, ms));
+        const until = async (f, tries = 400) => { for (let k = 0; k < tries && !f(); k++) await wait(50); return !!f(); };
+        const row = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
+        const panel = document.getElementById("layers"), card = document.getElementById("card");
+        const was = { n: T.made().length, cam: Array.from(E.camera()), hidden: panel.hidden, nodes: row("framework/storm_nodes")?.on };
+        if (panel.hidden) document.getElementById("layersBtn").click();
+        const borings = JSON.parse(E.layers()).layers.find(l => l.logs).id, hadBorings = row(borings).on;
+        // a point, an area and a raindrop set down in the Herman Impoundment
+        document.querySelector('[data-tool="point"]').click();
+        T.clickWorld(6372900, 2127900, 0);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        T.keep("Plot", [[6372700, 2127500], [6373000, 2127500], [6373000, 2127790], [6372700, 2127790]], true);
+        await T.dropAt(6372600, 2127750);
+        await until(() => T.made().slice(was.n).some(m => m.kind === "raindrop"), 1200);
+        const mine = T.made().slice(was.n).map(m => m.id);
+        const made = () => T.made().filter(m => mine.includes(m.id));
+        const group = name => [...panel.querySelectorAll("button.group")].find(b => b.textContent.includes(name));
+        const open = name => { const g = group(name); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); };
+        open("My work");
+        await until(() => panel.querySelectorAll(".made li").length >= T.made().length, 100);
+        // the list: each row's own name, and beside it what it measures — not its name again
+        const list = [...panel.querySelectorAll(".made li")].slice(-3).map(li => [li.querySelector("span").textContent, li.querySelector("em").textContent, li.querySelector("span").scrollWidth <= li.querySelector("span").clientWidth + 1]);
+        // the table: every column named for what it holds
+        [...panel.querySelectorAll(".out button")].find(b => b.textContent === "Table").click();
+        const cells = () => { const t = document.querySelector("#table table"); const head = [...t.tHead.rows[0].cells].map(c => c.textContent); return { head, rows: [...t.tBodies[0].rows].map(r => Object.fromEntries([...r.cells].map((c, i) => [head[i], c.textContent]))) }; };
+        await until(() => !!document.querySelector("#table table"), 100);
+        // (a run's pipes are said by the storm network's own names once its two tables are read)
+        await until(() => /Clear Lake outfall/.test(cells().rows.find(r => r.kind === "raindrop")?.Through ?? ""), 400);
+        const table = cells();
+        document.querySelector("#table .close").click();
+        // the raindrop's card: its pipes by the network's names, and nothing offered that means nothing for a traced run
+        const rainAt = T.made().findIndex(m => m.id === mine[2]);
+        panel.querySelectorAll(".made li")[rainAt]?.click();
+        await until(() => !card.hidden && /raindrop/.test(card.querySelector("header").textContent), 100);
+        await until(() => [...card.querySelectorAll("dl dt")].some(dt => dt.textContent === "Through" && /Clear Lake outfall/.test(dt.nextElementSibling.textContent)), 200);
+        const rain = { acts: [...card.querySelectorAll(".acts button")].map(b => b.textContent), ops: [...card.querySelectorAll("[data-op]")].map(b => b.dataset.op), through: [...card.querySelectorAll("dl dt")].find(dt => dt.textContent === "Through")?.nextElementSibling.textContent ?? "", engine: T.made()[rainAt].rows.find((r, i, all) => all[i - 1]?.[0] === "In pipes")?.[1], can: T.made()[rainAt].can };
+        // the area's card: its buttons each on one line, whatever rows they take
+        const areaAt = T.made().findIndex(m => m.id === mine[1]);
+        panel.querySelectorAll(".made li")[areaAt]?.click();
+        await until(() => !card.hidden && /area/.test(card.querySelector("header").textContent), 100);
+        const btn = [...card.querySelectorAll(".acts button")].map(b => [b.textContent, b.offsetHeight]);
+        const area = { ops: [...card.querySelectorAll("[data-op]")].map(b => b.dataset.op), tall: Math.max(...btn.map(b => b[1])), low: Math.min(...btn.map(b => b[1])), edit: btn.find(b => b[0] === "Edit shape")?.[1] };
+        card.hidden = true;
+        // the tool: Trace on the bar, trace in its line
+        document.querySelector('[data-tool="boundary"]').click();
+        const tool = { bar: document.querySelector('[data-tool="boundary"] span').textContent, line: document.querySelector("#mode b").textContent };
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        // a decision unit's card: what its outline encloses, and how long the outline is
+        const q = panel.querySelector(".find input");
+        q.value = "DU-1N"; q.dispatchEvent(new Event("input"));
+        await until(() => panel.querySelectorAll(".place").length > 0, 600);
+        panel.querySelector(".place")?.click();
+        await until(() => !card.hidden && /DU-1N/.test(card.querySelector("header").textContent) && card.querySelectorAll("dl dt").length >= 2, 400);
+        const du = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
+        const ring = E.ring("framework/dus", JSON.parse(E.feature_names("framework/dus")).indexOf("DU-1N"));
+        let a2 = 0; for (let i = 0, n = ring.length / 2; i < n; i++) { const j = (i + 1) % n; a2 += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1]; }
+        q.value = ""; q.dispatchEvent(new Event("input")); card.hidden = true;
+        // the storm structures' legend says each kind in words; a sub-heading is said once; the ground's own
+        // contours are named apart from the survey's
+        E.set_layer("framework/storm_nodes", true, 1); SBV2.kick();
+        await until(() => row("framework/storm_nodes").loaded && !!panel.querySelector('.key[data-layer="framework/storm_nodes"]'), 400);
+        const kinds = [...panel.querySelectorAll('.key[data-layer="framework/storm_nodes"] > *')].map(k => k.textContent);
+        open("Residential design");
+        await wait(100);
+        const heads = [...group("Residential design").parentElement.querySelectorAll("h4")].map(h => h.firstChild?.textContent ?? "");
+        const tick = document.querySelector("#ground .ct span").textContent;
+        const hairline = getComputedStyle(panel.querySelector(".sw svg")).filter;
+        // a fence through three borings at five times the heights: its drawing is taller than its drawer, and the
+        // station axis is still in sight at the drawer's foot; no two of the drawing's texts are on each other
+        E.set_layer(borings, true, 1); SBV2.kick();
+        await until(() => row(borings).loaded, 400);
+        const names = JSON.parse(E.feature_names(borings)), xy = E.feature_points(borings);
+        const at = n => { const i = names.indexOf(n); return [xy[i * 2], xy[i * 2 + 1]]; };
+        const fid = E.work_add_fence(new Float64Array(["SB-9", "SB-10", "SB-11"].flatMap(at)), ["SB-9", "SB-10", "SB-11"], "Legible");
+        mine.push(fid);
+        T.touched();
+        E.work_set_fence(fid, 150, 5);
+        T.touched();
+        await SBV2.section.open(fid);
+        await until(() => SBV2.section.said()?.id === fid && !!document.querySelector("#section .draw svg.fnaxis"), 600);
+        const draw = document.querySelector("#section .draw"), box = e => e.getBoundingClientRect();
+        const [d, plot, axis] = [box(draw), box(draw.querySelector("svg.fnplot")), box(draw.querySelector("svg.fnaxis"))];
+        const texts = [...draw.querySelectorAll("svg.fnplot text, svg.fnkey text")].map(t => ({ s: t.textContent, b: box(t), col: t.closest(".fncol")?.dataset.hole ?? "", small: parseFloat(getComputedStyle(t).fontSize) < 10 }));
+        let over = 0;
+        for (let i = 0; i < texts.length; i++) for (let j = i + 1; j < texts.length; j++) {
+          const [a, b] = [texts[i], texts[j]];
+          if (a.col && b.col && a.col !== b.col) continue;
+          if (Math.min(a.b.right, b.b.right) - Math.max(a.b.left, b.b.left) > 1.5 && Math.min(a.b.bottom, b.b.bottom) - Math.max(a.b.top, b.b.top) > 1.5) over++;
+        }
+        const stations = [...draw.querySelectorAll("svg.fnaxis text")].map(t => t.textContent);
+        const fence = { plot: Math.round(plot.height), room: draw.clientHeight, axisTop: Math.round(axis.top - d.top), axisFoot: Math.round(d.bottom - axis.bottom), stations, texts: texts.length, over, small: texts.filter(t => t.small).length, named: ["SB-9", "SB-10", "SB-11"].every(n => texts.some(t => t.s === n)) };
+        // scrolled to its end, the keys are under the axis and the axis is where it is drawn
+        draw.scrollTop = draw.scrollHeight;
+        await wait(60);
+        const end = { axis: Math.round(box(draw.querySelector("svg.fnaxis")).bottom - box(draw.querySelector("svg.fnkey")).top), key: Math.round(d.bottom - box(draw.querySelector("svg.fnkey")).bottom) };
+        SBV2.section.close();
+        // the storms side by side: every pond is inside the table's width
+        await SBV2.storm.open();
+        SBV2.storm.compare(true);
+        await until(() => !!document.querySelector("#storm table.cmp"), 200);
+        const sb = document.querySelector("#storm .body"), th = [...document.querySelectorAll("#storm table.cmp th")];
+        const cmp = { cols: th.length, last: th.at(-1).textContent, lastRight: Math.round(box(th.at(-1)).right), room: Math.round(box(sb).right), scroll: sb.scrollWidth - sb.clientWidth, cell: document.querySelector("#storm table.cmp td.pond").textContent };
+        SBV2.storm.compare(false);
+        SBV2.storm.close();
+        // back as it was
+        for (const id of mine) T.remove(id);
+        E.set_layer("framework/storm_nodes", !!was.nodes, 1);
+        E.set_layer(borings, hadBorings, 1);
+        if (was.hidden) document.getElementById("layersBtn").click();
+        E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
+        await SBV2.settled();
+        return { list, table, rain, area, tool, du, duArea: Math.abs(a2) / 2, kinds, heads, tick, hairline, fence, end, cmp, left: T.made().length - was.n };
+      });
+      check(mode, "what was made is listed by its name with what it measures beside it: a point its ground, a run its length, neither its name again", lg.list.length === 3 && lg.list.every(r => r[0] && !r[1].includes(r[0]) && r[2]) && /^[\d,.]+ ft$/.test(lg.list[0][1]) && / ac$/.test(lg.list[1][1]) && /^[\d,.]+ ft$/.test(lg.list[2][1]), JSON.stringify(lg.list));
+      const rr = lg.table.rows.find(r => r.kind === "raindrop") ?? {}, ra = lg.table.rows.find(r => r.kind === "area" && /sq ft/.test(r["Area in sq ft"] ?? "")) ?? {};
+      check(mode, "the table of what was made names every column for what it holds: an area's square feet, the pipes a run went through", lg.table.head.every(h => h.trim().length > 0) && new Set(lg.table.head).size === lg.table.head.length && lg.table.head.includes("Area in sq ft") && lg.table.head.includes("Through") && /^[\d,]+ sq ft$/.test(ra["Area in sq ft"] ?? "") && / ac$/.test(ra["Area"] ?? "") && !("" in rr), `${lg.table.head.join(" | ")}`);
+      check(mode, "a run's pipes are said by the storm network's own names, the structures the water passes, each once; the engine's record of the run is as it was", lg.rain.engine === "herman pipe s → herman main s" && lg.rain.through === rr.Through && /^24 in corrugated HDPE pipe \(South\) — surveyed invert → 24 in corrugated HDPE pipe \(South\) — plotted west end → Clear Lake outfall/.test(lg.rain.through) && !/herman/.test(lg.rain.through), lg.rain.through);
+      check(mode, "a raindrop's card offers no Copy and no Mirror (nor any other change to a traced run); an area's card offers them, each button's words on one line", lg.rain.ops.length === 0 && !lg.rain.acts.some(a => /Copy|Mirror|Edit shape/.test(a)) && lg.rain.acts.includes("Catchment") && lg.rain.acts.includes("Rename") && lg.area.ops.includes("copy") && lg.area.ops.includes("mirror") && lg.area.tall === lg.area.low && lg.area.edit === lg.area.low && lg.area.tall < 30, JSON.stringify({ rain: lg.rain.acts, engineOffers: lg.rain.can, area: lg.area }));
+      check(mode, "the tool is Trace on the bar and trace in its line", lg.tool.bar === "Trace" && lg.tool.line === "trace", JSON.stringify(lg.tool));
+      const duAc = parseFloat(lg.du["Area (outline)"] ?? "");
+      check(mode, "a decision unit's card says what its outline encloses and how long it is", Math.abs(duAc - lg.duArea / 43560) < 0.0006 && Math.abs(duAc - 2.251) < 0.002 && /98,04\d sq ft$/.test(lg.du["Area (outline)"]) && /^[\d,.]+ ft$/.test(lg.du["Perimeter"] ?? ""), JSON.stringify(lg.du));
+      check(mode, "a legend says a kind in words, a sub-heading is said once, the ground's own contours are named apart from the survey's, and a swatch has a hairline round it", lg.kinds.includes("flared end section") && !lg.kinds.includes("fes") && lg.kinds.includes("pipe end") && lg.heads.length > 2 && new Set(lg.heads).size === lg.heads.length && lg.heads.includes("Design areas") && lg.tick === "Contours at this zoom" && /drop-shadow/.test(lg.hairline), JSON.stringify({ kinds: lg.kinds, heads: lg.heads, tick: lg.tick }));
+      check(mode, "a section taller than its drawer keeps its station axis in sight at the drawer's foot, the plot scrolling under it and the keys coming up after it; every hole is named and no two of its texts are on each other", lg.fence.plot > lg.fence.room && lg.fence.axisTop > 0 && Math.abs(lg.fence.axisFoot) <= 1 && lg.fence.stations.includes("0+00") && lg.fence.named && lg.fence.over === 0 && lg.fence.small === 0 && lg.fence.texts > 30 && Math.abs(lg.end.axis) <= 1 && lg.end.key >= 0, JSON.stringify({ fence: { ...lg.fence, stations: lg.fence.stations.length }, end: lg.end }));
+      check(mode, "the storms side by side: every pond's column is inside the drawer, its highest water over what became of it", lg.cmp.cols >= 10 && lg.cmp.lastRight <= lg.cmp.room && lg.cmp.scroll <= 0 && / ft · /.test(lg.cmp.cell) && lg.left === 0, JSON.stringify(lg.cmp));
     }
 
     // ---- a layer's classes, one at a time: a layer of the CAD is found by one of EA's own layer names, and that class

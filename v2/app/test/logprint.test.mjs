@@ -16,10 +16,11 @@ import fs from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseXml, flat, allText, sameAttrs } from "./svgcheck.mjs";
+import { parseXml, flat, allText, sameAttrs, barless } from "./svgcheck.mjs";
 import { MONO_EM } from "../src/borelog.ts";
-import { PAGE_FT, PAGE_W, PRINT_CSS, pagesOf, pageRanges, printHtml, areaHoles } from "../src/logprint.ts";
+import { PAGE_FT, PAGE_W, PRINT_CSS, pagesOf, pageRanges, printHtml as printHtml0, areaHoles } from "../src/logprint.ts";
 
+function printHtml(holes, opts) { return barless(printHtml0(holes, opts)); }
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
 const T0 = Date.now();
@@ -197,7 +198,8 @@ const withSurroundings = (on, holes) => {
     S.watermark = { text: () => MARK };
   } else { delete S.datasets; delete S.elev; delete S.watermark; }
 };
-const ref = ids => { const html = S.borewin.printSheet(ids); return html === S.report.lastHTML() ? html : null; };
+// (the documents are compared with the N bars' lengths left out of both: see `barless`)
+const ref = ids => { const html = S.borewin.printSheet(ids); return html === S.report.lastHTML() ? barless(html) : null; };
 
 // one document compared page by page, header by header, element by element
 function compareDocs(refHtml, myHtml, label, holes) {
