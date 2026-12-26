@@ -41,10 +41,13 @@ export function scriptTransport(base: string): Transport {
     const going = loading.get(name);
     if (going) return going;
     const p = new Promise<Uint8Array>((resolve, reject) => {
-      waiting.set(name, { resolve, reject });
+      const mine: Waiter = { resolve, reject };
+      waiting.set(name, mine);
       const s = document.createElement("script");
       s.src = `${base}${name}.js`;
-      const none = (e: LoadError) => { s.remove(); if (waiting.delete(name)) reject(e); };
+      // (its own asking's and no other's: a chunk asked for again as soon as it came is waited for anew before this
+      // script's "loaded" is told, and that one is still to be answered)
+      const none = (e: LoadError) => { s.remove(); if (waiting.get(name) === mine) { waiting.delete(name); reject(e); } };
       // (a script that ran and handed nothing over is not what it should be)
       s.onload = () => none(new LoadError("spoiled"));
       s.onerror = () => none(new LoadError("folder"));
