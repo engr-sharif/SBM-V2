@@ -69,6 +69,11 @@ pub struct LayerDecl {
     /// footprint), so the layer is found, named and picked like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// Pack key of a surface that lies UNDER the ground (`"g/surf_waste_bottom"`,
+    /// as `sbmm_core::surface` has one): the layer's `values` are then how thick
+    /// what lies over it is, and the surface wears their colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
     /// Numbers on a grid over the ground (the area that drains through each
     /// cell): the engine colours them by their scale and reads them back at a
     /// point. Like a picture, it lies under the layer's geometry.
@@ -610,6 +615,7 @@ mod tests {
                 logs: None,
                 metals: None,
                 columns: None,
+                under: None,
                 values: None,
                 model: None,
                 worked: None,

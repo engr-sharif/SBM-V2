@@ -97,7 +97,9 @@ fn lot13() -> Vec<[f64; 2]> {
 #[test]
 fn every_surface_of_the_manifest_is_in_the_pack_node_for_node() {
     let Some(pack) = pack() else { return };
-    let listed: Vec<Listed> = serde_json::from_slice(&chunk(&pack, INDEX)).unwrap();
+    // (the last of them is no design's: the bottom of the waste, which the pack works out and `sbmm-pack --verify` holds to its points)
+    let (ours, listed): (Vec<Listed>, Vec<Listed>) = serde_json::from_slice::<Vec<Listed>>(&chunk(&pack, INDEX)).unwrap().into_iter().partition(|l| l.ours);
+    assert_eq!(ours.iter().map(|l| (l.id.as_str(), l.asked, l.check)).collect::<Vec<_>>(), [("waste_bottom", true, false)]);
     let m = support::read_json("data/design/surfaces.json");
     let ids: Vec<&str> = m["surfaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
     assert_eq!(listed.len(), 4);
@@ -121,6 +123,35 @@ fn every_surface_of_the_manifest_is_in_the_pack_node_for_node() {
     assert_eq!(listed.iter().filter(|l| l.check).map(|l| l.id.as_str()).collect::<Vec<_>>(), ["eg_ea", "borrow_eg"]);
 }
 
+/// Against the bottom of the waste an area's volume is what lies over it: all of it to be dug, none of it EA's, and as
+/// much as the surface's own nodes under the ground say.
+#[test]
+fn an_area_against_the_bottom_of_the_waste_is_the_waste_inside_it() {
+    let Some(pack) = pack() else { return };
+    let mut h = host(&pack);
+    let ring = sq(6_371_500.0, 2_127_450.0, 150.0);
+    let v = run(&mut h, &pack, &json!({ "kind": "volume", "ring": ring, "base": "design", "against": { "surface": "waste_bottom" } }));
+    let s = Surface::decode(&chunk(&pack, "g/surf_waste_bottom")).unwrap();
+    let (mut over, mut n) = (0.0, 0);
+    for j in 0..s.h {
+        for i in 0..s.w {
+            let (x, y, z) = (s.x0 + i as f64 * s.cell, s.y0 + j as f64 * s.cell, s.z(i, j) as f64);
+            if !z.is_nan() && point_in_poly(x, y, &ring) {
+                over += elev_of(support::stack(), x, y) - z;
+                n += 1;
+            }
+        }
+    }
+    let yd = over / n as f64 * f(&v, "area_ft2") / 27.0;
+    println!("over it {:.0} yd3, under it {:.1}; by {n} nodes {yd:.0}; {} {}", f(&v, "fill_yd3"), f(&v, "cut_yd3"), v["rows"], v["note"]);
+    assert!((f(&v, "fill_yd3") / yd - 1.0).abs() < 0.01 && f(&v, "cut_yd3") < 1.0 && yd > 5000.0);
+    let thick = |k: &str| row(&v, k).and_then(|t| t.strip_suffix(" ft")?.parse::<f64>().ok()).unwrap_or(0.0);
+    assert!(row(&v, "Waste").is_some_and(|t| t.contains("cu yd")) && thick("Thickest") > thick("Mean thickness") && (thick("Mean thickness") - over / n as f64).abs() < 0.11 && !v["rows"].to_string().contains("ut to"), "{}", v["rows"]);
+    let base = row(&v, "Base").unwrap_or("");
+    assert!(base.contains("bottom of waste") && !base.contains("EA"), "{base}");
+    assert!(v["note"].as_str().unwrap().contains("interpolated"), "{}", v["note"]);
+}
+
 /// An area that asks for nothing by name fetches the excavation's heights where it lies on it and no other surface's:
 /// the existing ground's are five megabytes.
 #[test]
@@ -131,7 +162,7 @@ fn a_surface_nobody_asked_for_is_not_fetched() {
     let mut h = host(&pack);
     let (_, files) = ends(&mut h, &pack, &json!({ "kind": "volume", "ring": lot13() }));
     assert!(files.contains(&file("g/surf_res_excbottom")));
-    for k in ["g/surf_eg_ea", "g/surf_borrow_eg", "g/surf_res_finish"] {
+    for k in ["g/surf_eg_ea", "g/surf_borrow_eg", "g/surf_res_finish", "g/surf_waste_bottom"] {
         assert!(!files.contains(&file(k)), "{k}");
     }
     let (_, files) = ends(&mut h, &pack, &json!({ "kind": "sections", "align": [[6_371_300.0, 2_129_100.0], [6_371_500.0, 2_129_100.0]] }));

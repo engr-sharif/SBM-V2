@@ -139,3 +139,107 @@ export function sampleHtml(id: string, s: SampleMetals, levels: Levels): string 
   if (s.note) h += `<div class="lmline mut">${esc(s.note)}</div>`;
   return h + legend(levels) + `</div>`;
 }
+
+// ---- soil by depth: every sample of every hole, as its source wrote it --------
+//
+// The holes' tables (`m/holes`, `m/ea`) are the investigation's own and EA's: a
+// sample is its interval, its name, its date and one string of results, a word a
+// metal in the order of `symbols` — "9900" a result, "1.2U" not detected at a
+// limit of 1.2, "3.1J+" a qualified one, "-" nothing reported — and its field
+// duplicate's, where one was taken. A number is shown with the digits it was
+// written with. A non-detect is "<" its limit and is over no level, however high
+// the limit was; how many limits were is said where they are counted.
+
+/** Top and base in feet, the sample's name, its date, its results, and its field duplicate's. */
+export type SoilSample = [number, number, string, string, string, string?];
+export type SoilTable = { units: string; symbols: string[]; levels: Record<string, Record<string, number>>; source: string; records: Record<string, SoilSample[]> };
+
+export const METAL_NAMES: Record<string, string> = { Hg: "mercury", As: "arsenic", Sb: "antimony", Tl: "thallium", Pb: "lead", Cu: "copper", Zn: "zinc", Cr: "chromium", Ni: "nickel", Co: "cobalt", Cd: "cadmium", Se: "selenium", Ag: "silver", Ba: "barium", Be: "beryllium", V: "vanadium", Mn: "manganese", Fe: "iron", Al: "aluminum", Ca: "calcium", Mg: "magnesium", K: "potassium", Na: "sodium", Li: "lithium", Mo: "molybdenum", B: "boron" };
+
+/** What a word says: the value (or the limit it was not detected at), its qualifier, and its digits as written. */
+export type Word = { v: number; q: string; under: boolean; digits: string };
+export function readWord(w: string | undefined): Word | null {
+  const m = /^(\d*\.?\d+)(U|UJ|J|J\+|J-)?$/.exec(w ?? "");
+  return m ? { v: Number(m[1]), q: m[2] ?? "", under: (m[2] ?? "").startsWith("U"), digits: m[1]! } : null;
+}
+
+/** Digits as they were written, with the thousands set apart. */
+export const grouped = (digits: string): string => { const [a, b] = digits.split("."); return a!.replace(/\B(?=(\d{3})+$)/g, ",") + (b === undefined ? "" : `.${b}`); };
+/** A word as it is read: "2,200", "<0.1". */
+export const wordSaid = (w: Word): string => `${w.under ? "<" : ""}${grouped(w.digits)}`;
+const depthSaid = (ft: number): string => String(+ft.toFixed(2));
+export const spanSaid = (top: number, base: number): string => `${depthSaid(top)}–${depthSaid(base)} ft`;
+
+/** The level a result is over; a non-detect is over none. */
+export const wordLevel = (levels: SoilTable["levels"], sym: string, w: Word | null): "" | "rod" | "pmb" => (!w || w.under ? "" : level(levels as Levels, sym, w.v));
+
+/** A hole's samples as a card shows them: an interval a row, a field duplicate under its sample, the screened metals first and the rest behind a disclosure. `at`: the depth being pointed at, whose samples are marked. */
+export function soilHtml(id: string, rows: SoilSample[], t: SoilTable, at?: number): string {
+  if (!rows.length) return "";
+  const words = rows.map(r => r[4].split(" "));
+  const has = t.symbols.filter((_, i) => words.some(w => readWord(w[i])));
+  const lead = has.filter(k => LEAD.includes(k) || k === "Pb"), rest = has.filter(k => !lead.includes(k));
+  const cells = (row: string, ks: string[]) => {
+    const w = row.split(" ");
+    return ks.map(k => {
+      const r = readWord(w[t.symbols.indexOf(k)]), over = wordLevel(t.levels, k, r);
+      return `<td class="v mono${over ? ` lm${over}` : ""}${r?.under ? " nd" : ""}">${r ? wordSaid(r) + (r.q ? `<sup>${esc(r.q)}</sup>` : "") : "—"}</td>`;
+    }).join("");
+  };
+  const table = (ks: string[]) =>
+    `<div class="dspopwrap"><table class="dspop lmtab"><tr><th>ft</th>${ks.map(k => `<th title="${esc(METAL_NAMES[k] ?? k)}">${k}</th>`).join("")}</tr>` +
+    rows.map(r => {
+      const here = at !== undefined && r[0] <= at && at < r[1];
+      return `<tr${here ? ` class="at"` : ""} title="${esc(r[2])} · ${esc(r[3])}"><td class="k mono">${depthSaid(r[0])}–${depthSaid(r[1])}</td>${cells(r[4], ks)}</tr>` + (r[5] ? `<tr class="dup" title="The field duplicate of ${esc(r[2])}"><td class="k">dup.</td>${cells(r[5], ks)}</tr>` : "");
+    }).join("") + `</table></div>`;
+  const dups = rows.filter(r => r[5]).length;
+  const levels = Object.entries(t.levels).map(([n, l]) => `<span class="lm${n.toLowerCase().replace(/\W+/g, "")}">${esc(n)}</span> ${LEAD.filter(k => l[k] !== undefined).map(k => `${k} ${l[k]}`).join(" · ")}`);
+  return (
+    `<div class="lmsec" data-lab="${esc(id)}"><div class="lmhead">Lab metals by depth<span class="mut"> · ${rows.length} sample${rows.length === 1 ? "" : "s"}${dups ? ` · ${dups} with a field duplicate` : ""}</span></div>` +
+    table(lead) +
+    (rest.length ? `<details class="lmmore"><summary>${rest.length} more metals</summary>${table(rest)}</details>` : "") +
+    `<div class="lmkey">${esc(t.units)} · ${levels.join("<br>")}<br>&lt; not detected at that limit</div>` +
+    `<div class="lmline mut">${esc(t.source)}</div></div>`
+  );
+}
+
+/** A metal asked for in a few typed words, and what is left of them: "SB-24 mercury". Null when no word is a metal, or nothing else was typed.
+ *  (A symbol counts only as the last word: "as" and "co" begin other words.) */
+export function metalAsked(words: string[]): { metal: string; rest: string[] } | null {
+  if (words.length < 2) return null;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!.toLowerCase();
+    const hit = Object.entries(METAL_NAMES).find(([sym, name]) => (w.length >= 4 && name.startsWith(w)) || w === name || (i === words.length - 1 && w === sym.toLowerCase()));
+    if (hit) return { metal: hit[0], rest: words.filter((_, k) => k !== i) };
+  }
+  return null;
+}
+
+/** The highest result of a metal down a hole, with where it was; null where it was never found. */
+export function highest(rows: SoilSample[], metal: number): { word: Word; sample: SoilSample } | null {
+  let best: { word: Word; sample: SoilSample } | null = null;
+  for (const s of rows) {
+    const w = readWord(s[4].split(" ")[metal]);
+    if (w && !w.under && (!best || w.v > best.word.v)) best = { word: w, sample: s };
+  }
+  return best;
+}
+
+/** A laboratory's number is shown in a table, and leaves it, with the digits it was written with ("6.0", "0.036"): a row that has such has them beside it, by column. */
+export const WRITTEN = "_written";
+
+/** Every sample as rows of a table: the hole, the interval, the sample, then each metal and its qualifier — `first` before the rest. A duplicate is a row of its own and says so. */
+export function soilRows(t: SoilTable, holes: { name: string; of: string }[], first: string): { row: Record<string, unknown>; hole: number }[] {
+  const order = [first, ...t.symbols.filter(k => k !== first)].filter(k => t.symbols.includes(k));
+  return holes.flatMap((h, hole) => (t.records[h.name] ?? []).flatMap(s => ([[s[4], ""], [s[5], "field duplicate"]] as const).filter(x => x[0]).map(([words, kind]) => {
+    const w = words!.split(" "), written: Record<string, string> = {}, row: Record<string, unknown> = { hole: h.name, from_ft: s[0], to_ft: s[1], sample: s[2], kind: kind || "sample", date: s[3], of: h.of };
+    for (const k of order) {
+      const r = readWord(w[t.symbols.indexOf(k)]);
+      row[`${k} (${t.units})`] = !r ? null : r.under ? `<${r.digits}` : r.v;
+      if (r) written[`${k} (${t.units})`] = wordSaid(r);
+      row[`${k} q`] = r?.q ?? null;
+    }
+    row[WRITTEN] = written;
+    return { row, hole };
+  })));
+}

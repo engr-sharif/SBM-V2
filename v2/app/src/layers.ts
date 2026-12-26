@@ -15,7 +15,8 @@ import type { Sheets } from "./sheets.ts";
 import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
 import { attachTable, type Table } from "./table.ts";
-import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
+import { holeHtml, metalAsked, METAL_NAMES, readWord, sampleHtml, soilHtml, wordSaid, type HoleMetals, type MetalsTable, type SampleMetals, type SoilTable } from "./metals.ts";
+import { attachUnderground, BODY, metalSaid, type MetalAt, type Underground } from "./underground.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
@@ -49,7 +50,7 @@ import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
-type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
+type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string }; /** And, while the columns show a metal, the sample the pointer is on (null: they show what was logged). */ metal?: MetalAt | null };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -158,7 +159,7 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; underground: Underground; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 600px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -304,7 +305,9 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const presets = attachPresets(panel, { rows: layersNow, set: setLayer, done: () => { remember(); render(); }, say: tools.say });
   const order = attachOrder(engine, kick);
   const trees = attachTrees(engine, kick, () => render(), tools.say);
-  const legend = attachLegend({ swatch, scale: (id, v) => scaleOf(id, v as Scale), word: classSaid });
+  // what is in the ground: what the holes' columns show, the ground seen through or cut open, the bottom of the waste (underground.ts)
+  const underground = attachUnderground({ engine, stream, canvas, table, kick, say: tools.say, rows: () => layersNow(), setLayer, remember, render: () => render(), temCut: () => tem.setting().cut && !!layersNow().find(l => l.id === SLICE)?.on });
+  const legend = attachLegend({ lead: () => underground.legend(), swatch, scale: (id, v) => scaleOf(id, v as Scale), word: classSaid });
   const said = el("p", "sr");
   said.setAttribute("role", "status");
   panel.append(said);
@@ -350,6 +353,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const isOn = (id: string) => !!tree.layers.find(l => l.id === id)?.on;
     cap.sync(isOn, id => !!tree.layers.find(l => l.id === id)?.values);
     if (slice) tem.sync(slice.on, isOn(MAP), isOn(WASTE), isOn(SEEP));
+    underground.sync(tree.layers);
     presets.render(tree.layers);
     legend.render(tree.layers);
     /** What the panel shows, in order: put in place at the end, touching only what has changed. */
@@ -362,7 +366,24 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       if (at) { parts.push(kept.keep("at", at.textContent ?? "", at)); shown++; }
       void learnPlaces();
       // names that begin with what was typed first, then names that hold it; a dozen at most
-      const hits = (places ?? []).filter(p => words.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(query)) - Number(a.low.startsWith(query)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })).slice(0, 12);
+      const called = (ws: string[]) => { const whole = ws.join(" "); return (places ?? []).filter(p => ws.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(whole)) - Number(a.low.startsWith(whole)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })); };
+      const hits = called(words).slice(0, 12);
+      // a hole and a metal ("SB-24 mercury"): the hole, its column showing that metal
+      const ask = metalAsked(words), tested = new Set(tree.layers.filter(l => l.metals && l.columns !== null).map(l => l.id));
+      const holes = ask ? called(ask.rest).filter(p => tested.has(p.layer)).slice(0, 6) : [];
+      if (ask && holes.length) {
+        const sec = el("section", "places");
+        sec.append(el("h4", "", `${METAL_NAMES[ask.metal]![0]!.toUpperCase()}${METAL_NAMES[ask.metal]!.slice(1)} by depth`));
+        for (const p of holes) {
+          const l = tree.layers.find(x => x.id === p.layer)!;
+          const b = el("button", "place");
+          b.append(el("span", "", `${p.name} · ${METAL_NAMES[ask.metal]}`), el("em", "", l.label.replace(/\s*\(\d+\)$/, "")));
+          b.onclick = () => { engine.set_layer(p.layer, true, l.opacity); underground.set({ metal: ask.metal }); goTo(p, l); };
+          sec.append(b);
+        }
+        parts.push(kept.keep("metal", JSON.stringify([ask.metal, holes.map(p => [p.layer, p.i])]), sec));
+        shown += holes.length;
+      }
       if (hits.length) {
         const sec = el("section", "places");
         sec.append(el("h4", "", "Places"));
@@ -598,6 +619,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           if (l.on && l.id === MAP) sec.append(tem.map.controls());
           if (l.on && l.id === WASTE) sec.append(tem.waste.controls());
           if (l.on && l.id === SEEP) sec.append(tem.seep.controls());
+          if (l.on && l.id === BODY) sec.append(underground.body());
         }
       }
       settle(S.sec, inside);
@@ -653,9 +675,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     asked = false;
     const f = at && !down ? under(at[0], at[1])[0] : undefined;
     // a polygon the pointer is only inside is named on a click, not on every move across it
+    underground.at(f?.metal ?? null);
     if (!f || f.px === null || !at) { tip.hidden = true; canvas.classList.remove("over"); return; }
     tip.hidden = false;
-    tip.replaceChildren(el("b", "", f.name || f.label), el("span", "", f.name ? f.label : ""));
+    // (down a hole's column that shows a metal, it is the sample there that is being pointed at)
+    tip.replaceChildren(el("b", "", f.name || f.label), el("span", "", f.metal ? metalSaid(f.metal) : f.name ? f.label : ""));
     tip.style.transform = `translate(${Math.round(at[0] + 14)}px, ${Math.round(at[1] + 16)}px)`;
     canvas.classList.add("over");
   };
@@ -944,6 +968,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (on.has(SEEP) && sp) says.push({ name: "Conductive zones", kind: "tem", rows: [["Says", sp.said], ...sp.rows, ["Note", sp.note]] });
     const design = cap.says();
     if (design) says.push(design);
+    says.push(...underground.says());
     return reportHtml({
       title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
       caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,
@@ -1132,10 +1157,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const metalsFor = async (f: Found): Promise<string> => {
     const key = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.metals;
     if (!key || !f.name) return "";
-    const t = await stream.json<MetalsTable<HoleMetals | SampleMetals>>(key);
+    const t = await stream.json<MetalsTable<HoleMetals | SampleMetals> | SoilTable>(key);
     const r = t?.records[f.name];
     if (!t || !r) return "";
-    return "intervals" in r ? holeHtml(f.name, r, t.levels) : sampleHtml(f.name, r, t.levels);
+    if (Array.isArray(r)) return soilHtml(f.name, r, t as SoilTable, f.column?.at_ft);
+    return "intervals" in r ? holeHtml(f.name, r, t.levels as MetalsTable<HoleMetals>["levels"]) : sampleHtml(f.name, r, t.levels as MetalsTable<SampleMetals>["levels"]);
   };
   /** The model measured at a sounding, where the feature's layer is the rows of a table of them. */
   const modelFor = async (f: Found): Promise<Models | null> => {
@@ -1645,6 +1671,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       sw.style.background = c.colour;
       what.append(sw, c.word);
       table.append(el("dt", "", `At ${c.at_ft.toFixed(c.at_ft < 100 ? 1 : 0)} ft`), what);
+      // and, while the columns show a metal, the sample there
+      if (f.metal) {
+        const dd = el("dd", "downhole"), i = el("i"), twin = readWord(f.metal.duplicate ?? undefined);
+        i.style.background = f.metal.colour;
+        dd.append(i, metalSaid(f.metal) + (twin ? ` · field duplicate ${wordSaid(twin)}` : ""));
+        if (f.metal.sample) dd.title = f.metal.sample;
+        table.append(el("dt", "", "Laboratory"), dd);
+      }
     }
     const acts = el("div", "acts");
     volumeOf(f, acts, table, turn, again);
@@ -1684,6 +1718,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     let rows: HTMLElement[] | null = null;
     if (log) {
       logOn(log, acts, table, f);
+      // the report's own table says another native contact at four holes: the logger's remark is the one used, and that is said
+      const other = p?.["Native contact, Table 4-1 (ft)"];
+      if (typeof other === "number") {
+        const dd = [...table.querySelectorAll("dt")].find(t => /^native contact/i.test(t.textContent ?? ""))?.nextElementSibling as HTMLElement | null;
+        if (dd) { dd.title = `The logger's own remark on the log. Table 4-1 of the investigation's report says ${other} ft.`; dd.append(el("small", "", ` · Table 4-1 says ${other} ft`)); }
+      }
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
       rows = [];
     }
@@ -1785,5 +1825,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, report: reportDoc, datasets, contours, presets, trees, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, report: reportDoc, datasets, contours, presets, trees, underground, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

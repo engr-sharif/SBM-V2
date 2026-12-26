@@ -337,6 +337,7 @@ fn own_layers() -> Vec<LayerDecl> {
         logs: None,
         metals: None,
         columns: None,
+        under: None,
         values: None,
         model: None,
         worked: None,
@@ -412,6 +413,8 @@ struct Pic {
     steps: Option<Vec<u8>>,
     /// For a grid handed over as numbers (an analysis's answer): the numbers themselves, read in preference to the steps.
     exact: Option<Vec<f32>>,
+    /// How much of it is laid on the ground (`lay`): all of it, unless it is also a surface under it.
+    share: f32,
 }
 
 /// How a layer was left when its design went out of use: it is as it was when the design comes back.
@@ -702,7 +705,7 @@ impl Layers {
             // a picture, or a grid of values the engine paints into one: either lies on the ground the same way
             let pic = decl.picture.as_ref().map(|p| p.rect).or(decl.values.as_ref().map(|v| v.rect)).map(|r| {
                 let rect = [(r[0] - origin[0]) as f32, (r[1] - origin[1]) as f32, (r[2] - origin[0]) as f32, (r[3] - origin[1]) as f32];
-                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None }
+                Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: None, bind: None, steps: None, exact: None, share: 1.0 }
             });
             self.list.push(Layer { on: decl.on, opacity, decl, style, bind, loaded: None, pic, away: 0, tints: Vec::new(), replaced: false, seat: self.list.len() as u32 });
             // a layer with no geometry of its own (a table of trees) has nothing to wait for
@@ -798,7 +801,7 @@ impl Layers {
             l.opacity = opacity;
             queue.write_buffer(&l.style, 0, bytemuck::bytes_of(&style_of(&l.decl, opacity, l.away, &l.tints)));
             if let Some(p) = &l.pic {
-                queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity, 0.0, 0.0, 0.0] }));
+                queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [opacity * p.share, 0.0, 0.0, 0.0] }));
             }
         }
     }
@@ -933,7 +936,7 @@ impl Layers {
         let rect = [(v.rect[0] - o[0]) as f32, (v.rect[1] - o[1]) as f32, (v.rect[2] - o[0]) as f32, (v.rect[3] - o[1]) as f32];
         let opacity = self.list[i].opacity;
         let view = Self::paint(device, queue, &v, &steps);
-        let mut pic = Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: Some(view), bind: None, steps: Some(steps), exact };
+        let mut pic = Pic { uniform: buffer(device, queue, "picture", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&PicUniform { rect, opts: [opacity, 0.0, 0.0, 0.0] })), rect, view: Some(view), bind: None, steps: Some(steps), exact, share: 1.0 };
         pic.bind = Some(self.bind_picture(device, globals, depth, &pic));
         self.list[i].pic = Some(pic);
         self.list[i].decl.values = Some(v);
@@ -946,6 +949,26 @@ impl Layers {
         l.pic = None;
         l.decl.values = None;
         true
+    }
+
+    /// The layer that has a surface under the ground (`decl.under`): which, the key of the surface, and whether it is on.
+    pub fn under(&self) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.under.as_deref()?, l.on && l.opacity > 0.0)))
+    }
+
+    /// A layer's grid of values as it arrived, once it has.
+    pub fn steps(&self, i: usize) -> Option<(&sbmm_core::catalog::Values, &[u8])> {
+        let l = &self.list[i];
+        Some((l.decl.values.as_ref()?, l.pic.as_ref()?.steps.as_deref()?))
+    }
+
+    /// How much of a layer's picture is laid on the ground, of its opacity: the rest of it is somewhere else (`underground.rs`).
+    pub fn lay(&mut self, queue: &wgpu::Queue, i: usize, share: f32) {
+        let l = &mut self.list[i];
+        if let Some(p) = l.pic.as_mut().filter(|p| p.share != share) {
+            p.share = share;
+            queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&PicUniform { rect: p.rect, opts: [l.opacity * share, 0.0, 0.0, 0.0] }));
+        }
     }
 
     /// What the layers of values that are on say at a point of the ground: `(layer, value, whether it is the

@@ -1180,3 +1180,68 @@ body.touch #layers .kinds button { min-height: 40px; min-width: 40px; justify-co
 body.touch #layers .made.tree li button { min-width: 40px; min-height: 40px; margin-right: 0; }
 body.touch #layers .mfoot button { min-height: 40px; min-width: 44px; }
 body.touch #layers .made.tree li { min-height: 44px; }
+
+/* ---- what is in the ground (underground.ts) */
+#under { padding: 8px 10px 9px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#under[hidden], #under [hidden] { display: none !important; }
+#under .head { margin-bottom: 6px; font: 600 11px/1 var(--sans); color: var(--dim); }
+#under .head b { font-weight: 600; }
+#under .pick { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+#under .pick button, #under .pick select { flex: 1 1 auto; min-width: 0; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: none; color: var(--dim); font: 500 11px/1 var(--sans); padding: 6px 0; cursor: pointer; text-align: center; }
+#under .pick select { flex: 0 1 58px; border-right: 0; padding: 0 2px; }
+#under .pick select option { background: #171d21; color: var(--text); }
+#under .pick button:hover, #under .pick select:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+#under .pick button[aria-checked="true"], #under .pick select.on { color: var(--bg); background: var(--accent); }
+#under .pick button:focus-visible, #under .pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#under .sources { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+#under .sources button, #under .acts button { border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--dim); font: 500 10.5px/1 var(--sans); padding: 5px 9px; cursor: pointer; }
+#under .sources button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: rgba(255, 255, 255, 0.06); }
+#under .sources button:hover, #under .acts button:hover { color: var(--text); }
+#under .count { margin: 6px 0 0; font-size: 11px; line-height: 1.45; color: var(--dim); font-variant-numeric: tabular-nums; }
+#under .ct { display: flex; align-items: center; gap: 7px; margin-top: 8px; cursor: pointer; }
+#under .ct input, #layers .worked.under input { accent-color: var(--accent); margin: 0; }
+#under .ct em { margin-left: auto; font: 400 11px/1 var(--mono); font-style: normal; color: var(--dim); }
+#under .ct.off { opacity: 0.45; pointer-events: none; }
+#under .depth { display: block; width: 100%; margin: 6px 0 0; accent-color: var(--accent); }
+#under .acts { margin-top: 8px; display: flex; gap: 6px; }
+#layers .worked.under .ct { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+/* a metal's scale: two runs of colour about its level */
+.metal { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; margin-top: 8px; }
+.metal .bar { position: relative; height: 9px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1); }
+.metal .bar .level { position: absolute; top: -5px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; }
+.metal .bar .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(0, 0, 0, 0.65); }
+.metal .mark { position: absolute; top: -3px; bottom: -3px; width: 4px; margin-left: -2px; background: #10161a; border: 1px solid #fff; border-radius: 2px; pointer-events: none; }
+.metal .mark[hidden] { display: none; }
+.metal .flags, .metal .ticks { position: relative; height: 13px; }
+.metal .flags { margin-bottom: 4px; }
+.metal .ticks { margin-top: 3px; }
+.metal .flags span, .metal .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.metal .flags .rod { color: var(--text); font-weight: 600; }
+.metal .ticks span:first-child:not(:only-child) { transform: translateX(-20%); }
+.how { display: flex; flex-wrap: wrap; gap: 3px 11px; margin-top: 4px; font-size: 10.5px; color: var(--dim); }
+.how span { display: inline-flex; align-items: center; gap: 5px; }
+.how i { display: inline-block; width: 6px; height: 12px; border-radius: 1px; }
+.how i.over { width: 9px; background: #f24a3a; box-shadow: 0 0 5px 1px rgba(242, 74, 58, 0.75); }
+.how i.nd { width: 5px; border: 1px solid #b4c6d2; background: #10161a; }
+.how i.bare { width: 2px; background: #6c7f8a; }
+.how i.ring { width: 12px; height: 4px; border-radius: 2px; background: #ffd34d; }
+.how i.ring.white { background: #f6f3e8; }
+.how i.ring.water { background: #55c1ff; }
+.how i.waste { background: #e0733f; }
+.how i.native { background: #7fc77a; }
+.how i.bedrock { background: #9b8bd6; }
+.how i.unlogged { background: #6c7f8a; }
+#under .how.logged { margin-top: 8px; }
+#legend .metal { width: 206px; padding: 0 4px; margin-top: 4px; }
+/* the laboratory's table on a hole's card: the sample pointed at, a field duplicate, a non-detect */
+#card table.lmtab tr.at td { background: rgba(255, 255, 255, 0.09); }
+#card table.lmtab tr.at td.k { color: var(--text); }
+#card table.lmtab tr.dup td { color: var(--dim); font-size: 10.5px; padding-top: 0; }
+#card table.lmtab tr.dup td.lmrod { color: #c97468; }
+#card table.lmtab td.nd { color: var(--dim); }
+#card .lmeaminesoil { font-weight: 600; }
+#card dd small { color: var(--dim); font-size: 10.5px; }
+body.touch #under .pick button, body.touch #under .pick select { min-height: 40px; font-size: 13px; }
+body.touch #under .sources button, body.touch #under .acts button { min-height: 40px; padding: 0 14px; font-size: 12px; }
+body.touch #under .ct { min-height: 40px; margin-top: 2px; }
+body.touch #under .ct input { width: 18px; height: 18px; }

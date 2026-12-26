@@ -128,7 +128,7 @@ impl Surface {
     /// How the surface is listed in the pack, for an analysis that compares it inside a ring of its own.
     pub fn listed(&self) -> Listed {
         let w = self.what;
-        Listed { id: w.id.into(), label: self.label.clone(), chunk: w.heights(), bbox: self.bbox, note: w.note.into(), short: w.short.into(), asked: w.asked, check: w.check }
+        Listed { id: w.id.into(), label: self.label.clone(), chunk: w.heights(), bbox: self.bbox, note: w.note.into(), short: w.short.into(), asked: w.asked, check: w.check, ours: false }
     }
 }
 
@@ -459,6 +459,15 @@ pub fn layers(repo: &Path, stack: &[Grid], origin: [f64; 2], gis: &J) -> R<Vec<L
     Ok(out)
 }
 
+/// One more surface in the list the pack carries, beside EA's (`layers` made it).
+pub fn list(layers: &mut [Layer], one: Listed) -> R<()> {
+    let Some(bytes) = layers.iter_mut().flat_map(|l| l.more.iter_mut()).find(|m| m.0 == INDEX).map(|m| &mut m.1) else { return Ok(()) };
+    let mut all: Vec<Listed> = serde_json::from_slice(bytes).map_err(|e| format!("{INDEX}: {e}"))?;
+    all.push(one);
+    *bytes = serde_json::to_vec(&all).expect("the list serialises");
+    Ok(())
+}
+
 // ------------------------------------------------------------ verify
 
 /// What the current app's harness records for this comparison
@@ -603,7 +612,7 @@ impl Check {
                 // the surfaces themselves: each listed, and its heights the raster's own, step for step
                 let listed: Vec<Listed> = serde_json::from_slice(&file(INDEX)?).map_err(|e| format!("{INDEX}: {e}"))?;
                 let all: Vec<&Surface> = std::iter::once(&m.surface).chain(self.rest.iter().map(|r| &r.0.surface)).collect();
-                line(format!("{INDEX}: {} surfaces listed ({} of the manifest's), {} compared unasked", listed.len(), all.len(), listed.iter().filter(|l| !l.asked).count()), listed == all.iter().map(|s| s.listed()).collect::<Vec<_>>());
+                line(format!("{INDEX}: {} surfaces listed ({} of the manifest's), {} compared unasked", listed.len(), all.len(), listed.iter().filter(|l| !l.asked).count()), listed.iter().filter(|l| !l.ours).cloned().collect::<Vec<_>>() == all.iter().map(|s| s.listed()).collect::<Vec<_>>());
                 for s in all {
                     let key = s.what.heights();
                     let heights = file(&key)?;

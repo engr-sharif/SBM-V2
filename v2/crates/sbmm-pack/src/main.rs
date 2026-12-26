@@ -21,8 +21,10 @@ mod isopach;
 mod rain;
 mod tem;
 mod layers;
+mod pdi;
 mod pools;
 mod trees;
+mod wastebody;
 mod world;
 
 use base64::Engine;

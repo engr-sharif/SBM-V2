@@ -3,6 +3,8 @@
 // The short names are the ones the current app's command line and AutoCAD give
 // the same thing (js/cmdline.js), so a hand that types DI, O or ZE need not learn others.
 
+import { METAL_NAMES } from "./metals.ts";
+import type { Underground } from "./underground.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Command } from "./palette.ts";
 import type { Ground, Wear } from "./ground.ts";
@@ -16,7 +18,7 @@ type Layer = { id: string; group: string; sub: string | null; label: string; on:
 type Hooks = {
   engine: Engine; tools: Tools; views: Views; ground: Ground; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void } };
+  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -95,6 +97,12 @@ export function commandsOf(h: Hooks): Command[] {
   const WEARS: [Wear, string, string][] = [["photo", "Photograph", "orthophoto aerial imagery satellite"], ["relief", "Relief", "hillshade lidar shaded"], ["slope", "Slope", "steepness grade degrees"], ["aspect", "Facing", "aspect direction"], ["elevation", "Elevation", "height tint hypsometric"]];
   for (const [w, name, words] of WEARS) out.push({ id: `wear:${w}`, name: `Ground: ${name.toLowerCase()}`, words, of: "Ground", on: g.wear === w, run: () => h.ground.set(w, h.ground.said().contours) });
   out.push({ id: "wear:contours", name: "Contours on the ground", key: "C", words: "elevation lines", of: "Ground", on: g.contours, run: () => { const s = h.ground.said(); h.ground.set(s.wear, !s.contours); } });
+
+  // what is in the ground: what the holes' columns show, and the ground seen through
+  const u = h.panel.underground.setting();
+  for (const [sym, name] of [["", "as logged"], ...["Hg", "As", "Sb", "Tl", "Pb"].map(k => [k, METAL_NAMES[k]!])] as [string, string][]) out.push({ id: `under:${sym || "logged"}`, name: `Underground: ${name}`, words: "holes borings pits columns soil metals laboratory depth", of: "Underground", on: u.metal === sym, run: () => h.panel.underground.set({ metal: sym }) });
+  out.push({ id: "under:see", name: "See through the ground", words: "underground x-ray transparent holes waste", of: "Underground", on: u.see, run: () => h.panel.underground.set({ see: !u.see }) });
+  out.push({ id: "under:results", name: "Soil results by depth, as a table", words: "metals laboratory samples csv export borings pits", of: "Underground", run: () => void h.panel.underground.results() });
 
   // files
   const file = (id: string, name: string, words: string, run: () => void, short: string[] = []) => out.push({ id: `file:${id}`, name, words, short, of: "File", run });

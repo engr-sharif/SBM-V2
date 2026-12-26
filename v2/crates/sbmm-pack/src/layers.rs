@@ -127,7 +127,7 @@ pub fn groups() -> Vec<Group> {
 
 /// Layers whose features are named on the view: `(id, or a prefix ending in *;
 /// the coarsest scale at which the names show, feet per pixel; priority)`.
-const NAMED: [(&str, Option<f64>, f32); 9] = [
+const NAMED: [(&str, Option<f64>, f32); 12] = [
     ("framework/dus", None, 9.0),
     ("invest/site_areas", None, 8.0),
     ("framework/piles", Some(6.0), 7.0),
@@ -135,6 +135,9 @@ const NAMED: [(&str, Option<f64>, f32); 9] = [
     ("invest/monitoring_wells*", Some(3.0), 4.0),
     ("invest/soil_borings*", Some(3.0), 4.0),
     ("invest/test_pits*", Some(3.0), 3.0),
+    ("invest/ne_borrow_area*", Some(3.0), 3.0),
+    ("invest/soil_ea_mine_area*", Some(2.0), 2.5),
+    ("invest/northwest_pile*", Some(2.0), 2.5),
     ("invest/samples", Some(1.6), 2.0),
     ("framework/storm_nodes", Some(1.6), 1.0),
 ];
@@ -265,7 +268,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
         }
     };
     let areas = match read(repo, "data/site_areas.json")? {
-        Some(d) => Some(site_areas(&d)),
+        Some(d) => Some(site_areas(&d, &crate::pdi::by_pile(repo)?)),
         None => {
             skip("site areas", "data/site_areas.json");
             None
@@ -275,6 +278,12 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     invest.extend(survey);
     invest.extend(areas);
     invest.extend(datasets);
+    // the bottom of the waste between the holes, and what an area's volume is taken against it by
+    let (body, under) = crate::wastebody::layers(repo, stack, origin)?;
+    invest.extend(body);
+    if let Some(s) = under {
+        crate::isopach::list(&mut design, s)?;
+    }
     // the geophysics: the soundings as they were measured
     invest.extend(crate::tem::layers(repo)?);
 
@@ -482,7 +491,7 @@ pub const FULL_SHEET: &str = "s/full_";
 fn ring_area(r: &[[f64; 2]]) -> f64 {
     (0..r.len()).map(|i| r[i][0] * r[(i + 1) % r.len()][1] - r[(i + 1) % r.len()][0] * r[i][1]).sum::<f64>().abs() / 2.0
 }
-fn in_ring(r: &[[f64; 2]], x: f64, y: f64) -> bool {
+pub(crate) fn in_ring(r: &[[f64; 2]], x: f64, y: f64) -> bool {
     let mut c = false;
     let mut j = r.len() - 1;
     for i in 0..r.len() {
@@ -1417,7 +1426,7 @@ fn survey(d: &J) -> Vec<Layer> {
 
 // ---- the named site areas (js/siteareas.js)
 
-fn site_areas(d: &J) -> Layer {
+fn site_areas(d: &J, sampled: &std::collections::HashMap<String, Vec<(String, String)>>) -> Layer {
     let c = "#C9B37E";
     let classes = vec![class("", stroke(c, 0.85, 1.2, 0.0, Some([6.0, 4.0])), Some(col(c, 0.03)), None)];
     let feats = d.get("features").arr();
@@ -1436,7 +1445,10 @@ fn site_areas(d: &J) -> Layer {
         }
         let ac = (a / 2.0).abs() / 43560.0;
         let name = jstr(f.get("name"));
-        let p = obj(vec![("name", f.get("name").clone()), ("acres", num((ac * 100.0).round() / 100.0)), ("area_sf", num((ac * 43560.0).round())), ("note", st("outline from SBMM.kmz · not surveyed"))]);
+        let mut p = vec![("name", f.get("name").clone()), ("acres", num((ac * 100.0).round() / 100.0)), ("area_sf", num((ac * 43560.0).round())), ("note", st("outline from SBMM.kmz · not surveyed"))];
+        // and what was sampled of the pile that stands there, by nobody knows where on it
+        p.extend(sampled.get(&name).into_iter().flatten().map(|(k, v)| (k.as_str(), st(v))));
+        let p = obj(p);
         l.polygon(0, &name, &rings, p);
     }
     l
@@ -1476,17 +1488,11 @@ pub fn dataset_slug(name: &str, n: usize) -> String {
 }
 
 pub(crate) fn datasets(repo: &Path, taken: &mut HashSet<String>) -> R<Vec<Layer>> {
-    let dir = repo.join("data/datasets");
-    let mut files: Vec<String> = match fs::read_dir(&dir) {
-        Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|f| f.starts_with("ds_") && f.ends_with(".json")).collect(),
-        Err(_) => return Ok(Vec::new()),
-    };
-    // tools/build_data.py bakes them in sorted file order, and that is the
-    // order js/datasets.js registers them in
-    files.sort();
+    // (in the order of the files' names: tools/build_data.py bakes them so, and that is the order js/datasets.js
+    // registers them in; a file the investigation has corrected is read from there)
     let mut out = Vec::new();
-    for f in files {
-        let Some(d) = read(repo, &format!("data/datasets/{f}"))? else { continue };
+    for f in crate::pdi::files(repo) {
+        let Some(d) = read(repo, &f)? else { continue };
         let pts = d.get("points").arr();
         if pts.is_empty() {
             continue; // add() refuses a dataset with no points
@@ -1554,7 +1560,11 @@ fn metals(repo: &Path, layers: &mut [Layer]) -> R<Vec<(String, Vec<u8>)>> {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for (key, section) in METALS {
+    // the holes' are the investigation's own tables and EA's where the repository has them (pdi.rs)
+    let own = crate::pdi::metals(repo, layers)?;
+    let holes = own.is_some();
+    out.extend(own.into_iter().flatten());
+    for (key, section) in METALS.into_iter().filter(|m| !holes || m.1 != "holes") {
         let records = d.get(section);
         let ids: HashSet<&str> = records.entries().iter().map(|e| e.0.as_str()).collect();
         let mut said = Vec::new();
@@ -1579,7 +1589,11 @@ fn metals(repo: &Path, layers: &mut [Layer]) -> R<Vec<(String, Vec<u8>)>> {
 fn verify_metals(repo: &Path, cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>, labels: &HashMap<String, Vec<String>>) -> R<Vec<String>> {
     let Some(src) = vread(repo, METALS_SRC) else { return Ok(Vec::new()) };
     let mut said = Vec::new();
-    for (key, section) in METALS {
+    let holes = repo.join(crate::pdi::SRC).exists();
+    if holes {
+        said = crate::pdi::verify(repo, cat, file, labels, &lots_of(repo))?;
+    }
+    for (key, section) in METALS.into_iter().filter(|m| !holes || m.1 != "holes") {
         let t: serde_json::Value = serde_json::from_slice(&file(key)?).map_err(|e| format!("{key}: {e}"))?;
         if t["records"] != src[section] || t["levels"] != src["levels"] || t["units"] != src["units"] {
             return Err(format!("{key} is not the source's {section}"));
@@ -1594,6 +1608,13 @@ fn verify_metals(repo: &Path, cat: &Catalog, file: &dyn Fn(&str) -> R<Vec<u8>>, 
         said.push(format!("{key}: {} records, each the source's own, all within reach of {}", records.len(), of.iter().map(|l| l.id.as_str()).collect::<Vec<_>>().join(" + ")));
     }
     Ok(said)
+}
+
+/// Which of the Elem Colony's lots, or which part of OU-4, a place is inside, if it is inside one (EA's geodatabase).
+pub(crate) fn lots_of(repo: &Path) -> impl Fn(f64, f64) -> Option<String> {
+    let d = vread(repo, "data/design_gis.json").unwrap_or_default();
+    let lots: Vec<(String, Vec<[f64; 2]>)> = d["features"].as_array().into_iter().flatten().filter(|f| f["properties"]["layer"] == "lots" || vs(&f["properties"]["name"]).starts_with("OU-4")).map(|f| (vs(&f["properties"]["name"]), vpath(&f["geometry"]["coordinates"][0]))).collect();
+    move |x, y| lots.iter().find(|l| in_ring(&l.1, x, y)).map(|l| l.0.clone())
 }
 
 /// The key prefix of a boring's log, the dataset whose points have them, and where they are read from.
@@ -1964,14 +1985,15 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
         );
     }
     // a dataset is found by its row label in the catalog, so the slug rule is
-    // not restated here: the row label is "<name> (<count>)"
-    if let Ok(rd) = fs::read_dir(repo.join("data/datasets")) {
-        for e in rd.flatten() {
+    // not restated here: the row label is "<name> (<count>)". (The investigation's own
+    // are read last, and take the place of those of the same label.)
+    for dir in ["data/datasets", "data/pdi"] {
+        for e in fs::read_dir(repo.join(dir)).into_iter().flatten().flatten() {
             let f = e.file_name().into_string().unwrap_or_default();
             if !(f.starts_with("ds_") && f.ends_with(".json")) {
                 continue;
             }
-            let Some(d) = vread(repo, &format!("data/datasets/{f}")) else { continue };
+            let Some(d) = vread(repo, &format!("{dir}/{f}")) else { continue };
             let pts = arr(&d["points"]);
             let label = format!("{} ({})", vs(&d["name"]), pts.len());
             let Some(decl) = cat.layers.iter().find(|l| l.group == "invest" && l.sub.as_deref() == Some("Datasets") && l.label == label) else { continue };
@@ -2246,6 +2268,11 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     if iso.is_some() {
         refs.extend(crate::isopach::refs(repo));
     }
+    // so is the bottom of the waste
+    let body = crate::wastebody::Check::new(repo, stack, origin)?;
+    if body.is_some() {
+        refs.extend(crate::wastebody::refs(repo));
+    }
     let mut cad_rows: Vec<(String, usize, usize, usize, usize)> = Vec::new();
     let tol = 1.0 / UNITS_PER_FT;
     println!("{:<44} {:>6} {:>8} {:>9} {:>4}  {}", "layer", "feats", "vertices", "bytes", "on", "check");
@@ -2292,7 +2319,7 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
             let again = match d.id.as_str() {
                 crate::accum::RASTER => drain.as_ref().and_then(|c| c.flow.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
                 crate::rain::COVER => drain.as_ref().and_then(|c| c.rain.as_ref()).is_some_and(|c| c.valued(g, &bytes)),
-                id => iso.as_ref().and_then(|c| c.valued(id, g, &bytes)).unwrap_or(false),
+                id => iso.as_ref().and_then(|c| c.valued(id, g, &bytes)).or(body.as_ref().and_then(|c| c.valued(id, g, &bytes))).unwrap_or(false),
             };
             if !again {
                 bad.push("its values are not the grid made again".into());
@@ -2465,6 +2492,9 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     }
     if let Some(c) = &iso {
         ok &= c.check(&file, &cat)?;
+    }
+    if let Some(c) = &body {
+        ok &= c.check(stack, origin, &file, &cat)?;
     }
     if let Some(d) = &drain {
         ok &= d.check(&file, &cat, origin)?;

@@ -8,6 +8,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { tried, tryAgain } from "./load.ts";
+import { WRITTEN } from "./metals.ts";
 
 /** Rows drawn at once: a table of fifteen thousand rows is narrowed, not scrolled. */
 const MOST = 400;
@@ -15,14 +16,19 @@ type Row = Record<string, unknown>;
 export type Table = {
   open(layer: string, label: string, props: string): Promise<void>;
   /** A table of rows in hand, one a feature of `layer` in its order: what the user has made, with what each measures and carries. */
-  rows(layer: string, label: string, data: Record<string, unknown>[]): void;
+  rows(layer: string, label: string, data: Record<string, unknown>[], to?: Goes[]): void;
   close(): void;
   shown(): string | null;
 };
+/** Where a row goes, for a table whose rows are not one layer's features in order (every sample of every hole). */
+export type Goes = { layer: string; label: string; feature: number; name: string };
 /** Drawers at the foot of the view take turns: each says when it opens. */
 export const DRAWER = "sbv2:drawer";
 
 const text = (v: unknown): string => (v === null || v === undefined ? "" : typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1e6) / 1e6)) : typeof v === "object" ? JSON.stringify(v) : String(v));
+const written = (r: Record<string, unknown>, k: string): string | undefined => (r[WRITTEN] as Record<string, string> | undefined)?.[k];
+/** A number to sort by: a result not detected at a limit ("<1.2") is just under it. */
+const sorts = (v: unknown): number | null => (typeof v === "number" ? v : typeof v === "string" && /^<\d*\.?\d+$/.test(v) ? Number(v.slice(1)) - 1e-9 : null);
 const shownAs = (k: string, v: unknown): string => (typeof v !== "number" ? text(v) : /^(lat|lon)/i.test(k) ? v.toFixed(6) : Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", { maximumFractionDigits: 2 }));
 const cell = (s: string): string => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
@@ -37,7 +43,7 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
 
   /** Each opening of the table: one whose rows come after another was opened fills nothing. */
   let turn = 0;
-  let cur: { layer: string; label: string; props: string; data: Row[]; cols: string[]; names: string[] } | null = null;
+  let cur: { layer: string; label: string; props: string; data: Row[]; cols: string[]; names: string[]; to?: Goes[] | undefined } | null = null;
   let sort: { col: string; down: boolean } | null = null;
   /** The rows as narrowed and sorted: their numbers in the layer. */
   const order = (): number[] => {
@@ -55,7 +61,7 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
         const [x, y] = [key(a), key(b)];
         const [ex, ey] = [x === null || x === undefined || x === "", y === null || y === undefined || y === ""];
         if (ex || ey) return ex === ey ? a - b : ex ? 1 : -1;
-        const d = typeof x === "number" && typeof y === "number" ? x - y : cmp(text(x), text(y));
+        const [p, q] = [sorts(x), sorts(y)], d = p !== null && q !== null ? p - q : cmp(text(x), text(y));
         return (down ? -d : d) || a - b;
       });
     }
@@ -87,8 +93,8 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
       for (const col of c.cols) {
         const td = tr.insertCell();
         const v = c.data[i]![col];
-        td.textContent = shownAs(col, v);
-        if (typeof v === "number") td.className = "n";
+        td.textContent = written(c.data[i]!, col) ?? shownAs(col, v);
+        if (sorts(v) !== null) td.className = "n";
       }
     }
     body.onclick = e => {
@@ -97,7 +103,9 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
       if (!tr || !Number.isInteger(i)) return;
       for (const r of body.querySelectorAll("tr.at")) r.classList.remove("at");
       tr.classList.add("at");
-      go(c.layer, c.label, i, c.names[i] ?? text(c.data[i]!["id"] ?? c.data[i]!["name"]), c.props);
+      const to = c.to?.[i];
+      if (to) go(to.layer, to.label, to.feature, to.name, "");
+      else go(c.layer, c.label, i, c.names[i] ?? text(c.data[i]!["id"] ?? c.data[i]!["name"]), c.props);
     };
     rows.replaceChildren(t);
   };
@@ -127,12 +135,12 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
     if (!got.v) { rows.replaceChildren(got.why ? tryAgain("The table did not load", got.why, () => open(layer, label, props)) : "This pack has no table of it."); return; }
     fill(layer, label, props, got.v);
   };
-  const fill = (layer: string, label: string, props: string, data: Row[]) => {
+  const fill = (layer: string, label: string, props: string, data: Row[], to?: Goes[]) => {
     // the columns: every attribute any row has, in the order they first appear (the builder's own are left out)
     const cols: string[] = [];
     const seen = new Set<string>();
     for (const r of data) for (const k in r) if (!seen.has(k) && !k.startsWith("_")) { seen.add(k); cols.push(k); }
-    cur = { layer, label, props, data, cols, names: JSON.parse(engine.feature_names(layer)) as string[] };
+    cur = { layer, label, props, data, cols, names: to ? [] : JSON.parse(engine.feature_names(layer)) as string[], to };
     paint();
   };
   let typed = 0;
@@ -141,7 +149,7 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   el.querySelector<HTMLElement>(".csv")!.onclick = () => {
     if (!cur) return;
     const c = cur;
-    const out = [c.cols.map(cell).join(",")].concat(order().map(i => c.cols.map(col => cell(text(c.data[i]![col]))).join(","))).join("\n") + "\n";
+    const out = [c.cols.map(cell).join(",")].concat(order().map(i => c.cols.map(col => cell(written(c.data[i]!, col)?.replace(/,/g, "") ?? text(c.data[i]![col]))).join(","))).join("\n") + "\n";
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([out], { type: "text/csv" }));
     a.download = `${c.label.replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "table"}.csv`;
@@ -154,7 +162,7 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
   document.addEventListener("sbv2:layers-replaced", () => { if (!el.hidden && cur?.props) void open(cur.layer, cur.label, cur.props); });
   addEventListener("keydown", e => { if (e.key === "Escape" && !el.hidden && el.contains(document.activeElement)) { close(); e.stopPropagation(); } }, true);
   void kick;
-  const given = (layer: string, label: string, data: Row[]) => {
+  const given = (layer: string, label: string, data: Row[], to?: Goes[]) => {
     // the table already open on these rows keeps its sort and what it is narrowed by: the rows under it changed
     const same = !el.hidden && cur?.layer === layer && cur.props === "";
     turn++;
@@ -166,7 +174,7 @@ export function attachTable(engine: Engine, stream: Stream, kick: () => void, go
       find.value = "";
       sort = null;
     }
-    fill(layer, label, "", data);
+    fill(layer, label, "", data, to);
   };
   return { open, rows: given, close, shown: () => cur?.layer ?? null };
 }
