@@ -92,19 +92,21 @@ fn vs_far(@location(0) c: vec2<f32>, @location(1) a: vec4<f32>, @location(2) b: 
 }
 
 // what light falls on a thing that stands: `n` the way it faces, `up` feet above the ground, `gloss` how much it shines
-fn lit(world: vec3<f32>, n: vec3<f32>, up: f32, frag: vec2<f32>, gloss: f32) -> vec2<f32> {
+struct Fall { body: vec3<f32>, shine: vec3<f32> }
+fn lit(world: vec3<f32>, n: vec3<f32>, up: f32, frag: vec2<f32>, gloss: f32) -> Fall {
     let amb = G.sun.w;
     let stands = light_at(world.xy);
     // (read a foot or so out towards the sun, or a thin thing would stand in its own shadow)
     let sun = past_hills(stands, up) * past_things(world + G.sun.xyz * 1.4, frag);
     let h = normalize(G.sun.xyz + normalize(G.eye.xyz - world));
-    let body = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
-    return vec2<f32>(min(body, 1.25), gloss * sun * pow(max(dot(n, h), 0.0), 24.0));
+    let dim = amb * mix(1.0, stands.y, G.full.w);
+    let body = dim + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    return Fall(min(body, 1.25) * hue(1.0 - dim / max(body, 0.001)), gloss * sun * pow(max(dot(n, h), 0.0), 24.0) * hue(1.0));
 }
 
 fn hazed(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let far = max(distance(G.eye.xyz, world) - G.cam_f.w, 0.0);
-    return mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    return mix(col, haze_to(world), veil(world, far));
 }
 
 fn made_of(k: f32) -> vec3<f32> {
@@ -117,7 +119,7 @@ fn rounded(i: ROut) -> vec3<f32> {
     let q = clamp(i.q.x / i.q.y, -1.0, 1.0);
     let n = normalize(i.side * q + i.toward * sqrt(1.0 - q * q));
     let l = lit(i.world, n, max(i.q.z, 0.0), i.pos.xy, 0.35 * step(i.k.y, 0.5));
-    return hazed(made_of(i.k.y) * l.x + l.y, i.world);
+    return hazed(made_of(i.k.y) * l.body + l.shine, i.world);
 }
 
 struct RFrag {
@@ -204,7 +206,7 @@ fn fs_wire(i: WOut) -> @location(0) vec4<f32> {
     // a wire is round and shows the sun something from either side
     let up = normalize(vec3<f32>(i.n * sign(dot(v.xy, i.n)), 0.8));
     let l = lit(i.world, up, i.at.y, i.pos.xy, 0.12);
-    return vec4<f32>(encode(hazed(vec3<f32>(0.40, 0.415, 0.43) * l.x + l.y, i.world)) * a, a);
+    return vec4<f32>(encode(hazed(vec3<f32>(0.40, 0.415, 0.43) * l.body + l.shine, i.world)) * a, a);
 }
 
 // ------------------------------------------------------------------ a pole from near
@@ -268,7 +270,7 @@ fn fs_pole(i: POut) -> RFrag {
         gloss = 0.15;
     }
     let l = lit(i.world, n, max(i.p.z, 0.0), i.pos.xy, gloss);
-    return solid(hazed(col * l.x + l.y, i.world), i.world);
+    return solid(hazed(col * l.body + l.shine, i.world), i.world);
 }
 
 // ------------------------------------------------------------------ as the sun sees them

@@ -98,9 +98,9 @@ fn fs(i: SOut) -> SFrag {
     // (a wall is read a foot or two out from itself, or it would stand in its own shadow)
     let sun = past_hills(stands, 6.0) * past_things(i.world + n * 1.5, i.pos.xy);
     let lit = amb * mix(1.0, stands.y, G.full.w) * (1.0 - i.what.y) + (1.0 - amb) * mix(1.0, 1.0 - i.what.y, 0.35) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
-    var col = i.col * grain(floor(i.what.x + 0.5), vec3<f32>(i.world.xy, i.world.z / G.hq.w), n) * min(lit, 1.25);
+    var col = i.col * grain(floor(i.what.x + 0.5), vec3<f32>(i.world.xy, i.world.z / G.hq.w), n) * min(lit, 1.25) * hue(1.0 - amb * mix(1.0, stands.y, G.full.w) * (1.0 - i.what.y) / max(lit, 0.001));
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: SFrag;
     o.color = vec4<f32>(encode(col), 1.0);
     // (how far it is, below zero: no layer is laid on it, and a hole's column behind it is seen through it)

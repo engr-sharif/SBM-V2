@@ -220,29 +220,34 @@ struct MFrag {
 fn finish(i: MOut, col: vec3<f32>) -> MFrag {
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
     var o: MFrag;
-    o.color = vec4<f32>(encode(mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85)), 1.0);
+    o.color = vec4<f32>(encode(mix(col, haze_to(i.world), veil(i.world, far))), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
     return o;
 }
 
-fn light_now(i: MOut, n: vec3<f32>) -> f32 {
+// (w = how much of it there is; rgb = its colour at this hour, as the ground's is)
+fn light_now(i: MOut, n: vec3<f32>) -> vec4<f32> {
     let stands = light_at(i.root.xy);
     let sun = past_hills(stands, i.root.z) * past_things(i.world, i.pos.xy);
-    return G.sun.w * mix(1.0, stands.y, G.full.w) + (1.0 - G.sun.w) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    let dim = G.sun.w * mix(1.0, stands.y, G.full.w);
+    let now = dim + (1.0 - G.sun.w) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    return vec4<f32>(hue(1.0 - dim / max(now, 0.001)), now);
 }
 
 @fragment
 fn fs(i: MOut) -> MFrag {
     let n = normalize(i.n);
-    var col = i.col * clamp(light_now(i, n) / max(i.then, 0.05), 0.22, 1.7);
+    let now = light_now(i, n);
+    var col = i.col * clamp(now.w / max(i.then, 0.05), 0.22, 1.7) * now.rgb;
     // a blade with the sun behind it lets some through
     let v = normalize(i.world - G.eye.xyz);
-    col += i.col * vec3<f32>(0.9, 1.0, 0.35) * pow(max(dot(v, G.sun.xyz), 0.0), 4.0) * 0.8 * smoothstep(0.0, 0.5, i.root.z);
+    col += i.col * vec3<f32>(0.9, 1.0, 0.35) * pow(max(dot(v, G.sun.xyz), 0.0), 4.0) * 0.8 * smoothstep(0.0, 0.5, i.root.z) * hue(1.0);
     return finish(i, col);
 }
 
 @fragment
 fn fs_stone(i: MOut) -> MFrag {
     let n = normalize(i.n);
-    return finish(i, i.col * clamp(light_now(i, n), 0.18, 1.7));
+    let now = light_now(i, n);
+    return finish(i, i.col * clamp(now.w, 0.18, 1.7) * now.rgb);
 }

@@ -10,6 +10,7 @@
 //! `f64`; anything handed to a GPU is `f32` RELATIVE TO AN ORIGIN, because an
 //! easting of 6.37 million feet has half a foot of resolution in an `f32`.
 
+pub mod air;
 pub mod batch;
 pub mod camera;
 pub mod capdesign;
@@ -37,6 +38,7 @@ pub mod solids;
 pub mod standing;
 pub mod still;
 pub mod surface;
+pub mod sun;
 pub mod survey;
 pub mod trees;
 pub mod terrain;

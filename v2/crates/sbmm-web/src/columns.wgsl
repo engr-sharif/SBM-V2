@@ -88,7 +88,7 @@ fn shade(i: COut) -> vec3<f32> {
         col = mix(i.col * lit, EDGE, clamp((s - i.rim) / (1.0 - i.rim) * 3.0, 0.0, 1.0));
     }
     let far = max(length(v) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     return col;
 }
 

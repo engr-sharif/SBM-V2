@@ -1398,6 +1398,51 @@ and whose card is open, written so that a person can read it. A page opened on o
 shows just that and leaves what the visitor's own page remembers alone; what the
 sender has made is not in it.
 
+**The hour, and the sky it has.** Beside the dome a date and an hour put the sun where
+it stands over the site (`sun.rs`: the usual low-precision solar position, within a
+tenth of a degree of an ephemeris, Pacific time with its two Sundays), with sunrise and
+sunset marked on the slider and the day to be played in twenty seconds. There is one
+sun: moved on the dome it belongs to no hour, and *As photographed* is the picture it
+always was. Moved, the sky is the hour's own (`air.rs`): its colours by the sun's
+height from noon to night, the warm band on the sun's side and the pink opposite, the
+disc and its glow, stars; and the light is tinted with it, warm from the sun and cool
+from the sky, on what is a picture and never on a colour that means a value. Clouds are
+a choice — clear, a few, overcast — walked a few steps a pixel through one picture made
+from numbers, seen in the water too, their shadows on the ground if asked for. At first
+light the air is thicker and mist lies on the lake. None of it is in a plan view, which
+is a map. A renderer in software starts with a clear sky.
+
+**Rain** (`rain.rs`) is the fourth sky, and comes by itself with a storm being watched,
+as hard as it fell at that hour against its hardest: the sky closes over, the photograph
+goes dark with wet, distance is lost sooner, water shows rings from near, and streaks
+fall on five cylinders round the eye, each hidden by what stands nearer than it. No
+depth is read off it.
+
+**Water that stands is a level, not a mesh** (`ponds.rs`). A pixel of ground under the
+level of the body it is in is wet; so the shader is told a level for each body and, on
+an 8-ft lattice, the places it may reach. Raising it is another number.
+
+**The storm pipes lie in the ground** (`pipes.rs`, chunk `c/pipes`): each along the line
+it is drawn or surveyed on, at its surveyed invert where there is one and three feet
+under the ground where there is not, which its card says. The ground hides them and they
+are seen faintly through it; water runs in the ones a storm or a full pond is using.
+
+**Watch it happen** (`watch.ts`, `scenes.ts`): the impoundment brought up to its pipes
+and its rim, a design storm by the clock, the Northwest Pit filled and capped lift by
+lift. A scene is a pure function of how far along it is, made from what the analyses had
+already answered, so it can be dragged backwards and a number read off it at any moment
+is the analysis's own.
+
+**The site through time** (`past.ts`, `tools/past`): twelve earlier aerial photographs,
+1958 to 2022, laid on the same ground from public archives, passing one into the next
+along a strip or held side by side. What is shown is always said, on the view and in any
+picture taken of it; nothing of them is fetched until the strip is opened.
+
+**Fences and poles stand** (`standing.rs`) where EA has them. How tall they are is not
+surveyed and is a common one of their kind. A thing thinner than a pixel is drawn as the
+share of the pixel it covers, so a chain-link fence is there from a mile and does not
+crawl.
+
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same
 jobs in Rust, and compares value by value: volumes, contours, sections, pads, wand

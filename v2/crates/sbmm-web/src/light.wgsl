@@ -15,6 +15,21 @@
 @group(1) @binding(2) var K: texture_depth_2d;                // what stands, seen from the sun (1 = nearest it)
 @group(1) @binding(3) var K_s: sampler_comparison;
 @group(1) @binding(4) var M: texture_2d<f32>;                 // what water mirrors, feet over 1,700: r = the ground, g = the top of what stands on it
+@group(1) @binding(5) var Y: texture_2d<f32>;                 // what clouds are cut from: r = how much there is over a place; g = the billows on it
+@group(1) @binding(6) var Y_s: sampler;
+
+// CLOUDS lie over the ground, in one layer: so many feet up, the picture they are cut from laid so many feet wide
+const CLOUD_UP: f32 = 4400.0;
+const CLOUD_WIDE: f32 = 52000.0;
+const CLOUD_LEAST: f32 = 0.57;   // where there is this much in the picture, or more, there is cloud
+
+// the share of the sun a place has past the clouds, whose shadows are soft and do not move
+fn past_clouds(world: vec3<f32>) -> f32 {
+    if (G.glow.w <= 0.0) { return 1.0; }
+    let p = world.xy + G.sun.xy / max(G.sun.z, 0.2) * CLOUD_UP;
+    let m = textureSampleLevel(Y, Y_s, p / CLOUD_WIDE, 1.0).r;
+    return 1.0 - G.glow.w * smoothstep(CLOUD_LEAST - 0.03, CLOUD_LEAST + 0.14, m);
+}
 
 // how the ground stands to the light: x = feet of shadow over it, y = the share of the sky it sees
 fn light_at(xy: vec2<f32>) -> vec2<f32> {
@@ -28,9 +43,14 @@ fn past_hills(at: vec2<f32>, up: f32) -> f32 {
     return 1.0 - smoothstep(0.2, 3.2, at.x - up) * G.shades.x;
 }
 
-// and past what stands on it. Four reads about the place, turned a different way at every pixel (and
-// on every sample of a view at rest, which is what makes the edge of a shadow soft and not grainy).
+// and past the clouds and what stands on it
 fn past_things(world: vec3<f32>, frag: vec2<f32>) -> f32 {
+    return past_clouds(world) * past_standing(world, frag);
+}
+
+// Four reads about the place, turned a different way at every pixel (and
+// on every sample of a view at rest, which is what makes the edge of a shadow soft and not grainy).
+fn past_standing(world: vec3<f32>, frag: vec2<f32>) -> f32 {
     if (G.shades.y <= 0.0) { return 1.0; }
     let c = G.sun_proj * vec4<f32>(world, 1.0);
     let uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);

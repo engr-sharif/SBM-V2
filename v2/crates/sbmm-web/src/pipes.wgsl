@@ -82,7 +82,7 @@ fn shade(i: POut) -> vec3<f32> {
     let lit = 0.50 + 0.50 * sqrt(1.0 - min(s * s, 1.0));
     col = mix(col * lit, EDGE, smoothstep(0.80, 0.96, s));
     let far = max(length(v) - G.cam_f.w, 0.0);
-    return mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    return mix(col, haze_to(i.world), veil(i.world, far));
 }
 
 struct PFrag {

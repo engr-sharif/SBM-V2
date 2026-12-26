@@ -107,13 +107,13 @@ fn fs(i: TOut) -> TFrag {
     let stands = light_at(i.foot.xy);
     // the foot of a crown is in the crown's own shade
     let sky_share = amb * 0.85 * mix(1.0, stands.y, G.full.w) * mix(0.72, 1.0, clamp(i.foot.z / 14.0, 0.0, 1.0));
-    let lit = sky_share + (1.0 - amb) * past_hills(stands, i.foot.z) * max((dot(n, G.sun.xyz) + 0.25) / 1.25, 0.0) / max(G.sun.z, 0.15);
+    let lit = sky_share + (1.0 - amb) * past_hills(stands, i.foot.z) * past_clouds(i.world) * max((dot(n, G.sun.xyz) + 0.25) / 1.25, 0.0) / max(G.sun.z, 0.15);
     // light comes through a leaf that has the sun behind it
     let v = normalize(i.world - G.eye.xyz);
     let through = pow(max(dot(v, G.sun.xyz), 0.0), 3.0) * 0.45 * step(0.5, i.card.z);
-    var col = i.col * fleck * (min(lit, 1.15) + through * vec3<f32>(1.0, 1.05, 0.45));
+    var col = i.col * fleck * (min(lit, 1.15) * hue(1.0 - sky_share / max(lit, 0.001)) + through * hue(1.0) * vec3<f32>(1.0, 1.05, 0.45));
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: TFrag;
     o.color = vec4<f32>(encode(col), 1.0);
     // (how far it is, below zero: no layer is laid on it, and a hole's column behind it is seen through it)

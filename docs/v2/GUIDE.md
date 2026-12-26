@@ -35,6 +35,8 @@ The status line gives E, N and ground elevation under the pointer, and says *USG
 
 **The sun** (the dial in the layers panel): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
 
+**The hour** is under the dome: a date and a time put the sun where it stands over the site that day, with sunrise and sunset marked; ▶ plays the day in twenty seconds. **Clear / A few / Overcast / Rain** is the sky, for the look of it: none of it is in a plan view, and none of it changes a colour that means a value. A storm being watched rains by itself, as hard as it did at that hour.
+
 A view that has come to rest sharpens over a moment. On a slow machine a moving view is drawn coarser, and in full once it stops.
 
 *Link*, in the views panel, copies an address that opens on what you are looking at: the view, the layers on it, the ground and the open card. What you have made does not travel with it; send that as a session file.

@@ -166,6 +166,24 @@ fn grad_in(n: vec2<i32>, f: vec2<f32>, layer: u32, by: i32) -> vec2<f32> {
                mix(grad_at(n + vec2<i32>(0, by), layer, by), grad_at(n + vec2<i32>(by, by), layer, by), f.x), f.y);
 }
 
+// Rain on water: rings going out from where drops fell, seen from near; from further off they are only its roughness.
+fn drops(xy: vec2<f32>, px: f32) -> vec2<f32> {
+    var s = vec2<f32>(0.0);
+    let seen = 1.0 - smoothstep(0.03, 0.14, px);
+    for (var k = 0; k < 3 && seen > 0.0; k++) {
+        let g = xy / 1.3 + f32(k) * vec2<f32>(0.37, 0.71);
+        let own = grain(floor(g) * 7.3 + f32(k) * 19.0);
+        let t = G.rain.y * 1.3 + 3.0 * own.z + f32(k) * 0.33;
+        let hit = fract(vec2<f32>(own.z * 91.7 + floor(t) * 0.618, own.x * 57.1 + floor(t) * 0.414));
+        let to = (fract(g) - mix(vec2<f32>(0.3), vec2<f32>(0.7), hit)) * 1.3;
+        let d = max(length(to), 0.001);
+        let age = fract(t);
+        let x = (d - age * 0.36) / 0.045;
+        s += to / d * sin(x * 3.0) * exp(-x * x) * (1.0 - age) * (1.0 - age) * 0.55 * seen * step(hit.x, G.rain.x + 0.25);
+    }
+    return s;
+}
+
 // How a breath of wind tilts a water surface: a few trains of ripples, each left out where it is finer than a
 // pixel (its light is then in the average). They run when moving water is asked for, and are still when not.
 fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
@@ -184,7 +202,9 @@ fn ripples(xy: vec2<f32>, px: f32) -> vec2<f32> {
     }
     // the wind comes down on it in patches: ruffled here, all but still there, and they drift
     let paw = grain(xy / 210.0 - vec2<f32>(0.9, 0.44) * t * 0.012).z + 0.5 * grain(xy / 67.0 + 31.0 - vec2<f32>(0.9, 0.44) * t * 0.03).z;
-    return s * mix(0.30, 1.65, smoothstep(-0.22, 0.30, paw));
+    s *= mix(0.30, 1.65, smoothstep(-0.22, 0.30, paw));
+    if (G.rain.x > 0.0) { s += drops(xy, px); }
+    return s;
 }
 
 // What of the site a ray off the water meets — a hill, or what stands on it — in the photograph's own colour: the ray is
@@ -236,8 +256,8 @@ fn across(start: vec3<f32>, r: vec3<f32>) -> vec4<f32> {
     }
     // the side of a tree that is mirrored is the side away from the sky
     let up = p.z / G.hq.w - 1700.0 - hit.x;
-    c *= mix(0.80, 0.50, smoothstep(1.0, 5.0, up)) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
-    return vec4<f32>(mix(c, haze(), 1.0 - exp(-over * 0.00006)), share);
+    c *= mix(0.80, 0.50, smoothstep(1.0, 5.0, up)) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0)) * hue(0.6);
+    return vec4<f32>(mix(c, haze_to(p), 1.0 - exp(-over * 0.00006)), share);
 }
 
 // what comes off a water surface at a place: rgb = the sky in it and the sun's glint; a = how much of what is seen that is
@@ -248,16 +268,16 @@ fn mirror(world: vec3<f32>, px: f32, sunlit: f32) -> vec4<f32> {
     let fresnel = 0.02 + 0.98 * pow(1.0 - up, 5.0);
     var r = reflect(v, n);
     r.z = abs(r.z);
-    let glint = pow(max(dot(r, G.sun.xyz), 0.0), 420.0) * 3.0 * sunlit;
+    let glint = pow(max(dot(r, G.heaven.xyz), 0.0), 420.0) * 3.0 * sunlit;
     let there = across(world, normalize(r));
-    return vec4<f32>(mix(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * glint, there.rgb, there.a), fresnel);
+    return vec4<f32>(mix(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * hue(1.0) * glint, there.rgb, there.a), fresnel);
 }
 
 // open water, whose bed is never seen: the sky off its surface, more of it the lower the eye
 fn water(world: vec3<f32>, px: f32) -> vec3<f32> {
     // (towards the survey's edge, which on this side is the shore, the bottom comes up and the water is greener)
     let shoal = smoothstep(0.0, 1.0, covered(world.xy));
-    let deep = mix(vec3<f32>(0.012, 0.070, 0.095), vec3<f32>(0.060, 0.120, 0.095), shoal) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
+    let deep = mix(vec3<f32>(0.012, 0.070, 0.095), vec3<f32>(0.060, 0.120, 0.095), shoal) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0)) * hue(0.0);
     let m = mirror(world, px, 1.0);
     return mix(deep, m.rgb, m.a);
 }
@@ -405,10 +425,11 @@ fn fs(i: VOut) -> FOut {
     let stands = light_at(i.world.xy);
     let sunlit = past_hills(stands, 0.0) * past_things(i.world, i.pos.xy);
     let now = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sunlit * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    let day = hue(1.0 - amb * mix(1.0, stands.y, G.full.w) / max(now, 0.001));   // and its colour: white as photographed
     let then = amb + (1.0 - amb) * max(dot(n, G.sun0.xyz), 0.0) / max(G.sun0.z, 0.15);
 
     // the photograph, through the page table
-    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now;
+    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now * day;
     // a colour that MEANS a value takes the relief lightly: level ground is exactly the legend's colour
     let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
@@ -459,7 +480,7 @@ fn fs(i: VOut) -> FOut {
                 // (straight down it is a map, and the photograph is left as it is)
                 photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u))), G.solid.x * (1.0 - old_here(i.pos.x)));
             }
-            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
+            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w) * day * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.68, 0.72), G.rain.z);   // (wet, it is darker)
         }
     }
     if (S.pool.z > 0.0 && wear == 0 && i.down <= 0.02) {
@@ -533,7 +554,7 @@ fn fs(i: VOut) -> FOut {
     }
     // haze builds with distance BEYOND the target, so a plan view has none
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: FOut;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);

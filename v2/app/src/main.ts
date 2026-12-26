@@ -245,7 +245,9 @@ async function start(): Promise<void> {
   const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches), { grass: q.has("grass") || !software, wind: q.has("wind") || !software });
-  const sun = attachSun(engine, kick);
+  // a storm being watched rains as hard as it did (watch.ts)
+  document.addEventListener("sbv2:rain", e => { engine.set_rain(Number((e as CustomEvent).detail) || 0); kick(); });
+  const sun = attachSun(engine, kick, software ? "clear" : "few");   // (clouds cost a renderer in software a part of its frame)
   const past = attachPast(canvas, engine, stream, ground, kick, tools.say);
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box

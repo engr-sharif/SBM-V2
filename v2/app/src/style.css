@@ -321,6 +321,41 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #ground .sun button { border: 0; background: none; padding: 0; margin-top: 2px; font: inherit; font-size: 11px; color: var(--dim); text-decoration: underline dotted; cursor: pointer; }
 #ground .sun button:hover { color: var(--text); }
 #ground .sun button[hidden] { display: none; }
+#ground .dome i.set { background: #8fa3b8; box-shadow: none; opacity: 0.7; }
+
+/* the hour that puts it there: the day marked on its slider, from sunrise to sunset */
+#ground .hours { margin-top: 9px; }
+#ground .when { display: flex; align-items: center; gap: 8px; }
+#ground .when output { flex: 1; font: 500 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+#ground .when input { width: 122px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: rgba(0, 0, 0, 0.2); color: var(--text); font: 400 11.5px/1 var(--mono); padding: 4px 6px; }
+#ground .play { flex: none; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; background: none; cursor: pointer; display: grid; place-items: center; }
+#ground .play:hover { background: rgba(255, 255, 255, 0.08); }
+#ground .play::before { content: ""; width: 8px; height: 10px; margin-left: 2px; background: var(--text); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+#ground .play[aria-pressed="true"]::before { width: 8px; height: 8px; margin-left: 0; clip-path: none; background: var(--accent); }
+#ground .track { position: relative; margin: 7px 7px 0; padding-bottom: 14px; }
+#ground .track::before, #ground .track .day { content: ""; position: absolute; top: 6px; height: 5px; border-radius: 3px; }
+#ground .track::before { left: 0; right: 0; background: rgba(120, 145, 190, 0.22); }
+#ground .track .day { background: linear-gradient(90deg, #e2853e, #ffd98a 14%, #cfe3f5 38%, #cfe3f5 62%, #ffd98a 86%, #e2853e); opacity: 0.85; }
+#ground .track input { -webkit-appearance: none; appearance: none; position: relative; display: block; width: calc(100% + 14px); height: 17px; margin: 0 -7px; background: none; cursor: pointer; }
+#ground .track input::-webkit-slider-runnable-track { height: 17px; background: none; }
+#ground .track input::-moz-range-track { height: 17px; background: none; }
+#ground .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: 1.5px; border: 2px solid #10161a; border-radius: 50%; background: #ffd166; }
+#ground .track input::-moz-range-thumb { width: 10px; height: 10px; border: 2px solid #10161a; border-radius: 50%; background: #ffd166; }
+#ground .track input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 6px; }
+#ground .track .t span { position: absolute; bottom: 0; transform: translateX(-50%); font: 400 10px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); white-space: nowrap; }
+#ground .track .t span:last-child { transform: translateX(-72%); }
+#ground .free .when output { color: var(--dim); font-weight: 400; }
+#ground .free .track input { opacity: 0.45; }
+#ground .pick.sky { margin-top: 9px; }
+#ground .ct.sh[hidden] { display: none; }
+#ground .more { display: none; }
+/* on a small glass the layers come first: the hour and the clouds are a row that opens */
+@media (max-width: 600px), (max-height: 700px) {
+  #ground .more { display: block; border: 0; background: none; padding: 7px 0 2px; font: inherit; font-size: 12px; text-align: left; color: var(--dim); text-decoration: underline dotted; cursor: pointer; }
+  #ground .more:hover { color: var(--text); }
+  #ground .hours { margin-top: 4px; }
+  #ground .more[aria-expanded="false"] + .hours { display: none; }
+}
 
 /* a hole pointed at down its column: the colour of what it is there, beside the word */
 #card dd.downhole i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
@@ -497,6 +532,8 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #ground .ct { grid-column: 1; }
   #ground .sun { grid-column: 2; grid-row: 3 / span 3; margin-top: 6px; }
   #ground .sun .st { text-align: right; order: -1; }
+  #ground .more { grid-column: 1 / -1; grid-row: 5; }
+  #ground .hours { grid-column: 1 / -1; grid-row: 6; }
 }
 
 /* a finger: rows and switches tall enough to hit */
@@ -848,6 +885,13 @@ body.touch #layers .worked .opt input { width: 18px; height: 18px; }
 body.touch #ground .pick button { min-height: 40px; }
 body.touch #ground .ct { min-height: 40px; margin-top: 0; margin-left: -12px; padding-left: 12px; }
 body.touch #ground .sun button { min-height: 40px; min-width: 44px; margin-top: -6px; }
+body.touch #ground .more { min-height: 40px; padding: 0; }
+body.touch #ground .play { width: 40px; height: 40px; }
+body.touch #ground .when input { height: 40px; width: 150px; }
+body.touch #ground .track input { height: 40px; }
+body.touch #ground .track input::-webkit-slider-runnable-track { height: 40px; }
+body.touch #ground .track input::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: 9px; }
+body.touch #ground .track::before, body.touch #ground .track .day { top: 17px; }
 
 /* ---- a card */
 body.touch #card :is(.acts, footer, .pad, .vol) button { min-height: 40px; padding: 0 14px; font-size: 12.5px; }

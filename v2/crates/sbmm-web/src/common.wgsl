@@ -24,6 +24,15 @@ struct Globals {
     sun_proj: mat4x4<f32>, // the ground as the sun sees it: what a thing that stands casts through
     turn: vec4<f32>,  // the cut's own frame: xy = its x axis (a unit vector; 1, 0 when it lies with the grid), zw = the point its rectangle is counted from, relative to the pack origin
     mir: vec4<f32>,   // where the map of what water mirrors lies (light.wgsl): xy = its corner relative to the pack origin; zw = 1 / its size in feet (0 = water mirrors the sky alone)
+    // the light of the hour (sbmm-core/src/air.rs)
+    heaven: vec4<f32>,  // xyz = towards the sun in the sky (under the horizon once it has set; `sun` never sinks so far); w = how much of the sky and its light is the hour's own, 0 as photographed
+    zenith: vec4<f32>,  // rgb = the sky overhead; w = how much of a fair day's cloud is in it
+    horizon: vec4<f32>, // rgb = the sky along the horizon, away from the sun; w = how much of the sky is under one layer of cloud
+    glow: vec4<f32>,    // rgb = the sky along the horizon, under the sun; w = how much light a cloud's shadow takes off the ground
+    beam: vec4<f32>,    // rgb = what the light straight from the sun is multiplied by (1 as photographed); w = how strong the pink over the horizon opposite a low sun is
+    shade: vec4<f32>,   // rgb = and what the light of the sky is; w = how much of the stars is seen
+    mist: vec4<f32>,    // x = how much a foot of the mist on the low ground hides, 0 = there is none; y = the level it lies on, feet, and z = 1 / the feet over it in which it thins, both as tall as the view draws them
+    rain: vec4<f32>,    // x = the share of the drops there could be that fall, 0 = it does not rain; y = the clock they fall by; z = how wet the ground is; w = how much of them this view shows
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -38,21 +47,113 @@ fn in_cut(xy: vec2<f32>) -> bool {
     return G.cut2.y > 0.5 && l.x > G.cut.x && l.y > G.cut.y && l.x < G.cut.z && l.y < G.cut.w;
 }
 
-// the colour of the air at the horizon: what distance fades into
-fn haze() -> vec3<f32> {
+// The light at a place, tinted by the hour: `direct` is the share of it that comes straight from the
+// sun, which is warm when the sun is low; the rest comes off the sky, and is cool. White as photographed.
+fn hue(direct: f32) -> vec3<f32> {
+    if (G.heaven.w <= 0.0) { return vec3<f32>(1.0); }
+    return mix(G.shade.rgb, G.beam.rgb, clamp(direct, 0.0, 1.0));
+}
+
+// THE SKY AS PHOTOGRAPHED: the air at its horizon, and the whole of it along a direction
+fn haze0() -> vec3<f32> {
     let day = clamp(G.sun.z * 3.0 + 0.2, 0.0, 1.0);
     let warm = clamp(G.sun.z * 2.5, 0.0, 1.0);
     return mix(vec3<f32>(0.78, 0.52, 0.36), vec3<f32>(0.60, 0.73, 0.86), warm) * (0.25 + 0.75 * day);
 }
-
-// the sky along a direction (unit vector, z up)
-fn sky(d: vec3<f32>) -> vec3<f32> {
+fn sky0(d: vec3<f32>) -> vec3<f32> {
     let day = clamp(G.sun.z * 3.0 + 0.2, 0.0, 1.0);
     let zenith = vec3<f32>(0.09, 0.22, 0.52) * day;
-    var c = mix(haze(), zenith, pow(clamp(d.z, 0.0, 1.0), 0.5));
+    var c = mix(haze0(), zenith, pow(clamp(d.z, 0.0, 1.0), 0.5));
     let s = max(dot(d, G.sun.xyz), 0.0);
     c += vec3<f32>(1.0, 0.90, 0.74) * (pow(s, 700.0) * 5.0 + pow(s, 14.0) * 0.16);
-    // below the horizon the haze thins into the dark beyond the survey
+    return c;
+}
+
+// how nearly a direction is the sun's, by the compass alone: 1 under it, 0 opposite
+fn sunward(d: vec2<f32>) -> f32 {
+    let a = dot(d, d) * dot(G.heaven.xy, G.heaven.xy);
+    return 0.5 + 0.5 * dot(d, G.heaven.xy) * inverseSqrt(max(a, 1e-9));
+}
+
+// the horizon's colour the way `d` looks: the glow of a low sun is on its own side of the sky
+fn rim(d: vec2<f32>) -> vec3<f32> {
+    let t = sunward(d);
+    return mix(G.horizon.rgb, G.glow.rgb, t * t * t);
+}
+
+// the colour of the air: what distance fades into
+fn haze() -> vec3<f32> {
+    if (G.heaven.w <= 0.0) { return haze0(); }
+    return mix(haze0(), mix(G.horizon.rgb, G.glow.rgb, 0.2), G.heaven.w);
+}
+// and into which of its colours a place does, which is the horizon's behind it
+fn haze_to(world: vec3<f32>) -> vec3<f32> {
+    if (G.heaven.w <= 0.0) { return haze0(); }
+    return mix(haze0(), rim(world.xy - G.eye.xy) * 0.94, G.heaven.w);
+}
+
+// How much of a place is lost in the air: haze builds over the `far` feet of the way that lie BEYOND the target, so
+// a plan view has none; and at first light there is mist on the low ground, thick at the water and gone a little way up
+fn veil(world: vec3<f32>, far: f32) -> f32 {
+    let air = (1.0 - exp(-far * G.fog.x)) * 0.85;
+    if (G.mist.x <= 0.0) { return air; }
+    // (the mist along the way: its thickness at the lower end, over the part of the way that is as low as that)
+    let over = max((G.eye.z - world.z) * G.mist.z, 0.01);
+    let thick = G.mist.x * far * exp(-max(world.z - G.mist.y, 0.0) * G.mist.z) * (1.0 - exp(-over)) / over;
+    return 1.0 - (1.0 - air) * (0.12 + 0.88 * exp(-thick));
+}
+
+// brightness past what a screen has is let up to it gradually, so that a glow has a colour to its middle
+fn soft(c: vec3<f32>) -> vec3<f32> {
+    let over = max(c - vec3<f32>(0.75), vec3<f32>(0.0));
+    return min(c, vec3<f32>(0.75)) + 0.25 * (vec3<f32>(1.0) - exp(-over * 4.0));
+}
+
+fn star(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let q = fract(i * vec2<f32>(0.1031, 0.1130) + 0.37);
+    let h = q + dot(q, q.yx + 33.33);
+    let r = fract((h.x + h.y) * h.yx);
+    let at = i + 0.25 + 0.5 * r;
+    return step(0.965, fract((h.x + h.y) * 7.7)) * (1.0 - smoothstep(0.03, 0.12, length(p - at))) * (0.3 + 0.7 * r.x);
+}
+
+// THE SKY OF THE HOUR, without its clouds: deep overhead and pale at the horizon, the band of
+// light a low sun lays along its own side, the pink opposite, the sun with the glow round it
+fn sky1(d: vec3<f32>) -> vec3<f32> {
+    let up = max(d.z, 0.0);
+    let t = sunward(d.xy);
+    var c = mix(G.horizon.rgb, G.zenith.rgb, pow(up, 0.52));
+    c += (G.glow.rgb - G.horizon.rgb) * (t * t * t * exp(-up * 8.5));
+    if (G.beam.w > 0.0) {
+        let b = (up - 0.15) * 9.0;
+        c += vec3<f32>(0.095, 0.034, 0.040) * (G.beam.w * (1.0 - t) * (1.0 - t) * exp(-b * b));
+    }
+    // how far off the sun's middle this looks, in radians (a chord: near nothing, an angle's cosine has no digits left)
+    let a = length(d - G.heaven.xyz);
+    let high = smoothstep(-0.02, 0.38, G.heaven.z);
+    let ray = mix(vec3<f32>(1.0, 0.58, 0.26), vec3<f32>(1.0, 0.95, 0.86), high);
+    let shown = smoothstep(-0.10, 0.02, G.heaven.z) * (1.0 - 0.96 * G.horizon.w);
+    c += ray * (shown * (exp(-a * 26.0) * 0.55 + exp(-a * 5.5) * mix(0.20, 0.13, high)));
+    c = soft(max(c, vec3<f32>(0.0)));
+    let limb = clamp(a / 0.0098, 0.0, 1.0);
+    let disc = (1.0 - smoothstep(0.0088, 0.0104, a)) * step(0.0, d.z) * shown;
+    c = mix(c, mix(vec3<f32>(1.0, 0.99, 0.94), ray, limb * limb * 0.55 + 0.25 * (1.0 - high)), disc);
+    if (G.shade.w > 0.0 && d.z > 0.02) {
+        c += vec3<f32>(0.85, 0.92, 1.0) * (star(d.xy / (1.0 + d.z) * 130.0) * G.shade.w * smoothstep(0.02, 0.25, d.z));
+    }
+    return c;
+}
+
+// the sky along a direction (unit vector, z up), without its clouds: `sky()` is this with them (clouds.wgsl)
+fn clear_sky(d: vec3<f32>) -> vec3<f32> {
+    if (G.heaven.w <= 0.0) { return sky0(d); }
+    if (G.heaven.w >= 1.0) { return sky1(d); }
+    return mix(sky0(d), sky1(d), G.heaven.w);
+}
+
+// below the horizon the haze thins into the dark beyond the survey
+fn beyond(c: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     let down = clamp(-d.z * 5.0, 0.0, 1.0);
     return mix(c, DEEP, down * down * (3.0 - 2.0 * down));
 }

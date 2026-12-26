@@ -80,13 +80,13 @@ fn fs(i: TOut) -> TFrag {
     let bare = max(working, select(0.0, smoothstep(0.0, 0.6, P.tint.w), P.how.z > 0.5));
     // (built and finished it is shown seeded: grass, in patches, thin where it is steep)
     let sown = mix(vec3<f32>(0.095, 0.130, 0.040), vec3<f32>(0.185, 0.175, 0.075), clamp(0.45 + 0.4 * lumps + 0.12 * track + 1.6 * (1.0 - normalize(i.n).z), 0.0, 1.0));
-    var col = mix(select(P.tint.rgb, sown, P.how.z > 0.5), fill, bare) * clamp(now, 0.2, 1.4);
+    var col = mix(select(P.tint.rgb, sown, P.how.z > 0.5), fill, bare) * clamp(now, 0.2, 1.4) * hue(1.0 - amb * mix(1.0, stands.y, G.full.w) * under / max(now, 0.001));
     if (P.how.y > 0.5 && bare < 0.5) {
         // a colour that means a value takes the relief lightly, as the ground's does
         col = mix(col, i.worn.rgb * mix(1.0, clamp(now, 0.42, 1.28), 0.5), i.worn.a);
     }
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: TFrag;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(-dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);

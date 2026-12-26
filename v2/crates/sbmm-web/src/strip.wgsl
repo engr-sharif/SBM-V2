@@ -39,7 +39,7 @@ fn fs(i: WOut) -> WFrag {
     // the drawing is paper: it is not lit, only hazed with distance like everything else
     var col = pow(c.rgb, vec3<f32>(2.2));
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: WFrag;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(0.0);
