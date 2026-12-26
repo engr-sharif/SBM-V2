@@ -29,6 +29,7 @@ import { calCsv, calTable, compareChart, compareCsv, nextPinName, pinOf, pinSess
 
 import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
 import { typingIn } from "./typing.ts";
+import { attachMade, keptWords } from "./made.ts";
 import { attachDatasets, type Datasets } from "./dataset.ts";
 import { exportRow } from "./layerout.ts";
 import { attachContours, type Contours } from "./contours.ts";
@@ -112,11 +113,6 @@ const WORK = "mywork/features";
 /** A class as its legend says it: a kind the network's builder keys by its drafting abbreviation is said in words. */
 const CLASS_WORDS: Record<string, string> = { fes: "flared end section", grate: "grate inlet" };
 const classSaid = (name: string): string => CLASS_WORDS[name] ?? name;
-
-/** What a made feature's row in the list says beside its name: what it measures. The engine's `text` is the label
- *  drawn on the view, which for a point, a run or a fence leads with the name the row already says. */
-export const besideName = (m: { name: string; text: string }): string =>
-  m.text === m.name ? "" : m.text.startsWith(`${m.name} · `) ? m.text.slice(m.name.length + 3) : m.text;
 
 /** A fact the engine gives no name continues the one above it on a card; as a column of a table it is named for what
  *  it holds: an area's second line is its square feet, a run's is the pipes it went through. */
@@ -261,6 +257,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     };
     arrive(100);
   };
+
+  // what has been made, as a tree to manage (made.ts): a row goes to its feature and opens its card
+  const madeList = attachMade(engine, tools, kick, {
+    open: i => { const m = tools.made()[i]; if (!m) return; if (engine.fly_to_layer(WORK, i)) kick(); void show([{ layer: WORK, label: "Measurements", feature: i, name: m.name, px: 0, inside: false, props: null }]); },
+    shut: () => { card.hidden = true; },
+  });
 
   /** Whether the classes have been put as they were left (once, when the layers are first known). */
   let classesBack = false;
@@ -418,19 +420,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           if (l.id === WORK) {
             const made = tools.made();
             if (!made.length) sec.append(el("p", "hint", "Nothing yet: measure with Distance, Area or Point."));
-            const list = el("ul", "made");
-            made.forEach((m, i) => {
-              const li = el("li");
-              li.append(el("span", "", m.name), el("em", "", besideName(m)));
-              const x = el("button", "", "×");
-              x.title = `Delete ${m.name}`;
-              x.onclick = e => { e.stopPropagation(); tools.remove(m.id); };
-              li.append(x);
-              li.onclick = () => { if (engine.fly_to_layer(WORK, i)) kick(); void show([{ layer: WORK, label: l.label, feature: i, name: m.name, px: 0, inside: false, props: null }]); };
-              list.append(li);
-            });
             if (made.length) {
-              sec.append(list);
+              sec.append(madeList.render(l));
               // out of the app: the same features, for a GIS, for CAD's neighbours, for a spreadsheet
               const out = el("div", "out");
               out.append(el("span", "", "Export"));
@@ -1302,7 +1293,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.replaceChildren();
     const head = el("header");
     const made = f.layer === WORK ? tools.made()[f.feature] : undefined;
-    head.append(el("b", "", made ? made.name : f.name || f.label), el("span", "", made ? made.kind : f.label));
+    head.append(el("b", "", made ? made.name : f.name || f.label), el("span", "", made ? keptWords(made) : f.label));
     const go = el("button", "go", "Zoom to");
     go.onclick = () => {
       // (a tree has no outline to frame: the view goes to where it stands)

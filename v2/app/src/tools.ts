@@ -18,6 +18,10 @@ export type Made = {
   /** What is planned on it: a pad on an area, sections along a line. */
   pad?: { z: number; ratio: number; grade_pct: number; grade_dir: number };
   sections?: { interval: number; width: number };
+  /** How it is kept: a colour of its own (`#RRGGBB`; null: its kind's), hidden (kept, and not on the view),
+   *  locked (not reshaped, moved or deleted), the folder it is in (null: loose), and its kind's place among
+   *  the layer's classes. */
+  colour: string | null; hidden: boolean; locked: boolean; folder: string | null; class: number;
 };
 /** A shape the worker read off the ground: what to keep, and what to say of it. */
 type Shape = { pts: [number, number][]; closed: boolean; name: string; said: string; warn: string | null };
@@ -330,6 +334,13 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   };
   const save = () => { try { localStorage.setItem(STORE, engine.work_json()); } catch { /* a full or private store: the work is still on the view */ } };
   const after = () => { save(); buttons(); say(); changed(); kick(); };
+  /** A locked feature refuses, in words: what it is called, and what would have been done to it. False if it is not locked. */
+  const lockedSays = (id: number, to: string): boolean => {
+    const m = (JSON.parse(engine.work()) as Made[]).find(f => f.id === id);
+    if (!m?.locked) return false;
+    toast(`${m.name} is locked: unlock it to ${to}.`, 4000);
+    return true;
+  };
 
   // a file opened ADDS to what is here, as one edit; what this app does not keep yet is said, not dropped in silence
   const open = (text: string, name: string): boolean => {
@@ -622,9 +633,10 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     onMade: () => {},
     active: () => tool !== "" || engine.editing() >= 0,
     editing: () => engine.editing() >= 0,
-    edit(id) { tool = ""; opOf = 0; engine.edit(id); buttons(); say(); kick(); },
+    edit(id) { tool = ""; opOf = 0; if (!engine.edit(id)) lockedSays(id, "change its shape"); buttons(); say(); kick(); },
     op(what, id) {
       if (what === "explode" || what === "join") {
+        if (lockedSays(id, what === "explode" ? "take it apart" : "join it")) return;
         const n = what === "explode" ? engine.work_explode(id) : engine.work_join(id);
         if (what === "explode") toast(n ? `Taken apart into ${n} lines.` : "Nothing to take apart.");
         else toast(n > 1 ? `${n} lines joined into one.` : n === 1 ? "No other line ends where this one does." : "Not a line to join.");
@@ -634,11 +646,11 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
       const ok = engine.op(what, id, NaN);
       tool = ok ? what : "";
       opOf = ok ? id : 0;
-      if (!ok) toast(`That cannot be ${what === "copy" ? "copied" : what === "offset" ? "offset" : what + "d"}.`);
+      if (!ok && !lockedSays(id, `${what} it`)) toast(`That cannot be ${what === "copy" ? "copied" : what === "offset" ? "offset" : what + "d"}.`);
       buttons(); say(); kick();
     },
-    setText(id, words) { if (engine.work_set_text(id, words)) after(); },
-    setDim(id, off) { if (engine.work_set_dim(id, off)) after(); },
+    setText(id, words) { if (engine.work_set_text(id, words)) after(); else lockedSays(id, "change its words"); },
+    setDim(id, off) { if (engine.work_set_dim(id, off)) after(); else lockedSays(id, "move its line"); },
     click(x, y) {
       if (engine.editing() >= 0) return;
       if (tool === RAINDROP) { void drop(x, y); return; }
@@ -662,7 +674,7 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     back() { const took = !!tool && tool !== RAINDROP && tool !== BOUNDARY && engine.tool_back(); if (took) { say(); kick(); } return took; },
     stop() { if (engine.editing() >= 0) { engine.edit(-1); buttons(); say(); kick(); } else if (tool) take(tool); },
     made: () => JSON.parse(engine.work()) as Made[],
-    remove(id) { if (engine.work_remove(id)) after(); },
+    remove(id) { if (engine.work_remove(id)) after(); else lockedSays(id, "delete it"); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },
     session: () => engine.work_session(),
     dropAt: (x, y, opts) => dropAt(x, y, false, opts),

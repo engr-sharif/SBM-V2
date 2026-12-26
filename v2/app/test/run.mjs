@@ -2510,6 +2510,164 @@ for (const mode of modes) {
       check(mode, "the storms side by side: every pond's column is inside the drawer, its highest water over what became of it", lg.cmp.cols >= 10 && lg.cmp.lastRight <= lg.cmp.room && lg.cmp.scroll <= 0 && / ft · /.test(lg.cmp.cell) && lg.left === 0, JSON.stringify(lg.cmp));
     }
 
+    // ---- what has been made is managed where it is listed: a feature's own colour is drawn, a hidden one is not on
+    // the view to be picked, a locked one refuses to be deleted and says so, a folder holds what is put in it and
+    // hides it all at once, a kind is put away as a layer's class is, and Clear all is one undo that brings
+    // everything back as it was kept. (On a view of its own; the store is left empty.)
+    {
+      const mgWas = await S(async () => {
+        const E = SBV2.engine, cam = Array.from(E.camera());
+        const panel = document.getElementById("layers"), shut = panel.hidden;
+        if (shut) document.getElementById("layersBtn").click();
+        E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
+        await SBV2.settled(60000);
+        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
+        const open = group.getAttribute("aria-expanded") === "true";
+        if (!open) group.click();
+        return { cam, shut, open, n: SBV2.tools.made().length, classes: localStorage.getItem("sbv2.classes.v1"), folders: localStorage.getItem("sbv2.made.v1") };
+      });
+      // (a click on the view is sent whole — the press and the release together — so a slow frame between them is not read as a hold)
+      const tap = async (x, y) => { await page.mouse.move(x, y); await Promise.all([page.mouse.down(), page.mouse.up()]); };
+      // three features, each made with its tool: an area, a distance across the foot of the view, a point
+      await page.keyboard.press("a");
+      for (const q of [[600, 380], [780, 380], [780, 520], [600, 520]]) await tap(...q);
+      await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+      await page.keyboard.press("d");
+      await tap(600, 620); await tap(780, 620);
+      await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
+      await page.keyboard.press("p");
+      await tap(900, 450); await page.keyboard.press("Escape");
+      const mgIds = await S(() => { const m = SBV2.tools.made(); return { area: m.find(f => f.kind === "area")?.id, line: m.find(f => f.kind === "distance")?.id, point: m.find(f => f.kind === "point")?.id, n: m.length, rows: document.querySelectorAll("#layers .made.tree li[data-id]").length, kinds: [...document.querySelectorAll("#layers .kinds button")].map(b => b.dataset.kind) }; });
+      const row = id => `#layers .made.tree li[data-id="${id}"]`;
+      const kept = () => S(() => SBV2.tools.made().map(m => ({ id: m.id, name: m.name, colour: m.colour, hidden: m.hidden, locked: m.locked, folder: m.folder })));
+      const toastNow = () => S(() => document.getElementById("toast").textContent);
+      // (a row gone to takes the view to its feature: the view is put back where the three were made, and the card away)
+      const home = () => S(async () => { document.getElementById("card").hidden = true; SBV2.engine.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick(); await SBV2.settled(60000); });
+      // which of what was made a click at a pixel would find, by name
+      const hits = (x, y) => S(([x, y]) => JSON.parse(SBV2.engine.pick_features(x, y)).filter(f => f.layer === "mywork/features").map(f => SBV2.tools.made()[f.feature]?.name), [x, y]);
+      // pink on the view: the colour the area is given from its row (nothing of the site is drawn in it)
+      const pink = () => S(() => { const E = SBV2.engine, c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d"); E.redraw(); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 80 && d[i + 1] < 140 && d[i + 2] > 185 && d[i + 2] < 245) n++; return n; });
+      const pink0 = await pink();
+      await page.click(`${row(mgIds.area)} button.dot`);
+      const chips = await S(() => [...document.querySelectorAll("#layers .made.tree .mstrip.pal button")].map(b => b.dataset.colour ?? b.textContent));
+      await page.click(`#layers .made.tree .mstrip.pal button[data-colour="#FF6BD6"]`);
+      await page.waitForTimeout(400);
+      const col = await S(id => ({ kept: SBV2.tools.made().find(m => m.id === id).colour, drawn: JSON.parse(SBV2.engine.work_drawn(id)), strip: !!document.querySelector("#layers .mstrip"), geo: JSON.parse(SBV2.engine.work_export("geojson-6418")).features.find(f => f.properties.tool === "area").properties.colour, dxf: /POLYLINE\r\n8\r\nSBMM-AREA\r\n62\r\n221\r\n/.test(SBV2.engine.work_export("dxf")) }), mgIds.area);
+      const pink1 = await pink();
+      col.undo = await S(() => { const E = SBV2.engine, u = E.work_undo(), r = E.work_redo(); SBV2.tools.touched(); return [u, r]; });
+      check(mode, "a feature is given a colour of its own from its row — eight to choose from, and as drawn — and is drawn in it: one edit, and it goes out in the GeoJSON and as the drawing's colour", mgIds.n - mgWas.n === 3 && mgIds.rows === mgIds.n && mgIds.kinds.join() === "distance,area,point" && chips.length === 9 && chips[0] === "as drawn" && col.kept === "#FF6BD6" && col.drawn.colour === "#FF6BD6" && col.drawn.on && !col.strip && pink1 - pink0 > 300 && col.undo.join() === "colour Area 1,colour Area 1" && col.geo === "#FF6BD6" && col.dxf, JSON.stringify({ ...col, pink0, pink1, chips: chips.length }));
+
+      // hidden: a real click where the line lies opens its card before, and not after; it keeps its place in the list
+      await tap(690, 620);
+      await page.waitForTimeout(300);
+      const seen = await S(() => ({ card: document.querySelector("#card header b")?.textContent, hidden: document.getElementById("card").hidden }));
+      await S(() => { document.getElementById("card").hidden = true; });
+      await page.hover(row(mgIds.line));
+      const quiet = await S(([a, b]) => [a, b].map(s => getComputedStyle(document.querySelector(s + " button.eye")).opacity), [row(mgIds.line), row(mgIds.area)]);
+      await page.click(`${row(mgIds.line)} button.eye`);
+      await page.waitForTimeout(300);
+      await tap(690, 620);
+      await page.waitForTimeout(300);
+      const gone = await S(id => ({ card: document.getElementById("card").hidden ? null : document.querySelector("#card header b")?.textContent, drawn: JSON.parse(SBV2.engine.work_drawn(id)), row: document.querySelector(`#layers .made.tree li[data-id="${id}"]`)?.className, eye: getComputedStyle(document.querySelector(`#layers .made.tree li[data-id="${id}"] button.eye`)).opacity, n: SBV2.tools.made().length, undo: (() => { const u = SBV2.engine.work_undo(), r = SBV2.engine.work_redo(); SBV2.tools.touched(); return [u, r]; })() }), mgIds.line);
+      gone.picked = await hits(690, 620);
+      await S(() => { document.getElementById("card").hidden = true; });
+      check(mode, "a feature hidden from its row's eye is kept, and is not on the view: a click where it lies no longer finds it; the eye is quiet until the pointer is on its row, and stays when it says hidden", seen.card === "Distance 1" && !seen.hidden && quiet[0] > 0.5 && quiet[1] === "0" && gone.card !== "Distance 1" && gone.picked.length === 0 && gone.drawn.on === false && /\bhid\b/.test(gone.row) && gone.eye === "1" && gone.n === mgIds.n && gone.undo.join() === "hide Distance 1,hide Distance 1", JSON.stringify({ seen, quiet, gone }));
+
+      // locked: Delete, with its row chosen, is refused in words; so is the card's Delete; unlocked it is not asked twice
+      await page.hover(row(mgIds.point));
+      await page.click(`${row(mgIds.point)} button.lock`);
+      await page.click(`${row(mgIds.point)} span`);
+      await page.waitForTimeout(300);
+      const lockCard = await S(() => ({ head: document.querySelector("#card header span")?.textContent, can: [...document.querySelectorAll("#card .modify button")].map(b => b.dataset.op), focus: document.activeElement?.className }));
+      await page.keyboard.press("Delete");
+      const refused = await toastNow();
+      await S(() => { [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Edit shape")?.click(); });
+      const refusedEdit = await toastNow();
+      const locked = await S(id => ({ n: SBV2.tools.made().length, locked: SBV2.tools.made().find(m => m.id === id)?.locked, engine: [SBV2.engine.work_remove(id), SBV2.engine.edit(id), SBV2.engine.op("move", id, NaN)] }), mgIds.point);
+      await home();
+      locked.picked = await hits(900, 450);
+      check(mode, "a locked feature is drawn and picked like any other, and refuses to be deleted or reshaped in a sentence that names it; its card offers a copy and no move", /point · locked/.test(lockCard.head) && lockCard.can.join() === "copy,mirror" && /made tree/.test(lockCard.focus) && refused === "Point 1 is locked: unlock it to delete it." && refusedEdit === "Point 1 is locked: unlock it to change its shape." && locked.n === mgIds.n && locked.locked === true && locked.engine.every(x => x === false) && locked.picked.join() === "Point 1", JSON.stringify({ lockCard, refused, refusedEdit, locked }));
+
+      // a folder: two chosen (a click, then Ctrl with a click) are moved into a new one from the bar, and it is named
+      // as it is made; the third is dragged in; the folder's eye hides everything in it
+      await page.click(`${row(mgIds.area)} span`);
+      await page.click(`${row(mgIds.line)} span`, { modifiers: ["Control"] });
+      const bar = await S(() => ({ said: document.querySelector("#layers .mbar b")?.textContent, buttons: [...document.querySelectorAll("#layers .mbar button")].map(b => b.title) }));
+      await page.click("#layers .mbar button.fold");
+      await page.click("#layers .mstrip.fold button.new");
+      await page.keyboard.type("Borrow study"); await page.keyboard.press("Enter");
+      await page.waitForTimeout(300);
+      const two = await S(() => ({ n: document.querySelector('#layers .made.tree li.folder[data-folder="Borrow study"] em.n')?.textContent, in: SBV2.tools.made().filter(m => m.folder === "Borrow study").map(m => m.name), order: [...document.querySelectorAll("#layers .made.tree li[data-key]")].map(li => li.dataset.key) }));
+      await page.dragAndDrop(`${row(mgIds.point)} span`, '#layers .made.tree li.folder[data-folder="Borrow study"] span');
+      await page.waitForTimeout(300);
+      const three = await S(() => ({ n: document.querySelector('#layers .made.tree li.folder[data-folder="Borrow study"] em.n')?.textContent, in: SBV2.tools.made().filter(m => m.folder === "Borrow study").length }));
+      await page.hover('#layers .made.tree li.folder[data-folder="Borrow study"]');
+      await page.click('#layers .made.tree li.folder[data-folder="Borrow study"] button.eye');
+      await page.waitForTimeout(300);
+      await home();
+      const hidPicked = (await hits(690, 380)).concat(await hits(900, 450));
+      const hid = await S(ids => { const E = SBV2.engine, m = SBV2.tools.made(); const out = { hidden: m.map(f => f.hidden), drawn: ids.map(id => JSON.parse(E.work_drawn(id)).on) }; out.undo = E.work_undo(); out.shown = SBV2.tools.made().map(f => f.hidden); out.redo = E.work_redo(); SBV2.tools.touched(); return out; }, [mgIds.area, mgIds.line, mgIds.point]);
+      // (the folder's eye again: all three are shown, the line with them)
+      await page.click('#layers .made.tree li.folder[data-folder="Borrow study"] button.eye');
+      await page.waitForTimeout(300);
+      check(mode, "two chosen are moved into a new folder from the bar and it is named as it is made; a third is dragged in; the folder's eye hides everything in it, one edit said of the folder", bar.said === "2 chosen" && bar.buttons.join() === "Hide them,Lock them,Colour,Move to a folder,Delete these 2,Choose nothing" && two.n === "2" && two.in.join() === "Area 1,Distance 1" && two.order[0] === "f:Borrow study" && three.n === "3" && three.in === 3 && hid.hidden.every(Boolean) && hid.drawn.every(d => d === false) && hidPicked.length === 0 && hid.undo === "hide folder Borrow study" && hid.shown.join() === "false,true,false" && hid.redo === "hide folder Borrow study", JSON.stringify({ bar: bar.said, two, three, hid, hidPicked }));
+
+      // a kind is put away above the list, as a layer's class is: not drawn, not picked, remembered; and brought back
+      const shownBefore = (await hits(690, 380)).concat(await hits(900, 450));
+      await page.click('#layers .kinds button[data-kind="point"]');
+      await page.waitForTimeout(200);
+      const kind = await S(() => ({ away: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "mywork/features").away, pressed: document.querySelector('#layers .kinds button[data-kind="point"]').getAttribute("aria-pressed"), kept: JSON.parse(localStorage.getItem("sbv2.classes.v1") ?? "{}")["mywork/features"]?.away }));
+      kind.picked = (await hits(690, 380)).concat(await hits(900, 450));
+      await page.click('#layers .kinds button[data-kind="point"]');
+      await page.waitForTimeout(200);
+      const kindBack = await S(() => ({ away: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "mywork/features").away.length }));
+      kindBack.picked = await hits(900, 450);
+      check(mode, "a kind of what was made is put away above the list and brought back, as a layer's class is: put away it is not picked, and the other kinds are", shownBefore.join() === "Area 1,Point 1" && kind.away.join() === "2" && kind.picked.join() === "Area 1" && kind.pressed === "false" && kind.kept?.join() === "point" && kindBack.away === 0 && kindBack.picked.join() === "Point 1", JSON.stringify({ shownBefore, kind, kindBack }));
+
+      // the keyboard, with the list in hand: arrows move, F2 names, Space is the eye
+      await page.click(`${row(mgIds.area)} span`);
+      await home();
+      await page.keyboard.press("ArrowDown");
+      const moved = await S(() => ({ cur: document.querySelector("#layers .made.tree li.cur")?.dataset.key, chosen: [...document.querySelectorAll('#layers .made.tree li[data-id][aria-selected="true"]')].map(li => li.dataset.id), cam: Array.from(SBV2.engine.camera()).slice(0, 2) }));
+      await page.keyboard.press("F2");
+      await page.keyboard.type("Toe of slope"); await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await page.waitForTimeout(200);
+      const keyed = await S(id => { const m = SBV2.tools.made().find(f => f.id === id); return { name: m.name, hidden: m.hidden, cam: Array.from(SBV2.engine.camera()).slice(0, 2), focus: document.activeElement?.className }; }, mgIds.line);
+      await page.keyboard.press("Space");
+      check(mode, "with the list in hand the arrows move through it, F2 names the row in place and Space is its eye; the view stays where it is", moved.cur === `m:${mgIds.line}` && moved.chosen.join() === String(mgIds.line) && keyed.name === "Toe of slope" && keyed.hidden === true && Math.hypot(keyed.cam[0] - moved.cam[0], keyed.cam[1] - moved.cam[1]) < 0.01 && /made tree/.test(keyed.focus), JSON.stringify({ moved, keyed }));
+
+      // Clear all asks once, takes everything — the locked with the rest — and one undo brings it all back as it was kept
+      const before = await kept();
+      await page.click("#layers .mfoot button.clear");
+      const asked = await S(() => ({ ask: document.querySelector("#layers .mfoot .ask")?.textContent, n: SBV2.tools.made().length }));
+      await page.click("#layers .mfoot button.yes");
+      await page.waitForTimeout(300);
+      const cleared = await S(() => ({ n: SBV2.tools.made().length, said: document.getElementById("toast").textContent, hint: document.querySelector("#layers .hint")?.textContent ?? "", list: !!document.querySelector("#layers .made.tree") }));
+      await page.click("#undo");
+      await page.waitForTimeout(300);
+      const after = await kept(), undid = await toastNow();
+      const pink2 = await pink();
+      check(mode, "Clear all asks once and takes everything, the locked with the rest; one undo brings all of it back with its colour, its lock and its folder", asked.ask === "Clear all 3 (1 locked)? Undo brings them back." && asked.n === 3 && cleared.n === 0 && cleared.said === "Cleared 3. Undo brings them back." && /Nothing yet/.test(cleared.hint) && !cleared.list && undid === "Undid: clear all 3 features" && JSON.stringify(after) === JSON.stringify(before) && after.find(m => m.id === mgIds.area).colour === "#FF6BD6" && after.find(m => m.id === mgIds.point).locked && after.every(m => m.folder === "Borrow study") && pink2 - pink0 > 300, JSON.stringify({ asked, cleared, undid, after }));
+
+      // the store empty again, and the view, the panel and what the browser keeps as they were
+      const mgEnd = await S(async w => {
+        const E = SBV2.engine;
+        E.work_clear(); SBV2.tools.touched();
+        document.getElementById("card").hidden = true;
+        document.activeElement?.blur?.();
+        if (w.classes === null) localStorage.removeItem("sbv2.classes.v1"); else localStorage.setItem("sbv2.classes.v1", w.classes);
+        if (w.folders === null) localStorage.removeItem("sbv2.made.v1"); else localStorage.setItem("sbv2.made.v1", w.folders);
+        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
+        if (!w.open && group.getAttribute("aria-expanded") === "true") group.click();
+        if (w.shut) document.getElementById("layersBtn").click();
+        E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
+        await SBV2.settled(60000);
+        return { n: SBV2.tools.made().length, tool: E.tool_state() };
+      }, mgWas);
+      check(mode, "what was made to try the list is cleared away", mgEnd.n === 0 && mgEnd.tool === "null", JSON.stringify(mgEnd));
+    }
+
     // ---- a layer's classes, one at a time: a layer of the CAD is found by one of EA's own layer names, and that class
     // is put away, shown alone, given another colour and brought back from the legend; what is put away is not picked
     {

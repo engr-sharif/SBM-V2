@@ -7,6 +7,12 @@
 //! implements: a change that can be made can be unmade and made again, and
 //! there is no other way to change the store.
 //!
+//! How a feature is KEPT is the feature's too: a colour of its own, whether
+//! it is hidden, whether it is locked, and the folder it is in. Each is
+//! changed by an edit like any other (one for however many features it is
+//! changed on), is in the session, and a locked feature refuses — here, so
+//! nothing can go round it — to be reshaped, moved or deleted.
+//!
 //! What a feature MEASURES is not stored. It is worked out from its points
 //! and the ground when it is asked for (`measure`), so a session never carries
 //! a number the ground has since contradicted.
@@ -49,6 +55,56 @@ pub struct Feature {
     /// table's order (a point opened from a CSV).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attrs: Vec<(String, String)>,
+    /// A colour of its own, `#rrggbb`. None: it is drawn as its kind is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    /// Kept, and not on the view: not drawn, not picked, not snapped to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Not to be reshaped, moved or deleted until it is unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// The folder it is kept in. None: it is among the loose ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// A colour as a feature keeps one: `#rrggbb`, in capitals. None for anything
+/// that is not six hex digits after a `#`.
+pub fn colour_of(s: &str) -> Option<String> {
+    let h = s.trim().strip_prefix('#')?;
+    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{}", h.to_ascii_uppercase()))
+}
+
+/// A folder's name as it is kept: one line, without the space round it, sixty
+/// characters at most. None for a name that is nothing.
+pub fn folder_of(s: &str) -> Option<String> {
+    let name: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().chars().take(60).collect();
+    let name = name.trim_end().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// A feature's own colour as the view draws one: `0xRRGGBB`, and never 0 —
+/// which is "no colour of its own" there — so black is the nearest thing to it.
+pub fn tint_of(colour: &str) -> u32 {
+    colour_of(colour).and_then(|c| u32::from_str_radix(&c[1..], 16).ok()).map_or(0, |v| v.max(0x01_01_01))
+}
+
+/// The class a feature is drawn in on the layer of what was made (`Store::layer`).
+pub fn class_of(f: &Feature) -> u16 {
+    if f.fence.is_some() {
+        return 4;
+    }
+    match (f.note.as_deref(), f.kind, &f.flow) {
+        (Some(Note::Dim { .. }), _, _) if f.pts.len() >= 2 => 5,
+        (Some(Note::Text { .. }), _, _) => 6,
+        (Some(Note::Photo { .. }), _, _) => 8,
+        (Some(Note::Ink), Kind::Line, _) => 7,
+        (_, Kind::Point, _) => 2,
+        (_, Kind::Line, Some(_)) => 3,
+        (_, Kind::Line, None) => 0,
+        (_, Kind::Area, _) => 1,
+    }
 }
 
 /// Drafting on the view: a dimension, words, a stroke drawn by hand.
@@ -243,6 +299,48 @@ impl Flow {
     }
 }
 
+/// What is done to a whole folder (`Store::folder`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Folder {
+    Hidden(bool),
+    Locked(bool),
+    Rename(String),
+    Ungroup,
+}
+
+/// One feature by its name, several by how many: "Area 3", "4 features".
+fn some(names: &[&str]) -> String {
+    match names {
+        [one] => one.to_string(),
+        many => format!("{} features", many.len()),
+    }
+}
+
+/// A name as a person sorts one: without regard to case, and a run of digits
+/// as the number it is (Lot 2 before Lot 10).
+fn natural(s: &str) -> Vec<(u8, u64, String)> {
+    let mut out: Vec<(u8, u64, String)> = Vec::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.peek().copied() {
+        if c.is_ascii_digit() {
+            let mut n = 0u64;
+            while let Some(d) = it.peek().and_then(|d| d.to_digit(10)) {
+                n = n.saturating_mul(10).saturating_add(d as u64);
+                it.next();
+            }
+            out.push((0, n, String::new()));
+        } else {
+            let mut t = String::new();
+            while let Some(d) = it.peek().filter(|d| !d.is_ascii_digit()) {
+                t.extend(d.to_lowercase());
+                it.next();
+            }
+            out.push((1, 0, t));
+        }
+    }
+    out
+}
+
 /// One change to the store, as it is remembered: enough to undo it and to do it again.
 #[derive(Clone, Debug, PartialEq)]
 enum Edit {
@@ -332,7 +430,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None, fence: None, note: None, attrs: Vec::new() };
+        let f = Feature { id: self.next, kind, name: if name.is_empty() { self.name_for(kind) } else { name.to_string() }, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts.to_vec() }, flow: None, fence: None, note: None, attrs: Vec::new(), colour: None, hidden: false, locked: false, folder: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -352,7 +450,7 @@ impl Store {
             }
             self.next += 1;
             let name = if name.trim().is_empty() { self.name_for(Kind::Area) } else { name.trim().to_string() };
-            let f = Feature { id: self.next, kind: Kind::Area, name, pts, flow: None, fence: None, note: None, attrs };
+            let f = Feature { id: self.next, kind: Kind::Area, name, pts, flow: None, fence: None, note: None, attrs, colour: None, hidden: false, locked: false, folder: None };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -370,7 +468,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)), fence: None, note: None, attrs: Vec::new() };
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Raindrop") } else { name.to_string() }, pts: pts.to_vec(), flow: Some(Box::new(flow)), fence: None, note: None, attrs: Vec::new(), colour: None, hidden: false, locked: false, folder: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -382,7 +480,7 @@ impl Store {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Fence") } else { name.to_string() }, pts: pts.to_vec(), flow: None, fence: Some(Box::new(fence.sane())), note: None, attrs: Vec::new() };
+        let f = Feature { id: self.next, kind: Kind::Line, name: if name.is_empty() { self.numbered("Fence") } else { name.to_string() }, pts: pts.to_vec(), flow: None, fence: Some(Box::new(fence.sane())), note: None, attrs: Vec::new(), colour: None, hidden: false, locked: false, folder: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -404,8 +502,14 @@ impl Store {
         true
     }
 
+    /// Is the feature locked? (False for one that is not here.)
+    pub fn locked(&self, id: u64) -> bool {
+        self.get(id).is_some_and(|f| f.locked)
+    }
+
+    /// Delete a feature. A locked one stays (false).
     pub fn remove(&mut self, id: u64) -> bool {
-        let Some(i) = self.features.iter().position(|f| f.id == id) else { return false };
+        let Some(i) = self.features.iter().position(|f| f.id == id && !f.locked) else { return false };
         let f = self.features.remove(i);
         self.did(Edit::Remove(f, i));
         true
@@ -413,22 +517,134 @@ impl Store {
 
     /// Remove several features as ONE edit, said in its own words ("delete 3
     /// water routes"): one undo puts them all back where they were. Ids that
-    /// are not here are passed over; answers how many went, and with none
-    /// there is no edit.
+    /// are not here are passed over, and so is a feature that is locked: it
+    /// stays. Answers how many went, and with none there is no edit.
     pub fn remove_many(&mut self, ids: &[u64], word: &str) -> usize {
+        let word = if word.trim().is_empty() { "features" } else { word.trim() };
+        self.take(|f| ids.contains(&f.id) && !f.locked, |n| format!("delete {n} {word}"))
+    }
+
+    /// Clear all: everything goes, the locked with the rest — it is asked for
+    /// by name, and once — as ONE edit, so one undo brings all of it back as
+    /// it was kept. Answers how many went.
+    pub fn clear(&mut self) -> usize {
+        self.take(|_| true, |n| format!("clear all {n} feature{}", if n == 1 { "" } else { "s" }))
+    }
+
+    /// Take out every feature a rule picks, as one edit said in `words` of how many.
+    fn take(&mut self, which: impl Fn(&Feature) -> bool, words: impl FnOnce(usize) -> String) -> usize {
         let mut edits = Vec::new();
         // from the end of the order back, so each remembered place is where it was when the others were still there
-        let mut at: Vec<usize> = self.features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(i, _)| i).collect();
+        let mut at: Vec<usize> = self.features.iter().enumerate().filter(|(_, f)| which(f)).map(|(i, _)| i).collect();
         at.sort_unstable_by(|a, b| b.cmp(a));
         for i in at {
             edits.push(Edit::Remove(self.features.remove(i), i));
         }
         let n = edits.len();
         if n > 0 {
-            let word = if word.trim().is_empty() { "features" } else { word.trim() };
-            self.did(Edit::Named(format!("delete {n} {word}"), edits));
+            self.did(Edit::Named(words(n), edits));
         }
         n
+    }
+
+    // ---- how a feature is kept: its colour, whether it is hidden or locked, its folder
+
+    /// Change how several features are kept, as ONE edit said in its own
+    /// words: `change` is done to each of `ids` that is here, and those it
+    /// left different are the edit — `words` is given their names. Answers
+    /// how many changed; with none there is no edit.
+    fn keep(&mut self, ids: &[u64], change: impl Fn(&mut Feature), words: impl FnOnce(&[&str]) -> String) -> usize {
+        let mut edits = Vec::new();
+        for f in self.features.iter_mut().filter(|f| ids.contains(&f.id)) {
+            let before = f.clone();
+            change(f);
+            if *f != before {
+                edits.push(Edit::Change(before, f.clone()));
+            }
+        }
+        let n = edits.len();
+        if n > 0 {
+            let names: Vec<&str> = edits.iter().map(|e| match e { Edit::Change(_, after) => after.name.as_str(), _ => "" }).collect();
+            let said = words(&names);
+            self.did(Edit::Named(said, edits));
+        }
+        n
+    }
+
+    /// Hide features, or show them again. "hide Area 3", "show 4 features".
+    pub fn set_hidden(&mut self, ids: &[u64], hidden: bool) -> usize {
+        self.keep(ids, |f| f.hidden = hidden, |names| format!("{} {}", if hidden { "hide" } else { "show" }, some(names)))
+    }
+
+    /// Lock features, or unlock them. "lock Area 3", "unlock 4 features".
+    pub fn set_locked(&mut self, ids: &[u64], locked: bool) -> usize {
+        self.keep(ids, |f| f.locked = locked, |names| format!("{} {}", if locked { "lock" } else { "unlock" }, some(names)))
+    }
+
+    /// Give features a colour of their own (`#rrggbb`), or (None) their kind's
+    /// again. "colour Area 3", "colour 3 features as drawn". A colour that is
+    /// not one changes nothing.
+    pub fn set_colour(&mut self, ids: &[u64], colour: Option<&str>) -> usize {
+        let to = match colour {
+            Some(c) => match colour_of(c) {
+                Some(c) => Some(c),
+                None => return 0,
+            },
+            None => None,
+        };
+        let own = to.is_some();
+        self.keep(ids, |f| f.colour = to.clone(), |names| format!("colour {}{}", some(names), if own { "" } else { " as drawn" }))
+    }
+
+    /// Put features in a folder (it is there once something is in it), or
+    /// (None) take them out of theirs. "move Area 3 to Borrow study", "move 3
+    /// to Borrow study", "move Area 3 out of Borrow study".
+    pub fn set_folder(&mut self, ids: &[u64], folder: Option<&str>) -> usize {
+        let to = folder.and_then(folder_of);
+        if folder.is_some() && to.is_none() {
+            return 0;
+        }
+        // where one that is taken out was, for the words
+        let from = ids.iter().find_map(|id| self.get(*id)?.folder.clone());
+        self.keep(ids, |f| f.folder = to.clone(), |names| match (&to, names) {
+            (Some(t), [one]) => format!("move {one} to {t}"),
+            (Some(t), many) => format!("move {} to {t}", many.len()),
+            (None, [one]) => format!("move {one} out of {}", from.as_deref().unwrap_or("its folder")),
+            (None, many) => format!("move {} out of their folders", many.len()),
+        })
+    }
+
+    /// The folders, by name (as a person would sort them: Lot 2 before Lot 10),
+    /// each with the ids of what is in it, in the store's order.
+    pub fn folders(&self) -> Vec<(String, Vec<u64>)> {
+        let mut out: Vec<(String, Vec<u64>)> = Vec::new();
+        for f in &self.features {
+            let Some(name) = &f.folder else { continue };
+            match out.iter_mut().find(|o| &o.0 == name) {
+                Some(o) => o.1.push(f.id),
+                None => out.push((name.clone(), vec![f.id])),
+            }
+        }
+        out.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// Do one thing to a whole folder, as ONE edit said of the folder: hide
+    /// or show what is in it, lock or unlock it, call it something else
+    /// (`Rename`; a name another folder has puts the two together), or take
+    /// the folder away and leave what was in it loose (`Ungroup`). Answers how
+    /// many features changed; a folder that is not there changes nothing.
+    pub fn folder(&mut self, name: &str, to: Folder) -> usize {
+        let ids: Vec<u64> = self.features.iter().filter(|f| f.folder.as_deref() == Some(name)).map(|f| f.id).collect();
+        match to {
+            Folder::Hidden(on) => self.keep(&ids, |f| f.hidden = on, |_| format!("{} folder {name}", if on { "hide" } else { "show" })),
+            Folder::Locked(on) => self.keep(&ids, |f| f.locked = on, |_| format!("{} folder {name}", if on { "lock" } else { "unlock" })),
+            Folder::Rename(new) => match folder_of(&new) {
+                Some(new) => self.keep(&ids, |f| f.folder = Some(new.clone()), |_| format!("rename folder {name} to {new}")),
+                None => 0,
+            },
+            Folder::Ungroup => self.keep(&ids, |f| f.folder = None, |_| format!("ungroup {name}")),
+        }
     }
 
     pub fn rename(&mut self, id: u64, name: &str) -> bool {
@@ -451,8 +667,8 @@ impl Store {
             Kind::Line => 2,
             Kind::Area => 3,
         };
-        // a run is what a trace found: it is not reshaped by hand
-        if f.flow.is_some() || pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) || f.pts == pts {
+        // a run is what a trace found: it is not reshaped by hand; nor is anything locked
+        if f.flow.is_some() || f.locked || pts.len() < need || pts.iter().flatten().any(|v| !v.is_finite()) || f.pts == pts {
             return false;
         }
         let before = f.clone();
@@ -487,7 +703,7 @@ impl Store {
             (Note::Text { text, .. }, true) => text.trim().to_string(),
             _ => self.numbered(word),
         };
-        let f = Feature { id: self.next, kind, name, pts, flow: None, fence: None, note: Some(Box::new(note)), attrs: Vec::new() };
+        let f = Feature { id: self.next, kind, name, pts, flow: None, fence: None, note: Some(Box::new(note)), attrs: Vec::new(), colour: None, hidden: false, locked: false, folder: None };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -497,7 +713,7 @@ impl Store {
     pub fn set_note(&mut self, id: u64, note: Note) -> bool {
         let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
         let same_kind = matches!((f.note.as_deref(), &note), (Some(Note::Dim { .. }), Note::Dim { off }) if off.is_finite()) || matches!((f.note.as_deref(), &note), (Some(Note::Text { .. }), Note::Text { text, size_ft }) if !text.trim().is_empty() && size_ft.is_finite());
-        if !same_kind || f.note.as_deref() == Some(&note) {
+        if !same_kind || f.locked || f.note.as_deref() == Some(&note) {
             return false;
         }
         let before = f.clone();
@@ -537,11 +753,12 @@ impl Store {
     }
 
     /// Move every point of a feature by a rule (a shift, a turn). One edit.
-    /// A raindrop's run is where the water went: it is not moved.
+    /// A raindrop's run is where the water went: it is not moved. Nor is a
+    /// feature that is locked.
     pub fn transform(&mut self, id: u64, to: impl Fn([f64; 2]) -> [f64; 2]) -> bool {
         let Some(f) = self.features.iter_mut().find(|f| f.id == id) else { return false };
         let pts: Vec<[f64; 2]> = f.pts.iter().map(|p| to(*p)).collect();
-        if f.flow.is_some() || pts == f.pts || pts.iter().flatten().any(|v| !v.is_finite()) {
+        if f.flow.is_some() || f.locked || pts == f.pts || pts.iter().flatten().any(|v| !v.is_finite()) {
             return false;
         }
         let before = f.clone();
@@ -554,14 +771,16 @@ impl Store {
     /// A copy of a feature with other points, named for what made it ("Area 2
     /// · mirrored"). It is the same kind of thing — a fence's copy is a fence,
     /// a dimension's a dimension — but for a raindrop's run, whose copy is a
-    /// plain line: nothing traced it. One edit.
+    /// plain line: nothing traced it. It is kept as the one it was made from
+    /// is — in its colour, in its folder — but neither locked nor hidden: it
+    /// is new, and is there to be put somewhere. One edit.
     pub fn copy_as(&mut self, id: u64, pts: &[[f64; 2]], how: &str) -> Option<u64> {
         let from = self.get(id)?.clone();
         if pts.len() < fewest(from.kind) || pts.iter().flatten().any(|v| !v.is_finite()) {
             return None;
         }
         self.next += 1;
-        let f = Feature { id: self.next, kind: from.kind, name: format!("{} · {how}", from.name), pts: pts.to_vec(), flow: None, fence: from.fence, note: from.note, attrs: from.attrs };
+        let f = Feature { id: self.next, kind: from.kind, name: format!("{} · {how}", from.name), pts: pts.to_vec(), flow: None, fence: from.fence, note: from.note, attrs: from.attrs, colour: from.colour, hidden: false, locked: false, folder: from.folder };
         self.features.push(f.clone());
         self.did(Edit::Add(f, self.features.len() - 1));
         Some(self.next)
@@ -578,7 +797,7 @@ impl Store {
     pub fn explode(&mut self, id: u64) -> usize {
         let Some(i) = self.features.iter().position(|f| f.id == id) else { return 0 };
         let f = self.features[i].clone();
-        if !(f.kind == Kind::Area || Self::plain_line(&f)) {
+        if f.locked || !(f.kind == Kind::Area || Self::plain_line(&f)) {
             return 0;
         }
         let edges = crate::draft::explode(&f.pts, f.kind == Kind::Area);
@@ -588,7 +807,7 @@ impl Store {
         let mut edits = vec![Edit::Remove(self.features.remove(i), i)];
         for (k, e) in edges.iter().enumerate() {
             self.next += 1;
-            let part = Feature { id: self.next, kind: Kind::Line, name: format!("{} · {}", f.name, k + 1), pts: e.to_vec(), flow: None, fence: None, note: f.note.clone().filter(|n| **n == Note::Ink), attrs: Vec::new() };
+            let part = Feature { id: self.next, kind: Kind::Line, name: format!("{} · {}", f.name, k + 1), pts: e.to_vec(), flow: None, fence: None, note: f.note.clone().filter(|n| **n == Note::Ink), attrs: Vec::new(), colour: f.colour.clone(), hidden: false, locked: false, folder: f.folder.clone() };
             self.features.insert(i + k, part.clone());
             edits.push(Edit::Add(part, i + k));
         }
@@ -601,10 +820,10 @@ impl Store {
     /// its place, and the others are gone. One edit; answers how many lines
     /// went into it (1: nothing met it, and nothing changed).
     pub fn join(&mut self, id: u64, tol: f64) -> usize {
-        let Some(me) = self.features.iter().position(|f| f.id == id).filter(|i| Self::plain_line(&self.features[*i])) else { return 0 };
-        // itself first, then every other plain line, in the store's order
+        let Some(me) = self.features.iter().position(|f| f.id == id).filter(|i| Self::plain_line(&self.features[*i]) && !self.features[*i].locked) else { return 0 };
+        // itself first, then every other plain line, in the store's order (a locked line is not taken into another)
         let mut order = vec![me];
-        order.extend((0..self.features.len()).filter(|k| *k != me && Self::plain_line(&self.features[*k])));
+        order.extend((0..self.features.len()).filter(|k| *k != me && Self::plain_line(&self.features[*k]) && !self.features[*k].locked));
         let lines: Vec<Vec<[f64; 2]>> = order.iter().map(|k| self.features[*k].pts.clone()).collect();
         let (pts, used) = crate::draft::join(&lines, tol);
         if used.len() < 2 {
@@ -691,7 +910,9 @@ impl Store {
     /// a dimension, words are words, a redline is a stroke, a design pad is
     /// its footprint with the pad planned on it, sections are their line with
     /// their spacing, and a photograph is its place with its picture; what
-    /// this app does not keep is left, and counted.
+    /// this app does not keep is left, and counted. How each was kept comes
+    /// with it: its own colour, hidden, locked, its folder (the current app's
+    /// `style.color`, `visible`, `locked` and `group`).
     pub fn open(&mut self, json: &str) -> Result<Opened, String> {
         let v: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("not a session file: {e}"))?;
         let list = match &v {
@@ -712,10 +933,17 @@ impl Store {
             } else {
                 tem_pin_of_v1(f)
             };
+            // how it was kept: its own colour, hidden, locked, its folder
+            let mut kept: (Option<String>, bool, bool, Option<String>) = if f.get("kind").is_some() {
+                (None, false, false, None)
+            } else {
+                (f["style"]["color"].as_str().and_then(colour_of), f["visible"].as_bool() == Some(false), f["locked"].as_bool() == Some(true), f["group"].as_str().and_then(folder_of))
+            };
             // this app's own feature, or the current app's
             let read: Option<(Kind, String, Vec<[f64; 2]>, Option<Box<Flow>>, Option<Box<Fence>>, Option<Box<Note>>)> = if f.get("kind").is_some() {
                 serde_json::from_value::<Feature>(f.clone()).ok().map(|f| {
                     attrs = f.attrs;
+                    kept = (f.colour.as_deref().and_then(colour_of), f.hidden, f.locked, f.folder.as_deref().and_then(folder_of));
                     (f.kind, f.name, f.pts, f.flow, f.fence.map(|x| Box::new(x.sane())), f.note)
                 })
             } else {
@@ -786,7 +1014,7 @@ impl Store {
                     _ => self.name_for(kind),
                 }
             };
-            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { pts[..1].to_vec() } else { pts }, flow, fence, note, attrs, colour: kept.0, hidden: kept.1, locked: kept.2, folder: kept.3 };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -838,7 +1066,7 @@ impl Store {
                 (Some(Note::Ink), None) => self.numbered("Redline"),
                 (_, None) => self.name_for(kind),
             };
-            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { it.pts[..1].to_vec() } else { it.pts }, flow: None, fence: None, note: note.map(Box::new), attrs: Vec::new() };
+            let f = Feature { id: self.next, kind, name, pts: if kind == Kind::Point { it.pts[..1].to_vec() } else { it.pts }, flow: None, fence: None, note: note.map(Box::new), attrs: Vec::new(), colour: None, hidden: false, locked: false, folder: None };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -886,7 +1114,7 @@ impl Store {
             self.next += 1;
             let name = if p.id.trim().is_empty() { format!("{} {}", if stem.is_empty() { "Point" } else { stem }, k + 1) } else { p.id.trim().to_string() };
             let attrs = p.attrs.into_iter().map(|(k, v)| (k, match v { Attr::Num(n) => format!("{n}"), Attr::Text(t) => t })).collect();
-            let f = Feature { id: self.next, kind: Kind::Point, name, pts: vec![[p.x, p.y]], flow: None, fence: None, note: None, attrs };
+            let f = Feature { id: self.next, kind: Kind::Point, name, pts: vec![[p.x, p.y]], flow: None, fence: None, note: None, attrs, colour: None, hidden: false, locked: false, folder: None };
             self.features.push(f.clone());
             edits.push(Edit::Add(f, self.features.len() - 1));
         }
@@ -911,6 +1139,11 @@ impl Store {
         self.own = owns.into_iter().filter(|o| o.count() > 0).collect();
         let ok = |f: &Feature| !f.pts.is_empty() && f.pts.iter().flatten().all(|v| v.is_finite()) && (f.kind != Kind::Line || f.pts.len() >= 2) && (f.kind != Kind::Area || f.pts.len() >= 3);
         self.features = features.into_iter().filter(ok).collect();
+        // a colour that is not one is no colour, and a folder with no name is no folder
+        for f in &mut self.features {
+            f.colour = f.colour.as_deref().and_then(colour_of);
+            f.folder = f.folder.as_deref().and_then(folder_of);
+        }
         // ids are unique whatever the file said
         let mut seen = std::collections::HashSet::new();
         let mut next = self.features.iter().map(|f| f.id).chain(self.own.iter().flat_map(|o| [o.id, o.rev])).max().unwrap_or(0);
@@ -936,62 +1169,68 @@ impl Store {
     /// 2 point, 3 a raindrop's run over the ground, 4 a fence's line, 5 a
     /// dimension, 6 words, 7 a stroke drawn by hand, 8 a photograph; a feature's place in the
     /// layer is its place in the store. `label` gives what is written beside each.
+    /// A hidden feature keeps its place and has nothing on the view (so it is
+    /// not drawn, named, picked or snapped to); one with a colour of its own
+    /// carries it (`vector::Feature::tint`).
     pub fn layer(&self, label: impl Fn(&Feature) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
         for f in &self.features {
-            let text = label(f);
-            if f.fence.is_some() {
-                l.push_line(4, &text, &[&f.pts]);
-                continue;
+            let n = l.features.len();
+            if !f.hidden {
+                Self::lay(&mut l, f, &label(f));
             }
-            match f.note.as_deref() {
-                // a dimension: its line stood off, its witness lines and its ticks, as one feature
-                Some(Note::Dim { off }) if f.pts.len() >= 2 => {
-                    let parts = crate::draft::dimension(f.pts[0], f.pts[1], *off, dim_tick(f.pts[0], f.pts[1]));
-                    if !parts.is_empty() {
-                        let runs: Vec<&[[f64; 2]]> = parts.iter().map(|p| &p[..]).collect();
-                        l.push_line(5, &text, &runs);
-                        continue;
-                    }
-                }
-                Some(Note::Text { .. }) => {
-                    l.push_point(6, &text, f.pts[0]);
-                    continue;
-                }
-                Some(Note::Photo { .. }) => {
-                    l.push_point(8, &text, f.pts[0]);
-                    continue;
-                }
-                Some(Note::Ink) if f.kind == Kind::Line => {
-                    l.push_line(7, &text, &[&f.pts]);
-                    continue;
-                }
-                _ => {}
-            }
-            match (f.kind, &f.flow) {
-                (Kind::Point, _) => l.push_point(2, &text, f.pts[0]),
-                (Kind::Line, Some(flow)) => {
-                    // (a run that is all pipe has no stretch of ground: its points keep its place)
-                    let mut runs = flow.stretches(&f.pts);
-                    if runs.is_empty() {
-                        runs.push(&f.pts);
-                    }
-                    l.push_line(3, &text, &runs);
-                }
-                (Kind::Line, None) => l.push_line(0, &text, &[&f.pts]),
-                (Kind::Area, _) => l.push_polygon(1, &text, &[(&f.pts, false)]),
+            match l.features.get_mut(n) {
+                Some(x) => x.tint = f.colour.as_deref().map_or(0, tint_of),
+                // hidden — or nothing of it could be drawn: the features after it keep their numbers
+                None => l.push_absent(),
             }
         }
         l
     }
 
+    /// One feature, laid into the layer in its class (`class_of`).
+    fn lay(l: &mut VectorLayer, f: &Feature, text: &str) {
+        let class = class_of(f);
+        match class {
+            // a dimension: its line stood off, its witness lines and its ticks, as one feature
+            5 => {
+                let off = match f.note.as_deref() {
+                    Some(Note::Dim { off }) => *off,
+                    _ => 0.0,
+                };
+                let parts = crate::draft::dimension(f.pts[0], f.pts[1], off, dim_tick(f.pts[0], f.pts[1]));
+                let runs: Vec<&[[f64; 2]]> = parts.iter().map(|p| &p[..]).collect();
+                // (one whose two points are the same place has no line to stand off: it is the line itself)
+                if runs.is_empty() { l.push_line(0, text, &[&f.pts]) } else { l.push_line(5, text, &runs) }
+            }
+            2 | 6 | 8 => l.push_point(class, text, f.pts[0]),
+            3 => {
+                // (a run that is all pipe has no stretch of ground: its points keep its place)
+                let mut runs = f.flow.as_ref().map(|flow| flow.stretches(&f.pts)).unwrap_or_default();
+                if runs.is_empty() {
+                    runs.push(&f.pts);
+                }
+                l.push_line(3, text, &runs);
+            }
+            1 => l.push_polygon(1, text, &[(&f.pts, false)]),
+            _ => l.push_line(class, text, &[&f.pts]),
+        }
+    }
+
     /// What the runs have beside their lines, as a second layer: classes 0 a
     /// pipe the water goes through, 1 a pond it fills, 4 the ground a fence
     /// takes its borings from (3 is the engine's own: a way out), 2 where the drop set
-    /// down. `pipe` and `pond` give what is written on each.
+    /// down. `pipe` and `pond` give what is written on each. A hidden feature
+    /// has nothing here either.
     pub fn water(&self, pipe: impl Fn(&Leg) -> String, pond: impl Fn(&Pond) -> String) -> VectorLayer {
+        self.water_of(|_| true, pipe, pond)
+    }
+
+    /// The same, of the features `shown` says are on the view (a kind that
+    /// has been put away takes what stands beside it with it).
+    pub fn water_of(&self, shown: impl Fn(&Feature) -> bool, pipe: impl Fn(&Leg) -> String, pond: impl Fn(&Pond) -> String) -> VectorLayer {
         let mut l = VectorLayer::default();
-        for f in &self.features {
+        for f in self.features.iter().filter(|f| !f.hidden && shown(f)) {
             // the ground a fence takes its borings from
             if let Some(band) = f.fence.as_ref().and_then(|x| x.band(&f.pts)) {
                 l.push_polygon(4, "", &[(&band[..], false)]);
@@ -1256,7 +1495,10 @@ pub fn profile(pts: &[[f64; 2]], ground: &dyn Surface, most: usize) -> Vec<[f64;
 /// a `name`, a `tool` (`point`, `distance`, `area`, `fence`, `dimension`,
 /// `text`, `redline`) and what each measures, in
 /// State Plane feet (`to_lonlat` absent: the file says so with a `crs`) or in
-/// WGS84 through the site's affine.
+/// WGS84 through the site's affine. A feature with a colour of its own says so
+/// (`colour`), one in a folder says which (`folder`), and a hidden one is
+/// written like any other and says `hidden` — as the current app writes its
+/// hidden features to GeoJSON (and leaves them out of a drawing).
 pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dyn Fn(f64, f64) -> [f64; 2]>) -> String {
     use serde_json::{json, Value};
     // a file read by other programs: feet to the hundredth, degrees to the ninth place
@@ -1328,6 +1570,12 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
                     p.insert("perimeter_ft".into(), json!(r2(m.length)));
                 }
             }
+            // how it is kept travels: its own colour, its folder, and that it was hidden (it is written all the same)
+            p.extend(f.colour.as_ref().map(|c| ("colour".to_string(), json!(c))));
+            p.extend(f.folder.as_ref().map(|d| ("folder".to_string(), json!(d))));
+            if f.hidden {
+                p.insert("hidden".into(), json!(true));
+            }
             // what a table said of it travels with it, under the table's own names (never over this app's)
             for (k, v) in &f.attrs {
                 if !p.contains_key(k) {
@@ -1354,6 +1602,37 @@ pub fn geojson(features: &[Feature], ground: &dyn Surface, to_lonlat: Option<&dy
 }
 
 
+/// AutoCAD's colour index nearest a colour (`#rrggbb`): the current app's own
+/// table and rule (`js/dxf.js`, `ACI` and `toACI`) — the nine named colours,
+/// then twenty-four hues at five strengths, each full and half saturated,
+/// then six greys; the nearest by the squares of the differences in red,
+/// green and blue, and of two as near, the lower index. None for what is not
+/// a colour.
+pub fn aci(colour: &str) -> Option<u8> {
+    let c = colour_of(colour)?;
+    let v = u32::from_str_radix(&c[1..], 16).ok()?;
+    let want = [(v >> 16 & 255) as i32, (v >> 8 & 255) as i32, (v & 255) as i32];
+    let mut table: Vec<(u8, [i32; 3])> = vec![(1, [255, 0, 0]), (2, [255, 255, 0]), (3, [0, 255, 0]), (4, [0, 255, 255]), (5, [0, 0, 255]), (6, [255, 0, 255]), (7, [255, 255, 255]), (8, [128, 128, 128]), (9, [192, 192, 192])];
+    // a hue, a saturation and a value as bytes, rounded as JavaScript rounds (halves up)
+    let hsv = |h: f64, s: f64, v: f64| -> [i32; 3] {
+        let c = v * s;
+        let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+        let m = v - c;
+        let seg = [[c, x, 0.0], [x, c, 0.0], [0.0, c, x], [0.0, x, c], [x, 0.0, c], [c, 0.0, x]][(h / 60.0).floor() as usize % 6];
+        seg.map(|u| ((u + m) * 255.0 + 0.5).floor() as i32)
+    };
+    for h in 0..24u32 {
+        for (k, val) in [255.0, 165.0, 127.0, 76.0, 38.0].into_iter().enumerate() {
+            let idx = (10 + h * 10 + k as u32 * 2) as u8;
+            table.push((idx, hsv(h as f64 * 15.0, 1.0, val / 255.0)));
+            table.push((idx + 1, hsv(h as f64 * 15.0, 0.5, val / 255.0)));
+        }
+    }
+    table.extend([51, 91, 132, 173, 214, 255].into_iter().enumerate().map(|(g, v)| (250 + g as u8, [v, v, v])));
+    // (in the order of the index: the first of two as near is the lower)
+    table.iter().min_by_key(|(i, c)| ((c[0] - want[0]).pow(2) + (c[1] - want[1]).pow(2) + (c[2] - want[2]).pow(2), *i)).map(|t| t.0)
+}
+
 /// The layers of a drawing exchange file, and each one's colour (AutoCAD's index).
 const DXF_LAYERS: [(&str, u8); 11] =
     [("SBMM-DISTANCE", 2), ("SBMM-AREA", 2), ("SBMM-SPOT", 2), ("SBMM-FLOW", 4), ("WATER-PONDS", 5), ("WATER-PIPES", 8), ("FENCE", 6), ("FENCE-SWATH", 8), ("SBMM-DIM", 3), ("SBMM-TEXT", 7), ("REDLINE", 1)];
@@ -1366,9 +1645,13 @@ const DXF_LAYERS: [(&str, u8); 11] =
 /// dimension is its lines and its length written at its middle on `SBMM-DIM`,
 /// words are a text at their own height on `SBMM-TEXT`, and a stroke drawn by
 /// hand is a polyline on `REDLINE` (one layer, so the redlines can be frozen
-/// together). Only the layers that are used are declared. Empty when there is
-/// nothing to write.
+/// together). Only the layers that are used are declared. A hidden feature is
+/// left out, as the current app leaves one out of a drawing; a feature with a
+/// colour of its own carries it on each of its entities (group 62: the index
+/// of AutoCAD's nearest to it, `aci`), and the rest are BYLAYER as before.
+/// Empty when there is nothing to write.
 pub fn dxf(features: &[Feature]) -> String {
+    let features: Vec<&Feature> = features.iter().filter(|f| !f.hidden).collect();
     if features.is_empty() {
         return String::new();
     }
@@ -1376,13 +1659,17 @@ pub fn dxf(features: &[Feature]) -> String {
     let mut ent: Vec<String> = Vec::new();
     let mut used = [false; DXF_LAYERS.len()];
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    let mut poly = |ent: &mut Vec<String>, layer: usize, pts: &[[f64; 2]], closed: bool| {
+    // (an entity's own colour goes after its layer, when it has one)
+    let own = |ent: &mut Vec<String>, colour: Option<u8>| ent.extend(colour.into_iter().flat_map(|c| ["62".to_string(), c.to_string()]));
+    let mut poly = |ent: &mut Vec<String>, layer: usize, pts: &[[f64; 2]], closed: bool, colour: Option<u8>| {
         if pts.len() < 2 {
             return;
         }
         used[layer] = true;
         let l = DXF_LAYERS[layer].0;
-        ent.extend(["0", "POLYLINE", "8", l, "66", "1", "70", if closed { "1" } else { "0" }, "10", "0.0", "20", "0.0", "30", "0.0"].map(String::from));
+        ent.extend(["0", "POLYLINE", "8", l].map(String::from));
+        own(ent, colour);
+        ent.extend(["66", "1", "70", if closed { "1" } else { "0" }, "10", "0.0", "20", "0.0", "30", "0.0"].map(String::from));
         for p in pts {
             lo = [lo[0].min(p[0]), lo[1].min(p[1])];
             hi = [hi[0].max(p[0]), hi[1].max(p[1])];
@@ -1390,16 +1677,17 @@ pub fn dxf(features: &[Feature]) -> String {
         }
         ent.extend(["0", "SEQEND", "8", l].map(String::from));
     };
-    // a text: (layer, where, the words, how tall, at what angle)
-    let mut words: Vec<(usize, [f64; 2], String, f64, f64)> = Vec::new();
-    let mut names: Vec<(usize, [f64; 2], String)> = Vec::new();
+    // a text: (layer, where, the words, how tall, at what angle, its own colour)
+    let mut words: Vec<(usize, [f64; 2], String, f64, f64, Option<u8>)> = Vec::new();
+    let mut names: Vec<(usize, [f64; 2], String, Option<u8>)> = Vec::new();
     for f in features {
+        let c = f.colour.as_deref().and_then(aci);
         match f.note.as_deref() {
             Some(Note::Dim { off }) if f.pts.len() >= 2 => {
                 let (a, b) = (f.pts[0], f.pts[1]);
                 let tick = dim_tick(a, b);
                 for part in crate::draft::dimension(a, b, *off, tick) {
-                    poly(&mut ent, 8, &part, false);
+                    poly(&mut ent, 8, &part, false, c);
                 }
                 // its length over the middle of its line, written along it and never upside down
                 let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -1413,16 +1701,16 @@ pub fn dxf(features: &[Feature]) -> String {
                     let h = (tick * 1.6).max(1.0);
                     let lift = if (-90.0..=90.0).contains(&dy.atan2(dx).to_degrees()) { -1.0 } else { 1.0 };
                     let at = [(a[0] + b[0]) / 2.0 + nx * off + lift * nx * h * 0.4, (a[1] + b[1]) / 2.0 + ny * off + lift * ny * h * 0.4];
-                    words.push((8, at, length_text(len), h, ang));
+                    words.push((8, at, length_text(len), h, ang, c));
                 }
                 continue;
             }
             Some(Note::Text { text, size_ft }) => {
-                words.push((9, f.pts[0], text.clone(), size_ft.max(0.1), 0.0));
+                words.push((9, f.pts[0], text.clone(), size_ft.max(0.1), 0.0, c));
                 continue;
             }
             Some(Note::Ink) => {
-                poly(&mut ent, 10, &f.pts, false);
+                poly(&mut ent, 10, &f.pts, false, c);
                 continue;
             }
             _ => {}
@@ -1434,51 +1722,58 @@ pub fn dxf(features: &[Feature]) -> String {
             (Kind::Area, _) => 1,
             (Kind::Point, _) => 2,
         };
-        names.push((layer, f.pts[0], f.name.clone()));
+        names.push((layer, f.pts[0], f.name.clone(), c));
         match (f.kind, &f.flow) {
             // a fence: its line, and the ground it takes its borings from
             _ if f.fence.is_some() => {
-                poly(&mut ent, 6, &f.pts, false);
+                poly(&mut ent, 6, &f.pts, false, c);
+                // (the swath, the ponds and the pipes are worked out from it, on layers of their own: BYLAYER)
                 if let Some(band) = f.fence.as_ref().and_then(|x| x.band(&f.pts)) {
-                    poly(&mut ent, 7, &band, true);
+                    poly(&mut ent, 7, &band, true, None);
                 }
             }
             (_, Some(flow)) => {
                 for s in flow.stretches(&f.pts) {
-                    poly(&mut ent, 3, s, false);
+                    poly(&mut ent, 3, s, false, c);
                 }
                 for p in &flow.ponds {
                     for r in &p.rings {
-                        poly(&mut ent, 4, r, true);
+                        poly(&mut ent, 4, r, true, None);
                     }
                 }
                 for g in &flow.legs {
-                    poly(&mut ent, 5, &g.pts, false);
+                    poly(&mut ent, 5, &g.pts, false, None);
                 }
             }
-            (Kind::Line, _) => poly(&mut ent, 0, &f.pts, false),
-            (Kind::Area, _) => poly(&mut ent, 1, &f.pts, true),
+            (Kind::Line, _) => poly(&mut ent, 0, &f.pts, false, c),
+            (Kind::Area, _) => poly(&mut ent, 1, &f.pts, true, c),
             (Kind::Point, _) => {}
         }
     }
-    for (layer, at, name) in names {
+    for (layer, at, name, colour) in names {
         used[layer] = true;
         lo = [lo[0].min(at[0]), lo[1].min(at[1])];
         hi = [hi[0].max(at[0]), hi[1].max(at[1])];
         let l = DXF_LAYERS[layer].0;
         if layer == 2 {
-            ent.extend(["0".into(), "POINT".into(), "8".into(), l.into(), "10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into()]);
+            ent.extend(["0".into(), "POINT".into(), "8".into(), l.into()]);
+            own(&mut ent, colour);
+            ent.extend(["10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into()]);
         }
         // its name beside its first point, six feet tall; a line break has no place in a DXF string
         let text: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        ent.extend(["0".into(), "TEXT".into(), "8".into(), l.into(), "10".into(), n(at[0] + 3.0), "20".into(), n(at[1] + 3.0), "30".into(), "0.0".into(), "40".into(), n(6.0), "1".into(), text, "50".into(), n(0.0)]);
+        ent.extend(["0".into(), "TEXT".into(), "8".into(), l.into()]);
+        own(&mut ent, colour);
+        ent.extend(["10".into(), n(at[0] + 3.0), "20".into(), n(at[1] + 3.0), "30".into(), "0.0".into(), "40".into(), n(6.0), "1".into(), text, "50".into(), n(0.0)]);
     }
-    for (layer, at, text, h, ang) in words {
+    for (layer, at, text, h, ang, colour) in words {
         used[layer] = true;
         lo = [lo[0].min(at[0]), lo[1].min(at[1])];
         hi = [hi[0].max(at[0]), hi[1].max(at[1])];
         let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        ent.extend(["0".into(), "TEXT".into(), "8".into(), DXF_LAYERS[layer].0.into(), "10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into(), "40".into(), n(h), "1".into(), text, "50".into(), n(ang)]);
+        ent.extend(["0".into(), "TEXT".into(), "8".into(), DXF_LAYERS[layer].0.into()]);
+        own(&mut ent, colour);
+        ent.extend(["10".into(), n(at[0]), "20".into(), n(at[1]), "30".into(), "0.0".into(), "40".into(), n(h), "1".into(), text, "50".into(), n(ang)]);
     }
     let layers: Vec<(String, u8)> = DXF_LAYERS.iter().zip(&used).filter(|l| *l.1).map(|l| (l.0 .0.to_string(), l.0 .1)).collect();
     dxf_document(&layers, lo, hi, ent)
@@ -2247,5 +2542,283 @@ mod tests {
         assert_eq!(s.features().len(), n);
         // a plain measurement's session says nothing of attributes
         assert!(!{ let mut p = Store::default(); p.add(Kind::Point, "", &[at(0.0, 0.0)]); p.to_json() }.contains("attrs"));
+    }
+
+    // ---- how a feature is kept: colour, hidden, locked, folder
+
+    /// A line, an area and a point, named.
+    fn three() -> (Store, u64, u64, u64) {
+        let mut s = Store::default();
+        let a = s.add(Kind::Line, "Haul road", &[at(0.0, 0.0), at(100.0, 0.0), at(100.0, 50.0)]).unwrap();
+        let b = s.add(Kind::Area, "Area 3", &[at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]).unwrap();
+        let c = s.add(Kind::Point, "MW-1", &[at(5.0, 5.0)]).unwrap();
+        (s, a, b, c)
+    }
+
+    #[test]
+    fn how_a_feature_is_kept_is_an_edit_said_in_its_own_words() {
+        let (mut s, a, b, c) = three();
+        assert_eq!(s.set_hidden(&[b], true), 1);
+        assert_eq!(s.set_hidden(&[b], true), 0, "hidden already: no edit");
+        assert_eq!(s.set_locked(&[a, b, c, 999], true), 3);
+        assert_eq!(s.set_colour(&[a], Some("#ff5a4f")), 1);
+        assert_eq!(s.set_colour(&[a], Some("red")), 0, "not a colour: nothing changes");
+        assert_eq!(s.set_folder(&[a, b], Some("  Borrow study ")), 2);
+        assert_eq!(s.set_folder(&[c], Some("Borrow study")), 1);
+        assert_eq!(s.set_folder(&[c], Some("   ")), 0, "a folder with no name is not one");
+        assert_eq!(s.set_folder(&[c], None), 1);
+        assert_eq!(s.set_colour(&[a, b], None), 1, "only the one that had a colour changes");
+        let f = |s: &Store, id: u64| s.get(id).unwrap().clone();
+        assert_eq!((f(&s, a).colour, f(&s, a).locked, f(&s, a).folder.as_deref(), f(&s, b).hidden, f(&s, c).folder), (None, true, Some("Borrow study"), true, None));
+        // undone one at a time, each says what it was
+        let said: Vec<String> = (0..7).filter_map(|_| s.undo()).collect();
+        assert_eq!(said, ["colour Haul road as drawn", "move MW-1 out of Borrow study", "move MW-1 to Borrow study", "move 2 to Borrow study", "colour Haul road", "lock 3 features", "hide Area 3"]);
+        assert!(s.features().iter().all(|f| f.colour.is_none() && !f.hidden && !f.locked && f.folder.is_none()), "back as they were made");
+        // and done again to where it was
+        while s.redo().is_some() {}
+        assert_eq!((f(&s, a).locked, f(&s, a).folder.as_deref(), f(&s, b).hidden, f(&s, a).colour), (true, Some("Borrow study"), true, None));
+        s.undo();
+        assert_eq!(f(&s, a).colour.as_deref(), Some("#FF5A4F"), "a colour is kept in capitals");
+        // several shown again, several unlocked, several out of their folders
+        assert_eq!(s.set_locked(&[a, b], false), 2);
+        assert_eq!(s.set_folder(&[a, b], None), 2);
+        assert_eq!(s.set_hidden(&[b], false), 1);
+        assert_eq!((s.undo().as_deref(), s.undo().as_deref(), s.undo().as_deref()), (Some("show Area 3"), Some("move 2 out of their folders"), Some("unlock 2 features")));
+    }
+
+    #[test]
+    fn a_folder_is_hidden_locked_renamed_and_taken_away_as_one_edit_each() {
+        let (mut s, a, b, c) = three();
+        let d = s.add(Kind::Point, "MW-2", &[at(6.0, 6.0)]).unwrap();
+        s.set_folder(&[b, c], Some("Lot 10"));
+        s.set_folder(&[a], Some("Lot 2"));
+        // by name as a person sorts them, each with what is in it in the store's order; the loose one is in none
+        assert_eq!(s.folders(), vec![("Lot 2".to_string(), vec![a]), ("Lot 10".to_string(), vec![b, c])]);
+        assert_eq!(s.folder("Lot 10", Folder::Hidden(true)), 2);
+        assert!(s.get(b).unwrap().hidden && s.get(c).unwrap().hidden && !s.get(a).unwrap().hidden && !s.get(d).unwrap().hidden);
+        assert_eq!(s.folder("Lot 10", Folder::Locked(true)), 2);
+        assert_eq!(s.folder("Lot 10", Folder::Rename("Borrow study".into())), 2);
+        assert_eq!(s.folder("Lot 10", Folder::Hidden(false)), 0, "there is no folder of that name any more");
+        assert_eq!(s.folder("Borrow study", Folder::Rename(" ".into())), 0);
+        assert_eq!(s.folders().iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["Borrow study", "Lot 2"]);
+        // a name another folder has puts the two together
+        assert_eq!(s.folder("Lot 2", Folder::Rename("Borrow study".into())), 1);
+        assert_eq!(s.folders(), vec![("Borrow study".to_string(), vec![a, b, c])]);
+        assert_eq!(s.folder("Borrow study", Folder::Ungroup), 3);
+        assert!(s.folders().is_empty() && s.get(b).unwrap().hidden && s.get(b).unwrap().locked, "what was in it is loose, and kept as it was");
+        let said: Vec<String> = (0..5).filter_map(|_| s.undo()).collect();
+        assert_eq!(said, ["ungroup Borrow study", "rename folder Lot 2 to Borrow study", "rename folder Lot 10 to Borrow study", "lock folder Lot 10", "hide folder Lot 10"]);
+        assert_eq!(s.folders(), vec![("Lot 2".to_string(), vec![a]), ("Lot 10".to_string(), vec![b, c])]);
+        assert!(s.features().iter().all(|f| !f.hidden && !f.locked));
+    }
+
+    #[test]
+    fn a_locked_feature_is_not_reshaped_moved_or_deleted_until_it_is_unlocked() {
+        let (mut s, a, b, c) = three();
+        let t = s.add_note("", &[at(1.0, 1.0)], Note::Text { text: "toe".into(), size_ft: TEXT_FT }).unwrap();
+        let other = s.add(Kind::Line, "Stub", &[at(100.0, 50.0), at(150.0, 50.0)]).unwrap();
+        assert_eq!(s.set_locked(&[a, b, c, t], true), 4);
+        let before = s.features().to_vec();
+        assert!(!s.remove(b), "not deleted");
+        assert!(!s.reshape(b, &[at(0.0, 0.0), at(20.0, 0.0), at(20.0, 20.0)]), "not reshaped");
+        assert!(!s.transform(c, |p| [p[0] + 1.0, p[1]]), "not moved");
+        assert!(!s.set_note(t, Note::Text { text: "crest".into(), size_ft: TEXT_FT }), "its words are not changed");
+        assert_eq!(s.explode(a), 0, "not taken apart");
+        assert_eq!(s.join(a, 0.1), 0, "not joined to another");
+        assert_eq!(s.join(other, 0.1), 1, "nor taken into another: nothing else meets it");
+        // several deleted at once: the locked stay, the rest go
+        assert_eq!(s.remove_many(&[a, b, other], "features"), 1);
+        assert_eq!(s.undo().as_deref(), Some("delete 1 features"));
+        assert_eq!(s.features(), &before[..], "nothing of the locked ones changed");
+        // it is still renamed, coloured, hidden and filed: those are how it is kept, not what it is
+        assert!(s.rename(b, "Pad A") && s.set_colour(&[b], Some("#4DA3FF")) == 1 && s.set_hidden(&[b], true) == 1 && s.set_folder(&[b], Some("Pads")) == 1);
+        // a copy of a locked feature is made, in its colour and its folder, and is neither locked nor hidden
+        let copy = s.copy_as(b, &[at(50.0, 0.0), at(60.0, 0.0), at(60.0, 10.0)], "copy").unwrap();
+        let k = s.get(copy).unwrap();
+        assert_eq!((k.colour.as_deref(), k.folder.as_deref(), k.locked, k.hidden), (Some("#4DA3FF"), Some("Pads"), false, false));
+        // unlocked, it is what it was: reshaped, deleted
+        assert_eq!(s.set_locked(&[b], false), 1);
+        assert!(s.reshape(b, &[at(0.0, 0.0), at(20.0, 0.0), at(20.0, 20.0)]) && s.remove(b));
+        // the edges a line is taken apart into keep its colour and its folder
+        s.set_locked(&[a], false);
+        s.set_colour(&[a], Some("#FF9F43"));
+        s.set_folder(&[a], Some("Roads"));
+        assert_eq!(s.explode(a), 2);
+        assert!(s.features().iter().filter(|f| f.name.starts_with("Haul road · ")).all(|f| f.colour.as_deref() == Some("#FF9F43") && f.folder.as_deref() == Some("Roads")));
+    }
+
+    #[test]
+    fn clear_all_is_one_edit_and_one_undo_brings_everything_back_as_it_was_kept() {
+        let (mut s, a, b, c) = three();
+        s.set_colour(&[a], Some("#B58CFF"));
+        s.set_locked(&[b], true);
+        s.set_hidden(&[c], true);
+        s.set_folder(&[a, b], Some("Borrow study"));
+        let before = s.features().to_vec();
+        assert_eq!(s.clear(), 3, "the locked one with the rest");
+        assert!(s.features().is_empty());
+        assert_eq!(s.clear(), 0, "nothing to clear is no edit");
+        assert_eq!(s.undo().as_deref(), Some("clear all 3 features"));
+        assert_eq!(s.features(), &before[..], "same features, same order, same ids, colour and lock and folder with them");
+        assert_eq!(s.redo().as_deref(), Some("clear all 3 features"));
+        assert!(s.features().is_empty());
+        s.undo();
+        let mut one = Store::default();
+        one.add(Kind::Point, "", &[at(0.0, 0.0)]);
+        one.clear();
+        assert_eq!(one.undo().as_deref(), Some("clear all 1 feature"));
+    }
+
+    #[test]
+    fn a_session_keeps_how_each_feature_is_kept_and_an_old_one_opens_as_before() {
+        let (mut s, a, b, c) = three();
+        s.set_colour(&[a], Some("#3FE0D0"));
+        s.set_hidden(&[b], true);
+        s.set_locked(&[c], true);
+        s.set_folder(&[a, c], Some("Borrow study"));
+        // kept between visits (`to_json` / `load`), and in a session file (`session` / `open`)
+        let mut t = Store::default();
+        assert_eq!(t.load(&s.to_json()), Ok(3));
+        assert_eq!(t.features(), s.features());
+        let mut u = Store::default();
+        assert_eq!(u.open(&s.session()).unwrap().took, 3);
+        let kept = |s: &Store| s.features().iter().map(|f| (f.name.clone(), f.colour.clone(), f.hidden, f.locked, f.folder.clone())).collect::<Vec<_>>();
+        assert_eq!(kept(&u), kept(&s));
+        // a plain feature's session says nothing of any of it: a file as an older build wrote one
+        let mut plain = Store::default();
+        plain.add(Kind::Line, "", &[at(0.0, 0.0), at(1.0, 0.0)]);
+        let j = plain.to_json();
+        assert!(!j.contains("colour") && !j.contains("hidden") && !j.contains("locked") && !j.contains("folder"), "{j}");
+        // and such a file — the one `a_session_round_trips_and_a_bad_one_is_cleaned` cleans — loads as it always did
+        let old = r#"[{"id":7,"kind":"line","name":"a","pts":[[1,2],[3,4]]},{"id":7,"kind":"point","name":"b","pts":[[1,2]]},{"id":9,"kind":"line","name":"c","pts":[[1,2]]}]"#;
+        let mut o = Store::default();
+        assert_eq!(o.load(old), Ok(2));
+        assert!(o.features().iter().all(|f| f.colour.is_none() && !f.hidden && !f.locked && f.folder.is_none()));
+        assert_eq!(o.features().iter().map(|f| (f.id, f.name.as_str())).collect::<Vec<_>>(), [(7, "a"), (8, "b")]);
+        let mut o2 = Store::default();
+        assert_eq!(o2.open(old).unwrap().took, 2);
+        assert!(o2.features().iter().all(|f| f.colour.is_none() && !f.hidden && !f.locked && f.folder.is_none()));
+        // a colour that is not one and a folder that is nothing are dropped, not kept as they came
+        let odd = r##"[{"id":1,"kind":"point","name":"p","pts":[[1,2]],"colour":"blue","folder":"  ","locked":true},{"id":2,"kind":"point","name":"q","pts":[[1,2]],"colour":"#abcdef","folder":" Wells\n2026 "}]"##;
+        let mut w = Store::default();
+        w.load(odd).unwrap();
+        assert_eq!(kept(&w), vec![("p".to_string(), None, false, true, None), ("q".to_string(), Some("#ABCDEF".to_string()), false, false, Some("Wells 2026".to_string()))]);
+        // the current app's session: its style's colour, visible, locked and group
+        let v1 = format!(
+            r##"{{"app":"SBMM Site Explorer","version":8,"groups":["Design/Cut"],"features":[
+            {{"name":"Line 1","type":"line","pts":[[{x},{y}],[{x1},{y}]],"props":{{}},"group":"Design/Cut","style":{{"color":"#ff00aa","weight":3}},"visible":false,"locked":true}},
+            {{"name":"Spot","type":"spot","pts":[[{x},{y}]],"props":{{}}}},
+            {{"name":"Pile","type":"volume","pts":[[{x},{y}],[{x1},{y}],[{x1},{y1}]],"props":{{}},"style":null,"visible":true,"locked":false,"group":""}}]}}"##,
+            x = O[0],
+            y = O[1],
+            x1 = O[0] + 10.0,
+            y1 = O[1] + 10.0
+        );
+        let mut v = Store::default();
+        assert_eq!(v.open(&v1).unwrap().took, 3);
+        assert_eq!(kept(&v), vec![("Line 1".to_string(), Some("#FF00AA".to_string()), true, true, Some("Design/Cut".to_string())), ("Spot".to_string(), None, false, false, None), ("Pile".to_string(), None, false, false, None)]);
+    }
+
+    #[test]
+    fn a_hidden_feature_keeps_its_place_and_has_nothing_on_the_view_to_pick_or_snap_to() {
+        use crate::vector::Index;
+        let (mut s, a, b, c) = three();
+        let on_view = |s: &Store| {
+            let l = s.layer(|f| f.name.clone());
+            let ix = Index::new(&l);
+            // what is within a foot of the middle of the line's first stretch, of the area's edge and of the point
+            let near = |x: f64, y: f64| ix.near(&l, O[0] + x, O[1] + y, 1.0).iter().map(|h| h.feature).collect::<Vec<_>>();
+            let segs = ix.segments_near(&l, O[0] + 50.0, O[1], 1.0).iter().map(|s| s.0).collect::<Vec<_>>();
+            (l.features.len(), near(50.0, 0.0), near(5.0, 10.0), near(5.0, 5.0), segs, l.features.iter().map(|f| (f.parts, f.tint, f.label.clone())).collect::<Vec<_>>())
+        };
+        let (n, line, area, point, segs, feats) = on_view(&s);
+        assert_eq!((n, line.contains(&0), area.contains(&1), point.contains(&2), segs.contains(&0)), (3, true, true, true, true));
+        assert!(feats.iter().all(|f| f.0 == 1 && f.1 == 0));
+        // the line hidden, the area in a colour of its own
+        s.set_hidden(&[a], true);
+        s.set_colour(&[b], Some("#FF5A4F"));
+        let (n, line, area, point, segs, feats) = on_view(&s);
+        assert_eq!(n, 3, "it keeps its place: the others keep their numbers");
+        assert!(!line.contains(&0) && !segs.contains(&0), "nothing of it to pick, nor a line of it to snap to: {line:?} {segs:?}");
+        assert!(area.contains(&1) && point.contains(&2));
+        assert_eq!(feats, vec![(0, 0, String::new()), (1, 0xFF5A4F, "Area 3".to_string()), (1, 0, "MW-1".to_string())]);
+        assert_eq!(l_vertex(&s, 0), None, "nor a vertex of it");
+        // a hidden run has no pond, pipe or drop mark beside it; a hidden fence no swath
+        let pts = [at(0.0, 0.0), at(10.0, 0.0), at(20.0, 0.0)];
+        let flow = Flow { legs: vec![Leg { at: 1, pts: vec![at(10.0, 0.0), at(20.0, 0.0)], ..Default::default() }], ponds: vec![Pond { rings: vec![vec![at(0.0, -5.0), at(8.0, -5.0), at(8.0, 5.0)]], ..Default::default() }], ..Default::default() };
+        let run = s.add_flow("", &pts, flow).unwrap();
+        let fence = s.add_fence("", &[at(0.0, 100.0), at(100.0, 100.0)], Fence::default()).unwrap();
+        let water = |s: &Store| s.water(|_| String::new(), |_| String::new()).features.len();
+        assert_eq!(water(&s), 4, "a swath, a pond, a pipe and where the drop set down");
+        s.set_hidden(&[run], true);
+        assert_eq!(water(&s), 1);
+        s.set_hidden(&[fence], true);
+        assert_eq!(water(&s), 0);
+        // and a kind that is put away takes what stands beside it with it
+        s.set_hidden(&[run, fence], false);
+        assert_eq!(s.water_of(|f| class_of(f) != 3, |_| String::new(), |_| String::new()).features.len(), 1);
+        // shown again, it is where it was
+        s.set_hidden(&[a], false);
+        assert!(on_view(&s).1.contains(&0));
+        let _ = c;
+    }
+
+    /// A vertex of a feature of the store's layer, if it has one on the view.
+    fn l_vertex(s: &Store, feature: u32) -> Option<[f64; 2]> {
+        s.layer(|f| f.name.clone()).nearest_vertex(feature, O[0], O[1]).map(|v| v.0)
+    }
+
+    #[test]
+    fn a_colour_and_a_folder_go_out_with_the_work_and_a_hidden_feature_is_left_out_of_a_drawing() {
+        let (mut s, a, b, c) = three();
+        let plain_dxf = dxf(s.features());
+        let plain_geo = geojson(s.features(), &Ramp, None);
+        assert!(!plain_dxf.contains("\r\n62\r\n1\r\n") && !plain_geo.contains("colour") && !plain_geo.contains("folder") && !plain_geo.contains("hidden"), "nothing kept specially says nothing new");
+        s.set_colour(&[a], Some("#FF5A4F"));
+        s.set_colour(&[c], Some("#4DA3FF"));
+        s.set_folder(&[a], Some("Roads"));
+        s.set_hidden(&[b], true);
+        // GeoJSON: all three, the hidden one saying so (as the current app writes its hidden features)
+        let g: serde_json::Value = serde_json::from_str(&geojson(s.features(), &Ramp, None)).unwrap();
+        let p = |i: usize| g["features"][i]["properties"].clone();
+        assert_eq!(g["features"].as_array().unwrap().len(), 3);
+        assert_eq!((p(0)["colour"].as_str(), p(0)["folder"].as_str(), p(0).get("hidden").is_none()), (Some("#FF5A4F"), Some("Roads"), true));
+        assert_eq!((p(1)["hidden"].as_bool(), p(1).get("colour").is_none(), p(2)["colour"].as_str()), (Some(true), true, Some("#4DA3FF")));
+        // the table: a row each, hidden or not, and the same columns as ever
+        assert_eq!(csv(s.features(), &Ramp).lines().count(), 4);
+        // the drawing: the hidden area is left out; the line and its name, the point and its name carry their colour
+        let d = dxf(s.features());
+        let lines: Vec<&str> = d.split("\r\n").collect();
+        let pairs: Vec<(&str, &str)> = lines.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let count = |what: &str| pairs.iter().filter(|p| p.0 == "0" && p.1 == what).count();
+        assert_eq!((count("POLYLINE"), count("POINT"), count("TEXT")), (1, 1, 2));
+        assert!(!d.contains("SBMM-AREA"), "its layer is not declared either");
+        let coloured: Vec<(&str, &str)> = pairs.windows(3).filter(|w| w[0].0 == "0" && w[2].0 == "62" && w[1].0 == "8").map(|w| (w[0].1, w[2].1)).collect();
+        assert_eq!(coloured, [("POLYLINE", "11"), ("TEXT", "11"), ("POINT", "161"), ("TEXT", "161")]);
+        // (and it is still a drawing the reader reads: the colour is skipped, the shapes are the same)
+        let read = crate::dxfin::read(&d).unwrap();
+        assert_eq!(crate::dxfin::features(&read, "f").len(), 4, "a line and a point, each with its name");
+        // everything hidden is nothing to draw
+        s.set_hidden(&[a, c], true);
+        assert_eq!(dxf(s.features()), "");
+    }
+
+    #[test]
+    fn autocads_colour_index_is_the_current_apps() {
+        // recorded from the current app's own `toACI` (js/dxf.js): the palette, the kinds' own colours, and the corners
+        for (hex, index) in [("#FF5A4F", 11), ("#FF9F43", 21), ("#B8F04A", 71), ("#3FE0D0", 120), ("#4DA3FF", 161), ("#B58CFF", 191), ("#FF6BD6", 221), ("#FFFFFF", 7), ("#FFD166", 41), ("#4FC3F7", 151), ("#C9A7FF", 191), ("#FF4D4D", 11), ("#000000", 18), ("#808080", 8), ("#123456", 146), ("#00FF00", 3), ("#0000FF", 5), ("#FF00FF", 6), ("#7F3F00", 34), ("#336699", 155), ("#C0C0C0", 9), ("#FF0000", 1), ("#FFFF00", 2), ("#00FFFF", 4), ("#4C4C4C", 251), ("#263300", 58)] {
+            assert_eq!(aci(hex), Some(index), "{hex}");
+        }
+        assert_eq!((aci("#ff5a4f"), aci("red"), aci("#12345")), (Some(11), None, None));
+        // and a sweep of 5,832 colours, folded as the same sweep of the JavaScript was: 936778517
+        let mut sum = 0u64;
+        for r in (0..256).step_by(15) {
+            for g in (0..256).step_by(15) {
+                for b in (0..256).step_by(15) {
+                    sum = (sum * 31 + aci(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap() as u64) % 1_000_000_007;
+                }
+            }
+        }
+        assert_eq!(sum, 936_778_517);
     }
 }

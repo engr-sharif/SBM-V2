@@ -958,6 +958,24 @@ multiplied by the pointer's bluntness. A touch while a pencil is down, or 150 ms
 after, is the palm. A tap's late click never reaches a card that rose under the
 finger. Not yet: pressure as width on a redline, a magnifier on the flat sheet.
 
+**What has been made, managed where it is listed.** The list under Measurements is
+a small tree: folders first, each with a count, an eye and a lock; then what is
+loose. A row is a feature (its kind as a small picture in the colour it is drawn
+in, its name, what it measures), and how it is kept is the store's: a colour of its
+own, hidden, locked, the folder it is in. Each change is one edit said in its own
+words ("hide Area 3", "move 3 to Borrow study"), for however many features it is
+made on, and is in the session; the current app's colour, visibility, lock and
+group open as these. A hidden feature is not drawn, named, picked or snapped to; a
+locked one is drawn and picked and refuses, in the store itself, to be reshaped,
+moved, taken apart or deleted, in a sentence that names it. A colour rides on each
+of the feature's instances beside its class. Rows are chosen with a click, Ctrl or
+Shift (a long press under a finger) and a bar under the list acts on all of them;
+names are typed in place; the arrows, Space, Delete and F2 work the list from the
+keyboard. A kind is put away above the list as a layer's class is, which is the
+view's doing and not an edit. *Clear all* asks once and is one undo. GeoJSON
+carries `colour`, `folder` and `hidden`; a drawing leaves hidden features out and
+gives a coloured one AutoCAD's nearest colour index.
+
 **Tables as layers, layers as files, contours at any interval.** A CSV can
 also come in as ONE layer of the user's own. A dialog shows how its columns
 were guessed (easting and northing or latitude and longitude, the id, an

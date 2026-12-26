@@ -77,6 +77,8 @@ The bar at the top. A tool takes clicks; a drag still moves the view. The line a
 - What you make is listed under My work. A card gives plan and ground length, rise and grade, area, perimeter, low and high ground; a distance's card charts the ground along it.
 - On the card: **Edit shape** (drag a point; double-click the line to add one, a point to remove it), **Rename**, **Delete**, **Change text**, and **Move**, **Copy**, **Rotate** (or type an angle), **Mirror** (original kept), **Offset** (or type a distance), **Explode**, **Join**.
 
+**The list of what was made** (*Measurements*): the eye hides, the lock keeps from change, the row's picture sets its colour; double-click or F2 renames; Ctrl and Shift choose several and the bar under the list acts on them; drag onto a folder to file. Space, Delete and the arrows work it from the keyboard. *Clear all* is one undo.
+
 ## Earthworks
 
 From an area's card, or the Trace tool.

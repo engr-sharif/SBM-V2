@@ -47,6 +47,10 @@ pub struct Feature {
     /// For a point that stands for something with a size — a pond's name, a
     /// stockpile's — how far across that thing is, feet. 0 for a plain point.
     pub extent: f32,
+    /// A colour of its own, `0xRRGGBB` (sRGB): it is drawn in this and not in
+    /// its class's. 0 for a feature drawn as its class is — which is every
+    /// feature of the pack; only what the user has made has a colour of its own.
+    pub tint: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,8 +130,15 @@ impl VectorLayer {
         }
         let parts = self.parts.len() as u32 - part0;
         if parts > 0 {
-            self.features.push(Feature { kind, class, part0, parts, label: label.to_string(), extent: 0.0 });
+            self.features.push(Feature { kind, class, part0, parts, label: label.to_string(), extent: 0.0, tint: 0 });
         }
+    }
+
+    /// Add a feature that keeps its place in the layer and has nothing on the
+    /// view: no part, so nothing of it is drawn, named, picked or snapped to.
+    /// (A feature the user has hidden: the ones after it keep their numbers.)
+    pub fn push_absent(&mut self) {
+        self.features.push(Feature { kind: Kind::Point, class: 0, part0: self.parts.len() as u32, parts: 0, label: String::new(), extent: 0.0, tint: 0 });
     }
 
     /// `[x0, y0, x1, y1]` of a feature.
@@ -361,7 +372,7 @@ impl VectorLayer {
             let parts = r.varint()? as u32;
             let len = r.varint()? as usize;
             let label = std::str::from_utf8(r.take(len)?).map_err(|_| BAD)?.to_string();
-            out.features.push(Feature { kind, class, part0, parts, label, extent });
+            out.features.push(Feature { kind, class, part0, parts, label, extent, tint: 0 });
             part0 = part0.checked_add(parts).ok_or(BAD)?;
         }
         let np = r.varint()? as usize;

@@ -53,6 +53,19 @@ fn ground(frag: vec4<f32>, clip: vec4<f32>) -> Ground {
     return g;
 }
 
+// A feature's own colour. An instance's second id is its class in the low
+// byte and, above it, a colour of the feature's own as 0xRRGGBB (sRGB) — 0
+// for a feature drawn as its class is, which is every feature but the ones
+// the user has made and given a colour. Answers the colour as the styles are
+// (linear), with 1 beside it, or nothing with 0: `mix(class, own.rgb, own.a)`.
+fn own_colour(word: u32) -> vec4<f32> {
+    let t = word >> 8u;
+    if (t == 0u) { return vec4<f32>(0.0); }
+    let s = vec3<f32>(f32((t >> 16u) & 255u), f32((t >> 8u) & 255u), f32(t & 255u)) / 255.0;
+    let lin = mix(s / 12.92, pow((s + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), step(vec3<f32>(0.04045), s));
+    return vec4<f32>(lin, 1.0);
+}
+
 fn out(rgb: vec3<f32>, a: f32) -> vec4<f32> {
     let k = a * S.opts.x;
     return vec4<f32>(encode(rgb) * k, k);   // premultiplied
@@ -65,6 +78,7 @@ struct LineOut {
     @location(0) clip: vec4<f32>,
     @location(1) @interpolate(flat) ab: vec4<f32>,
     @location(2) @interpolate(flat) info: vec2<f32>,   // x = feet along the run at a; y = class
+    @location(3) @interpolate(flat) own: vec4<f32>,    // the feature's own colour, if it has one (`own_colour`)
 }
 
 // The rectangle on screen that bounds a set of points and the edges between
@@ -99,7 +113,7 @@ fn bound_edge(b: Bound, p: vec4<f32>, q: vec4<f32>, u: vec2<f32>) -> Bound {
 
 @vertex
 fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location(2) zr: vec4<f32>, @location(3) ids: vec2<u32>) -> LineOut {
-    let c = min(ids.y, CLASSES - 1u);
+    let c = min(ids.y & 255u, CLASSES - 1u);
     let half_px = (S.line[c].x * 0.5 + S.line[c].y + 1.0) * G.misc.x;
     // The ground under the segment is somewhere on the upright sheet between its
     // two ends, from the lowest ground to the highest: four corners. A pixel is
@@ -149,6 +163,7 @@ fn line_vs(@location(0) corner: vec2<f32>, @location(1) ab: vec4<f32>, @location
     o.clip = o.pos;
     o.ab = ab;
     o.info = vec2<f32>(zr.z, f32(c));
+    o.own = own_colour(ids.y);
     return o;
 }
 
@@ -172,6 +187,7 @@ fn line_fs(i: LineOut) -> @location(0) vec4<f32> {
     var run = 0.0;
     if (S.pt[c].z > 0.0 && G.solid.y >= 0.0) { run = G.solid.y * S.pt[c].z; }
     var col = S.stroke[c];
+    col = vec4<f32>(mix(col.rgb, i.own.rgb, i.own.a), col.a);
     if (w.z > 0.0) {
         let period = (w.z + w.w) * scale;
         core *= clamp((w.z * scale - fract((s / scale - run) / (w.z + w.w)) * period) / ftpp + 0.5, 0.0, 1.0);
@@ -196,6 +212,7 @@ struct FillOut {
     @location(0) clip: vec4<f32>,
     @location(1) @interpolate(flat) p01: vec4<f32>,
     @location(2) @interpolate(flat) p2c: vec4<f32>,   // xy = third corner; z = class
+    @location(3) @interpolate(flat) own: vec4<f32>,   // the feature's own colour, if it has one
 }
 
 @vertex
@@ -208,7 +225,8 @@ fn fill_vs(@location(0) corner: vec2<f32>, @location(1) p01: vec4<f32>, @locatio
     if (p2z.z > p2z.w) { o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0); }   // no ground under it
     o.clip = o.pos;
     o.p01 = p01;
-    o.p2c = vec4<f32>(p2z.xy, f32(min(ids.y, CLASSES - 1u)), 0.0);
+    o.p2c = vec4<f32>(p2z.xy, f32(min(ids.y & 255u, CLASSES - 1u)), 0.0);
+    o.own = own_colour(ids.y);
     return o;
 }
 
@@ -233,7 +251,7 @@ fn fill_fs(i: FillOut) -> @location(0) vec4<f32> {
     let p = g.p.xy;
     if (!(inside_edge(i.p01.xy, i.p01.zw, p) && inside_edge(i.p01.zw, i.p2c.xy, p) && inside_edge(i.p2c.xy, i.p01.xy, p))) { discard; }
     let col = S.fill[u32(i.p2c.z)];
-    return out(col.rgb, col.a);
+    return out(mix(col.rgb, i.own.rgb, i.own.a), col.a);
 }
 
 // ---- points -----------------------------------------------------------------
@@ -242,11 +260,12 @@ struct PointOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,                          // pixels from the symbol's centre
     @location(1) @interpolate(flat) info: vec3<f32>,     // x = class; y = depth of the point; z = feet per pixel there
+    @location(2) @interpolate(flat) own: vec4<f32>,      // the feature's own colour, if it has one
 }
 
 @vertex
 fn point_vs(@location(0) corner: vec2<f32>, @location(1) at: vec4<f32>, @location(2) ids: vec2<u32>) -> PointOut {
-    let c = min(ids.y, CLASSES - 1u);
+    let c = min(ids.y & 255u, CLASSES - 1u);
     let world = vec3<f32>(at.xy, at.z * G.hq.w);
     let centre = G.view_proj * vec4<f32>(world, 1.0);
     let half = (S.pt[c].x * 0.5 + 3.0) * G.misc.x;   // room for the halo
@@ -257,6 +276,7 @@ fn point_vs(@location(0) corner: vec2<f32>, @location(1) at: vec4<f32>, @locatio
     o.uv = vec2<f32>(corner.x, -corner.y) * half;
     let vz = dot(world - G.eye.xyz, G.cam_f.xyz);
     o.info = vec3<f32>(f32(c), vz, vz * px_ft());
+    o.own = own_colour(ids.y);
     return o;
 }
 
@@ -291,6 +311,7 @@ fn point_fs(i: PointOut) -> @location(0) vec4<f32> {
     let r = size * 0.5;
     var d = symbol(shape, i.uv, r);
     var fill = S.pcol[c];
+    fill = vec4<f32>(mix(fill.rgb, i.own.rgb, i.own.a), fill.a);
     let line = S.pout[c];
     let lw = 1.3 * G.misc.x;
     var inner = clamp(-d - lw + 0.5, 0.0, 1.0);     // inside the outline

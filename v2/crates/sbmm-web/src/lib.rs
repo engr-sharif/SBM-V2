@@ -1166,6 +1166,10 @@ impl Engine {
         let Some(i) = self.layers.find(id) else { return false };
         let done = self.layers.set_class(&self.queue, i, class as usize, on, (!colour.is_empty()).then_some(colour));
         self.dirty |= done;
+        // a kind of the user's own features put away takes what stands beside it — a run's ponds, a fence's swath — with it
+        if done && id == layers::WORK {
+            self.sync_work();
+        }
         done
     }
 
@@ -1408,7 +1412,9 @@ impl Engine {
     /// seen of the view — where a sheet lies across the view (a card on a
     /// phone), the part clear of it.
     fn frame_place(&mut self, id: &str, feature: i32) -> bool {
-        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))) else { return false };
+        // (one of the user's own that is hidden has nothing on the view to frame: it is where its points are)
+        let hidden = || (id == layers::WORK && feature >= 0).then(|| self.work.features().get(feature as usize)).flatten().filter(|f| f.hidden).map(|f| f.pts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]));
+        let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))).or_else(hidden) else { return false };
         let size = self.rig.size();
         let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
         let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);

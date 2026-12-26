@@ -13,7 +13,7 @@ use super::*;
 use sbmm_core::vector::VectorLayer;
 use sbmm_core::draft;
 use sbmm_core::snap;
-use sbmm_core::work::{area_text, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Kind, Measure, Note, TEXT_FT};
+use sbmm_core::work::{area_text, class_of, coord_text, csv, dim_tick, dxf, elev_text, fewest, geojson, length_text, measure, nearest_on_path, profile, Feature, Fence, Flow, Folder, Kind, Measure, Note, TEXT_FT};
 
 /// The tool in hand: what it makes, the points placed, and where the pointer is.
 pub struct Tool {
@@ -327,9 +327,9 @@ impl Engine {
 
     /// The store has changed: its layer is made again.
     pub(crate) fn sync_work(&mut self) {
-        // a feature being changed follows the store (an undo under the hand), and is let go if it has gone
+        // a feature being changed follows the store (an undo under the hand), and is let go if it has gone — or has been locked
         if let Some(e) = self.editing.as_mut() {
-            match self.work.get(e.id) {
+            match self.work.get(e.id).filter(|f| !f.locked) {
                 Some(f) => e.pts = f.pts.clone(),
                 None => self.editing = None,
             }
@@ -340,8 +340,10 @@ impl Engine {
         let Some(i) = self.layers.find(layers::WORK) else { return };
         let v = self.work.layer(|f| label(f, &self.measured(f.kind, &f.pts)));
         self.layers.install(&self.device, i, v);
+        // the kinds that are put away (a bit a class), for what stands beside a feature: it goes with its kind
+        let away = self.layers.list[i].away;
         if let Some(w) = self.layers.find(layers::WATER) {
-            let mut v = self.work.water(|g| format!("in pipe · {}", length_text(g.length_ft)), |p| format!("fills to {}", elev_text(p.level)));
+            let mut v = self.work.water_of(|f| away >> class_of(f) & 1 == 0, |g| format!("in pipe · {}", length_text(g.length_ft)), |p| format!("fills to {}", elev_text(p.level)));
             if let Some(s) = &self.stage {
                 s.lay(&mut v);
             }
@@ -504,6 +506,18 @@ impl Engine {
             self.sync_work();
         }
         done
+    }
+}
+
+impl Engine {
+    /// A change to how features are kept: done, and — if anything changed —
+    /// the view follows. Answers how many features changed.
+    fn kept(&mut self, change: impl FnOnce(&mut sbmm_core::work::Store) -> usize) -> f64 {
+        let n = change(&mut self.work);
+        if n > 0 {
+            self.sync_work();
+        }
+        n as f64
     }
 }
 
@@ -812,10 +826,11 @@ impl Engine {
     /// clicked — or, with no value, through the point clicked). The points are
     /// given with `tool_move` and `tool_click`, whose answer is the id of the
     /// feature changed or made; the tool is then put down. A raindrop's run is
-    /// only copied; a point has no offset. True if the operation is in hand.
+    /// only copied, and so is a feature that is locked; a point has no offset.
+    /// True if the operation is in hand.
     pub fn op(&mut self, what: &str, id: f64, value: f64) -> bool {
         let able = Op::of(what).zip(self.work.get(id as u64)).filter(|(op, f)| match op {
-            Op::Move | Op::Rotate => f.flow.is_none(),
+            Op::Move | Op::Rotate => f.flow.is_none() && !f.locked,
             Op::Offset => f.kind != Kind::Point && f.flow.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. })),
             _ => true,
         });
@@ -1084,12 +1099,12 @@ impl Engine {
 
     /// Change the shape of one of the user's features (its id), or stop (a
     /// negative id). Any tool in hand is put down. True if a feature is now
-    /// being changed.
+    /// being changed: a raindrop's run is not, nor a feature that is locked.
     pub fn edit(&mut self, id: f64) -> bool {
         self.tool = None;
         self.snapped = None;
         self.snap_name = None;
-        self.editing = (id >= 0.0).then(|| self.work.get(id as u64)).flatten().filter(|f| f.flow.is_none()).map(|f| Editing { id: f.id, kind: f.kind, pts: f.pts.clone(), grabbed: None, moved: false });
+        self.editing = (id >= 0.0).then(|| self.work.get(id as u64)).flatten().filter(|f| f.flow.is_none() && !f.locked).map(|f| Editing { id: f.id, kind: f.kind, pts: f.pts.clone(), grabbed: None, moved: false });
         self.sync_sketch();
         self.editing.is_some()
     }
@@ -1160,7 +1175,10 @@ impl Engine {
     /// What the user has made: `[{id, kind, name, text, rows}]` (a fence also
     /// `fence`: its line and how its section is cut), in the order of
     /// the layer `mywork/features` (a feature's place here is its feature
-    /// number there). `rows` is its card, a `[label, value]` a fact.
+    /// number there). `rows` is its card, a `[label, value]` a fact. How each
+    /// is kept is with it: `colour` (`"#RRGGBB"`, or null for one drawn as
+    /// its kind is), `hidden`, `locked`, `folder` (its name, or null) and
+    /// `class` (its kind's place among the layer's classes).
     pub fn work(&self) -> String {
         let out: Vec<serde_json::Value> = self
             .work
@@ -1188,20 +1206,20 @@ impl Engine {
                 // what a table said of it follows what the ground says
                 let mut rows = rows;
                 rows.extend(f.attrs.iter().map(|(k, v)| [k.clone(), v.clone()]));
-                let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows, "at": f.pts[0] });
-                // what can be done to it: the page offers these and no others
+                let mut o = serde_json::json!({ "id": f.id, "kind": kind, "name": f.name, "text": label(f, &m), "rows": rows, "at": f.pts[0], "colour": f.colour, "hidden": f.hidden, "locked": f.locked, "folder": f.folder, "class": class_of(f) });
+                // what can be done to it: the page offers these and no others (a locked feature is copied, and that is all)
                 let plain = f.flow.is_none() && f.fence.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. } | Note::Text { .. } | Note::Ink | Note::Photo { .. }));
                 let mut can: Vec<&str> = vec!["copy", "mirror"];
-                if f.flow.is_none() {
+                if f.flow.is_none() && !f.locked {
                     can.extend(["move", "rotate"]);
                 }
                 if f.kind != Kind::Point && f.flow.is_none() && !matches!(f.note.as_deref(), Some(Note::Dim { .. })) {
                     can.push("offset");
                 }
-                if (f.kind == Kind::Area && plain) || (f.kind == Kind::Line && f.pts.len() > 2 && (plain || f.note.as_deref() == Some(&Note::Ink))) {
+                if !f.locked && ((f.kind == Kind::Area && plain) || (f.kind == Kind::Line && f.pts.len() > 2 && (plain || f.note.as_deref() == Some(&Note::Ink)))) {
                     can.push("explode");
                 }
-                if f.kind == Kind::Line && (plain || f.note.as_deref() == Some(&Note::Ink)) {
+                if !f.locked && f.kind == Kind::Line && (plain || f.note.as_deref() == Some(&Note::Ink)) {
                     can.push("join");
                 }
                 o["can"] = serde_json::json!(can);
@@ -1357,6 +1375,7 @@ impl Engine {
         self.world.as_ref().and_then(|w| Lands(&w.sources, 1.0).height(x, y)).unwrap_or(f64::NAN)
     }
 
+    /// Delete a feature. False for one that is locked: it stays.
     pub fn work_remove(&mut self, id: f64) -> bool {
         let done = self.work.remove(id as u64);
         if done {
@@ -1366,7 +1385,7 @@ impl Engine {
     }
 
     /// Remove several features as one edit (one undo puts them all back),
-    /// said as "delete N `word`". Answers how many went.
+    /// said as "delete N `word`". A locked one stays. Answers how many went.
     pub fn work_remove_many(&mut self, ids: &[f64], word: &str) -> f64 {
         let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
         let n = self.work.remove_many(&ids, word);
@@ -1374,6 +1393,73 @@ impl Engine {
             self.sync_work();
         }
         n as f64
+    }
+
+    /// Clear all: everything the user has made goes, locked or not, as one
+    /// edit — one undo brings all of it back as it was kept. Answers how many went.
+    pub fn work_clear(&mut self) -> f64 {
+        let n = self.work.clear();
+        if n > 0 {
+            self.sync_work();
+        }
+        n as f64
+    }
+
+    /// Hide features (by id) or show them again, as one edit. A hidden
+    /// feature is kept and is not on the view: not drawn, not named, not
+    /// picked, not snapped to. Answers how many changed.
+    pub fn work_set_hidden(&mut self, ids: &[f64], hidden: bool) -> f64 {
+        let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+        self.kept(|w| w.set_hidden(&ids, hidden))
+    }
+
+    /// Lock features or unlock them, as one edit. A locked feature is drawn
+    /// and picked like any other, and is not reshaped, moved or deleted.
+    pub fn work_set_locked(&mut self, ids: &[f64], locked: bool) -> f64 {
+        let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+        self.kept(|w| w.set_locked(&ids, locked))
+    }
+
+    /// Give features a colour of their own (`"#rrggbb"`), or their kind's
+    /// again (`""`), as one edit. Its line, its fill, its symbol and its name
+    /// on the view are drawn in it.
+    pub fn work_set_colour(&mut self, ids: &[f64], colour: &str) -> f64 {
+        let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+        self.kept(|w| w.set_colour(&ids, (!colour.trim().is_empty()).then_some(colour)))
+    }
+
+    /// Put features in a folder (it is there once something is in it), or
+    /// take them out of theirs (`""`), as one edit.
+    pub fn work_set_folder(&mut self, ids: &[f64], folder: &str) -> f64 {
+        let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+        self.kept(|w| w.set_folder(&ids, (!folder.trim().is_empty()).then_some(folder)))
+    }
+
+    /// Do one thing to a whole folder, as one edit said of the folder:
+    /// `"hide"`, `"show"`, `"lock"`, `"unlock"`, `"rename"` (to `value`) or
+    /// `"ungroup"` (the folder goes; what was in it stays, loose). Answers how
+    /// many features changed.
+    pub fn work_folder(&mut self, name: &str, what: &str, value: &str) -> f64 {
+        let to = match what {
+            "hide" => Folder::Hidden(true),
+            "show" => Folder::Hidden(false),
+            "lock" => Folder::Locked(true),
+            "unlock" => Folder::Locked(false),
+            "rename" => Folder::Rename(value.to_string()),
+            "ungroup" => Folder::Ungroup,
+            _ => return 0.0,
+        };
+        self.kept(|w| w.folder(name, to))
+    }
+
+    /// One of the user's features as the view is drawing it now, read from
+    /// the layer and not from the store: `{"on": is anything of it on the
+    /// view, "class": the class it is drawn in, "colour": "#RRGGBB" if it is
+    /// drawn in a colour of its own, else null}`; empty for one that is not there.
+    pub fn work_drawn(&self, id: f64) -> String {
+        let at = self.work.features().iter().position(|f| f.id == id as u64);
+        let drawn = at.zip(self.layers.find(layers::WORK)).and_then(|(k, i)| self.layers.drawn_as(i, k as u32));
+        drawn.map_or(String::new(), |(class, tint, parts)| serde_json::json!({ "on": parts > 0, "class": class, "colour": (tint != 0).then(|| format!("#{tint:06X}")) }).to_string())
     }
 
     pub fn work_rename(&mut self, id: f64, name: &str) -> bool {

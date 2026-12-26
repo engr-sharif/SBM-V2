@@ -191,13 +191,20 @@ fn over_triangle(t: [[f64; 2]; 3]) -> Vec<[f64; 2]> {
     out
 }
 
+/// A feature's class as an instance carries it: the class in the low byte,
+/// and above it the feature's own colour (`Feature::tint`, 0 for none). The
+/// shaders take the two apart again.
+pub fn class_word(f: &crate::vector::Feature) -> u32 {
+    (f.class as u32 & 0xFF) | (f.tint & 0x00FF_FFFF) << 8
+}
+
 /// Line segments (the layer's own, or a reduced set of them: `VectorLayer::segments_at`)
 /// as instances, not yet laid on any ground.
 pub fn line_insts(layer: &VectorLayer, segments: &[Segment], origin: [f64; 2]) -> Vec<LineInst> {
     let rel = |p: [f64; 2]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
     segments
         .iter()
-        .map(|s| LineInst { a: rel(s.a), b: rel(s.b), zmin: NO_GROUND.0, zmax: NO_GROUND.1, along: s.along as f32, pad: 0.0, feature: s.feature, class: layer.features[s.feature as usize].class as u32 })
+        .map(|s| LineInst { a: rel(s.a), b: rel(s.b), zmin: NO_GROUND.0, zmax: NO_GROUND.1, along: s.along as f32, pad: 0.0, feature: s.feature, class: class_word(&layer.features[s.feature as usize]) })
         .collect()
 }
 
@@ -211,7 +218,7 @@ pub fn area_insts(layer: &VectorLayer, origin: [f64; 2]) -> (Vec<FillInst>, Vec<
         if (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]) < 0.0 {
             t.swap(1, 2);
         }
-        fills.push(FillInst { p: [rel(t[0]), rel(t[1]), rel(t[2])], zmin: NO_GROUND.0, zmax: NO_GROUND.1, feature: f, class: layer.features[f as usize].class as u32 });
+        fills.push(FillInst { p: [rel(t[0]), rel(t[1]), rel(t[2])], zmin: NO_GROUND.0, zmax: NO_GROUND.1, feature: f, class: class_word(&layer.features[f as usize]) });
     }
     let mut points = Vec::new();
     for (fi, f) in layer.features.iter().enumerate() {
@@ -219,7 +226,7 @@ pub fn area_insts(layer: &VectorLayer, origin: [f64; 2]) -> (Vec<FillInst>, Vec<
             continue;
         }
         for p in layer.parts_of(f) {
-            points.push(PointInst { xy: rel(layer.part(p)[0]), z: NO_Z, pad: 0.0, feature: fi as u32, class: f.class as u32 });
+            points.push(PointInst { xy: rel(layer.part(p)[0]), z: NO_Z, pad: 0.0, feature: fi as u32, class: class_word(f) });
         }
     }
     (fills, points)

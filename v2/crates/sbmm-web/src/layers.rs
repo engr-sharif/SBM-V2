@@ -1279,6 +1279,14 @@ impl Layers {
         Some(Snapped { at: s.at, kind: s.kind, of: whose(s.of), with: s.with.filter(|w| *w != s.of).map(whose) })
     }
 
+    /// A feature as the layer holds it to draw: its class, its own colour
+    /// (`0xRRGGBB`, 0 for none) and how many parts of it there are (none: it
+    /// keeps its place and has nothing on the view).
+    pub fn drawn_as(&self, i: usize, feature: u32) -> Option<(u16, u32, u32)> {
+        let f = self.list[i].loaded.as_ref()?.vector.features.get(feature as usize)?;
+        Some((f.class, f.tint, f.parts))
+    }
+
     /// The names of a loaded layer's features, in feature order.
     pub fn feature_names(&self, i: usize) -> Option<Vec<&str>> {
         Some(self.list[i].loaded.as_ref()?.vector.features.iter().map(|f| f.label.as_str()).collect())
@@ -1452,7 +1460,10 @@ impl Layers {
             let (li, k) = of[p.label as usize];
             let x = self.list[li].loaded.as_ref().unwrap();
             let r = &x.atlas.as_ref().unwrap().1[x.named[k].1 as usize];
-            inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [1.0, 1.0, 1.0, self.list[li].opacity] }));
+            // a feature with a colour of its own is named in it — most of the way: a name is read, and is lighter than its line
+            let own = x.vector.features[x.named[k].0 as usize].tint;
+            let ch = |shift: u32| if own == 0 { 1.0 } else { 0.3 + 0.7 * ((own >> shift & 255) as f32 / 255.0) };
+            inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [ch(16), ch(8), ch(0), self.list[li].opacity] }));
             self.label_last.push((li, k as u32, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
         }
         inst.sort_by_key(|i| i.0);
