@@ -449,11 +449,15 @@ fn fs(i: VOut) -> FOut {
                 let next = page(at, li + 1.0);
                 if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
             }
+            // an earlier photograph in its place, where one is shown (past.wgsl)
+            if (O.how.x > 0.5) {
+                if (S.hq.w < 0.5) { photo = through_time(photo, at, wdx, wdy, ft_per_px, i.pos.x); } else { photo = beside_time(photo, i.pos.x); }
+            }
             // nearer than the photograph was taken from there is nothing more in it, and it reads as a blur: the grain
             // ground of that kind has is put back, in the sizes the photograph has no room for and no others
             if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
                 // (straight down it is a map, and the photograph is left as it is)
-                photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u))), G.solid.x);
+                photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u))), G.solid.x * (1.0 - old_here(i.pos.x)));
             }
             col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
         }
@@ -464,9 +468,10 @@ fn fs(i: VOut) -> FOut {
         let which = textureLoad(W, vec2<i32>(floor((i.world.xy - S.pool.xy) * S.pool.z + 0.5)), 0).r;
         if (which > 0u) {
             let level = S.pools[(which - 1u) / 4u][(which - 1u) % 4u];
-            let wet = 1.0 - smoothstep(0.12, 0.45, i.elev - level);
+            let ours = 1.0 - old_here(i.pos.x);   // (an earlier photograph has its own water)
+            let wet = (1.0 - smoothstep(0.12, 0.45, i.elev - level)) * ours;
             // the ground a foot or so over it is damp, and darker for it
-            col *= mix(1.0, 0.76, (1.0 - smoothstep(0.35, 1.7, i.elev - level)) * (1.0 - wet) * G.solid.x);
+            col *= mix(1.0, 0.76, (1.0 - smoothstep(0.35, 1.7, i.elev - level)) * (1.0 - wet) * G.solid.x * ours);
             // water that has come up over ground the photograph has dry: the deeper, the less of the ground is seen and
             // the more of the water's own colour, which is what the photograph has in the middle of it
             let under = level - i.elev - 0.25;

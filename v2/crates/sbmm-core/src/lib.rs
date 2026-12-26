@@ -26,6 +26,7 @@ pub mod order;
 pub mod meadow;
 pub mod pack;
 pub mod pages;
+pub mod past;
 pub mod pipes;
 pub mod ponds;
 pub mod plane;

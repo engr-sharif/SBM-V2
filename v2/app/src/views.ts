@@ -8,6 +8,7 @@
 // engine already has (`fly`): nothing here is a second camera.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import { signPast } from "./past.ts";
 import { type Named, type Pose, type Site, STANDARD, nextName, readPose, readViews, record, same, turned, urlPose, withView, writeViews, PLAN_DEG, NAME_MAX } from "./viewstore.ts";
 
 const VIEW = "sbv2.view.v1";
@@ -152,6 +153,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
       g.fillText(MARK, c.width - 9 * k, c.height - 9 * k);
       g.fillStyle = "rgba(255,255,255,0.8)";
       g.fillText(MARK, c.width - 10 * k, c.height - 10 * k);
+      signPast(g, c.width, c.height, k);
       return c;
     } catch { return null; }
   };

@@ -1221,3 +1221,61 @@ body.touch #layers .made.tree li { min-height: 44px; }
   #watch > header .more { order: 9; flex: 1 1 100%; }
   #watch .note { margin-left: 0; white-space: normal; }
 }
+/* ---- the site through time: a strip of years at the foot of the view, and the line between two of them */
+#past { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(880px, calc(100% - 640px)); min-width: 560px; padding: 8px 14px 9px; z-index: 3; }
+#past[hidden], #wipe[hidden] { display: none; }
+#past > header { display: flex; align-items: center; gap: 10px; height: 26px; }
+#past > header b { flex: none; font: 600 17px/1 var(--mono); font-variant-numeric: tabular-nums; color: #fff; }
+#past > header .what { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text); }
+#past > header .wait { flex: none; font: 11.5px/1 var(--sans); font-style: normal; color: var(--accent); }
+#past > header .wait:empty { display: none; }
+#past > header button { flex: none; height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: var(--text); font: 500 12px/1 var(--sans); white-space: nowrap; cursor: pointer; }
+#past > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#past > header button[hidden] { display: none; }
+#past > header button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: #fff; }
+#past > header .close { border: 0; background: none; padding: 0 2px; font-size: 18px; color: var(--dim); }
+#past button:focus-visible, #wipe button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#past .track { position: relative; height: 38px; margin: 4px 18px 0; cursor: pointer; touch-action: none; }
+#past .track > i { position: absolute; left: 0; right: 0; top: 11px; height: 2px; border-radius: 2px; background: rgba(255, 255, 255, 0.22); }
+#past .stop { position: absolute; top: 7px; width: 0; pointer-events: none; }
+#past .stop u { position: absolute; left: -1px; width: 2px; height: 10px; border-radius: 1px; background: rgba(255, 255, 255, 0.5); }
+#past .stop b { position: absolute; top: 17px; transform: translateX(-50%); font: 500 11px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); }
+#past .stop.on b { color: #fff; }
+#past .thumb { position: absolute; top: 4px; width: 16px; height: 16px; margin-left: -8px; padding: 0; border: 2px solid #06201f; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5); cursor: grab; }
+#past .thumb[hidden] { display: none; }
+#past .thumb:active { cursor: grabbing; }
+/* (with two of them, each is half: the left one the left of the view) */
+#past.two .thumb { border-radius: 9px 3px 3px 9px; width: 12px; margin-left: -13px; }
+#past.two .thumb + .thumb { border-radius: 3px 9px 9px 3px; margin-left: 1px; background: #ffd166; }
+#wipe { position: absolute; top: 0; bottom: 0; width: 0; pointer-events: none; z-index: 0; }
+#wipe::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 0 12px rgba(0, 0, 0, 0.5); }
+#wipe > button { position: absolute; top: 50%; left: 0; width: 34px; height: 34px; margin: -17px 0 0 -17px; display: grid; place-items: center; border: 1px solid rgba(0, 0, 0, 0.4); border-radius: 50%; background: #fff; color: #0b1013; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); cursor: ew-resize; touch-action: none; pointer-events: auto; }
+#wipe .tag { position: absolute; top: 104px; width: max-content; padding: 6px 10px; border-radius: 7px; background: rgba(11, 16, 19, 0.82); color: #fff; font: 600 12px/1.25 var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#wipe .tag.l { right: 12px; border-bottom: 2px solid var(--accent); }
+#wipe .tag.r { left: 12px; border-bottom: 2px solid #ffd166; }
+#wipe .tag.none { visibility: hidden; }
+body.timed #done { bottom: 118px; }
+body.timed #legend { bottom: 112px; }
+body.timed.sectioned #past { bottom: calc(46% + 62px); }
+body.timed.sectioned #done { bottom: calc(46% + 166px); }
+@media (max-width: 1290px) { #past { width: min(760px, calc(100% - 28px)); min-width: 0; bottom: 56px; } body.timed #done { bottom: 158px; } body.timed #legend { bottom: 152px; } }
+@media (max-width: 900px) { #past { bottom: 108px; padding: 7px 10px 8px; } body.timed #mode { bottom: 212px; } body.timed #done { bottom: 212px; } body.timed #legend { bottom: 206px; } }
+@media (max-width: 600px) {
+  #past { left: 8px; right: 8px; width: auto; transform: none; }
+  #past > header { flex-wrap: wrap; height: auto; row-gap: 5px; }
+  #past > header .what { order: 5; flex: 1 0 100%; font-size: 11.5px; line-height: 1.3; white-space: normal; }
+  #past > header b { margin-right: auto; }
+  #past .track { margin: 6px 16px 0; }
+  #past .stop b span { display: none; }
+  #past .stop b { font-size: 10.5px; }
+  #wipe .tag { white-space: normal; font-size: 11px; }
+  body.timed #mode, body.timed #done { bottom: 232px; }
+}
+body.touch #past .thumb { width: 26px; height: 26px; margin-left: -13px; top: -1px; }
+body.touch #past.two .thumb { width: 20px; margin-left: -21px; border-radius: 13px 3px 3px 13px; }
+body.touch #past.two .thumb + .thumb { margin-left: 1px; border-radius: 3px 13px 13px 3px; }
+body.touch #past > header button { height: 36px; }
+body.touch #past > header .close { min-width: 36px; font-size: 22px; }
+body.touch #past .track { height: 44px; }
+body.touch #past .stop b { top: 21px; }
+body.touch #wipe > button { width: 44px; height: 44px; margin: -22px 0 0 -22px; }

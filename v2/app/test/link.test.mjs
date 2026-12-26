@@ -13,5 +13,8 @@ check(linkTo("x", { ...seen, wear: "photo", contours: false, open: null, on: [] 
 const none = asked(""), odd = asked("?on=<script>,framework/dus,../x&ground=lava&open=nobar");
 check(none.on === null && none.ground === null && none.open === null, "an address that asks for nothing changes nothing");
 check([...odd.on].join() === "framework/dus" && odd.ground.wear === "photo" && odd.open === null, "what is not a layer, a ground or a thing is passed over", JSON.stringify([...odd.on]));
+const then = u => asked(u.slice(u.indexOf("?"))).past;
+check(then(linkTo("x", { ...seen, past: "1958" }))?.join() === "1958" && then(linkTo("x", { ...seen, past: "1958|Now" }))?.join() === "1958,Now", "the year of the photograph on the ground, and the two compared, go with a link");
+check(none.past === null && !linkTo("x", { ...seen, past: "" }).includes("past") && then("?past=<b>") === null && then("?past=1958|12") === null, "and a link says nothing of the survey's own, nor reads what is not a year");
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exit(fails ? 1 : 0);
