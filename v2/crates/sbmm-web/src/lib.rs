@@ -18,6 +18,7 @@ mod trees;
 mod work;
 
 use bytemuck::{Pod, Zeroable};
+use sbmm_core::air::{Air, Clouds};
 use sbmm_core::camera::Camera;
 use sbmm_core::catalog::Catalog;
 use sbmm_core::glam::{DVec2, DVec3, Vec3};
@@ -66,6 +67,13 @@ struct Globals {
     cast: [f32; 4],
     sun_proj: [f32; 16],
     turn: [f32; 4],
+    heaven: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    glow: [f32; 4],
+    beam: [f32; 4],
+    shade: [f32; 4],
+    mist: [f32; 4],
 }
 
 /// The ground cut open: a rectangle of it lowered by a depth, or to an elevation.
@@ -304,6 +312,11 @@ pub struct Engine {
     /// towards the sun now, and in the photograph
     sun: Vec3,
     sun0: Vec3,
+    /// towards the sun in the sky: `sun`, but for the last degrees over the horizon and under it, where `sun` stays up
+    heaven: Vec3,
+    clouds: Clouds,
+    /// whether clouds lay shadows on the ground, once the sun is moved
+    cloud_shadows: bool,
     stats: [f64; 21],
 }
 
@@ -417,7 +430,7 @@ impl Engine {
         let mut post = post::Post::new(&device, &adapter, format);
         post.resize(&device, config.width, config.height, &reach);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("terrain.wgsl")).into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -499,7 +512,7 @@ impl Engine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("sky.wgsl")).into()) });
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("sky.wgsl")).into()) });
         let sky_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -509,7 +522,7 @@ impl Engine {
                 count: None,
             }],
         });
-        let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky"), bind_group_layouts: &[Some(&sky_layout)], immediate_size: 0 });
+        let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky"), bind_group_layouts: &[Some(&sky_layout), Some(&light.layout)], immediate_size: 0 });
         let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky"),
             layout: Some(&sky_pl),
@@ -629,6 +642,9 @@ impl Engine {
             // the photograph was taken at a late-January midday: sun due south, 33 degrees up
             sun: sun_dir(180.0, 33.0),
             sun0: sun_dir(180.0, 33.0),
+            heaven: sun_dir(180.0, 33.0),
+            clouds: Clouds::Clear,
+            cloud_shadows: false,
             stats: [0.0; 21],
         })
     }
@@ -1717,17 +1733,47 @@ impl Engine {
         self.dirty = true;
     }
 
-    /// Where the sun is, compass azimuth and elevation in degrees.
+    /// Where the sun is, compass azimuth and elevation in degrees: under the horizon once it has set. What it lights
+    /// is lit from no lower than 4 degrees, where a shadow already crosses the site; the sky has it where it is.
     pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
         self.sun = sun_dir(azimuth, elevation.clamp(4.0, 90.0));
+        self.heaven = sun_dir(azimuth, elevation.clamp(-90.0, 90.0));
         self.dirty = true;
     }
 
     /// Where the sun is: `[azimuth, elevation]` in degrees, then 1 when that is
     /// where it was when the photograph was taken.
     pub fn sun(&self) -> Vec<f32> {
-        let az = self.sun.x.atan2(self.sun.y).to_degrees().rem_euclid(360.0);
-        vec![az, self.sun.z.clamp(-1.0, 1.0).asin().to_degrees(), ((self.sun - self.sun0).length() < 1e-4) as u32 as f32]
+        let az = self.heaven.x.atan2(self.heaven.y).to_degrees().rem_euclid(360.0);
+        vec![az, self.heaven.z.clamp(-1.0, 1.0).asin().to_degrees(), ((self.sun - self.sun0).length() < 1e-4) as u32 as f32]
+    }
+
+    /// Where the sun is over the site at a date, `minutes` after midnight by the site's clock: `[azimuth, elevation]`, degrees.
+    pub fn sun_at(year: i32, month: u32, day: u32, minutes: f64) -> Vec<f64> {
+        sbmm_core::sun::at(year, month, day, minutes).to_vec()
+    }
+
+    /// When it rises, stands highest and sets on a date: minutes after midnight by the site's clock.
+    pub fn sun_day(year: i32, month: u32, day: u32) -> Vec<f64> {
+        sbmm_core::sun::day(year, month, day).to_vec()
+    }
+
+    /// The sky's clouds — `clear`, `few` or `overcast` — and whether a fair day's lay shadows on the ground (never on
+    /// the photograph in its own light). A plan view has no sky and is the same under all of them. False for no such sky.
+    pub fn set_clouds(&mut self, sky: &str, shadows: bool) -> bool {
+        let Some(c) = Clouds::named(sky) else { return false };
+        self.clouds = c;
+        self.cloud_shadows = shadows;
+        if c != Clouds::Clear {
+            self.light.cloud(&self.device, &self.queue);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The sky there is: `clear`, `few` or `overcast`.
+    pub fn clouds(&self) -> String {
+        self.clouds.name().into()
     }
 
     pub fn resize(&mut self, css_w: f64, css_h: f64, scale: f64) {
@@ -1798,6 +1844,11 @@ impl Engine {
         let off = sbmm_core::still::offset(self.still);
         let jit = [2.0 * off[0] / w, 2.0 * off[1] / h];
         let shifted = sbmm_core::glam::Mat4::from_translation(Vec3::new(jit[0], jit[1], 0.0)) * view.view_proj;
+        // the hour's own light and sky, and the clouds in it: none of them in a plan view, which is a map
+        let cover = if self.clouds == Clouds::Overcast { fade } else { 0.0 };
+        let few = if self.clouds == Clouds::Few { fade } else { 0.0 };
+        let air = Air::of(self.heaven, self.sun0, cover);
+        let low = |a: f32, b: f32| ((self.heaven.z - b) / (a - b)).clamp(0.0, 1.0);
         let g = Globals {
             view_proj: shifted.to_cols_array(),
             eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, 0.0],
@@ -1809,7 +1860,7 @@ impl Engine {
             cam_r: (view.basis[0] * (view.tan_half * self.rig.cam.aspect)).as_vec3().extend(0.0).to_array(),
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
-            fog: [1.0 / 70_000.0, view.near as f32, w, h],
+            fog: [(1.0 + (air.haze - 1.0) * fade) / 70_000.0, view.near as f32, w, h],
             solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
             cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
@@ -1818,9 +1869,17 @@ impl Engine {
             jit: [jit[0], jit[1], self.still as f32, if self.still > 1 { 0.0 } else { 1.0 }],
             full: [self.config.width as f32, self.config.height as f32, self.scale as f32, if openness { 1.0 } else { 0.0 }],
             lit: if openness { self.light.place([origin.x, origin.y]) } else { [0.0; 4] },
-            cast: [if relit { 1.0 } else { 0.0 }, if standing { fade } else { 0.0 }, 1.0 / 2048.0, fit.foot() * 1.2],
+            cast: [if relit { 1.0 - 0.8 * cover } else { 0.0 }, if standing { fade * (1.0 - 0.8 * cover) } else { 0.0 }, 1.0 / 2048.0, fit.foot() * 1.2],
             sun_proj: fit.proj().to_cols_array(),
             turn: shown.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
+            heaven: self.heaven.extend(air.moved.max(cover)).to_array(),
+            zenith: air.zenith.extend(few).to_array(),
+            horizon: air.horizon.extend(cover).to_array(),
+            glow: air.glow.extend(if self.cloud_shadows && relit { few * 0.62 * low(0.16, 0.05) } else { 0.0 }).to_array(),
+            beam: air.beam.extend((1.0 - cover) * low(0.02, 0.20) * low(-0.05, -0.14)).to_array(),
+            shade: air.shade.extend((1.0 - cover) * low(-0.22, -0.10)).to_array(),
+            // (on the lake: far under everything where there is none, and so nowhere)
+            mist: [air.mist * fade * 7.0e-4, self.world.as_ref().map_or(-1.0e9, |w| w.sources.iter().fold(-1.0e9, |l: f32, s| l.max(s.water))) * self.cfg.z_scale, 1.0 / (55.0 * self.cfg.z_scale), 0.0],
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;

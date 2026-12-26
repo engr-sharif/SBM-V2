@@ -20,6 +20,9 @@ pub struct Light {
     map: (wgpu::TextureView, wgpu::Texture),
     at: Option<([f64; 2], [f64; 2])>,
     things: wgpu::TextureView,
+    /// The picture clouds are cut from, and whether it has been made: it is the first time there are any.
+    clouds: (wgpu::TextureView, wgpu::Sampler),
+    clouded: bool,
     /// The survey's heights the shadows are swept over, and how much of the sky each of its nodes sees.
     relief: Option<(Relief, Vec<f32>)>,
     /// The level those heights are of.
@@ -42,6 +45,8 @@ impl Light {
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: both, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: both, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: both, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: both, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: both, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("light"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
@@ -56,8 +61,29 @@ impl Light {
         write(queue, &map.1, 1, 1, &[half(-200.0), half(1.0)]);
         // a map of nothing until the sun is moved: a view of one pixel stands for it
         let things = depth_map(device, 1);
-        let bind = bound(device, &layout, &map.0, &sampler, &things, &compare);
-        Light { layout, bind, sampler, compare, map, at: None, things, relief: None, level: i32::MAX, swept: None, things_cast: true, fit: None }
+        let clouds = (
+            cloud_map(device, queue, &[vec![0, 0]]),
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("clouds"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
+        );
+        let bind = bound(device, &layout, &map.0, &sampler, &things, &compare, &clouds);
+        Light { layout, bind, sampler, compare, map, at: None, things, clouds, clouded: false, relief: None, level: i32::MAX, swept: None, things_cast: true, fit: None }
+    }
+
+    /// Make the picture clouds are cut from, if it is not made (some 15 ms, once).
+    pub fn cloud(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.clouded {
+            self.clouded = true;
+            self.clouds.0 = cloud_map(device, queue, &sbmm_core::air::cloud_picture());
+            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.clouds);
+        }
     }
 
     /// Whether the heights held are of level `z` or finer.
@@ -84,7 +110,7 @@ impl Light {
         let size = self.map.1.size();
         if (size.width, size.height) != (r.w as u32, r.h as u32) {
             self.map = ground_map(device, r.w as u32, r.h as u32);
-            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare);
+            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.clouds);
         }
         write(queue, &self.map.1, r.w as u32, r.h as u32, &texels);
         // a node is a texel's middle: the map reaches half a cell beyond them
@@ -105,7 +131,7 @@ impl Light {
         }
         if self.fit.is_none() {
             self.things = depth_map(device, SIDE);
-            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare);
+            self.bind = bound(device, &self.layout, &self.map.0, &self.sampler, &self.things, &self.compare, &self.clouds);
         }
         self.fit = Some(fit);
         Some(&self.things)
@@ -150,7 +176,32 @@ fn depth_map(device: &wgpu::Device, side: u32) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
-fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::TextureView, sampler: &wgpu::Sampler, things: &wgpu::TextureView, compare: &wgpu::Sampler) -> wgpu::BindGroup {
+/// A picture of two numbers a pixel, and its smaller selves.
+fn cloud_map(device: &wgpu::Device, queue: &wgpu::Queue, levels: &[Vec<u8>]) -> wgpu::TextureView {
+    let side = 1u32 << (levels.len() - 1);
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("clouds"),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (k, level) in levels.iter().enumerate() {
+        let w = side >> k;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            level,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 2), rows_per_image: Some(w) },
+            wgpu::Extent3d { width: w, height: w, depth_or_array_layers: 1 },
+        );
+    }
+    t.create_view(&Default::default())
+}
+
+fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::TextureView, sampler: &wgpu::Sampler, things: &wgpu::TextureView, compare: &wgpu::Sampler, clouds: &(wgpu::TextureView, wgpu::Sampler)) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("light"),
         layout,
@@ -159,6 +210,8 @@ fn bound(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, map: &wgpu::Text
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(things) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(compare) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&clouds.0) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&clouds.1) },
         ],
     })
 }

@@ -1222,6 +1222,78 @@ for (const mode of modes) {
     await S(() => document.activeElement?.blur?.());
     check(mode, "the sun is dragged on its dome and the view is relit; the choice is kept; as photographed puts it back to the pixel", domeAt.w > 30 && sun0.photo && Math.abs(sun0.az - 180) < 0.01 && Math.abs(sun0.el - 33) < 0.01 && sun0.text === "S 180° · 33° up" && sun0.back && Math.abs(sun1.az - 315) < 3 && sun1.el > 22 && sun1.el < 42 && /^NW 31\d° · \d+° up$/.test(sun1.text) && !sun1.back && !!sun1.kept && lit1 > 0.02 && Math.abs(sun2.az - sun1.az - 5) < 0.01 && sun3.photo && sun3.back && sun3.kept === null && lit3 === 0, `${sun0.text} -> ${sun1.text} (view changed ${lit1.toFixed(3)}) -> right ${sun2.az.toFixed(1)} -> ${sun3.photo ? "as photographed" : "not back"}, view differs ${lit3}`);
 
+    // ---- the hour puts the sun where it stands over the site: the slider and the date, sunrise and sunset marked, the day
+    // played and stopped, the clouds in the sky and never on the map; and as photographed is what it was, to the pixel
+    {
+      const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, flow: SBV2.ground.flow() }));
+      if (was.panel) await page.click("#layersBtn");
+      await S(() => { SBV2.ground.setFlow(false); });
+      // (on a glass this short the hour is a row that opens)
+      const folded = await page.isVisible("#ground .more");
+      if (folded) await page.click("#ground .more");
+      const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
+      const shot = () => S(async () => { await SBV2.settled(120000); const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); });
+      const parts = (a, b, y0 = 0, y1 = 250) => { let n = 0; for (let i = y0 * 1600; i < y1 * 1600; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n / ((y1 - y0) * 400); };
+      const mean = (a, y0, y1) => { const m = [0, 0, 0]; for (let i = y0 * 1600; i < y1 * 1600; i += 4) for (let k = 0; k < 3; k++) m[k] += a[i + k] / ((y1 - y0) * 400); return m; };
+      const clock = () => S(() => { const h = document.querySelector("#ground .hours"), t = h.querySelectorAll(".t span"); return { ...SBV2.sun.said(), hour: SBV2.sun.hour(), time: h.querySelector("output").textContent, rise: t[0].textContent, set: t[1].textContent, free: h.classList.contains("free"), slide: Number(h.querySelector("input[type=range]").value), kept: localStorage.getItem("sbv2.sun.v1") }; });
+      const slideTo = async min => { await S(v => { const s = document.querySelector("#ground .hours input[type=range]"); s.value = String(v); s.dispatchEvent(new Event("input", { bubbles: true })); }, min); await S(() => SBV2.settled(120000)); };
+      const dateTo = async d => { await page.fill("#ground .hours input[type=date]", d); await S(() => { const i = document.querySelector("#ground .hours input[type=date]"); i.dispatchEvent(new Event("change", { bubbles: true })); i.blur(); }); await S(() => SBV2.settled(120000)); };
+      await S(() => { SBV2.sun.setSky("clear", false); document.querySelector("#ground .sun button").click(); });
+      // (the sun moved once first: the heights its shadows are swept over are then in memory, and stay)
+      await S(() => SBV2.engine.set_sun(250, 20)); await put(6372300, 2128100, 300, 9, 2600); await S(() => SBV2.settled(120000));
+      await S(() => { SBV2.engine.set_sun(180, 33); SBV2.kick(); });
+      const first = await shot();
+      const c0 = await clock();
+      // June and December, by the date box and the slider: an ephemeris has the sun there to a tenth of a degree
+      await dateTo("2026-06-21"); await slideTo(420);
+      const june = await clock(), early = await shot();
+      await dateTo("2026-12-21"); await slideTo(990);
+      const dec = await clock(), late = await shot();
+      const near = (c, az, el) => Math.abs(c.az - az) < 0.5 && Math.abs(c.el - el) < 0.5;
+      check(mode, "an hour of a date puts the sun where it stands over the site, with that day's sunrise and sunset on the slider", c0.free && c0.time === "No hour" && c0.hour === null && c0.photo && near(june, 69.61, 12.21) && june.time === "7:00 am" && !june.free && june.rise === "5:45 am" && june.set === "8:40 pm" && near(dec, 236.54, 2.75) && dec.time === "4:30 pm" && dec.rise === "7:26 am" && dec.set === "4:52 pm" && JSON.parse(dec.kept).date === "2026-12-21" && parts(early, late) > 0.5, JSON.stringify([june, dec]));
+      // the evening's light is warm on the ground, and the sky under it is warmer than the photograph's
+      const [g0, g1, k0, k1] = [mean(first, 130, 250), mean(early, 130, 250), mean(first, 40, 75), mean(late, 40, 75)];
+      check(mode, "a low sun is warm on the ground and in the sky, and leaves the photograph a photograph", g1[0] / g1[2] > (g0[0] / g0[2]) * 1.06 && g1[0] / g1[2] < (g0[0] / g0[2]) * 1.6 && k1[0] / k1[2] > (k0[0] / k0[2]) * 1.1 && Math.max(...g1) < 200, JSON.stringify([g0, g1, k0, k1].map(m => m.map(Math.round))));
+      // the dome takes the sun out of the clock's hands; as photographed is the picture it was, every pixel of it
+      await S(() => document.querySelector("#ground .dome").focus()); await page.keyboard.press("ArrowRight");
+      const hand = await clock();
+      await S(() => document.querySelector("#ground .sun button").click());
+      const back = await shot(), again = parts(first, back), where = first.flatMap((v, i) => (v !== back[i] ? [[(i >> 2) % 400, Math.floor(i / 1600), v, back[i]].join(" ")] : [])).slice(0, 6);
+      const c1 = await clock();
+      check(mode, "a sun moved by hand belongs to no hour; as photographed is the same picture, every pixel", hand.free && hand.hour === null && Math.abs(hand.az - dec.az - 5) < 0.01 && /^\[/.test(hand.kept) && again === 0 && c1.photo && c1.kept === null, `${hand.time}, ${hand.az.toFixed(1)}; ${(again * 100).toFixed(3)} % of pixels differ ${where.join(", ")}`);
+      // the clouds: in the sky, not on a plan of the ground, and the choice is kept
+      const skies = {};
+      for (const c of ["few", "overcast", "clear"]) { await S(k => document.querySelector(`#ground .sky [data-sky=${k}]`).click(), c); skies[c] = { sky: await shot(), kept: await S(() => JSON.parse(localStorage.getItem("sbv2.sky.v1")).clouds) }; }
+      await S(() => SBV2.engine.set_sun(287, 12)); await put(6372300, 2128100, 0, 90, 2600);
+      const plan = await shot();
+      const plans = {};
+      for (const c of ["few", "overcast"]) { await S(k => SBV2.sun.setSky(k, true), c); plans[c] = parts(plan, await shot()); }
+      await S(() => SBV2.sun.setSky("clear", false));
+      const of = c => parts(first, skies[c].sky, 0, 80);
+      check(mode, "clouds are in the sky and not on a plan of the ground, in any light", of("few") > 0.25 && of("overcast") > 0.9 && parts(first, skies.clear.sky) === 0 && parts(skies.few.sky, first, 150, 250) < 0.12 && Object.values(plans).every(v => v === 0) && ["few", "overcast", "clear"].every(c => skies[c].kept === c), JSON.stringify({ few: of("few"), overcast: of("overcast"), clear: parts(first, skies.clear.sky), ground: parts(skies.few.sky, first, 150, 250), plans, kept: Object.values(skies).map(k => k.kept) }));
+      // the day played: it moves, it is stopped where it is, played again it ends at sunset, and then nothing is drawn
+      await put(6372300, 2128100, 0, 90, 2600);
+      const played = await S(async () => {
+        const btn = document.querySelector("#ground .play"), rest = ms => new Promise(r => setTimeout(r, ms));
+        const until = async f => { const t = performance.now(); while (!f() && performance.now() - t < 60000) await rest(50); };
+        btn.click(); await until(() => SBV2.sun.hour()?.min > 0);
+        const a = SBV2.sun.hour().min, on = btn.getAttribute("aria-pressed"), f0 = SBV2.frames;
+        await until(() => SBV2.frames > f0 + 1 && SBV2.sun.hour().min > a); const b = SBV2.sun.hour().min, ran = SBV2.frames - f0;
+        btn.click(); await SBV2.settled(120000); const f1 = SBV2.frames, c = SBV2.sun.hour().min; await rest(900);
+        const held = { idle: SBV2.frames - f1, moved: SBV2.sun.hour().min - c, off: btn.getAttribute("aria-pressed") };
+        const d = SBV2.sun.hour().date; const set = SBV2.engine.constructor.sun_day(...d.split("-").map(Number))[2];
+        SBV2.sun.at(d, set - 60); btn.click(); const t0 = performance.now(); while (SBV2.sun.playing() && performance.now() - t0 < 60000) await rest(50);
+        const took = performance.now() - t0; await SBV2.settled(120000); const f2 = SBV2.frames; await rest(900);
+        return { a, b, on, ran, held, end: SBV2.sun.hour().min - set, took, idle: SBV2.frames - f2 };
+      });
+      check(mode, "the day plays from the hour it is at to sunset and stops there; stopped or over, nothing is drawn", played.on === "true" && played.b > played.a && played.ran > 0 && played.held.idle === 0 && played.held.moved === 0 && played.held.off === "false" && Math.abs(played.end) < 0.01 && played.idle === 0, JSON.stringify(played));
+      await S(() => document.querySelector("#ground .sun button").click());
+      await S(f => { SBV2.ground.setFlow(f); localStorage.removeItem("sbv2.sky.v1"); document.activeElement?.blur?.(); }, was.flow);
+      await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
+      if (folded) await page.click("#ground .more");
+      if (was.panel) await page.click("#layersBtn");
+    }
+
     // a file is opened INTO what is here, as one edit: the current app's session (what this app keeps is taken, the
     // rest counted and said), and this app's own; a file that is not one is refused in words
     const opened = await S(async s0 => {

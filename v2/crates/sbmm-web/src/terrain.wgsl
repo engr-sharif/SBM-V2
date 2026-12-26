@@ -208,13 +208,13 @@ fn mirror(world: vec3<f32>, px: f32, sunlit: f32) -> vec4<f32> {
     let fresnel = 0.02 + 0.98 * pow(1.0 - up, 5.0);
     var r = reflect(v, n);
     r.z = abs(r.z);
-    let glint = pow(max(dot(r, G.sun.xyz), 0.0), 420.0) * 3.0 * sunlit;
-    return vec4<f32>(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * glint, fresnel);
+    let glint = pow(max(dot(r, G.heaven.xyz), 0.0), 420.0) * 3.0 * sunlit;
+    return vec4<f32>(sky(r) + vec3<f32>(1.0, 0.92, 0.78) * hue(1.0) * glint, fresnel);
 }
 
 // open water, whose bed is never seen: the sky off its surface, more of it the lower the eye
 fn water(world: vec3<f32>, px: f32) -> vec3<f32> {
-    let deep = vec3<f32>(0.012, 0.070, 0.095) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0));
+    let deep = vec3<f32>(0.012, 0.070, 0.095) * (0.35 + 0.65 * clamp(G.sun.z * 3.0, 0.0, 1.0)) * hue(0.0);
     let m = mirror(world, px, 1.0);
     return mix(deep, m.rgb, m.a);
 }
@@ -334,10 +334,11 @@ fn fs(i: VOut) -> FOut {
     let stands = light_at(i.world.xy);
     let sunlit = past_hills(stands, 0.0) * past_things(i.world, i.pos.xy);
     let now = amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sunlit * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15);
+    let day = hue(1.0 - amb * mix(1.0, stands.y, G.full.w) / max(now, 0.001));   // and its colour: white as photographed
     let then = amb + (1.0 - amb) * max(dot(n, G.sun0.xyz), 0.0) / max(G.sun0.z, 0.15);
 
     // the photograph, through the page table
-    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now;
+    var col = ramp(clamp((i.elev - 1320.0) / 900.0, 0.0, 1.0)) * now * day;
     // a colour that MEANS a value takes the relief lightly: level ground is exactly the legend's colour
     let shade = mix(1.0, clamp(now, 0.42, 1.28), 0.5);
     if (i.elev <= S.org.z) {
@@ -382,7 +383,7 @@ fn fs(i: VOut) -> FOut {
             // too fine and too faint to be taken for something that is there, keeps it from reading as a blur
             let near = (1.0 - smoothstep(0.03, 0.16, ft_per_px)) * step(1.5, G.img.w) * step(S.hq.w, 0.5);
             if (near > 0.0) { photo *= 1.0 + near * 0.16 * (grain(i.world.xy * 1.7) + 0.6 * grain(i.world.xy * 5.3 + 7.0)); }
-            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
+            col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w) * day;
         }
     }
     if (S.pool.z > 0.0 && wear == 0 && i.down <= 0.02) {
@@ -438,7 +439,7 @@ fn fs(i: VOut) -> FOut {
     }
     // haze builds with distance BEYOND the target, so a plan view has none
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: FOut;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);

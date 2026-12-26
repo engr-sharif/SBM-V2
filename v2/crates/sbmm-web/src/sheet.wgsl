@@ -63,13 +63,13 @@ fn fs(i: TOut) -> TFrag {
     let stands = light_at(i.world.xy);
     let sun = past_hills(stands, i.up) * past_things(i.world + n, i.pos.xy);
     let now = (amb * mix(1.0, stands.y, G.full.w) + (1.0 - amb) * sun * max(dot(n, G.sun.xyz), 0.0) / max(G.sun.z, 0.15)) * under;
-    var col = P.tint.rgb * clamp(now, 0.2, 1.4);
+    var col = P.tint.rgb * clamp(now, 0.2, 1.4) * hue(1.0 - amb * mix(1.0, stands.y, G.full.w) * under / max(now, 0.001));
     if (P.how.y > 0.5) {
         // a colour that means a value takes the relief lightly, as the ground's does
         col = mix(col, i.worn.rgb * mix(1.0, clamp(now, 0.42, 1.28), 0.5), i.worn.a);
     }
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
-    col = mix(col, haze(), (1.0 - exp(-far * G.fog.x)) * 0.85);
+    col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: TFrag;
     o.color = vec4<f32>(encode(col), 1.0);
     o.depth = vec4<f32>(-dot(i.world - G.eye.xyz, G.cam_f.xyz), 0.0, 0.0, 1.0);
