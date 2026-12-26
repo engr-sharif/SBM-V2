@@ -65,21 +65,23 @@ pub(crate) struct What {
     pub note: String,
     /// The ground as it was found, not as it is to be (`Listed::check`).
     pub check: bool,
+    /// The bottom of the waste (`Listed::ours`): what is over it is waste, not a design's cut.
+    pub waste: bool,
     pub pad: bool,
 }
 
 impl What {
     fn of(s: &Listed) -> What {
         let said = s.said();
-        What { id: s.id.clone(), label: s.label.clone(), base: format!("EA: {said}"), said, note: s.note.clone(), check: s.check, pad: false }
+        What { id: s.id.clone(), label: s.label.clone(), base: if s.ours { said.clone() } else { format!("EA: {said}") }, said, note: s.note.clone(), check: s.check, waste: s.ours, pad: false }
     }
     pub(crate) fn pad(name: &str, z: f64) -> What {
-        What { id: "pad".into(), label: format!("Pad on {name}"), said: format!("pad on {name}"), base: format!("pad on {name} at {} ft", ft1(z)), note: String::new(), check: false, pad: true }
+        What { id: "pad".into(), label: format!("Pad on {name}"), said: format!("pad on {name}"), base: format!("pad on {name} at {} ft", ft1(z)), note: String::new(), check: false, waste: false, pad: true }
     }
     /// What is above it and below it, said of the lidar ground: to dig and to
     /// place, where it is a design; and only above and below, where it is not.
     pub(crate) fn words(&self) -> [&'static str; 2] {
-        if self.check { ["above", "below"] } else { ["cut", "fill"] }
+        if self.check { ["above", "below"] } else if self.waste { ["waste", "below"] } else { ["cut", "fill"] }
     }
 }
 
@@ -139,7 +141,7 @@ impl Host {
                 self.heights(&s.chunk)?;
                 (&self.heights[&s.chunk], What::of(&s))
             }
-            Against::Given { name, note, top } => (&**top, What { id: "given".into(), label: name.clone(), said: name.clone(), base: name.clone(), note: note.clone(), check: false, pad: false }),
+            Against::Given { name, note, top } => (&**top, What { id: "given".into(), label: name.clone(), said: name.clone(), base: name.clone(), note: note.clone(), check: false, waste: false, pad: false }),
         };
         let bare = || Step::Fail(format!("the {} has no heights there", what.said));
         let Some((x0, y0, nx, ny, z)) = surface.window(b) else { return Err(bare()) };
@@ -202,6 +204,9 @@ impl Host {
             rows.push(["Lidar standing above it".into(), yd(above)]);
             rows.push(["Lidar lying below it".into(), yd(below)]);
             rows.push(["On the whole".into(), if mean.abs() < 0.005 { "the two agree".into() } else { format!("the lidar is {:.2} ft {} it", mean.abs(), if mean > 0.0 { "above" } else { "below" }) }]);
+        } else if w.waste {
+            rows.push(["Waste".into(), yd(above)]);
+            rows.push(["Mean thickness".into(), format!("{:.1} ft", r.cut_ft3 / area_ft2.max(1.0))]);
         } else {
             rows.push([format!("Cut to the {}", w.said), yd(above)]);
             rows.push([format!("Fill to the {}", w.said), yd(below)]);
@@ -211,8 +216,8 @@ impl Host {
         if r.n_changed > 0 {
             let [c, f] = w.words();
             let deep: Vec<String> = [(c, -r.lo), (f, r.hi)].iter().filter(|x| x.1 > 0.0).map(|(k, v)| format!("{k} {v:.1} ft")).collect();
-            rows.push([if w.check { "Furthest apart" } else { "Deepest" }.into(), deep.join(" · ")]);
-            if !w.check {
+            rows.push(if w.waste { ["Thickest".into(), format!("{:.1} ft", -r.lo)] } else { [if w.check { "Furthest apart" } else { "Deepest" }.into(), deep.join(" · ")] });
+            if !w.check && !w.waste {
                 rows.push(["Ground changed".into(), format!("{} of {}", area_text(r.n_changed as f64 * a), area_text(area_ft2))]);
             }
         }

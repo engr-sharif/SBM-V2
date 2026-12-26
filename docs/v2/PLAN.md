@@ -1443,6 +1443,18 @@ surveyed and is a common one of their kind. A thing thinner than a pixel is draw
 share of the pixel it covers, so a chain-link fence is there from a mile and does not
 crawl.
 
+**What is in the ground.** The 2025 investigation's soil results, EA's mine-area soil
+(2022–23) and EPA's northwest pile (2009) are here by depth, every metal with its own
+digits and qualifier (`tools/build_pdi.py` → `data/pdi/`; `--check` holds them to the
+laboratory tables, `--verify` holds the pack to them). The holes' columns show what was
+logged, or a metal on a scale about its ROD level; the ground is seen through or cut
+open; search, card, table, CSV and report read the same table. The bottom of the waste
+is kriged from 111 places with the ground's height over its surroundings as drift:
+±8.8 ft at a point left out against ±11.5 ft for the plain average, about 3.5 million
+cubic yards over 190 acres, planning-level, and a base for an area's volume. Other
+people's land is kept out by an allow-list of names and by position. Still to come:
+paste pH, acid-base and XRF by depth; positions for the 1991–2001 waste-rock samples.
+
 **Against the current app, on every push.** `v2/identity.sh` runs the current app's
 own modules under node on the jobs its cards run (fifteen references), then the same
 jobs in Rust, and compares value by value: volumes, contours, sections, pads, wand

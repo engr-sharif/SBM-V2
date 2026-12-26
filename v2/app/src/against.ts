@@ -10,7 +10,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 
 type XY = [number, number];
 /** A surface as the pack lists it (`sbmm_core::surface::Listed`). */
-export type Listed = { id: string; label: string; chunk: string; bbox: [number, number, number, number]; note: string; short?: string; asked?: boolean; check?: boolean };
+export type Listed = { id: string; label: string; chunk: string; bbox: [number, number, number, number]; note: string; short?: string; asked?: boolean; check?: boolean; /** Worked out here, not EA's: the bottom of the waste. */ ours?: boolean };
 /** A pad kept on an area of the user's own. */
 export type PadOn = { id: number; name: string; ring: XY[]; plan: { z: number; ratio: number; grade_pct: number; grade_dir: number } };
 /** The cap design in use: its revision, where it is, and its top as the worker takes a surface. */
@@ -37,7 +37,8 @@ const meets = (a: number[], b: number[]) => a[0]! < b[2]! && a[2]! > b[0]! && a[
 export function choices(pads: PadOn[], listed: Listed[] | null, box: number[], cap: CapOn | null = null): Choices {
   const out: Choices = [
     { group: "A pad", list: pads.map(p => ({ value: `pad:${p.id}`, text: `a pad: ${p.name}`, tip: `Pad on ${p.name} at ${padSaid(p.plan)}` })) },
-    { group: "EA", list: !listed ? [{ value: "ea", text: "EA's surfaces did not load", tip: "", off: true as const }] : listed.filter(s => meets(s.bbox, box)).map(s => ({ value: `ea:${s.id}`, text: `EA: ${s.short || s.label.toLowerCase()}`, tip: `${s.note}${s.check ? " · a check on the lidar, not a design" : ""}` })) },
+    { group: "EA", list: !listed ? [{ value: "ea", text: "EA's surfaces did not load", tip: "", off: true as const }] : listed.filter(s => !s.ours && meets(s.bbox, box)).map(s => ({ value: `ea:${s.id}`, text: `EA: ${s.short || s.label.toLowerCase()}`, tip: `${s.note}${s.check ? " · a check on the lidar, not a design" : ""}` })) },
+    { group: "In the ground", list: (listed ?? []).filter(s => s.ours && meets(s.bbox, box)).map(s => ({ value: `ea:${s.id}`, text: s.short || s.label.toLowerCase(), tip: s.note })) },
     { group: "Northwest Pit cap", list: cap && meets(cap.bbox, box) ? [{ value: `cap:${cap.rev}`, text: `cap design ${cap.rev} (concept)`, tip: `The top of the cap, ${cap.rev}: a concept` }] : [] },
   ];
   return out.filter(g => g.list.length > 0);

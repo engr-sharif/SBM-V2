@@ -23,7 +23,7 @@ export type ReportAsk = {
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph", tem: "TEM geophysics", cap: "Concept design" };
+const KIND: Record<string, string> = { distance: "Distance", area: "Area", point: "Point", raindrop: "Raindrop", fence: "Fence", dimension: "Dimension", text: "Text", redline: "Redline", photo: "Photograph", tem: "TEM geophysics", soil: "In the ground", cap: "Concept design" };
 
 export const REPORT_CSS = `
 @page { size: letter portrait; margin: 0.5in; }

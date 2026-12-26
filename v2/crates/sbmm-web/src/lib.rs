@@ -20,6 +20,7 @@ mod solids;
 mod standing;
 mod strip;
 mod trees;
+mod underground;
 mod work;
 
 use bytemuck::{Pod, Zeroable};
@@ -351,6 +352,8 @@ pub struct Engine {
     streaks: rain::Rain,
     /// How hard it rains, 0 to 1, as a storm being watched asks for.
     storm: f32,
+    /// What lies under the ground, and the ground seen through.
+    under: underground::Under,
     /// The Northwest Pit cap: the design in use, and its surface over the ground.
     cap: cap::Cap,
     /// The last pass: the scene's edges, and a view at rest gathered from several of it.
@@ -415,7 +418,7 @@ impl Engine {
         let on = |key| self.layers.solid(key).is_some_and(|t| t.2);
         let (posts, poles) = self.upright.count();
         let of = |key, n: Option<usize>| if on(key) { n.unwrap_or(0) } else { 0 };
-        self.forest.shown() * 2 + self.built.count().unwrap_or(0) + of(FENCES, posts) * 100_003 + of(POLES, poles) * 1_000_003
+        (if self.under.through > 0.0 { 0 } else { self.forest.shown() * 2 }) + self.built.count().unwrap_or(0) + of(FENCES, posts) * 100_003 + of(POLES, poles) * 1_000_003
     }
 
     /// Trees that do not stand in what is shown. Most of the power poles are in the lidar's trees as well
@@ -674,7 +677,8 @@ impl Engine {
         let meadow = meadow::Meadow::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &layout, &light.layout);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
-        let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
+        let under = underground::Under::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &reach);
+        let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach, &under.uniform);
         let mains = pipes::Mains::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &reach);
         let streaks = rain::Rain::new(&device, format, &globals, &reach);
         Ok(Engine {
@@ -692,6 +696,7 @@ impl Engine {
             mains,
             streaks,
             storm: 0.0,
+            under,
             cap,
             post,
             light,
@@ -1072,7 +1077,17 @@ impl Engine {
             return Ok(true);
         }
         if self.layers.columns().is_some_and(|c| c.0 == key) {
-            self.holes.put(&self.device, bytes).map_err(js_err)?;
+            let lab = |id: &str| self.layers.find(id).and_then(|i| self.layers.list[i].decl.metals.clone());
+            self.holes.put(&self.device, bytes, lab).map_err(js_err)?;
+            return Ok(true);
+        }
+        // what the laboratory found down the holes, for their columns; and the surface under the ground
+        if key.starts_with("m/") {
+            self.holes.put_lab(key, bytes).map_err(js_err)?;
+            return Ok(true);
+        }
+        if self.layers.under().is_some_and(|u| u.1 == key) {
+            self.under.put(bytes).map_err(js_err)?;
             return Ok(true);
         }
         if key == COVER_CHUNK && w.land.1.is_none() {
@@ -1258,6 +1273,45 @@ impl Engine {
         let (drawn, prisms, away) = self.holes.count();
         let layers: serde_json::Map<String, serde_json::Value> = self.holes.table().map(|c| c.layers.iter().enumerate().map(|(i, l)| (l.clone(), serde_json::json!(c.holes.iter().filter(|h| h.layer as usize == i).count()))).collect()).unwrap_or_default();
         serde_json::json!({ "arrived": self.holes.table().is_some(), "holes": self.holes.table().map_or(0, |c| c.holes.len()), "layers": layers, "drawn": drawn, "prisms": prisms, "away": away, "ghost": self.holes.ghosted && prisms > 0 }).to_string()
+    }
+
+    /// What the holes' columns show: a metal the laboratory found, by its symbol
+    /// (`"Hg"`), or — an empty word — what was logged down each. False if none
+    /// of the tables that are here has that metal.
+    pub fn set_metal(&mut self, metal: &str) -> bool {
+        self.dirty = true;
+        self.holes.set_metal(Some(metal).filter(|m| !m.is_empty()))
+    }
+
+    /// Whether the ground is seen through while something in it is looked at
+    /// (a metal down the holes, the bottom of the waste); and whether a layer
+    /// that has a surface under the ground is drawn there, or laid on the ground.
+    pub fn set_under(&mut self, see: bool, sunk: bool) {
+        self.dirty |= (see, sunk) != (self.under.see, self.under.sunk);
+        (self.under.see, self.under.sunk) = (see, sunk);
+    }
+
+    /// What is under the ground as it is shown: `{"metal": its symbol or null,
+    /// "scale": {"level", "lo", "hi", "under", "over"} once its tables are
+    /// here, "count": the samples of it in the holes that are on, "waiting":
+    /// whether a table is still on its way, "see", "sunk", "through": how much
+    /// of the ground the last frame let through, "surface": how much of the
+    /// surface under it that frame drew, "triangles"}`.
+    pub fn underground(&self) -> String {
+        let s = self.holes.scale(|id| self.layers.drawn(id));
+        serde_json::json!({
+            "metal": self.holes.metal(), "scale": s.map(|s| s.0), "count": s.map(|s| s.1), "waiting": !self.holes.lacking(|id| self.layers.drawn(id)).is_empty(),
+            "see": self.under.see, "sunk": self.under.sunk, "through": self.under.through, "surface": self.under.drawn, "triangles": self.under.triangles(),
+        }).to_string()
+    }
+
+    /// Where a pointer (pointer pixels) meets the surface under the ground, if
+    /// that is drawn there: `[x, y, elevation]`; nothing where it does not, or
+    /// where the ground hides it and is not seen through.
+    pub fn under_at(&self, x: f64, y: f64) -> Vec<f64> {
+        let (o, d) = self.rig.cam.ray(DVec2::new(x, y), self.rig.size());
+        let zs = self.cfg.z_scale as f64;
+        self.under.hit(o, d.normalize(), zs).map_or(Vec::new(), |p| vec![p.x, p.y, p.z / zs])
     }
 
     /// Where a point of the world is on the view: `[x, y]` in pointer pixels
@@ -1603,7 +1657,7 @@ impl Engine {
                 })));
             }
         }
-        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0) {
+        if let Some((layer, _, true)) = self.layers.trees().filter(|_| self.tree_fade() > 0.0 && self.under.through == 0.0) {
             if let Some((i, at, t)) = self.forest.pick(ro, rd, zs, far) {
                 let l = &self.layers.list[layer].decl;
                 let form = sbmm_core::trees::form_name(t.form);
@@ -1645,8 +1699,13 @@ impl Engine {
             if let Some((hit, h, layer)) = self.holes.pick(ro, rd, [fwd.x, fwd.y, fwd.z], zs, px_ft, COLUMN_REACH_PX, f64::INFINITY) {
                 if let Some(l) = self.layers.find(layer).map(|i| &self.layers.list[i].decl) {
                     let (key, word, rgb) = sbmm_core::columns::CLASSES[hit.class as usize];
+                    // while the columns show a metal: the sample there, as the laboratory wrote it
+                    let metal = self.holes.said(h, hit.depth).map(|s| serde_json::json!({
+                        "metal": self.holes.metal(), "word": s.word, "duplicate": s.duplicate, "over": s.over, "colour": format!("#{:02X}{:02X}{:02X}", s.rgb[0], s.rgb[1], s.rgb[2]),
+                        "under": matches!(s.read, Some(sbmm_core::metals::Read::Under(_))), "top": s.sample.map(|q| q.0), "base": s.sample.map(|q| q.1), "sample": s.sample.map(|q| q.2.as_str()),
+                    }));
                     let entry = serde_json::json!({
-                        "layer": l.id, "label": l.label, "feature": h.feature, "name": h.name, "px": hit.px, "inside": false, "props": l.props,
+                        "layer": l.id, "label": l.label, "feature": h.feature, "name": h.name, "px": hit.px, "inside": false, "props": l.props, "metal": metal,
                         "column": { "x": h.x, "y": h.y, "ground_ft": h.z, "depth_ft": h.depth, "at_ft": hit.depth, "class": key, "word": word, "colour": format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]) },
                     });
                     // (its symbol, if that was under the pointer too, is the same thing: said once)
@@ -2071,7 +2130,8 @@ impl Engine {
         self.depth = make_depth(&self.device, self.config.width, self.config.height);
         self.reach = make_reach(&self.device, self.config.width, self.config.height);
         self.layers.rebind(&self.device, &self.globals, &self.reach);
-        self.holes.rebind(&self.device, &self.globals, &self.reach);
+        self.under.rebind(&self.device, &self.globals, &self.reach);
+        self.holes.rebind(&self.device, &self.globals, &self.reach, &self.under.uniform);
         self.upright.rebind(&self.device, &self.globals, &self.reach);
         self.mains.rebind(&self.device, &self.globals, &self.reach);
         self.streaks.rebind(&self.device, &self.globals, &self.reach);
@@ -2340,6 +2400,13 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
+            // the laboratory's tables, once the columns show a metal; the surface under the ground, once its layer is on
+            let sunk = self.layers.under().filter(|u| u.2 && !self.under.arrived()).map(|u| u.1);
+            for key in self.holes.lacking(|id| self.layers.drawn(id)).into_iter().chain(sunk) {
+                if let Some(file) = w.names.get(key) {
+                    w.wanted.push(format!("{key} {file}"));
+                }
+            }
             for (name, list) in wanted_h.iter().chain(wanted_i.iter()) {
                 for id in list {
                     let key = pack::tile_key(name, id.z, id.x, id.y);
@@ -2379,10 +2446,7 @@ impl Engine {
         let mut owed = false;
         if let Some(w) = self.world.as_ref() {
             let t = now();
-            // the trees in view, each cell of them at the level of detail its distance calls for
             let fade = self.tree_fade();
-            let shown = fade > 0.0 && self.layers.trees().is_some_and(|t| t.2);
-            let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
             let on = |key| fade > 0.0 && self.layers.solid(key).is_some_and(|t| t.2);
             self.built.shown = on(BUILDINGS);
             self.upright.poles_shown = on(POLES);
@@ -2390,19 +2454,46 @@ impl Engine {
             // (a fence that stands is not drawn a second time as a line at its own foot)
             let fenced = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
             self.layers.stood = fenced.then(|| self.layers.find("design/gis_fence")).flatten();
-            self.stats[16] = stood as f64;
-            let ground = &w.sources[0].ground;
-            self.meadow.prepare(&self.queue, &view, self.cfg.z_scale, if life > 0.0 && w.land.1.is_some() { up } else { f64::MAX }, |x, y| ground.height_at(x, y));
-            self.stats[17] = faces as f64;
             // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
             // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
-            let (holes, prisms) = self.holes.prepare(&self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
+            let (holes, prisms) = self.holes.prepare(&self.device, &self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
             self.holes.ghosted = self.tilted() > 0.0 && prisms > 0;
             let tilt = self.tilted();
             let laid = self.mains.prepare(&self.queue, |l| self.layers.find(l).filter(|_| tilt > 0.0 && self.layers.drawn(l)).map(|_| layers::linear([79, 163, 247, 255])));
             self.mains.ghosted = laid > 0;
             self.stats[18] = holes as f64;
             self.stats[19] = (prisms * self.holes.faces()) as f64;
+            // the surface under the ground: in plan its colours lie on the ground, and as the view tilts they are on it
+            let mut sunk = 0.0;
+            if let Some((i, on)) = self.layers.under().map(|u| (u.0, u.2)) {
+                if on && self.under.sunk && !self.under.ready() {
+                    if let Some((v, steps)) = self.layers.steps(i) {
+                        let lut = v.colours();
+                        let over = |x: f64, y: f64| {
+                            let s = v.step_at(steps, x, y).filter(|s| *s != 0)?;
+                            let [r, g, b, _] = lut[s as usize];
+                            Some((v.value_of(s)?, [r, g, b, 255]))
+                        };
+                        self.under.dress(&self.device, &self.queue, [w.origin.x, w.origin.y], over);
+                    }
+                }
+                sunk = if on && self.under.sunk && self.under.ready() { fade } else { 0.0 };
+                let opacity = self.layers.list[i].opacity;
+                self.layers.lay(&self.queue, i, 1.0 - sunk);
+                sunk *= opacity.sqrt();
+            }
+            // and while what is IN the ground is looked at, the ground is seen through
+            let looking = sunk > 0.0 || (holes > 0 && self.holes.metal().is_some());
+            self.under.set(&self.queue, if looking && self.under.see { fade } else { 0.0 }, sunk);
+            // the trees in view, each cell of them at the level of detail its distance calls for; none while the
+            // ground is seen through: they stand between the eye and what is being looked at
+            let shown = fade > 0.0 && self.under.through == 0.0 && self.layers.trees().is_some_and(|t| t.2);
+            let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
+            self.stats[16] = stood as f64;
+            self.stats[17] = faces as f64;
+            let ground = &w.sources[0].ground;
+            let grown = life > 0.0 && w.land.1.is_some() && self.under.through == 0.0;
+            self.meadow.prepare(&self.queue, &view, self.cfg.z_scale, if grown { up } else { f64::MAX }, |x, y| ground.height_at(x, y));
             let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
             self.stats[13] = drawn as f64;
             self.stats[14] = now() - t;
@@ -2442,7 +2533,7 @@ impl Engine {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                if self.layers.trees().is_some_and(|t| t.2) {
+                if self.under.through == 0.0 && self.layers.trees().is_some_and(|t| t.2) {
                     self.forest.cast(&mut pass, [fit.mid[0], fit.mid[1]], fit.half, [origin.x, origin.y]);
                 }
                 if self.layers.solid(BUILDINGS).is_some_and(|t| t.2) {
@@ -2497,6 +2588,7 @@ impl Engine {
             self.built.draw(&mut pass);
             self.upright.draw(&mut pass);
             self.cap.sheet.draw(&mut pass);
+            self.under.draw(&mut pass);
             self.strip.draw(&mut pass);
             self.holes.draw(&mut pass);
             self.mains.draw(&mut pass);
@@ -2517,7 +2609,12 @@ impl Engine {
             pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             // what the ground hides of a hole's column: over a picture that lies on the ground (a sheet, a
             // grid of values: the hole is seen through it as through the ground), under everything else
-            self.layers.draw(&mut pass, ft_px, |pass| { self.mains.draw_ghost(pass); self.holes.draw_ghost(pass); });
+            self.under.draw_veil(&mut pass);
+            self.layers.draw(&mut pass, ft_px, |pass| {
+                self.under.draw_ghost(pass);
+                self.mains.draw_ghost(pass);
+                self.holes.draw_ghost(pass);
+            });
             // the wire of a fence, and what stands but is thinner than a pixel can show
             self.upright.draw_over(&mut pass, &self.light.bind);
             if self.raining() > 0.0 && self.tree_fade() > 0.0 {

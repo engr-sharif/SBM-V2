@@ -2403,6 +2403,140 @@ for (const mode of modes) {
       check(mode, "with the columns on the view, at rest, no frame is drawn; and the page is left as it was found", first.rest === 0 && stood.left === 0 && JSON.stringify(stood.rows) === JSON.stringify(stood.was) && stood.cut === true, `${first.rest} frames in 0.7 s; a frame ${first.cost[0]} ms with the row on (${first.tris} triangles of columns), ${first.cost[1]} ms with it off`);
     }
 
+    // ---- what is in the ground, by the laboratory: the holes' columns as mercury by depth, on a scale about its cleanup
+    // level; the ground seen through; the result under the pointer and on the card, the source's own; a hole and a metal
+    // asked for in the search box; every sample as a table; and the bottom of the waste as a surface under the ground,
+    // read where the pointer meets it, with an area's volume taken against it
+    {
+      const SOIL = JSON.parse(fs.readFileSync(path.join(HERE, "../../../data/pdi/soil_metals.json"), "utf8")), hg = SOIL.symbols.indexOf("Hg");
+      const found = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), rows = () => JSON.parse(E.layers()).layers;
+        globalThis.__was = { cam: Array.from(E.camera()), rows: rows().map(l => [l.id, l.on, l.opacity]), panel: document.getElementById("layers").hidden, card: document.getElementById("card").hidden, set: SBV2.underground.setting(), find: document.querySelector("#layers .find input").value };
+        for (const l of rows()) if (l.on && l.group !== "base") E.set_layer(l.id, false, 1);
+        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        SBV2.underground.set({ metal: "", see: false, sunk: true, cut: false, depth: 50 });
+        // SB-35, west of the dam, from the south
+        const hole = id => { for (const l of rows().filter(l => l.metals && l.columns !== null)) { const i = JSON.parse(E.feature_names(l.id)).indexOf(id); if (i >= 0) { const xy = E.feature_points(l.id); return [xy[i * 2], xy[i * 2 + 1]]; } } return null; };
+        const pressed = m => document.querySelector(`#under .pick [data-metal="${m}"]`);
+        const logged = { pick: pressed("").getAttribute("aria-checked"), said: JSON.parse(E.underground()) };
+        // a metal asked for with no hole on: the holes that have results come on
+        pressed("Hg").click();
+        for (let k = 0; k < 600 && !(JSON.parse(E.underground()).count && !JSON.parse(E.underground()).waiting && rows().filter(l => l.metals && l.columns !== null).every(l => l.on && l.loaded)); k++) await wait(100);
+        await wait(300); await SBV2.settled(60000);
+        const on = rows().filter(l => l.metals && l.columns !== null).map(l => l.id);
+        const [x, y] = hole("SB-35"), z = E.ground_at(x, y);
+        E.fly(x, y, 0, 30, 170, 0); SBV2.kick(); await SBV2.settled(60000);
+        const mean = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let t = 0; for (let i = 0; i < d.length; i += 4) t += d[i] + d[i + 1] + d[i + 2]; return t / (d.length / 4) / 3; };
+        const whole = mean();
+        document.querySelector("#under .open input[type=checkbox]").click(); await SBV2.settled(60000);
+        const seen = { mean: mean(), through: JSON.parse(E.underground()).through, trees: SBV2.stats[16] };
+        // straight down the ground is whole
+        E.fly(NaN, NaN, NaN, 90, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        const plan = JSON.parse(E.underground()).through;
+        E.fly(NaN, NaN, NaN, 30, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        const f0 = SBV2.frames; await wait(700);
+        const legend = document.querySelector('#legend [data-layer="underground"]');
+        const at = d => { const s = E.screen_of(x, y, z - d), r = SBV2.canvas.getBoundingClientRect(); return [s[0] + r.left, s[1] + r.top]; };
+        return { logged, on, u: JSON.parse(E.underground()), whole, seen, plan, rest: SBV2.frames - f0, legend: legend?.textContent ?? "", panel: document.querySelector("#under .count").textContent, rod: document.querySelector("#under .rod")?.textContent, at: [4, 12, 22, 29].map(d => [d, ...at(d)]) };
+      });
+      // the count, again from the source
+      const T = [...Object.values(SOIL.pdi), ...Object.values(SOIL.ea), ...Object.values(SOIL.epa)];
+      const again = { holes: 0, holes_over: 0, samples: 0, over: 0, under_limit: 0, limit_over: 0 };
+      for (const h of T) { let any = false, hot = false; for (const s of h) { const w = s[4].split(" ")[hg]; if (w === "-") continue; const v = parseFloat(w), nd = w.includes("U"); any = true; again.samples++; if (nd) { again.under_limit++; again.limit_over += v > 204; } else { again.over += v > 204; hot ||= v > 204; } } again.holes += any; again.holes_over += hot; }
+      check(mode, "a metal asked for shows down every hole that has results, and what is over its cleanup level is counted as the source has it", found.logged.pick === "true" && found.logged.said.metal === null && found.on.length === 5 && Object.keys(again).every(k => again[k] === found.u.count[k]) && found.u.scale.level === 204 && found.panel.startsWith(`${again.over} of ${again.samples.toLocaleString("en-US")} samples over the level, in ${again.holes_over} of ${again.holes} holes`) && found.rod === "ROD 204" && /Mercury down the holes/.test(found.legend) && /ROD 204/.test(found.legend), `${found.panel}; ${JSON.stringify(again)}`);
+      check(mode, "the ground is seen through once the view is tilted, whole straight down, and at rest no frame is drawn", found.seen.through > 0.95 && found.plan === 0 && found.seen.trees === 0 && found.seen.mean < found.whole * 0.85 && found.rest === 0, `mean ${found.whole.toFixed(0)} then ${found.seen.mean.toFixed(0)}; through ${found.seen.through}, in plan ${found.plan}; ${found.rest} frames in 0.7 s`);
+      // each result pointed at down SB-35 is the source's
+      const reads = [];
+      for (const [d, x, y] of found.at) {
+        await page.mouse.move(x - 40, y); await page.mouse.move(x, y); await page.waitForTimeout(300);
+        reads.push([d, await S(() => document.querySelector("#tip:not([hidden]) span, .tip:not([hidden]) span")?.textContent ?? "")]);
+      }
+      const word = (hole, d) => { const s = [...SOIL.pdi[hole]].filter(s => s[0] <= d && d < s[1] && s[4].split(" ")[hg] !== "-").sort((a, b) => parseFloat(b[4].split(" ")[hg]) - parseFloat(a[4].split(" ")[hg]))[0]; return s ? [s[4].split(" ")[hg], s[0], s[1]] : null; };
+      const wants = found.at.map(([d]) => { const w = word("SB-35", d); return w ? `mercury ${w[0].includes("U") ? "<" : ""}${w[0].replace(/[UJ+-]+$/, "").replace(/\B(?=(\d{3})+$)/g, ",")} mg/kg${w[0].includes("U") ? ", not detected" : parseFloat(w[0]) > 204 ? ", over the ROD level" : ""} · ${w[1]}–${w[2]} ft` : "mercury not sampled here"; });
+      const [d0, x0, y0] = found.at[1];
+      await page.mouse.click(x0, y0);
+      for (let k = 0; k < 100 && !(await S(() => !!document.querySelector("#card:not([hidden]) .lmtab tr.at"))); k++) await page.waitForTimeout(100);
+      const card = await S(() => { const c = document.getElementById("card"); return { name: c.querySelector("header b")?.textContent, lab: [...c.querySelectorAll("dt")].find(t => t.textContent === "Laboratory")?.nextElementSibling?.textContent, at: c.querySelector(".lmtab tr.at td.k")?.textContent, rows: c.querySelectorAll(".lmtab")[0]?.querySelectorAll("tr:not(.dup)").length - 1, metals: c.querySelectorAll(".lmtab th[title]").length }; });
+      check(mode, "the result under the pointer is the source's, down the hole, and the card has every sample and every metal with that one marked", JSON.stringify(reads.map(r => r[1])) === JSON.stringify(wants) && card.name === "SB-35" && card.lab?.startsWith(wants[1]) && card.at === `${word("SB-35", d0)[1]}–${word("SB-35", d0)[2]}` && card.rows === SOIL.pdi["SB-35"].length && card.metals === 23, `${JSON.stringify(reads)}; ${JSON.stringify(card)}`);
+      // "SB-24 arsenic": the hole, with its column showing that metal; and every sample as a table
+      const asked = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
+        document.querySelector("#card .close")?.click();
+        const q = document.querySelector("#layers .find input");
+        q.focus(); q.value = "SB-24 arsenic"; q.dispatchEvent(new Event("input"));
+        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
+        const first = document.querySelector("#layers .place")?.textContent;
+        document.querySelector("#layers .place")?.click();
+        for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
+        const out = { first, card: document.querySelector("#card header b")?.textContent, metal: SBV2.underground.setting().metal };
+        q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
+        SBV2.underground.set({ metal: "Hg" });
+        await SBV2.underground.results();
+        const t = document.getElementById("table");
+        const head = [...t.querySelectorAll("th")].map(h => h.textContent), n = Number(/([\d,]+)/.exec(t.querySelector(".what").textContent)?.[1].replace(",", ""));
+        const s = t.querySelector("input"); s.value = "SB-35"; s.dispatchEvent(new Event("input")); await wait(500);
+        const rows = [...t.querySelectorAll("tbody tr, .rows tr")].filter(r => r.querySelector("td")).map(r => [...r.querySelectorAll("td")].map(c => c.textContent)).filter(r => r[0] === "SB-35");
+        t.querySelector(".close").click();
+        return { ...out, head, n, rows, title: t.querySelector("header b").textContent };
+      });
+      const all = T.flat(), sb = SOIL.pdi["SB-35"].flatMap(s => [s[4], s[5]].filter(Boolean)), col = asked.head.findIndex(h => /^Hg \(/.test(h));
+      check(mode, "a hole and a metal typed in the search box go to the hole with its column showing that metal; and every sample is a row of a table, the metal shown first", /^SB-24 · arsenic/.test(asked.first ?? "") && asked.card === "SB-24" && asked.metal === "As" && asked.n === all.length + all.filter(s => s[5]).length && asked.rows.length === sb.length && col === 7 && asked.rows.map(r => r[col].replace(/,/g, "") + r[col + 1]).join() === sb.map(r => r.split(" ")[hg]).map(w => (w.includes("U") ? "<" : "") + w).join(), `${asked.first}; ${asked.title}: ${asked.n} rows, ${asked.rows.length} of SB-35; ${asked.head.slice(0, 9).join(", ")}`);
+      // the bottom of the waste
+      const body = await S(async () => {
+        const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), B = "invest/waste_bottom", rows = () => JSON.parse(E.layers()).layers;
+        for (const l of rows()) if (l.on && l.group !== "base") E.set_layer(l.id, false, 1);
+        SBV2.underground.set({ metal: "", see: true, sunk: true });
+        const [x, y] = [6371500, 2127450];
+        E.set_layer(B, true, 1); E.fly(x, y, 20, 32, 700, 0); SBV2.kick();
+        for (let k = 0; k < 600 && !(JSON.parse(E.underground()).surface > 0.9); k++) await wait(100);
+        await SBV2.settled(60000);
+        const ft = () => JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === B);
+        for (let k = 0; k < 100 && !ft(); k++) await wait(100);
+        const here = ft(), z = E.ground_at(x, y), s = E.screen_of(x, y, z - here.value), hit = Array.from(E.under_at(s[0], s[1]));
+        const drawn = JSON.parse(E.underground());
+        E.fly(NaN, NaN, NaN, 90, NaN, 0); SBV2.kick(); await SBV2.settled(60000);
+        const plan = JSON.parse(E.underground()).surface;
+        // an area of the user's own against it: what is dug to take the waste out
+        const a = 150, id = E.work_add("area", new Float64Array([x - a, y - a, x + a, y - a, x + a, y + a, x - a, y + a, x - a, y - a]), "Waste under");
+        SBV2.tools.touched();
+        let sum = 0, n = 0; for (let i = 0; i < 30; i++) for (let j = 0; j < 30; j++) { const v = JSON.parse(E.values_at(x - a + 5 + i * 10, y - a + 5 + j * 10) || "[]").find(v => v.layer === B); if (v) { sum += v.value; n++; } }
+        E.set_layer(B, false, 1); E.set_layer("mywork/features", true, 1); E.fly(x, y, 0, 90, 600, 0); SBV2.kick(); await SBV2.settled(60000);
+        const r = SBV2.canvas.getBoundingClientRect();
+        return { here, hit, off: hit.length ? Math.hypot(hit[0] - x, hit[1] - y, hit[2] - (z - here.value)) : null, drawn, plan, id, yd: (sum / n) * (2 * a) ** 2 / 27, n, at: [r.left + r.width / 2, r.top + r.height / 2], prov: rows().find(l => l.id === B).provenance };
+      });
+      await page.mouse.click(body.at[0], body.at[1]);
+      await page.waitForFunction(() => [...document.querySelectorAll("#card .acts button")].some(b => b.textContent === "Volume"), null, { timeout: 10000 }).catch(() => {});
+      await S(() => [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Volume")?.click());
+      await page.waitForFunction(() => !!document.querySelector("#card .vol select"), null, { timeout: 60000 }).catch(() => {});
+      const dug = await S(async () => {
+        const wait = ms => new Promise(r => setTimeout(r, ms)), pick = document.querySelector("#card .vol select");
+        const rows = () => Object.fromEntries([...document.querySelectorAll("#card > dl > dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
+        const o = [...(pick?.querySelectorAll("option") ?? [])].find(o => o.value === "ea:waste_bottom");
+        if (!o) return { none: [...(pick?.querySelectorAll("option") ?? [])].map(o => o.textContent) };
+        pick.value = o.value; pick.dispatchEvent(new Event("change"));
+        for (let k = 0; k < 600 && !/waste/.test(rows()["Base"] ?? ""); k++) await wait(100);
+        return { group: o.parentElement.label, text: o.textContent, rows: rows() };
+      });
+      const yd = Math.max(0, ...Object.values(dug.rows ?? {}).filter(t => /cu yd/.test(t)).map(t => parseFloat(t.replace(/[^\d.]/g, ""))));
+      check(mode, "the bottom of the waste lies under the ground by what is said to lie over it, is read where the pointer meets it, and says how far it is to be trusted", body.here?.value > 1 && body.off < 3 && body.drawn.triangles > 5000 && body.plan === 0 && /111/.test(body.prov) && /leave|left out/i.test(body.prov) && /interpolat/i.test(body.prov), `${body.here?.text ?? body.here?.value} there, met ${body.off?.toFixed(2)} ft off; ${body.prov}`);
+      check(mode, "an area's volume is taken against it: what lies over it inside the line, to the grid's own", dug.group === "In the ground" && Math.abs(yd / body.yd - 1) < 0.03, `${JSON.stringify(dug)}; ${body.yd.toFixed(0)} yd³ by ${body.n} readings`);
+      const left = await S(async () => {
+        const E = SBV2.engine, w = globalThis.__was;
+        document.querySelector("#card .close")?.click();
+        for (let k = 0; k < 4 && JSON.parse(E.work()).some(f => f.name === "Waste under"); k++) E.work_undo();
+        SBV2.tools.touched();
+        SBV2.underground.set(w.set);
+        for (const [id, on, o] of w.rows) E.set_layer(id, on, o);
+        if (document.getElementById("layers").hidden !== w.panel) document.getElementById("layersBtn").click();
+        document.getElementById("card").hidden = w.card;
+        E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        delete globalThis.__was;
+        const u = JSON.parse(E.underground());
+        return { ok: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.rows) && u.metal === (w.set.metal || null) && u.surface === 0 && !JSON.parse(E.work()).some(f => f.name === "Waste under"), u };
+      });
+      check(mode, "and all of it is as it was found", left.ok, left.ok ? "" : JSON.stringify(left));
+    }
+
     // ---- a fence standing in the ground: the section on a wall along its line, from the ground down to its datum,
     // the ground beside it cut open on the side it is looked at from; lying down again, the ground is whole
     {

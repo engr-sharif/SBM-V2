@@ -233,9 +233,11 @@ fn invert(a: &[f64], n: usize) -> Option<Vec<f64>> {
     Some(out)
 }
 
-/// A hole as the kriging reads it.
+/// A hole as the kriging reads it: where it is, its depth, and the drift there.
+/// (This, `setup`, `predict` and `loo` are also what the pack's bottom of the
+/// waste is mapped with, whose drift is the ground's own shape.)
 #[derive(Clone, Copy, Debug)]
-struct Rec { x: f64, y: f64, d: f64, s: f64 }
+pub struct Rec { pub x: f64, pub y: f64, pub d: f64, pub s: f64 }
 
 /// `tiCov`: exponential with a nugget, `C(0) = sill`.
 #[inline]
@@ -244,12 +246,12 @@ fn cov_fn(h: f64, sill: f64, nug: f64, range: f64) -> f64 {
 }
 
 /// `tiSetup`'s answer: the inverted system and what predicting needs.
-struct Setup { ai: Vec<f64>, k: usize, n: usize, nd: usize, p: Vec<Rec>, sill: f64, nug: f64, range: f64,
+pub struct Setup { ai: Vec<f64>, k: usize, n: usize, nd: usize, p: Vec<Rec>, sill: f64, nug: f64, range: f64,
                rhs: Vec<f64>, w: Vec<f64> }
 
 /// `tiSetup`: kriging with a linear drift — ordinary kriging when the drift is
 /// the constant alone (`nd` 1), an external drift when it is `(1, s)` (2).
-fn setup(p: Vec<Rec>, nd: usize, sill: f64, nug: f64, range: f64) -> Option<Setup> {
+pub fn setup(p: Vec<Rec>, nd: usize, sill: f64, nug: f64, range: f64) -> Option<Setup> {
     let n = p.len();
     let k = n + nd;
     let mut a = vec![0f64; k * k];
@@ -265,8 +267,22 @@ fn setup(p: Vec<Rec>, nd: usize, sill: f64, nug: f64, range: f64) -> Option<Setu
     Some(Setup { ai, k, n, nd, p, sill, nug, range, rhs: vec![0f64; k], w: vec![0f64; k] })
 }
 
+impl Setup {
+    /// Every hole predicted from all the others, by the inverse this system
+    /// already has: what `loo` finds by solving a system a hole (a test holds
+    /// the two together), at the cost of one. Not floored at 0.
+    pub fn without_each(&self) -> Vec<f64> {
+        let (k, n) = (self.k, self.n);
+        (0..n).map(|i| {
+            let row = &self.ai[i * k..i * k + k];
+            let a: f64 = (0..n).map(|j| row[j] * self.p[j].d).sum();
+            self.p[i].d - a / row[i]
+        }).collect()
+    }
+}
+
 /// `tiPredict`: the estimate and its standard error at a point.
-fn predict(s: &mut Setup, x: f64, y: f64, sv: f64) -> (f64, f64) {
+pub fn predict(s: &mut Setup, x: f64, y: f64, sv: f64) -> (f64, f64) {
     let (k, n) = (s.k, s.n);
     for r in 0..n { s.rhs[r] = cov_fn(hypot(s.p[r].x - x, s.p[r].y - y), s.sill, s.nug, s.range); }
     s.rhs[n] = 1.0;
@@ -311,11 +327,11 @@ fn ols(p: &[Rec]) -> (f64, f64, f64) {
 }
 
 /// `tiLoo`'s answer.
-struct Loo { rmse: f64, n: usize, pred: Vec<f64> }
+pub struct Loo { pub rmse: f64, pub n: usize, pub pred: Vec<f64> }
 
 /// `tiLoo`: each test hole in turn taken out of the data (by identity — the
 /// holes are indices into one list) and predicted from the rest, floored at 0.
-fn loo(all: &[Rec], data: &[usize], test: &[usize], nd: usize, sill: f64, nug: f64, range: f64) -> Option<Loo> {
+pub fn loo(all: &[Rec], data: &[usize], test: &[usize], nd: usize, sill: f64, nug: f64, range: f64) -> Option<Loo> {
     let (mut se, mut n, mut out) = (0.0, 0usize, Vec::new());
     for &t in test {
         let rest: Vec<Rec> = data.iter().filter(|&&i| i != t).map(|&i| all[i]).collect();
@@ -501,4 +517,22 @@ pub fn temwaste(job: &TemWasteJob) -> Result<TemWasteResult, TemError> {
         holes, cells, volume_yd3: vol / 27.0, area_ft2: area,
         mean_ft: if cells > 0 { sum / cells as f64 } else { 0.0 }, max_ft: mx, targets, spacing: sp,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hole_left_out_is_the_same_by_the_inverse_as_by_solving_without_it() {
+        let all: Vec<Rec> = (0..24).map(|i| { let t = i as f64; Rec { x: (t * 137.0) % 900.0, y: (t * 211.0) % 700.0, d: 12.0 + 9.0 * (t * 1.7).sin(), s: 5.0 * (t * 0.9).cos() } }).collect();
+        let ids: Vec<usize> = (0..all.len()).collect();
+        for (nd, nug, range) in [(1, 0.0, 300.0), (2, 8.0, 900.0), (2, 0.0, 1200.0)] {
+            let by_one = loo(&all, &ids, &ids, nd, 40.0, nug, range).unwrap();
+            let at_once = setup(all.clone(), nd, 40.0, nug, range).unwrap().without_each();
+            for (a, b) in by_one.pred.iter().zip(&at_once) {
+                assert!((a - b.max(0.0)).abs() < 1e-7, "{a} {b}");
+            }
+        }
+    }
 }

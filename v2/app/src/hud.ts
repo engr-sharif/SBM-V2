@@ -5,6 +5,7 @@ import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { typingIn } from "./typing.ts";
 import { CAP_DEPTH } from "./cap.ts";
+import { BODY } from "./underground.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -72,7 +73,10 @@ export function attachHud(canvas: HTMLCanvasElement, engine: Engine, stream: Str
     const more = !p.length || isNaN(slope) ? "" : wear === "slope" ? `  ·  <b>${n1.format(slope)}°</b> (${n0.format(Math.tan((slope * Math.PI) / 180) * 100)} %)` : wear === "aspect" ? (slope < 1 ? "  ·  level" : `  ·  faces <b>${COMPASS[Math.round(facing / 45) % 8]}</b> ${n0.format(facing)}°`) : "";
     // and what any layer of values that is on says there (a value is a step of its scale: about, or at an end of it)
     const said = p.length ? engine.values_at(p[0]!, p[1]!) : "";
-    const vals = (said ? JSON.parse(said) : []) as Reading[];
+    let vals = (said ? JSON.parse(said) : []) as Reading[];
+    // (a layer drawn as a surface under the ground is read where the pointer is on that surface, not on the ground over it)
+    const sunk = engine.under_at(at[0], at[1]);
+    if (sunk.length) vals = [...vals.filter(v => v.layer !== BODY), ...(JSON.parse(engine.values_at(sunk[0]!, sunk[1]!) || "[]") as Reading[]).filter(v => v.layer === BODY)];
     document.dispatchEvent(new CustomEvent<Reading[]>(READ, { detail: vals }));
     const also = vals.map(v => (v.name !== null ? `  ·  ${v.name}` : v.exact ? `  ·  <b>${exactly(v.value)}</b> ${v.unit}` : `  ·  ${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} <b>${sig2.format(v.value)}</b> ${v.unit}`)).join("");
     const capped = !cap.length ? "" : `  ·  cap <b>${n1.format(cap[2]!)}</b> ft${vals.some(v => v.layer === CAP_DEPTH) || isNaN(cap[4]!) ? "" : `, fill <b>${n1.format(cap[4]!)}</b> ft`}`;

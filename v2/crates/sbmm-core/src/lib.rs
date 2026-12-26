@@ -23,6 +23,7 @@ pub mod drape;
 pub mod labels;
 pub mod layer;
 pub mod layerout;
+pub mod metals;
 pub mod order;
 pub mod meadow;
 pub mod pack;

@@ -24,8 +24,10 @@ mod standing;
 mod tem;
 mod layers;
 mod past;
+mod pdi;
 mod pools;
 mod trees;
+mod wastebody;
 mod world;
 
 use base64::Engine;

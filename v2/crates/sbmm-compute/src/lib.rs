@@ -153,7 +153,7 @@ const AROUND: f64 = 24.0;
 const MOST_NODES: f64 = 40.0e6;
 
 /// Two significant figures, as a volume is reported: a planning-level number.
-pub(crate) fn two_figures(v: f64) -> String {
+pub fn two_figures(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return "0".into();
     }

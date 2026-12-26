@@ -239,6 +239,7 @@ impl Layer {
                 logs: None,
                 metals: None,
                 columns: None,
+                under: None,
                 values: None,
                 model: None,
                 worked: None,
