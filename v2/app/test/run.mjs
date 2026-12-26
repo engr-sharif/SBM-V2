@@ -101,6 +101,7 @@ for (const mode of modes) {
     check(mode, "the first frame came from the boot bundle alone", boot.bootBytes < 3e6, `${(boot.bootBytes / 1e6).toFixed(2)} MB, first frame at ${boot.total} ms`);
 
     check(mode, "the opening view settles", await S(() => SBV2.settled()));
+    const netFirst = await S(() => ({ ...SBV2.stream.net }));
     // how much of the view is ground (unlike the corner, which is beyond the survey), and how varied it is
     const lit = () => S(() => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let n = 0; const seen = new Set(); for (let i = 0; i < d.length; i += 4) { if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 24) n++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); } return { ground: +(n / (d.length / 4)).toFixed(3), colours: seen.size }; });
     const open = await lit();
@@ -1256,6 +1257,14 @@ for (const mode of modes) {
       return { cam, ids: SBV2.tools.made().map(m => m.id), ftPx: Array.from(E.camera())[6] };
     });
     const mine = async () => (await made()).filter(m => !draftWas.ids.includes(m.id));
+    // a slow, careful click is a click; a press carried away and brought back to where it began is not
+    await page.keyboard.press("p");
+    await page.mouse.move(640, 430); await page.mouse.down(); await page.waitForTimeout(900); await page.mouse.up();
+    const slow = (await mine()).length;
+    await page.mouse.down(); await page.mouse.move(700, 470, { steps: 4 }); await page.mouse.move(640, 430, { steps: 4 }); await page.mouse.up();
+    const carried = (await mine()).length;
+    await S(n => { for (let k = 0; k < 4 && SBV2.tools.made().length > n; k++) SBV2.engine.work_undo(); SBV2.tools.touched(); SBV2.tools.stop(); }, draftWas.ids.length);
+    check(mode, "a click held for most of a second places its point; a press dragged away and back places nothing", slow === 1 && carried === 1 && (await mine()).length === 0, `${slow}, ${carried}`);
     await page.keyboard.press("a");
     for (const q of [[600, 380], [780, 380], [780, 520], [600, 520]]) await page.mouse.click(...q);
     await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
@@ -1370,6 +1379,8 @@ for (const mode of modes) {
       const until = (f, a, ms = 90000) => page.waitForFunction(f, a, { timeout: ms }).then(() => true, () => false);
       const dw = await S(async () => {
         const E = SBV2.engine, layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
+        // what other checks have made is set aside, and put back at the end
+        window.__dwAside = E.work_json(); E.work_clear(); SBV2.tools.touched();
         window.__dw = { layers, cam: Array.from(E.camera()), n: SBV2.tools.made().length };
         // nothing else under the pointer while the two areas are asked about
         for (const [id] of layers) if (id !== "mywork/features") E.set_layer(id, false, 1);
@@ -1461,8 +1472,10 @@ for (const mode of modes) {
         SBV2.tools.touched();
         for (const [id, on, op] of w.layers) E.set_layer(id, on, op);
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
-        delete window.__dw;
-        return { left: SBV2.tools.made().length - w.n, layers: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.layers), notes: SBV2.engine.notes(), drawer: document.getElementById("xsec").hidden };
+        const left = SBV2.tools.made().length - w.n;
+        E.work_clear(); if (window.__dwAside) E.work_load(window.__dwAside); SBV2.tools.touched();
+        delete window.__dw; delete window.__dwAside;
+        return { left, layers: JSON.stringify(JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity])) === JSON.stringify(w.layers), notes: SBV2.engine.notes(), drawer: document.getElementById("xsec").hidden };
       });
       check(mode, "EA's own existing ground is a layer of its difference from the lidar, switched on in the panel and read under the pointer: a check of two surveys, so it says how far apart they are and no volume", !!spot && check3.sub === "EA's surveys against the lidar" && check3.scale.join() === "-1,1" && check3.ticks === "-1 -0.5 0 0.5 1" && /\+0\.01 ft on the mean, ±0\.16 ft \(one standard deviation\), 97\.8 % of 191 ac within 0\.5 ft\. A check of one survey/.test(check3.provenance) && !/yd³/.test(check3.provenance) && /≈ -?0\.\d+ ft, EA's survey less the lidar/.test(check3.status), JSON.stringify({ found, spot, check3 }));
       check(mode, "and everything is left as it was found", back.left === 0 && back.layers && back.drawer && !/pad|xsec/.test(back.notes), JSON.stringify(back));
@@ -2625,7 +2638,7 @@ for (const mode of modes) {
       const mgWas = await S(async () => {
         const E = SBV2.engine, cam = Array.from(E.camera());
         // what other checks have made is set aside, and put back at the end
-        window.__aside = E.work_json(); E.work_clear(); SBV2.tools.touched();
+        window.__aside = E.work_json(); window.__asideN = SBV2.tools.made().length; E.work_clear(); SBV2.tools.touched();
         const panel = document.getElementById("layers"), shut = panel.hidden;
         if (shut) document.getElementById("layersBtn").click();
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
@@ -2772,7 +2785,7 @@ for (const mode of modes) {
         if (w.shut) document.getElementById("layersBtn").click();
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
         await SBV2.settled(60000);
-        return { n: SBV2.tools.made().length, tool: E.tool_state() };
+        return { n: SBV2.tools.made().length - window.__asideN, tool: E.tool_state() };
       }, mgWas);
       check(mode, "what was made to try the list is cleared away", mgEnd.n === 0 && mgEnd.tool === "null", JSON.stringify(mgEnd));
     }
@@ -3383,7 +3396,7 @@ for (const mode of modes) {
     if (file) {
       const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
       check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
-    } else check(mode, "data streamed by need", net.files > 20 && net.bytes < 60e6, `${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB`);
+    } else check(mode, "data streamed by need: the opening view, settled, asked for a twentieth of the pack", net.files > 20 && netFirst.bytes < 15e6, `${netFirst.files} files, ${(netFirst.bytes / 1e6).toFixed(2)} MB; ${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB by the end of every check`);
     const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };

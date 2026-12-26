@@ -1177,5 +1177,6 @@ body.touch #layers .reach button { min-height: 40px; min-width: 44px; padding: 0
 body.touch #legend > button { min-height: 40px; }
 @media (max-width: 600px) { body.touch #layers .find { order: -1; padding-right: 148px; } body.touch #layers > header .sets { padding: 0 11px; } body.touch #layers .stand, body.touch #layers .setbox { padding-right: 12px; } }
 body.touch #layers .kinds button { min-height: 40px; min-width: 40px; justify-content: center; }
-body.touch #layers .made.tree li button { min-width: 40px; min-height: 40px; }
+body.touch #layers .made.tree li button { min-width: 40px; min-height: 40px; margin-right: 0; }
+body.touch #layers .mfoot button { min-height: 40px; min-width: 44px; }
 body.touch #layers .made.tree li { min-height: 44px; }

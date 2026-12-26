@@ -22,7 +22,7 @@ import { profileChart } from "./profile.ts";
 import type { Tools, Made } from "./tools.ts";
 import { STYLES } from "./labels.ts";
 import { READ, exactly, sig2, type Reading } from "./hud.ts";
-import { PRESS, pointerOf, slop } from "./gesture.ts";
+import { PRESS, TAP_MS, pointerOf, slop } from "./gesture.ts";
 import { STORM } from "./storm.ts";
 import { cursorAt, stageChart, stageCsv, type StageMark } from "./stagechart.ts";
 import { coordRow } from "./goto.ts";
@@ -644,7 +644,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const forget = () => { for (const k of ["temcal", "pins", "pinValue", "cap", "fill"]) delete card.dataset[k]; };
   let at: [number, number] | null = null;
   let asked = false;
-  let down: { x: number; y: number; t: number } | null = null;
+  let down: { x: number; y: number; t: number; /** The farthest it has been from where it was pressed, px. */ far: number } | null = null;
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
   // the mark goes when the card does, however the card went
@@ -661,13 +661,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   canvas.addEventListener("pointermove", e => {
     at = local(e);
+    if (down) down.far = Math.max(down.far, Math.hypot(at[0] - down.x, at[1] - down.y));
     // with a tool in hand the pointer is the tool's: the sketch follows it, and nothing is named under it
     if (tools.active()) { if (!down) tools.move(at[0], at[1]); tip.hidden = true; canvas.classList.remove("over"); return; }
     if (!asked) { asked = true; requestAnimationFrame(hover); }
   });
   canvas.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });
   canvas.addEventListener("pointerleave", () => { at = null; tip.hidden = true; });
-  canvas.addEventListener("pointerdown", e => { const [x, y] = local(e); down = e.button === 0 ? { x, y, t: e.timeStamp } : null; tip.hidden = true; });
+  canvas.addEventListener("pointerdown", e => { const [x, y] = local(e); down = e.button === 0 ? { x, y, t: e.timeStamp, far: 0 } : null; tip.hidden = true; });
   // a press that was taken away (a finger's hold is the magnifier's: touch.ts) is not a click when it lifts
   canvas.addEventListener("pointercancel", () => { down = null; });
   canvas.addEventListener("pointerup", e => {
@@ -675,9 +676,12 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     down = null;
     if (!d) return;
     const [x, y] = local(e);
-    // a click, by the events' own clock: not a drag, not a hold
-    // (how far is "not a drag" is the pointer's own: a fingertip rolls as it lifts)
-    if (Math.hypot(x - d.x, y - d.y) > slop(pointerOf(e.pointerType)) || e.timeStamp - d.t > 350) return;
+    // A click is a press that went nowhere: not a drag, nor one brought back to where it began. How long a
+    // button is held says nothing — a careful click is a slow one, and it places its point all the same; a
+    // finger resting on the glass with no tool in hand is not asking what is under it, by the events' own clock.
+    // (how far is "nowhere" is the pointer's own: a fingertip rolls as it lifts)
+    if (Math.max(d.far, Math.hypot(x - d.x, y - d.y)) > slop(pointerOf(e.pointerType))) return;
+    if (e.pointerType === "touch" && !tools.active() && e.timeStamp - d.t > TAP_MS) return;
     if (tools.active()) { tools.click(x, y); return; }
     const found = under(x, y);
     // the cap, where the pointer meets it: what it is there, unless a point or a line of something is what was clicked

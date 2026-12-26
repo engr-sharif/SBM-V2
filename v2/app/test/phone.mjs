@@ -404,7 +404,7 @@ await wait(200);
 await page.touchscreen.tap(200, 440);
 await wait(300);
 const after = await hand();
-check("a pencil places where its tip is, at once and with no magnifier; a touch while the tip is down is the palm's — it places nothing and moves nothing — and a finger's again once the tip has lifted", penned.tool?.points === 1 && penned.pointer === "pen" && penned.blunt === 1 && penned.copies === copies0 && palmed.tool.points === 1 && !palmed.loupe && far(camD, camB) < 1e-6 && after.tool.points === 2 && /touch/.test(after.body), `pencil: ${penned.tool?.points} point; the palm's tap and drag: ${palmed.tool.points}; a finger afterwards: ${after.tool.points}`);
+check("a pencil places where its tip is, at once and with no magnifier; a touch while the tip is down is the palm's — it places nothing and moves nothing — and a finger's again once the tip, however long it rested, has lifted and placed its own point", penned.tool?.points === 1 && penned.pointer === "pen" && penned.blunt === 1 && penned.copies === copies0 && palmed.tool.points === 1 && !palmed.loupe && far(camD, camB) < 1e-6 && after.tool.points === 3 && /touch/.test(after.body), `pencil: ${penned.tool?.points} point; the palm's tap and drag: ${palmed.tool.points}; the tip lifted and a finger afterwards: ${after.tool.points}`);
 await tapOn("#done .stop");
 const stopped = await hand();
 check("Cancel drops the sketch, puts the tool down and its bar away", stopped.tool === null && stopped.done === null && stopped.made === kept.n && !/tooled|sketching/.test(stopped.body), stopped.body);
