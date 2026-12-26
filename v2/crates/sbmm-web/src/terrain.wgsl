@@ -21,7 +21,7 @@
 //
 // Written to the subset both backends take (WebGPU, and WebGL2 through naga).
 // `common.wgsl` is prepended (the frame's globals and the sky), `light.wgsl` and
-// `source.wgsl` (this ground's own bindings, and its page table).
+// `source.wgsl` (this ground's own bindings, and its page table), `roads.wgsl`.
 
 // THE GROUND CUT OPEN. A model of what is under the ground (the TEM's resistivity, gridded) is
 // kept as a block of colour: across it the plan, down it the depth below ground. Inside the cut's
@@ -289,17 +289,19 @@ fn speck(i: vec2<f32>) -> f32 {
 // THE NAP OF THE GROUND, as what the photograph is multiplied by: about 1, whatever the kind and however near, so that
 // the ground is no lighter or darker for it. `texel` is the feet a pixel of the photograph is across: lumps from a few
 // of those down to a few of the view's own pixels (`px` feet) are put in, and each size comes in and goes out by itself.
-// Grass is tufts with dark between them; soil, waste and gravel are lumps lit from where the photograph's sun is.
-fn nap(xy: vec2<f32>, px: f32, texel: f32) -> f32 {
-    let k = kind(xy);
+// Grass is tufts with dark between them; soil and waste are lumps lit from where the photograph's sun is.
+// A road has a look of its own (roads.wgsl).
+fn nap(xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f32 {
+    return road_look(kind(xy), xy, px, texel, photo);
+}
+
+fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
     if (k <= 1u || k == ROOF) { return 1.0; }
     var rough = 0.55;   // how much of it is light and shade on lumps
     var tufts = 0.0;    // and how much is growth
     if (k == GRASS) { rough = 0.18; tufts = 0.62; }
     else if (k == WOODS) { rough = 0.30; tufts = 0.45; }
-    else if (k == GRAVEL) { rough = 0.75; }
     else if (k == WASTE) { rough = 0.80; }
-    else if (k == PAVED) { rough = 0.16; }
     var sum = 0.0;
     var len = 5.3;
     var turn = vec2<f32>(0.8, 0.6);
@@ -457,7 +459,7 @@ fn fs(i: VOut) -> FOut {
             // ground of that kind has is put back, in the sizes the photograph has no room for and no others
             if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
                 // (straight down it is a map, and the photograph is left as it is)
-                photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u))), G.solid.x * (1.0 - old_here(i.pos.x)));
+                photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u)), photo), G.solid.x * (1.0 - old_here(i.pos.x)));
             }
             col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w);
         }

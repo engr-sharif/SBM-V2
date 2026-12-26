@@ -15,7 +15,8 @@
 // the pixel spans — the wires themselves from beside it, and from further off
 // the even wash they come to. Seen along itself a fence is denser, as one is.
 //
-// A POLE seen from near is a mesh of its own, drawn with the ground.
+// A POLE seen from near is a mesh of its own, drawn with the ground. The wires
+// from pole to pole are rods, in pieces short enough to hang.
 //
 // All of it is let in as the view tilts, as the trees and the buildings are.
 //
@@ -28,6 +29,7 @@ const FENCE_FT: f32 = 4.5;
 const MESH_FT: f32 = 0.2357;   // sbmm-core's: from wire to wire along the top
 const WIRE: f32 = 0.085;       // how much of that a wire takes up
 const POLE_FT: f32 = 0.84;     // how wide a pole is
+const COMMON_FT: f32 = 34.0;   // and how high its mesh is: sbmm-core's POLE_FT
 const WASHED: vec2<f32> = vec2<f32>(1.2, 5.0);   // feet across a pixel over which the wash goes
 
 // feet across one pixel at a point (relative to the pack origin)
@@ -72,7 +74,7 @@ fn rod(c: vec2<f32>, a: vec4<f32>, b: vec4<f32>, m: vec3<f32>, slack: f32) -> RO
 // is a rod wide enough to be a shape here? The whole of it is or is not; a pole's two go by the pole
 fn wide(a: vec4<f32>, b: vec4<f32>, m: vec3<f32>) -> bool {
     let mid = (a.xyz + b.xyz) * 0.5;
-    if (m.z > 0.5) { return POLE_FT > NEAR_PX * px_ft(vec3<f32>(mid.xy, (mid.z - (m.x + m.y) * 0.5) * G.hq.w)); }
+    if (m.z > 0.5 && m.z < 2.5) { return POLE_FT > NEAR_PX * px_ft(vec3<f32>(mid.xy, (mid.z - (m.x + m.y) * 0.5) * G.hq.w)); }
     return a.w + b.w > NEAR_PX * px_ft(vec3<f32>(mid.xy, mid.z * G.hq.w));
 }
 
@@ -80,7 +82,7 @@ fn wide(a: vec4<f32>, b: vec4<f32>, m: vec3<f32>) -> bool {
 fn vs_near(@location(0) c: vec2<f32>, @location(1) a: vec4<f32>, @location(2) b: vec4<f32>, @location(3) m: vec3<f32>) -> ROut {
     var o = rod(c, a, b, m, 0.0);
     // (a pole that near has a shape of its own)
-    if (m.z > 0.5 || !wide(a, b, m)) { o.pos = GONE; }
+    if ((m.z > 0.5 && m.z < 2.5) || !wide(a, b, m)) { o.pos = GONE; }
     return o;
 }
 
@@ -108,6 +110,7 @@ fn hazed(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 }
 
 fn made_of(k: f32) -> vec3<f32> {
+    if (k > 2.5) { return vec3<f32>(0.115, 0.115, 0.118); }   // a wire, weathered
     if (k > 1.5) { return vec3<f32>(0.150, 0.118, 0.088); }   // a crossarm
     if (k > 0.5) { return vec3<f32>(0.155, 0.122, 0.092); }   // a trunk
     return vec3<f32>(0.36, 0.375, 0.39);                      // galvanised steel
@@ -207,6 +210,58 @@ fn fs_wire(i: WOut) -> @location(0) vec4<f32> {
     return vec4<f32>(encode(hazed(vec3<f32>(0.40, 0.415, 0.43) * l.x + l.y, i.world)) * a, a);
 }
 
+// ------------------------------------------------------------------ the foot of a wall
+
+// A building keeps some of the sky off the ground beside it. The photograph was taken from over the roofs, whose eaves
+// hide the foot of the walls: what it has there is a blur of roof and yard. So a box is drawn along each wall, its far
+// side only, and the ground seen in it — where that is, the ground's own distance says — is darker the nearer the wall.
+const REACH: f32 = 4.0;
+
+struct Foot {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) ends: vec4<f32>,
+    @location(2) @interpolate(flat) n: vec2<f32>,
+}
+
+@vertex
+fn vs_foot(@builtin(vertex_index) i: u32, @location(1) ends: vec4<f32>, @location(2) m: vec4<f32>) -> Foot {
+    // the corners of a box, two triangles a side, each counter-clockwise from outside: a bit an axis
+    var box = array<u32, 36>(0u, 2u, 3u, 0u, 3u, 1u, 4u, 5u, 7u, 4u, 7u, 6u, 0u, 1u, 5u, 0u, 5u, 4u, 2u, 6u, 7u, 2u, 7u, 3u, 0u, 4u, 6u, 0u, 6u, 2u, 1u, 3u, 7u, 1u, 7u, 5u);
+    let k = box[i];
+    let c = vec3<f32>(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
+    let l = max(distance(ends.xy, ends.zw), 0.1);
+    let u = (ends.zw - ends.xy) / l;
+    // (right-handed: along the wall, into the building, up)
+    let xy = ends.xy + u * mix(-REACH, l + REACH, c.x) - m.zw * mix(-REACH, 0.3, c.y);
+    let world = vec3<f32>(xy, mix(m.x - 1.0, m.y + 2.0, c.z) * G.hq.w);
+    var o: Foot;
+    o.pos = G.view_proj * vec4<f32>(world, 1.0);
+    o.world = world;
+    o.ends = ends;
+    o.n = m.zw;
+    if (in_cut(ends.xy) || in_cut(ends.zw) || px_ft(vec3<f32>(xy, m.y * G.hq.w)) > 1.5) { o.pos = GONE; }
+    return o;
+}
+
+@fragment
+fn fs_foot(i: Foot) -> @location(0) vec4<f32> {
+    let d = textureLoad(D, vec2<i32>(i.pos.xy), 0).r;
+    let v = i.world - G.eye.xyz;
+    let far = dot(v, G.cam_f.xyz);
+    if (d <= 0.0 || far <= 0.0 || d > far) { discard; }
+    let at = G.eye.xy + v.xy * (d / far);
+    let l = max(distance(i.ends.xy, i.ends.zw), 0.1);
+    let u = (i.ends.zw - i.ends.xy) / l;
+    let q = at - i.ends.xy;
+    let out = dot(q, i.n);
+    if (out < -0.2) { discard; }
+    let along = dot(q, u);
+    let away = length(vec2<f32>(max(max(-along, along - l), 0.0), max(out, 0.0)));
+    let a = (0.30 * exp(-away / 0.55) + 0.26 * exp(-away / 1.7)) * (1.0 - smoothstep(REACH * 0.6, REACH, away)) * (1.0 - smoothstep(0.6, 1.5, px_ft(vec3<f32>(at, i.world.z)))) * G.solid.x;
+    return vec4<f32>(0.0, 0.0, 0.0, a);
+}
+
 // ------------------------------------------------------------------ a pole from near
 
 struct POut {
@@ -218,11 +273,13 @@ struct POut {
 }
 
 @vertex
-fn vs_pole(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) what: f32, @location(3) at: vec4<f32>) -> POut {
+fn vs_pole(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) what: f32, @location(3) at: vec4<f32>, @location(4) tall: f32) -> POut {
     let c = cos(at.w);
     let s = sin(at.w);
     let rot = mat2x2<f32>(c, s, -s, c);
-    let world = vec3<f32>(at.xy + rot * p.xy, (at.z + p.z) * G.hq.w);
+    // (the mesh is as high as a pole commonly is: what is at its top goes to the top of this one)
+    let up = p.z + select(0.0, tall - COMMON_FT, p.z > COMMON_FT * 0.5);
+    let world = vec3<f32>(at.xy + rot * p.xy, (at.z + up) * G.hq.w);
     var o: POut;
     o.pos = G.view_proj * vec4<f32>(world, 1.0);
     o.world = world;
@@ -274,12 +331,12 @@ fn fs_pole(i: POut) -> RFrag {
 // ------------------------------------------------------------------ as the sun sees them
 
 // A rod's own shadow: no thinner than its map can hold, and none at all where that would make a rail's shadow a wall's.
-// The wire has none: what it takes from the light is less than the eye finds on grass.
+// Wire has none, a fence's or a pole's: what it takes from the light is less than the eye finds on grass.
 @vertex
 fn vs_sun(@location(0) c: vec2<f32>, @location(1) a: vec4<f32>, @location(2) b: vec4<f32>, @location(3) m: vec3<f32>) -> @builtin(position) vec4<f32> {
     let texel = 2.0 * G.shades.z / max(length(vec3<f32>(G.sun_proj[0].x, G.sun_proj[1].x, G.sun_proj[2].x)), 1e-9);
     let r = mix(a.w, b.w, c.x);
-    if (texel > 5.0 * max(max(a.w, b.w), 0.095) || in_cut(a.xy) || in_cut(b.xy)) { return GONE; }
+    if (m.z > 2.5 || texel > 5.0 * max(max(a.w, b.w), 0.095) || in_cut(a.xy) || in_cut(b.xy)) { return GONE; }
     let s = vec3<f32>(1.0, 1.0, G.hq.w);
     let at = mix(a.xyz, b.xyz, c.x) * s;
     let side = normalize(cross((b.xyz - a.xyz) * s, G.sun.xyz) + vec3<f32>(1e-6, 0.0, 0.0));

@@ -50,7 +50,7 @@ import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; /** A layer of things built that stand on the ground (the buildings in triangles, the fences in posts, the poles one by one): -1 until they have arrived; `null` for one that is not. */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
-type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A fence, where the pointer meets it, and how long EA drew that line of it (and how much stands). */ fence?: { x: number; y: number; ground_ft: number; height_ft: number; length_ft: number; stood_ft: number }; /** A power pole. */ pole?: { x: number; y: number; ground_ft: number; height_ft: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
+type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A fence, where the pointer meets it, and how long EA drew that line of it (and how much stands). */ fence?: { x: number; y: number; ground_ft: number; height_ft: number; length_ft: number; stood_ft: number }; /** A power pole, and which lidar its height is from (none: a common one). */ pole?: { x: number; y: number; ground_ft: number; height_ft: number; from: "site" | "usgs" | null }; /** A wire from pole to pole, where the pointer meets it: as the lidar saw it. */ wire?: { x: number; y: number; ground_ft: number | null; elev_ft: number; span_ft: number; sag_ft: number; seen: number; off_ft: number; band_ft: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -647,8 +647,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let asked = false;
   let down: { x: number; y: number; t: number; /** The farthest it has been from where it was pressed, px. */ far: number } | null = null;
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-  /** Where something that stands on the ground is — a tree, a building, a fence, a pole; undefined for what lies on it. */
-  const standing = (f: Found) => f.tree ?? f.building ?? f.fence ?? f.pole;
+  /** Where something that stands on the ground is — a tree, a building, a fence, a pole, a wire; undefined for what lies on it. */
+  const standing = (f: Found) => f.tree ?? f.building ?? f.fence ?? f.pole ?? f.wire;
   const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
   // the mark goes when the card does, however the card went
   new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
@@ -1474,7 +1474,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       // (a tree has no outline to frame: the view goes to where it stands)
       if (f.tree) { engine.fly(f.tree.x, f.tree.y, NaN, NaN, Math.max(120, f.tree.height_ft * 4), NaN); kick(); }
       else if (f.building) { engine.fly(f.building.x, f.building.y, NaN, NaN, Math.max(150, Math.sqrt(f.building.area_ft2) * 4), NaN); kick(); }
-      else if (at) { engine.fly(at.x, at.y, NaN, NaN, f.pole ? 150 : 110, NaN); kick(); }
+      else if (at) { engine.fly(at.x, at.y, NaN, NaN, f.pole || f.wire ? 150 : 110, NaN); kick(); }
       else if (engine.fly_to_layer(f.layer, placeOf(f))) kick();
     };
     const x = el("button", "close", "×");
@@ -1647,18 +1647,34 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       table.after(el("p", "note", "footprint from EA's CAD · height is the lidar's canopy inside it · roof shape not surveyed"));
       return;
     }
-    // a fence or a power pole: where it is is EA's, and how tall it is drawn is only what one usually is
+    // a wire between two poles: EA drew none, and the lidar saw this one
+    if (f.wire) {
+      const w = f.wire, ft = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const rows: [string, string][] = [
+        ...(w.ground_ft === null ? [] : [["Over the ground here", `${Math.round(w.elev_ft - w.ground_ft)} ft`] as [string, string]]),
+        ["Elevation here", `${ft(w.elev_ft)} ft`],
+        ["Pole to pole", `${Math.round(w.span_ft).toLocaleString("en-US")} ft`],
+        ["Sag", `${ft(w.sag_ft)} ft`],
+        ["Seen over", `${Math.round(w.seen * 100)} % of the span`],
+      ];
+      for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
+      const note = el("p", "note", w.band_ft >= 4 ? "seen by the site lidar, January 2024 · not in EA's CAD · the two outer wires of the band it saw; how many hang between is not known" : "seen by the site lidar, January 2024 · not in EA's CAD");
+      note.title = `The lidar's tops lie within ${w.off_ft.toFixed(2)} ft (rms) of one sag, in a band about ${Math.round(w.band_ft)} ft wide`;
+      table.after(note);
+      return;
+    }
+    // a fence or a power pole: where it is is EA's; how tall a fence is drawn is only what one usually is, and a pole where no lidar says
     if (f.fence || f.pole) {
       const g = (f.fence ?? f.pole)!, ft = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
       const rows: [string, string][] = [
-        ["Height", `${f.fence ? ft(g.height_ft) : Math.round(g.height_ft)} ft · typical`],
+        ["Height", `${f.fence ? ft(g.height_ft) : Math.round(g.height_ft)} ft · ${f.pole?.from ? "lidar" : "typical"}`],
         ["Ground", `${ft(g.ground_ft)} ft`],
         ["Easting", Math.round(g.x).toLocaleString("en-US")],
         ["Northing", Math.round(g.y).toLocaleString("en-US")],
       ];
       if (f.fence) rows.splice(1, 0, ["This line", `${Math.round(f.fence.length_ft).toLocaleString("en-US")} ft`]);
       for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
-      table.after(el("p", "note", f.fence ? "line from EA's CAD · height, posts and wire typical, not surveyed" : "position from EA's CAD · height and crossarm typical, not surveyed · EA drew no conductors"));
+      table.after(el("p", "note", f.fence ? "line from EA's CAD · height, posts and wire typical, not surveyed" : `position from EA's CAD · ${f.pole!.from ? `height from ${f.pole!.from === "site" ? "the site lidar, January 2024" : "the USGS lidar"} · crossarm typical` : "height and crossarm typical, not surveyed"}`));
       return;
     }
     // a hole pointed at down its column: how far down it the pointer is, and what the hole is there

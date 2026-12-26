@@ -328,6 +328,30 @@ impl Solids {
         (thing < self.things.len()).then_some((thing, at))
     }
 
+    /// The foot of each wall: `[from x, y, to x, y, the foot, the highest ground its building stands on, the way it faces
+    /// x, y]`, feet from `origin`. What stands on the ground keeps some of the sky off the ground beside it, and that is
+    /// where from.
+    pub fn feet(&self, origin: [f64; 2]) -> Vec<[f32; 8]> {
+        let mut out = Vec::new();
+        let mut first = 0;
+        for t in &self.things {
+            let tris = &self.tris[first..t.end as usize];
+            first = t.end as usize;
+            let at = |i: u32| self.corners[i as usize].p;
+            let foot = tris.iter().flatten().map(|i| at(*i)[2]).fold(f64::MAX, f64::min);
+            for tri in tris {
+                let n = self.corners[tri[0] as usize].n;
+                let low: Vec<[f64; 3]> = tri.iter().map(|i| at(*i)).filter(|p| p[2] - foot < 0.01).collect();
+                if low.len() == 2 && n[2].abs() < 0.1 {
+                    let to = |p: [f64; 3]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32];
+                    let (a, b) = (to(low[0]), to(low[1]));
+                    out.push([a[0], a[1], b[0], b[1], foot as f32, t.ground_ft, n[0] as f32, n[1] as f32]);
+                }
+            }
+        }
+        out
+    }
+
     /// `SBS1`, how many corners and triangles, the origin the places are
     /// counted from; then 20 bytes a corner (place as three floats from the
     /// origin, facing as three signed bytes and what it is of, colour as three
@@ -504,6 +528,27 @@ mod tests {
         assert_eq!(shed.building(&[[0.0, 0.0], [10.0, 0.0], [10.0, 12.0], [0.0, 12.0]], [0.0, 0.0], 30.0, [0; 3]), Some(10.0));
         assert!(shed.corners.iter().any(|c| c.of == RIBBED) && !shed.corners.iter().any(|c| c.of == SHINGLES));
         assert_eq!(Solids::default().building(&[[0.0, 0.0], [10.0, 0.0], [10.0, 0.01]], [0.0, 0.0], 9.0, [0; 3]), None);
+    }
+
+    #[test]
+    fn every_wall_has_a_foot_that_faces_out() {
+        let mut s = Solids::default();
+        for (x, w) in [(0.0, 40.0), (100.0, 12.0)] {
+            let ring = [[x, 0.0], [x + w, 0.0], [x + w, 24.0], [x, 24.0]];
+            s.building(&ring, [100.0, 101.0], 14.0, [90, 90, 90]).unwrap();
+            s.thing("Building", 14.0, 14.0, (w * 24.0) as f32, 101.0, [x + w / 2.0, 12.0]);
+        }
+        let f = s.feet([-10.0, 0.0]);
+        assert_eq!(f.len(), 8);
+        for q in &f {
+            // its foot is under the lowest ground, and a step along the way it faces is a step away from its building's middle
+            assert!((q[4] - (100.0 - UNDER_FT)).abs() < 1e-4 && q[5] == 101.0);
+            let mid = [(q[0] + q[2]) / 2.0, (q[1] + q[3]) / 2.0];
+            let c = if mid[0] < 80.0 { [30.0, 12.0] } else { [116.0, 12.0] };
+            assert!((mid[0] - c[0]) * q[6] + (mid[1] - c[1]) * q[7] > 5.0, "{q:?}");
+        }
+        let round: f32 = f[..4].iter().map(|q| (q[2] - q[0]).hypot(q[3] - q[1])).sum();
+        assert!((round - 128.0).abs() < 1e-3);
     }
 
     #[test]

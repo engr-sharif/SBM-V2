@@ -52,7 +52,7 @@ export function attachTrees(engine: Engine, kick: () => void, render: () => void
   range.min = "0";
   range.setAttribute("aria-label", "Least height of the trees shown, feet");
   const out = document.createElement("output");
-  out.title = "Canopy over bare earth, from lidar: an inventory of crowns, not a count of stems";
+  out.title = "Canopy over bare earth, from lidar: an inventory of crowns, not a count of stems. The power poles and wires the lidar has as well are not in it";
   const forms = document.createElement("span");
   forms.className = "forms";
   const foot = document.createElement("div");

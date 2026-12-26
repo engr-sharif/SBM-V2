@@ -3,9 +3,12 @@
 //! WHERE they stand is EA's (its CAD: a fence is a line, a pole a point), and
 //! the ground under them is the survey's. HOW TALL they are and what they are
 //! made of is not surveyed: a fence is given the height, the posts and the wire
-//! of a common chain-link one, a pole the height and the crossarm of a common
-//! timber one. EA drew no conductors, so no pole here has a wire: joined up,
-//! they would be a circuit nobody surveyed.
+//! of a common chain-link one, a pole the crossarm of a common timber one, and
+//! its height too where the lidar has not said it.
+//!
+//! EA drew no conductors. A wire hangs here only where the lidar saw one
+//! (`sbmm-pack`'s `wires` says how that is told), at the heights it was seen
+//! at: joined up without that, the poles would be a circuit nobody surveyed.
 //!
 //! What travels in the pack is where each post and each pole stands. The shapes
 //! are made here, for the view: thin round things as RODS (a line with a
@@ -25,12 +28,16 @@ pub const UNDER_FT: f64 = 0.4;
 pub const POLE_R: [f64; 2] = [0.52, 0.33];
 /// Half a crossarm, and how far under the pole's top it is.
 pub const ARM_HALF_FT: f64 = 4.0;
-pub const ARM_DOWN_FT: f64 = 2.2;
+pub const ARM_DOWN_FT: f64 = 1.0;
+/// How far out from the middle of its pole a crossarm is: it is bolted to its side.
+pub const ARM_OUT: f64 = 0.5;
+/// How far under a pole's top its insulators hold a wire.
+pub const HELD_FT: f64 = ARM_DOWN_FT - 0.2 - 0.44;
 /// How far the wires of a chain-link fence are from one another along its top: 2 inches across the mesh.
 pub const MESH_FT: f64 = 0.2357;
 
 const FENCES: &[u8; 4] = b"SBF1";
-const POLES: &[u8; 4] = b"SBP1";
+const POLES: &[u8; 4] = b"SBP2";
 
 /// One post of a fence.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,26 +244,71 @@ impl Fences {
     }
 }
 
+/// Where a pole's height is from: a common one, the site's own lidar, the public one round it.
+pub const FROM_NONE: u8 = 0;
+pub const FROM_SITE_LIDAR: u8 = 1;
+pub const FROM_USGS_LIDAR: u8 = 2;
+
 /// A pole: where it stands, on its ground, and the way its crossarm points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pole {
     pub p: [f64; 3],
     /// Radians, counter-clockwise from east.
     pub turn: f64,
-    /// The tree of the trees' table that this pole is (its row, from 1), or 0:
-    /// see [`Poles::known`].
-    pub tree: u32,
+    /// Its height above the ground, feet, and what says so.
+    pub h: f32,
+    pub from: u8,
+}
+
+/// A wire the lidar saw, from one pole to another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wire {
+    pub a: [f64; 3],
+    pub b: [f64; 3],
+    /// How far it hangs under the straight way in the middle, feet.
+    pub down: f32,
+    /// The two poles, by their places in the list.
+    pub poles: [u16; 2],
+    /// How much of the way between them the lidar's tops lie on its sag, and how near, feet (rms).
+    pub seen: f32,
+    pub rms: f32,
+    /// How wide the band is that the lidar has there, feet: a wire is drawn at each edge of a wide one.
+    pub band: f32,
+}
+
+impl Wire {
+    /// Where it is, `w` of the way along.
+    pub fn at(&self, w: f64) -> [f64; 3] {
+        let m = |k: usize| self.a[k] + (self.b[k] - self.a[k]) * w;
+        [m(0), m(1), m(2) - 4.0 * self.down as f64 * w * (1.0 - w)]
+    }
+    pub fn length(&self) -> f64 {
+        (self.b[0] - self.a[0]).hypot(self.b[1] - self.a[1])
+    }
+    /// The straight pieces it is drawn as: about ten feet each.
+    fn pieces(&self) -> usize {
+        (self.length() / 10.0).ceil().clamp(1.0, 80.0) as usize
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Poles {
     pub list: Vec<Pole>,
+    pub wires: Vec<Wire>,
+}
+
+/// What of the poles a ray meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hung {
+    Pole(usize),
+    /// Which wire, and how far along it.
+    Wire(usize, f64),
 }
 
 impl Poles {
     /// Stand a pole at each point that has ground, its crossarm square to the
     /// way to the nearest other: which way a line runs is not drawn, and that
-    /// is the nearest thing to it that is.
+    /// is the nearest thing to it that is. Each as tall as one commonly is.
     pub fn stand(points: &[[f64; 2]], ground: impl Fn(f64, f64) -> Option<f64>) -> Poles {
         let list = points
             .iter()
@@ -265,68 +317,113 @@ impl Poles {
                 let z = ground(p[0], p[1])?;
                 let next = points.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, q)| [q[0] - p[0], q[1] - p[1]]).min_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
                 let turn = next.map_or(0.0, |v| v[1].atan2(v[0]) + std::f64::consts::FRAC_PI_2);
-                Some(Pole { p: [p[0], p[1], z], turn, tree: 0 })
+                Some(Pole { p: [p[0], p[1], z], turn, h: POLE_FT as f32, from: FROM_NONE })
             })
             .collect();
-        Poles { list }
+        Poles { list, wires: Vec::new() }
     }
 
     /// Which of the lidar's trees these poles are. A canopy is found by what
     /// stands up out of the ground, and a pole stands up out of the ground: the
     /// table has most of them, as slender conifers a foot or two from EA's
-    /// point and a pole's height. While the poles stand, those trees do not.
-    /// `trees` is each tree's place, height, crown radius and row.
-    pub fn known(&mut self, trees: impl Iterator<Item = ([f64; 2], f64, f64, u32)>) {
-        let mut near: Vec<f64> = vec![f64::MAX; self.list.len()];
-        for (at, h, r, id) in trees {
+    /// point and a pole's height. A power pole is never a tree: those are left
+    /// out of the pack's, and say how high their pole is. `trees` is each
+    /// tree's place, height, crown radius, row and survey; the answer is each
+    /// pole's row, or 0.
+    pub fn known(&mut self, trees: impl Iterator<Item = ([f64; 2], f64, f64, u32, u8)>) -> Vec<u32> {
+        let mut near: Vec<(f64, u32)> = vec![(f64::MAX, 0); self.list.len()];
+        for (at, h, r, id, src) in trees {
             for (k, p) in self.list.iter_mut().enumerate() {
                 let away = (at[0] - p.p[0]).hypot(at[1] - p.p[1]);
                 // (a crown that reaches wide is taken only where its very top is over the pole)
-                if away < near[k] && away <= if r <= 6.5 { 4.6 } else { 3.0 } && (22.0..=46.0).contains(&h) {
-                    near[k] = away;
-                    p.tree = id;
+                if away < near[k].0 && away <= if r <= 6.5 { 4.6 } else { 3.0 } && (22.0..=46.0).contains(&h) {
+                    near[k] = (away, id);
+                    (p.h, p.from) = (h as f32, src + 1);
                 }
             }
         }
+        near.into_iter().map(|n| n.1).collect()
     }
 
-    /// `SBP1`, how many, the origin; then 20 bytes a pole: place, turn, and the tree it is.
+    /// `SBP2`, how many poles and wires, the origin; then 24 bytes a pole
+    /// (place, turn, height, where that is from) and 44 a wire (its two ends,
+    /// how far it hangs, how much of it was seen, how near, how wide the band,
+    /// and its two poles).
     pub fn to_bytes(&self, origin: [f64; 2]) -> Vec<u8> {
-        let mut out = head(POLES, self.list.len(), 0, origin);
+        let mut out = head(POLES, self.list.len(), self.wires.len(), origin);
+        let mut put = |v: &[f32]| v.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+        let at = |p: [f64; 3]| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, p[2] as f32];
         for p in &self.list {
-            for v in [(p.p[0] - origin[0]) as f32, (p.p[1] - origin[1]) as f32, p.p[2] as f32, p.turn as f32] {
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-            out.extend_from_slice(&p.tree.to_le_bytes());
+            put(&at(p.p));
+            put(&[p.turn as f32, p.h, p.from as f32]);
+        }
+        for w in &self.wires {
+            put(&at(w.a));
+            put(&at(w.b));
+            put(&[w.down, w.seen, w.rms, w.band, f32::from_bits(w.poles[0] as u32 | (w.poles[1] as u32) << 16)]);
         }
         out
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Poles, PackError> {
         let (n, m, origin) = read_head(b, POLES)?;
-        if m != 0 || Some(b.len()) != n.checked_mul(20).and_then(|v| v.checked_add(28)) {
+        if Some(b.len()) != n.checked_mul(24).and_then(|v| v.checked_add(m.checked_mul(44)?)?.checked_add(28)) {
             return Err(PackError::Corrupt("the poles' length is not their count"));
         }
-        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as f64;
-        Ok(Poles { list: (0..n).map(|k| 28 + k * 20).map(|at| Pole { p: [origin[0] + f(at), origin[1] + f(at + 4), f(at + 8)], turn: f(at + 12), tree: u32::from_le_bytes(b[at + 16..at + 20].try_into().unwrap()) }).collect() })
+        let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let place = |at: usize| [origin[0] + f(at) as f64, origin[1] + f(at + 4) as f64, f(at + 8) as f64];
+        let list = (0..n).map(|k| 28 + k * 24).map(|at| Pole { p: place(at), turn: f(at + 12) as f64, h: f(at + 16), from: f(at + 20) as u8 }).collect();
+        let wires: Vec<Wire> = (0..m)
+            .map(|k| 28 + n * 24 + k * 44)
+            .map(|at| {
+                let of = f(at + 40).to_bits();
+                Wire { a: place(at), b: place(at + 12), down: f(at + 24), seen: f(at + 28), rms: f(at + 32), band: f(at + 36), poles: [of as u16, (of >> 16) as u16] }
+            })
+            .collect();
+        if wires.iter().any(|w| w.poles.iter().any(|p| *p as usize >= n)) {
+            return Err(PackError::Corrupt("a wire hangs from no pole"));
+        }
+        Ok(Poles { list, wires })
     }
 
-    /// The pole a ray meets first within `far` feet: its place in the list and
-    /// how far along the ray. A pole is thin: a ray `reach` times its distance
-    /// from one (a few pixels of the view) is on it.
-    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64, reach: f64) -> Option<(usize, f64)> {
-        let mut best: Option<(usize, f64)> = None;
+    /// The pole or the wire a ray meets first within `far` feet, and how far
+    /// along the ray. Both are thin: a ray `reach` times its distance from one
+    /// (a few pixels of the view) is on it.
+    pub fn pick(&self, o: [f64; 3], d: [f64; 3], z_scale: f64, far: f64, reach: f64) -> Option<(Hung, f64)> {
+        let mut best: Option<(Hung, f64)> = None;
+        let mut meet = |a: [f64; 3], b: [f64; 3], r: f64, what: &dyn Fn(f64) -> Hung| {
+            let (t, away, u) = nearest(o, d, a, b);
+            if t >= 0.0 && t <= far && away <= r.max(reach * t) && best.is_none_or(|b| t < b.1) {
+                best = Some((what(u), t));
+            }
+        };
         for (i, p) in self.list.iter().enumerate() {
             let (s, c) = p.turn.sin_cos();
             let at = |along: f64, up: f64| [p.p[0] + c * along, p.p[1] + s * along, (p.p[2] + up) * z_scale];
-            for (a, b, r) in [(at(0.0, 0.0), at(0.0, POLE_FT), POLE_R[0]), (at(-ARM_HALF_FT, POLE_FT - ARM_DOWN_FT), at(ARM_HALF_FT, POLE_FT - ARM_DOWN_FT), 0.3)] {
-                let (t, away) = nearest(o, d, a, b);
-                if t >= 0.0 && t <= far && away <= r.max(reach * t) && best.is_none_or(|b| t < b.1) {
-                    best = Some((i, t));
-                }
+            let (h, arm) = (p.h as f64, p.h as f64 - ARM_DOWN_FT);
+            meet(at(0.0, 0.0), at(0.0, h), POLE_R[0], &|_| Hung::Pole(i));
+            meet(at(-ARM_HALF_FT, arm), at(ARM_HALF_FT, arm), 0.3, &|_| Hung::Pole(i));
+        }
+        for (i, w) in self.wires.iter().enumerate() {
+            let n = w.pieces();
+            let at = |k: usize| { let p = w.at(k as f64 / n as f64); [p[0], p[1], p[2] * z_scale] };
+            for k in 0..n {
+                meet(at(k), at(k + 1), 0.1, &|u| Hung::Wire(i, (k as f64 + u) / n as f64));
             }
         }
         best
+    }
+
+    /// The wires, as rods: pieces short enough to hang in a curve.
+    pub fn wire_rods(&self, origin: [f64; 2]) -> Vec<Rod> {
+        let mut out = Vec::new();
+        for w in &self.wires {
+            let n = w.pieces();
+            let ground = |u: f64| { let z = |k: usize| self.list[w.poles[k] as usize].p[2]; z(0) + (z(1) - z(0)) * u };
+            let at = |k: usize| { let u = k as f64 / n as f64; let p = w.at(u); ([(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, p[2] as f32], (p[2] - ground(u)) as f32) };
+            out.extend((0..n).map(|k| { let ((a, ua), (b, ub)) = (at(k), at(k + 1)); Rod { a, ra: WIRE_R, b, rb: WIRE_R, up: [ua, ub], kind: LINE } }));
+        }
+        out
     }
 
     /// The poles from far, as rods: a trunk and a crossarm each.
@@ -336,9 +433,10 @@ impl Poles {
             .flat_map(|p| {
                 let (s, c) = p.turn.sin_cos();
                 let at = |along: f64, out: f64, up: f64| [(p.p[0] - origin[0] + c * along - s * out) as f32, (p.p[1] - origin[1] + s * along + c * out) as f32, (p.p[2] + up) as f32];
-                let arm = POLE_FT - ARM_DOWN_FT;
+                let h = p.h as f64;
+                let arm = h - ARM_DOWN_FT;
                 [
-                    Rod { a: at(0.0, 0.0, -UNDER_FT), ra: POLE_R[0] as f32, b: at(0.0, 0.0, POLE_FT), rb: POLE_R[1] as f32, up: [-UNDER_FT as f32, POLE_FT as f32], kind: TRUNK },
+                    Rod { a: at(0.0, 0.0, -UNDER_FT), ra: POLE_R[0] as f32, b: at(0.0, 0.0, h), rb: POLE_R[1] as f32, up: [-UNDER_FT as f32, h as f32], kind: TRUNK },
                     Rod { a: at(-ARM_HALF_FT, ARM_OUT, arm), ra: 0.19, b: at(ARM_HALF_FT, ARM_OUT, arm), rb: 0.19, up: [arm as f32; 2], kind: ARM },
                 ]
             })
@@ -346,8 +444,8 @@ impl Poles {
     }
 }
 
-/// Where a ray from `o` along the unit `d` comes nearest the segment `a`–`b`: how far along the ray, and how near.
-fn nearest(o: [f64; 3], d: [f64; 3], a: [f64; 3], b: [f64; 3]) -> (f64, f64) {
+/// Where a ray from `o` along the unit `d` comes nearest the segment `a`–`b`: how far along the ray, how near, and how much of the segment along.
+fn nearest(o: [f64; 3], d: [f64; 3], a: [f64; 3], b: [f64; 3]) -> (f64, f64, f64) {
     let sub = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
     let (e, w) = (sub(b, a), sub(o, a));
@@ -357,7 +455,7 @@ fn nearest(o: [f64; 3], d: [f64; 3], a: [f64; 3], b: [f64; 3]) -> (f64, f64) {
     let q = [a[0] + e[0] * u, a[1] + e[1] * u, a[2] + e[2] * u];
     let t = dot(sub(q, o), d).max(0.0);
     let v = sub([o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t], q);
-    (t, dot(v, v).sqrt())
+    (t, dot(v, v).sqrt(), u)
 }
 
 /// What a rod is made of.
@@ -365,8 +463,9 @@ pub const STEEL: f32 = 0.0;
 /// A pole's trunk and its crossarm: drawn as rods only from too far to see their shape.
 pub const TRUNK: f32 = 1.0;
 pub const ARM: f32 = 2.0;
-/// How far a crossarm is out from the middle of its pole: it is bolted to its side.
-const ARM_OUT: f64 = 0.5;
+/// A wire between two poles, and its radius: three quarters of an inch across.
+pub const LINE: f32 = 3.0;
+const WIRE_R: f32 = 0.031;
 
 /// A round thing thin enough to be a line: its two ends (feet from the pack's
 /// origin), its radius at each, and how far each end is above the ground.
@@ -416,7 +515,8 @@ pub const SAWN: f32 = 1.0;
 pub const GLAZE: f32 = 2.0;
 pub const IRON: f32 = 3.0;
 
-/// A pole seen from near, about its own foot, its crossarm along x: a tapered
+/// A pole seen from near, about its own foot, its crossarm along x, as high as one commonly is (the view lifts what is
+/// at its top to where a pole's own is): a tapered
 /// trunk, the arm bolted to its side with two flat braces, and an insulator on
 /// a pin at four places along it. Corners as `[place, facing, what of]`,
 /// three a triangle, each counter-clockwise from outside.
@@ -556,25 +656,33 @@ mod tests {
         let at = [[0.0, 0.0], [100.0, 0.0], [100.0, 300.0], [900.0, 900.0]];
         let mut p = Poles::stand(&at, |x, _| (x < 500.0).then_some(50.0 + x * 0.01));
         // the trees that are poles: the nearest of a pole's height; not a shrub beside it, nor an oak four feet off
-        let trees = [([0.5, 0.0], 8.0, 2.0, 1), ([2.0, 0.0], 33.0, 5.0, 2), ([1.0, 0.0], 36.0, 12.0, 3), ([100.0, 4.0], 40.0, 12.0, 4), ([100.0, 296.0], 31.0, 3.0, 5)];
-        p.known(trees.into_iter());
-        assert_eq!(p.list.iter().map(|p| p.tree).collect::<Vec<_>>(), [3, 0, 5]);
+        let trees = [([0.5, 0.0], 8.0, 2.0, 1, 0), ([2.0, 0.0], 33.0, 5.0, 2, 0), ([1.0, 0.0], 36.0, 12.0, 3, 0), ([100.0, 4.0], 40.0, 12.0, 4, 0), ([100.0, 296.0], 31.0, 3.0, 5, 1)];
+        assert_eq!(p.known(trees.into_iter()), [3, 0, 5]);
+        // and each is as high as that says; one it says nothing of as high as they commonly are
+        assert_eq!(p.list.iter().map(|p| (p.h, p.from)).collect::<Vec<_>>(), [(36.0, FROM_SITE_LIDAR), (POLE_FT as f32, FROM_NONE), (31.0, FROM_USGS_LIDAR)]);
         assert_eq!(p.list.len(), 3);
         // the first looks along x, so its arm is along y; the third's nearest is the second, along y
         let arm = |k: usize| [p.list[k].turn.cos().abs(), p.list[k].turn.sin().abs()];
         assert!(arm(0)[0] < 1e-9 && arm(1)[0] < 1e-9 && arm(2)[1] < 1e-9);
+        // a wire from the first to the second, 10 ft lower in the middle than the straight way
+        p.wires.push(Wire { a: [0.0, 1.0, 84.0], b: [100.0, 1.0, 82.0], down: 10.0, poles: [0, 1], seen: 1.0, rms: 0.2, band: 6.0 });
         let back = Poles::from_bytes(&p.to_bytes([-7.0, 3.0])).unwrap();
-        assert!(back.list.iter().zip(&p.list).all(|(a, b)| (0..3).all(|k| (a.p[k] - b.p[k]).abs() < 1e-3) && (a.turn - b.turn).abs() < 1e-6 && a.tree == b.tree));
+        assert!(back.list.iter().zip(&p.list).all(|(a, b)| (0..3).all(|k| (a.p[k] - b.p[k]).abs() < 1e-3) && (a.turn - b.turn).abs() < 1e-6 && a.h == b.h && a.from == b.from));
+        assert!(back.wires.len() == 1 && back.wires[0].poles == [0, 1] && back.wires[0].down == 10.0 && (0..3).all(|k| (back.wires[0].b[k] - p.wires[0].b[k]).abs() < 1e-3));
         assert!(Poles::from_bytes(&p.to_bytes([0.0, 0.0])[..60]).is_err());
         // its rods stand on its ground and are as tall as a pole
         let r = p.rods([0.0, 0.0]);
-        assert!(r.len() == 6 && (r[0].b[2] as f64 - 50.0 - POLE_FT).abs() < 1e-4 && r[0].a[2] < 50.0);
+        assert!(r.len() == 6 && (r[0].b[2] as f64 - 86.0).abs() < 1e-4 && r[0].a[2] < 50.0);
+        let w = p.wire_rods([0.0, 0.0]);
+        assert!(w.len() == 10 && w.windows(2).all(|p| p[0].b == p[1].a) && (w[5].a[2] - 73.0).abs() < 1e-3 && (w[5].up[0] - 22.5).abs() < 1e-3);
         // pointed at: the trunk, the arm, and a few pixels beside it from far
         let q = |o: [f64; 3], d: [f64; 3], reach: f64| p.pick(o, d, 1.0, 1e4, reach).map(|h| h.0);
-        assert_eq!(q([-40.0, 0.1, 60.0], [1.0, 0.0, 0.0], 0.0), Some(0));
-        assert_eq!(q([-40.0, 3.0, 50.0 + POLE_FT - ARM_DOWN_FT], [1.0, 0.0, 0.0], 0.0), Some(0));
+        assert_eq!(q([-40.0, 0.1, 60.0], [1.0, 0.0, 0.0], 0.0), Some(Hung::Pole(0)));
+        assert_eq!(q([-40.0, 3.0, 86.0 - ARM_DOWN_FT], [1.0, 0.0, 0.0], 0.0), Some(Hung::Pole(0)));
         assert_eq!(q([-40.0, 3.0, 60.0], [1.0, 0.0, 0.0], 0.0), None);
-        assert_eq!(q([-400.0, 3.0, 60.0], [1.0, 0.0, 0.0], 0.01), Some(0));
+        assert_eq!(q([-400.0, 3.0, 60.0], [1.0, 0.0, 0.0], 0.01), Some(Hung::Pole(0)));
+        assert!(matches!(q([50.0, -40.0, 73.0], [0.0, 1.0, 0.0], 0.0), Some(Hung::Wire(0, w)) if (w - 0.5).abs() < 1e-6));
+        assert_eq!(q([50.0, -40.0, 83.0], [0.0, 1.0, 0.0], 0.0), None);
         assert_eq!(p.pick([-40.0, 0.0, 60.0], [1.0, 0.0, 0.0], 1.0, 30.0, 0.0), None);
     }
 

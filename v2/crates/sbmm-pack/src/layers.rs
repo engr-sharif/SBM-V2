@@ -163,9 +163,9 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     }
     // the trees (js/trees.js): Base. Not geometry: a table, each tree stood on the ground
     match crate::trees::build(repo, stack, origin)? {
-        Some((bytes, n, left)) => {
-            println!("layers: trees: {n} in the table with ground under them, {left} left out for want of it, {} bytes", bytes.len());
-            let mut l = Layer::new("base/trees", None, "Trees", true, vec![class("", None, None, sym("circle", 8.0, col("#5C743E", 1.0), Some(col("#1B2413", 1.0))))], Some("Every tree the two lidar surveys found (the site's own, January 2024, inside the mine area; the public USGS 3DEP survey around it): where it stands, its height, the radius of its crown and its form. Drawn standing once the view is tilted; in plan the photograph shows them.".into()));
+        Some((bytes, n, left, [poles, wires])) => {
+            println!("layers: trees: {n}; {left} of the table's left out for want of ground under them, {poles} because they are power poles and {wires} because they are the wires between them, {} bytes", bytes.len());
+            let mut l = Layer::new("base/trees", None, "Trees", true, vec![class("", None, None, sym("circle", 8.0, col("#5C743E", 1.0), Some(col("#1B2413", 1.0))))], Some("Every tree the two lidar surveys found (the site's own, January 2024, inside the mine area; the public USGS 3DEP survey around it): where it stands, its height, the radius of its crown and its form. {NONE}Drawn standing once the view is tilted; in plan the photograph shows them.".replace("{NONE}", &if poles + wires > 0 { format!("{} of what they took for trees is not here: {poles} are power poles and {wires} the wires between them. ", poles + wires) } else { String::new() })));
             l.decl.chunk = String::new();
             l.decl.props = None;
             l.decl.trees = Some(crate::trees::KEY.into());
@@ -207,7 +207,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     match crate::standing::poles(repo, stack, origin)? {
         Some(b) => {
             let said = crate::standing::said_poles(&b)?;
-            stands("base/poles", crate::standing::POLES, "Power poles", class("", None, None, sym("circle", 6.0, col("#6B5745", 1.0), Some(col("#14100C", 1.0)))), "The points EA's CAD calls power poles, on the survey's ground. Their height and crossarms are not surveyed: each is drawn as a common timber pole, 34 ft high, its crossarm square to the nearest other. EA drew no conductors and none is drawn. The lidar has most of them in its trees, as slender conifers: those are not drawn as trees while the poles are shown. Drawn standing once the view is tilted.", b, said);
+            stands("base/poles", crate::standing::POLES, "Power poles and wires", class("", None, None, sym("circle", 6.0, col("#6B5745", 1.0), Some(col("#14100C", 1.0)))), "The points EA's CAD calls power poles, on the survey's ground, each as high as the lidar has it, or 34 ft where it does not say. EA drew no conductors: a wire is drawn only where the site's lidar of January 2024 saw one, at the heights it was seen at. The crossarms, and how many wires hang on them, are not surveyed. Drawn standing once the view is tilted.", b, said);
         }
         None => skip("the power poles", "data/design_gis.json"),
     }
@@ -327,6 +327,11 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     // the storm network as pipes in the ground
     if let Some(bytes) = crate::pipes::build(repo, stack, origin)? {
         extra.push((crate::pipes::KEY.to_string(), bytes));
+    }
+    // which way the roads run, for the ground's close-up look
+    if let Some(bytes) = crate::roads::build(repo)? {
+        println!("layers: roads: which way each runs, {} bytes", bytes.len());
+        extra.push((crate::roads::KEY.to_string(), bytes));
     }
     // the Northwest Pit cap designs: each a file of its own, its layers declared beside the rest
     let (designs, files) = crate::cap::build(repo, stack, origin)?;
@@ -2437,6 +2442,15 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
         Err(why) => {
             ok = false;
             println!("cap designs: FAIL {why}");
+        }
+    }
+    if let Ok(bytes) = file(crate::roads::KEY) {
+        match crate::roads::verify(repo, &bytes) {
+            Ok(said) => println!("roads: {said}"),
+            Err(why) => {
+                ok = false;
+                println!("roads: FAIL {why}");
+            }
         }
     }
     if let Ok(bytes) = file(crate::pipes::KEY) {
