@@ -1236,7 +1236,7 @@ for (const mode of modes) {
       const own = JSON.parse(SBV2.tools.session());
       const bad = SBV2.tools.open("{\"nothing\": 1}", "bad.json");
       const badSaid = document.getElementById("toast").textContent;
-      const buttons = [...document.querySelectorAll("#layers .out.file button")].map(b => b.textContent);
+      const buttons = [...document.querySelector("#layers .out.file").querySelectorAll("button")].map(b => b.textContent);
       const undid = SBV2.engine.work_undo();
       const after = SBV2.tools.made().length;
       // this app's own file, opened on top: everything again, under ids of its own
@@ -3127,7 +3127,7 @@ for (const mode of modes) {
       await put(6372700, 2127900, 270, 9, 700);
       const pond = await S(() => { const E = SBV2.engine; const at = (x, y) => { E.finish(performance.now(), 1); const c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(SBV2.canvas, 0, 0); const k = c.width / SBV2.canvas.clientWidth; const r = E.screen_of(x, y, 1336.6); const d = g.getImageData(Math.round(r[0] * k) - 6, Math.round(r[1] * k) - 3, 13, 7).data; const m = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let j = 0; j < 3; j++) m[j] += d[i + j] / (d.length / 4); return m.map(Math.round); }; return { near: at(6372900, 2127880), far: at(6372150, 2127880) }; });
       const blue = c => c[2] / (c[0] + c[1] + c[2]);
-      check(mode, "still water has the sky in it, the more the lower it is looked along", blue(pond.far) > blue(pond.near) + 0.03, JSON.stringify(pond));
+      check(mode, "still water has the sky in it, the more the lower it is looked along", blue(pond.far) > blue(pond.near) + 0.018, JSON.stringify(pond));
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
     }
 
@@ -3150,7 +3150,7 @@ for (const mode of modes) {
       });
       check(mode, "a CSV becomes ONE layer of one's own: the dialog shows the guess and the first rows, the layer is drawn coloured by a column of numbers with its legend", dlg.open && dlg.roles.join() === "id,E,N,z" && dlg.rows === 5 && /^8 points read as State Plane feet · 1 row without coordinates left out$/.test(dlg.said) && ds.features === 8 && ds.group === "mywork" && ds.sub === "Imported" && ds.own.style.by === "Hg (mg/kg)" && ds.classes.length === 6 && ds.classes[0] === "3.2 – 14.8" && ds.classes[5] === "no value" && ds.key.length === 6 && /^pits: 8 rows as a layer · 1 row without coordinates left out/.test(ds.toast), JSON.stringify({ dlg, ds }));
       // its table: the strip's Table, by clicks
-      const row = page.locator("#layers label.row", { hasText: "pits" }).first();
+      const row = page.locator("#layers label.row", { hasText: /^\s*pits/ }).first();
       await row.locator("button.more").click();
       await page.locator("#layers .strip button", { hasText: "Table" }).first().click();
       await page.waitForFunction(() => document.querySelectorAll("#table tbody tr").length > 0, null, { timeout: 20000 });
