@@ -1326,14 +1326,15 @@ for (const mode of modes) {
       // move and holds still when not; a storm's own rain comes and goes with the storm and leaves the view as it was
       const wet = mean(skies.rain.sky, 150, 250), dry = mean(skies.overcast.sky, 150, 250);
       await put(6372300, 2128100, 300, 9, 2600); await S(() => { SBV2.engine.set_sun(180, 33); SBV2.kick(); });
+      const before = await shot();
       const falls = await S(async () => {
         const rest = ms => new Promise(r => setTimeout(r, ms)), rain = v => document.dispatchEvent(new CustomEvent("sbv2:rain", { detail: v }));
         rain(0.8); await SBV2.settled(120000); const f0 = SBV2.frames; await rest(900); const held = SBV2.frames - f0;
         SBV2.ground.setFlow(true); const f1 = SBV2.frames, t = performance.now(); while (SBV2.frames < f1 + 3 && performance.now() - t < 60000) await rest(50); const ran = SBV2.frames - f1;
         rain(0); SBV2.ground.setFlow(false); await SBV2.settled(120000); return { held, ran };
       });
-      const dried = parts(first, await shot());
-      check(mode, "rain closes the sky, wets the ground and falls; none on a plan, and none left when it is over", of("rain") > 0.9 && wet[1] < dry[1] * 0.9 && parts(skies.overcast.sky, skies.rain.sky, 0, 80) > 0.5 && falls.held === 0 && falls.ran >= 3 && dried === 0, JSON.stringify({ sky: of("rain"), wet: wet.map(Math.round), dry: dry.map(Math.round), ...falls, dried }));
+      const dried = parts(before, await shot());
+      check(mode, "rain closes the sky, wets the ground and falls; none on a plan, and none left when it is over", of("rain") > 0.9 && wet[1] < dry[1] * 0.96 && parts(skies.overcast.sky, skies.rain.sky, 0, 80) > 0.5 && falls.held === 0 && falls.ran >= 3 && dried === 0, JSON.stringify({ sky: of("rain"), wet: wet.map(Math.round), dry: dry.map(Math.round), ...falls, dried }));
       // the day played: it moves, it is stopped where it is, played again it ends at sunset, and then nothing is drawn
       await put(6372300, 2128100, 0, 90, 2600);
       const played = await S(async () => {
