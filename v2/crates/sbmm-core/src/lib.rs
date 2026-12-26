@@ -30,6 +30,7 @@ pub mod relief;
 pub mod rig;
 pub mod snap;
 pub mod solids;
+pub mod standing;
 pub mod still;
 pub mod surface;
 pub mod survey;

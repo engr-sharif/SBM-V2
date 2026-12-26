@@ -13,6 +13,7 @@ mod light;
 mod post;
 mod sheet;
 mod solids;
+mod standing;
 mod strip;
 mod trees;
 mod work;
@@ -31,6 +32,10 @@ use wasm_bindgen::prelude::*;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GROUND_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The pack keys of what is built and stands on the ground.
+const BUILDINGS: &str = "s/buildings";
+const FENCES: &str = "s/fences";
+const POLES: &str = "s/poles";
 /// Layers of the two array textures: how many tiles are resident at once.
 const HEIGHT_LAYERS: u32 = 224;
 const IMAGE_LAYERS: u32 = 256;
@@ -270,6 +275,10 @@ pub struct Engine {
     forest: trees::Forest,
     /// The buildings.
     built: solids::Built,
+    /// The fences and the power poles; and the trees' table as it came, with whether the trees that are poles are out of
+    /// what is drawn of it.
+    upright: standing::Standing,
+    tree_table: Option<(Vec<u8>, bool)>,
     /// A section standing in the ground, when one does; and its trench: the cut
     /// beside it, with how long it runs and how far it reaches, feet. The trench
     /// is not the TEM's cut (`cut`): each is set and cleared by its own owner,
@@ -320,6 +329,32 @@ impl Engine {
         let el = self.rig.cam.elevation.to_degrees();
         let t = ((87.0 - el) / 14.0).clamp(0.0, 1.0) as f32;
         t * t * (3.0 - 2.0 * t)
+    }
+
+    /// What casts a shadow, as one number: the shadows are drawn again when it is another.
+    fn casting(&self) -> usize {
+        let on = |key| self.layers.solid(key).is_some_and(|t| t.2);
+        let (posts, poles) = self.upright.count();
+        let of = |key, n: Option<usize>| if on(key) { n.unwrap_or(0) } else { 0 };
+        self.forest.shown() * 2 + self.built.count().unwrap_or(0) + of(FENCES, posts) * 100_003 + of(POLES, poles) * 1_000_003
+    }
+
+    /// Most of the power poles are in the lidar's trees as well (`Poles::known`): while the poles are shown, those trees
+    /// are not. The table is laid out again when that changes, and not otherwise.
+    fn poles_are_not_trees(&mut self) {
+        let want = self.layers.solid(POLES).is_some_and(|t| t.2) && self.upright.count().1.is_some();
+        let Some((bytes, out)) = self.tree_table.as_mut().filter(|t| t.1 != want) else { return };
+        let Some(w) = self.world.as_ref() else { return };
+        let origin = [w.origin.x, w.origin.y];
+        *out = want;
+        let less = want.then(|| {
+            let known = self.upright.known();
+            let mut t = sbmm_core::trees::Trees::from_bytes(bytes).ok()?;
+            t.list.retain(|t| !known.contains(&t.id));
+            t.to_bytes(origin).ok()
+        });
+        // (what was read once reads again: were it not to, the table stays as it is)
+        let _ = self.forest.put(&self.device, &self.queue, less.flatten().as_deref().unwrap_or(bytes), origin);
     }
 
     /// Is the light another than the photograph's, on a ground that wears the photograph? Then shadows are cast:
@@ -551,6 +586,7 @@ impl Engine {
         let layers = layers::Layers::new(&device, &queue, format);
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
+        let upright = standing::Standing::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout, &reach);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
         let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
@@ -559,6 +595,8 @@ impl Engine {
             layers,
             forest,
             built,
+            upright,
+            tree_table: None,
             strip,
             trench: None,
             holes,
@@ -886,12 +924,21 @@ impl Engine {
         if key.starts_with("d/") {
             return self.cap_file(key, bytes).map_err(js_err);
         }
-        if self.layers.solids().is_some_and(|t| t.1 == key) {
+        if key == FENCES || key == POLES {
+            let put = if key == FENCES { self.upright.put_fences(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) } else { self.upright.put_poles(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]) };
+            put.map_err(js_err)?;
+            self.poles_are_not_trees();
+            self.dirty = true;
+            return Ok(true);
+        }
+        if self.layers.solid(BUILDINGS).is_some_and(|t| t.1 == key) {
             self.built.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
             return Ok(true);
         }
         if self.layers.trees().is_some_and(|t| t.1 == key) {
             self.forest.put(&self.device, &self.queue, bytes, [w.origin.x, w.origin.y]).map_err(js_err)?;
+            self.tree_table = Some((bytes.to_vec(), false));
+            self.poles_are_not_trees();
             return Ok(true);
         }
         if self.layers.columns().is_some_and(|c| c.0 == key) {
@@ -1259,7 +1306,8 @@ impl Engine {
     /// for a layer with none); `values` a layer of values' scale (`lo`, `hi`, `log`,
     /// `unit`, `stops`) and whether its grid has `arrived`; `trees` how many trees a layer of trees has (-1
     /// until their table has arrived; null for any other layer); `solids` the same
-    /// for a layer that is a mesh of buildings, in triangles; `logs` the key
+    /// for a layer of things built (the buildings in triangles, the fences in
+    /// posts, the power poles one by one); `logs` the key
     /// prefix under which a layer's features have their boring logs; `metals`
     /// the key of the table its features' laboratory results are in; `usual`
     /// what the pack declares it as, `[on (1 or 0), opacity]`.
@@ -1274,7 +1322,11 @@ impl Engine {
                     "id": l.decl.id, "group": l.decl.group, "sub": l.decl.sub, "label": l.decl.label,
                     "on": l.on, "opacity": (l.opacity as f64 * 1000.0).round() / 1000.0, "loaded": self.layers.loaded(i).is_some(), "features": self.layers.loaded(i),
                     "provenance": l.decl.provenance, "props": l.decl.props, "picture": self.layers.pictured(i), "model": l.decl.model, "worked": l.decl.worked, "values": l.decl.values.as_ref().map(|v| serde_json::json!({ "arrived": self.layers.valued(i) == Some(true), "lo": v.lo, "hi": v.hi, "log": v.log, "unit": v.unit, "stops": v.stops, "names": v.names })), "trees": l.decl.trees.as_ref().map(|_| self.forest.count().map_or(-1, |n| n as i64)),
-                    "solids": l.decl.solids.as_ref().map(|_| self.built.count().map_or(-1, |n| n as i64)),
+                    "solids": l.decl.solids.as_deref().map(|key| {
+                        let (posts, poles) = self.upright.count();
+                        let n = if key == FENCES { posts } else if key == POLES { poles } else { self.built.count() };
+                        n.map_or(-1, |n| n as i64)
+                    }),
                     "logs": l.decl.logs,
                     "metals": l.decl.metals,
                     "sheet": l.decl.sheet.as_ref().map(|_| self.cap.lacking().map_or(1, |_| -1)),
@@ -1293,6 +1345,7 @@ impl Engine {
     pub fn set_layer(&mut self, id: &str, on: bool, opacity: f32) -> bool {
         let Some(i) = self.layers.find(id) else { return false };
         self.layers.set(&self.queue, i, on, opacity.clamp(0.0, 1.0));
+        self.poles_are_not_trees();
         // the runs' pipes and ponds go with the runs
         if let Some(w) = self.layers.find(layers::WATER).filter(|_| id == layers::WORK) {
             self.layers.set(&self.queue, w, on, opacity.clamp(0.0, 1.0));
@@ -1357,7 +1410,7 @@ impl Engine {
         let (dn, zs) = (d.normalize(), self.cfg.z_scale as f64);
         let (ro, rd) = ([o.x, o.y, o.z], [dn.x, dn.y, dn.z]);
         let mut standing: Vec<(f64, serde_json::Value)> = Vec::new();
-        if let Some((layer, _, true)) = self.layers.solids() {
+        if let Some((layer, _, true)) = self.layers.solid(BUILDINGS) {
             if let Some((i, at, t)) = self.built.pick(ro, rd, zs, far) {
                 let l = &self.layers.list[layer].decl;
                 standing.push((at, serde_json::json!({
@@ -1376,7 +1429,28 @@ impl Engine {
                 })));
             }
         }
+        // (a pole is thin: a few pixels beside it is on it)
+        let px = 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+        if let Some((layer, _, true)) = self.layers.solid(POLES) {
+            if let Some((i, at, p)) = self.upright.pick_pole(ro, rd, zs, far, px * 4.0 * self.finger) {
+                let l = &self.layers.list[layer].decl;
+                standing.push((at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": i, "name": "Power pole", "px": null, "inside": true, "props": null,
+                    "pole": { "x": p.p[0], "y": p.p[1], "ground_ft": p.p[2], "height_ft": sbmm_core::standing::POLE_FT },
+                })));
+            }
+        }
         standing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // a fence is seen through: what stands behind it is offered before it
+        if let Some((layer, _, true)) = self.layers.solid(FENCES) {
+            if let Some((m, line)) = self.upright.pick_fence(ro, rd, zs, far) {
+                let l = &self.layers.list[layer].decl;
+                standing.push((m.at, serde_json::json!({
+                    "layer": l.id, "label": l.label, "feature": m.line, "name": "Fence", "px": null, "inside": true, "props": null,
+                    "fence": { "x": m.p[0], "y": m.p[1], "ground_ft": m.p[2], "height_ft": sbmm_core::standing::FENCE_FT, "length_ft": line.drawn_ft, "stood_ft": line.stood_ft },
+                })));
+            }
+        }
         // a hole's COLUMN, once the view is tilted. It is seen through the ground, and through a tree or a roof
         // in front of it, so none of them hides it from the pointer either. It is its hole — the feature its
         // symbol on the ground is — with how far down the hole the pointer is, and what the hole is there;
@@ -1739,6 +1813,7 @@ impl Engine {
         self.reach = make_reach(&self.device, self.config.width, self.config.height);
         self.layers.rebind(&self.device, &self.globals, &self.reach);
         self.holes.rebind(&self.device, &self.globals, &self.reach);
+        self.upright.rebind(&self.device, &self.globals, &self.reach);
         self.post.resize(&self.device, self.config.width, self.config.height, &self.reach);
         self.rig.resize(DVec2::new(css_w, css_h), scale);
         self.dirty = true;
@@ -1792,7 +1867,7 @@ impl Engine {
         // the piece of ground what stands on it casts over: as much of it as is in view, about its middle
         let fade = self.tree_fade();
         let standing = relit && self.light.things_cast && fade > 0.0;
-        let fit = sbmm_core::still::Fit::of((self.rig.cam.target - origin).as_vec3(), (self.rig.cam.range * 0.9) as f32, self.sun, self.forest.shown() * 2 + self.built.count().unwrap_or(0));
+        let fit = sbmm_core::still::Fit::of((self.rig.cam.target - origin).as_vec3(), (self.rig.cam.range * 0.9) as f32, self.sun, self.casting());
         // a view at rest is drawn several times, each a part of a pixel over
         let (w, h) = (self.config.width as f32 * self.part, self.config.height as f32 * self.part);
         let off = sbmm_core::still::offset(self.still);
@@ -1930,9 +2005,10 @@ impl Engine {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
-            // the buildings' mesh, once their layer is on
-            if let Some((_, key, true)) = self.layers.solids().filter(|_| self.built.count().is_none()) {
-                if let Some(file) = w.names.get(key) {
+            // the buildings' mesh, the fences and the poles, each once its layer is on
+            let (posts, poles) = self.upright.count();
+            for (key, here) in [(BUILDINGS, self.built.count().is_some()), (FENCES, posts.is_some()), (POLES, poles.is_some())] {
+                if let Some(file) = w.names.get(key).filter(|_| !here && self.layers.solid(key).is_some_and(|t| t.2)) {
                     w.wanted.push(format!("{key} {file}"));
                 }
             }
@@ -1985,7 +2061,13 @@ impl Engine {
             let fade = self.tree_fade();
             let shown = fade > 0.0 && self.layers.trees().is_some_and(|t| t.2);
             let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
-            self.built.shown = fade > 0.0 && self.layers.solids().is_some_and(|t| t.2);
+            let on = |key| fade > 0.0 && self.layers.solid(key).is_some_and(|t| t.2);
+            self.built.shown = on(BUILDINGS);
+            self.upright.poles_shown = on(POLES);
+            self.upright.fences_shown = on(FENCES);
+            // (a fence that stands is not drawn a second time as a line at its own foot)
+            let up = self.upright.fences_shown && fade >= 1.0 && self.upright.count().0.is_some();
+            self.layers.stood = up.then(|| self.layers.find("design/gis_fence")).flatten();
             self.stats[16] = stood as f64;
             self.stats[17] = faces as f64;
             // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
@@ -2036,9 +2118,10 @@ impl Engine {
                 if self.layers.trees().is_some_and(|t| t.2) {
                     self.forest.cast(&mut pass, [fit.mid[0], fit.mid[1]], fit.half, [origin.x, origin.y]);
                 }
-                if self.layers.solids().is_some_and(|t| t.2) {
+                if self.layers.solid(BUILDINGS).is_some_and(|t| t.2) {
                     self.built.cast(&mut pass);
                 }
+                self.upright.cast(&mut pass);
             }
         }
         {
@@ -2081,6 +2164,7 @@ impl Engine {
             // what stands on the ground, against the ground's own depth
             self.forest.draw(&mut pass);
             self.built.draw(&mut pass);
+            self.upright.draw(&mut pass);
             self.cap.sheet.draw(&mut pass);
             self.strip.draw(&mut pass);
             self.holes.draw(&mut pass);
@@ -2102,6 +2186,8 @@ impl Engine {
             // what the ground hides of a hole's column: over a picture that lies on the ground (a sheet, a
             // grid of values: the hole is seen through it as through the ground), under everything else
             self.layers.draw(&mut pass, ft_px, |pass| self.holes.draw_ghost(pass));
+            // the wire of a fence, and what stands but is thinner than a pixel can show
+            self.upright.draw_over(&mut pass, &self.light.bind);
         }
         self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target);
         {

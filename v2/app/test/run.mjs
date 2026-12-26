@@ -121,7 +121,7 @@ for (const mode of modes) {
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
     const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 5, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
+    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 7, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
@@ -2847,7 +2847,7 @@ for (const mode of modes) {
       await page.click("#layers .sets");
 
       // the keyboard: Space on a switch works it and stays on it, a chunk landing meanwhile; the same row, the same box
-      await S(ids => { for (const id of ids) SBV2.engine.set_layer(id, true, 1); SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); SBV2.engine.set_layer("base/trees", false, 1); SBV2.engine.set_layer("base/buildings", false, 1); SBV2.kick(); SBV2.stream.onLayers(); }, [LOTS, PARCELS]);
+      await S(ids => { for (const id of ids) SBV2.engine.set_layer(id, true, 1); SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); SBV2.engine.set_layer("base/trees", false, 1); for (const id of ["base/buildings", "base/fences", "base/poles"]) SBV2.engine.set_layer(id, false, 1); SBV2.kick(); SBV2.stream.onLayers(); }, [LOTS, PARCELS]);
       await page.waitForFunction(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [LOTS, PARCELS], { timeout: 60000 });
       await lxRow(LOTS).locator("input").focus();
       await S(LOTS => { window.__lx = document.activeElement; }, LOTS);
@@ -3401,6 +3401,64 @@ for (const mode of modes) {
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
 
+
+    // ---- the fences and the power poles stand where EA drew them: tilted, not in plan; picked, carded, and gone when they are off
+    {
+      const FE = "base/fences", PO = "base/poles", wasUp = await S(ids => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers; return { cam: Array.from(E.camera()), on: Object.fromEntries(ids.map(id => [id, l.find(x => x.id === id)?.on])) }; }, [FE, PO, "base/trees", "design/gis_fence"]);
+      const up = await S(async ids => {
+        const E = SBV2.engine, row = id => JSON.parse(E.layers()).layers.find(l => l.id === id), first = ids.map(id => { const r = row(id); return r && [r.on, r.usual[0]]; });
+        const shot = () => { const c = document.createElement("canvas"); c.width = 360; c.height = 225; const g = c.getContext("2d"); E.redraw(); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 360, 225); return g.getImageData(0, 0, 360, 225).data; };
+        const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 12) n++; return n / (a.length / 4); };
+        const put = (id, on) => E.set_layer(id, on, 1);
+        for (const id of ids) put(id, true);
+        for (let k = 0; k < 600 && !ids.every(id => row(id)?.solids > 0); k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); }
+        const n = ids.map(id => row(id).solids);
+        // (no trees: what is looked for is behind them)
+        const all = JSON.parse(E.layers()).layers.find(l => l.id === "base/trees").trees;
+        put("base/trees", false);
+        const at = async (el, on) => { for (const id of ids) put(id, on.includes(id)); E.fly(6370679, 2129829, 330, el, 110, 0); SBV2.kick(); let last = null, now = null; for (let k = 0; k < 12; k++) { await SBV2.settled(60000); now = shot(); if (last && differ(now, last) === 0) break; last = now; } return now; };
+        // (each picture is one that came out twice: a machine that is late with the photograph is waited for)
+        const plan = await at(90, ids), planBare = await at(90, []);
+        const both = await at(16, ids), bare = await at(16, []), fence = await at(16, [ids[0]]);
+        // EA's line at a fence's foot is not drawn while the fence stands on it, and is when it does not
+        put("design/gis_fence", true);
+        for (let k = 0; k < 600 && !row("design/gis_fence").loaded; k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); }
+        const doubled = await at(16, [ids[0]]), line = await at(16, []);
+        put("design/gis_fence", false);
+        const again = await at(16, []);
+        await at(16, ids);
+        const out = { first, n, trees: all, fence: differ(fence, bare), pole: differ(both, fence), again: differ(again, bare), plan: differ(plan, planBare), doubled: differ(doubled, fence), line: differ(line, bare) };
+        return out;
+      }, [FE, PO]);
+      check(mode, "the fences and the power poles stand once the view is tilted, in plan the photograph is left alone, and off they leave nothing behind", up.first.every(f => f && f[0] && f[1] === 1) && up.n[0] === 5058 && up.n[1] === 86 && up.fence > 0.01 && up.pole > 0.0005 && up.again === 0 && up.plan === 0, JSON.stringify(up));
+      check(mode, "a fence that stands is not drawn again as a line at its own foot", up.doubled === 0 && up.line > 0.0005, `with EA's line on as well ${(up.doubled * 100).toFixed(2)} % changed; the line alone ${(up.line * 100).toFixed(2)} %`);
+      // the trees that are poles: not drawn as trees while the poles stand, the whole table when they do not
+      const twins = await S(async id => { const E = SBV2.engine, n = () => JSON.parse(E.layers()).layers.find(l => l.id === "base/trees").trees; E.set_layer("base/trees", true, 1); for (let k = 0; k < 400 && n() < 0; k++) { SBV2.kick(); await new Promise(r => setTimeout(r, 50)); } const on = n(); E.set_layer(id, false, 1); const off = n(); E.set_layer(id, true, 1); E.set_layer("base/trees", false, 1); SBV2.kick(); return [on, off]; }, PO);
+      check(mode, "the lidar's trees that are power poles are not drawn as trees while the poles stand, and are the table's again when they do not", twins[1] === 24298 && twins[0] === 24298 - 53, twins.join(" of "));
+      // pointed at, and carded
+      const hits = await S(async () => {
+        const E = SBV2.engine, r = SBV2.canvas.getBoundingClientRect(), W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
+        SBV2.kick(); await SBV2.settled(60000);
+        const find = k => { for (let j = 0.15; j < 0.85; j += 0.01) for (let i = 0.28; i < 0.95; i += 0.004) { const x = i * W, y = j * H, f = JSON.parse(E.pick_features(x, y)); if (f[k === "fence" ? f.length - 1 : 0]?.[k] && (k === "fence" || f.length === 1 || !f[1].pole) && document.elementFromPoint(r.left + x, r.top + y) === SBV2.canvas) return { at: [r.left + x, r.top + y], f: f.find(o => o[k]), n: f.length }; } return null; };
+        return { fence: find("fence"), pole: find("pole") };
+      });
+      const cards = {};
+      for (const k of ["fence", "pole"]) {
+        if (!hits[k]) continue;
+        await page.mouse.click(hits[k].at[0], hits[k].at[1]);
+        await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dt").length > 0, null, { timeout: 30000 }).catch(() => {});
+        cards[k] = await S(async name => {
+          if (!document.querySelector("#card header")?.textContent.startsWith(name)) [...document.querySelectorAll("#card footer button")].find(b => b.textContent === name)?.click();
+          await new Promise(r => setTimeout(r, 300));
+          const out = { head: document.querySelector("#card header")?.textContent ?? "", rows: Object.fromEntries([...document.querySelectorAll("#card dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent])), note: document.querySelector("#card .note")?.textContent ?? "" };
+          document.querySelector("#card .close")?.click();
+          return out;
+        }, k === "fence" ? "Fence" : "Power pole");
+      }
+      const F = cards.fence, Q = cards.pole;
+      check(mode, "a fence and a power pole are pointed at as they stand; each card says where it is EA's and what about it is only typical", !!F && F.head.startsWith("Fence") && F.rows["Height"] === "4.5 ft · typical" && /^[\d,]+ ft$/.test(F.rows["This line"] ?? "") && /ft$/.test(F.rows["Ground"] ?? "") && /typical, not surveyed/.test(F.note) && !!Q && Q.head.startsWith("Power pole") && Q.rows["Height"] === "34 ft · typical" && /typical, not surveyed/.test(Q.note) && /no conductors/.test(Q.note), JSON.stringify({ hits, cards }));
+      await S(async w => { const E = SBV2.engine; for (const id in w.on) if (w.on[id] !== undefined) E.set_layer(id, w.on[id], 1); E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); }, wasUp);
+    }
     // ---- how the view is drawn: silhouettes smoothed, a view at rest gathered from several of itself and then left
     // alone, a movement drawn with fewer pixels where the machine is slow and at rest with all of them, shadows once
     // the sun is moved and none where the photograph has its own, still water that has the sky in it

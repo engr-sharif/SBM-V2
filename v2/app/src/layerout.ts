@@ -34,7 +34,11 @@ export async function layerText(engine: Engine, stream: Stream, kick: () => void
   if (!l) return { text: "", name: "", why: "There is no such layer." };
   const name = fileName(l.label.replace(/\s*\(\d+\)$/, ""), what);
   if (l.trees !== null) return { text: "", name, why: `${l.label} is a table of trees, not linework: its table leaves as CSV.` };
-  if (l.solids !== null) return { text: "", name, why: `${l.label} is a mesh of buildings, not linework.` };
+  if (l.solids !== null) {
+    // (what EA drew of a fence or a pole is a layer of its own, and leaves from there)
+    const drawn = { "base/fences": "design/gis_fence", "base/poles": "design/gis_util" }[id], from = drawn && layersOf(engine).find(x => x.id === drawn);
+    return { text: "", name, why: `${l.label} are drawn standing, not as linework${from ? `: EA's own are in the layer ${from.label.replace(/\s*\(\d+\)$/, "")}` : ""}.` };
+  }
   if (l.sheet !== null) return { text: "", name, why: `${l.label} is a surface, not linework: it leaves as a grid.` };
   if (!l.loaded) {
     engine.set_layer(id, true, l.opacity);

@@ -46,10 +46,10 @@ import { attachOrder, heading } from "./roworder.ts";
 import { LayerRow, type RowDeps } from "./layerrow.ts";
 import { attachLegend } from "./legendcard.ts";
 import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** The same for a layer that is the buildings (triangles; -1 until their mesh has arrived). */ /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; /** A layer of things built that stand on the ground (the buildings in triangles, the fences in posts, the poles one by one): -1 until they have arrived; `null` for one that is not. */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
 type Tree = { groups: { id: string; label: string }[]; layers: Layer[] };
-type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
+type Found = { layer: string; label: string; feature: number; /** One of the user's own: which, whatever its place in the list has become. */ id?: number; name: string; px: number | null; inside: boolean; props: string | null; /** A tree the pointer is on: what its table holds of it. */ tree?: { x: number; y: number; ground_ft: number; height_ft: number; crown_ft: number; form: string }; /** A building the pointer is on: what its mesh says of it. */ building?: { x: number; y: number; ground_ft: number; height_ft: number; eave_ft: number; area_ft2: number }; /** A fence, where the pointer meets it, and how long EA drew that line of it (and how much stands). */ fence?: { x: number; y: number; ground_ft: number; height_ft: number; length_ft: number; stood_ft: number }; /** A power pole. */ pole?: { x: number; y: number; ground_ft: number; height_ft: number }; /** A hole pointed at down its column: how far down the hole the pointer is, and what the hole is there. */ column?: { x: number; y: number; ground_ft: number; depth_ft: number; at_ft: number; class: string; word: string; colour: string } };
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -646,6 +646,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   let asked = false;
   let down: { x: number; y: number; t: number; /** The farthest it has been from where it was pressed, px. */ far: number } | null = null;
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  /** Where something that stands on the ground is — a tree, a building, a fence, a pole; undefined for what lies on it. */
+  const standing = (f: Found) => f.tree ?? f.building ?? f.fence ?? f.pole;
   const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
   // the mark goes when the card does, however the card went
   new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
@@ -686,10 +688,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     const found = under(x, y);
     // the cap, where the pointer meets it: what it is there, unless a point or a line of something is what was clicked
     capAt = Array.from(engine.cap_under(x, y));
-    if (capAt[5] === 1 && !found.some(f => f.px !== null || f.layer.startsWith(CAP_LAYER))) { capHere(capAt, found.filter(f => !f.tree && !f.building)); return; }
+    if (capAt[5] === 1 && !found.some(f => f.px !== null || f.layer.startsWith(CAP_LAYER))) { capHere(capAt, found.filter(f => !standing(f))); return; }
     // a click on a TEM map where nothing else is: what the model says down that point
     // (a tree is under every pointer where trees stand: it does not stand in the reading's way)
-    const p = found.some(f => !f.tree && !f.building) ? [] : Array.from(engine.pick(x, y));
+    const p = found.some(f => !standing(f)) ? [] : Array.from(engine.pick(x, y));
     if (p.length && tem.reads(p[0]!, p[1]!)) void probeAt(p[0]!, p[1]!);
     else void show(found);
   });
@@ -1426,7 +1428,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // the user's own, or a point or a line the finger is on, opens its card; anywhere else it is the ground's.
   document.addEventListener(PRESS, e => {
     const { x, y } = (e as CustomEvent<{ x: number; y: number }>).detail;
-    const found = under(x, y).filter(f => !f.tree && !f.building);
+    const found = under(x, y).filter(f => !standing(f));
     const on = found.findIndex(f => f.layer === WORK);
     if (on >= 0 || found[0]?.px != null) void show(found, Math.max(0, on));
     else if (!groundAt(x, y, found)) tools.say("No ground there.");
@@ -1450,7 +1452,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (!f || f.feature < 0) { card.hidden = true; return; }
     card.hidden = false;
     // what the card is about is marked on the view: its own shape, or — for what stands — its place
-    const at = f.tree ?? f.building;
+    const at = standing(f);
     if (at) engine.mark_place(at.x, at.y); else engine.mark_feature(f.layer, f.feature);
     kick();
     // what the card is about stays in sight: where the card is a sheet across the view, the view moves it clear
@@ -1459,13 +1461,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     card.replaceChildren();
     const head = el("header");
     const made = f.layer === WORK ? tools.made()[f.feature] : undefined;
-    if (!f.tree && !f.building) subject = { f, sig: made ? sigOf(made, f) : "", pad: null, again: () => void show(found, which, true) };
+    if (!at) subject = { f, sig: made ? sigOf(made, f) : "", pad: null, again: () => void show(found, which, true) };
     head.append(el("b", "", made ? made.name : f.name || f.label), el("span", "", made ? keptWords(made) : f.label));
     const go = el("button", "go", "Zoom to");
     go.onclick = () => {
       // (a tree has no outline to frame: the view goes to where it stands)
       if (f.tree) { engine.fly(f.tree.x, f.tree.y, NaN, NaN, Math.max(120, f.tree.height_ft * 4), NaN); kick(); }
       else if (f.building) { engine.fly(f.building.x, f.building.y, NaN, NaN, Math.max(150, Math.sqrt(f.building.area_ft2) * 4), NaN); kick(); }
+      else if (at) { engine.fly(at.x, at.y, NaN, NaN, f.pole ? 150 : 110, NaN); kick(); }
       else if (engine.fly_to_layer(f.layer, placeOf(f))) kick();
     };
     const x = el("button", "close", "×");
@@ -1636,6 +1639,20 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       if (Math.abs(b.eave_ft - b.height_ft) > 0.05) rows.splice(1, 0, ["Drawn", `${ft(b.eave_ft)} ft to the eave`]);
       for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
       table.after(el("p", "note", "footprint from EA's CAD · height is the lidar's canopy inside it · roof shape not surveyed"));
+      return;
+    }
+    // a fence or a power pole: where it is is EA's, and how tall it is drawn is only what one usually is
+    if (f.fence || f.pole) {
+      const g = (f.fence ?? f.pole)!, ft = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const rows: [string, string][] = [
+        ["Height", `${f.fence ? ft(g.height_ft) : Math.round(g.height_ft)} ft · typical`],
+        ["Ground", `${ft(g.ground_ft)} ft`],
+        ["Easting", Math.round(g.x).toLocaleString("en-US")],
+        ["Northing", Math.round(g.y).toLocaleString("en-US")],
+      ];
+      if (f.fence) rows.splice(1, 0, ["This line", `${Math.round(f.fence.length_ft).toLocaleString("en-US")} ft`]);
+      for (const [k, v] of rows) table.append(el("dt", "", k), el("dd", "", v));
+      table.after(el("p", "note", f.fence ? "line from EA's CAD · height, posts and wire typical, not surveyed" : "position from EA's CAD · height and crossarm typical, not surveyed · EA drew no conductors"));
       return;
     }
     // a hole pointed at down its column: how far down it the pointer is, and what the hole is there

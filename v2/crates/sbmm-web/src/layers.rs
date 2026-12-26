@@ -442,6 +442,8 @@ pub struct Found {
 
 pub struct Layers {
     pub list: Vec<Layer>,
+    /// The layer whose lines are standing up this frame (the fences): they are not drawn on the ground as well.
+    pub stood: Option<usize>,
     pub groups: Vec<sbmm_core::catalog::Group>,
     layout: wgpu::BindGroupLayout,
     lines: wgpu::RenderPipeline,
@@ -660,6 +662,7 @@ impl Layers {
             blocked: Vec::new(),
             clear_of: None,
             list: Vec::new(),
+            stood: None,
             groups: Vec::new(),
             layout,
             lines,
@@ -836,13 +839,14 @@ impl Layers {
         self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.trees.as_deref()?, l.on && l.opacity > 0.0)))
     }
 
-    /// The layer that is the buildings: its place in the list, the pack key of their mesh, and whether it is on.
     /// Whether a layer that is drawn has a line that is water moving: a view that animates goes on drawing while one has.
     pub fn flows(&self) -> bool {
         self.list.iter().any(|l| l.on && l.opacity > 0.0 && l.loaded.as_ref().is_some_and(|ld| ld.flows))
     }
-    pub fn solids(&self) -> Option<(usize, &str, bool)> {
-        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref()?, l.on && l.opacity > 0.0)))
+
+    /// The layer that is the things built under a pack key (`"s/buildings"`): its place in the list, that key, and whether it is on.
+    pub fn solid(&self, key: &str) -> Option<(usize, &str, bool)> {
+        self.list.iter().enumerate().find_map(|(i, l)| Some((i, l.decl.solids.as_deref().filter(|k| *k == key)?, l.on && l.opacity > 0.0)))
     }
 
     /// The pack key of the holes that stand in the ground as columns, if any layer has them; and whether one that has is on.
@@ -1273,7 +1277,7 @@ impl Layers {
             }
         }
         under(pass);
-        for l in self.list.iter().filter(shown) {
+        for (_, l) in self.list.iter().enumerate().filter(|(i, l)| shown(l) && self.stood != Some(*i)) {
             let x = l.loaded.as_ref().unwrap();
             if let Some(b) = x.fills.as_ref().filter(|b| !b.runs.is_empty()) {
                 pass.set_pipeline(&self.fills);

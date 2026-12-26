@@ -140,7 +140,7 @@ const NAMED: [(&str, Option<f64>, f32); 9] = [
 ];
 
 /// The layers that are on the first time the app is opened (see `build`).
-const FIRST_VISIT_ON: [&str; 5] = ["base/place_names", "base/trees", "base/buildings", "framework/dus", "framework/piles"];
+const FIRST_VISIT_ON: [&str; 7] = ["base/place_names", "base/trees", "base/buildings", "base/fences", "base/poles", "framework/dus", "framework/piles"];
 
 pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     let skip = |what: &str, rel: &str| println!("layers: no {rel}: {what} not built");
@@ -186,6 +186,30 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
             base.push(l);
         }
         None => skip("the buildings", "data/trees_site.json"),
+    }
+    // the fences and the power poles (js/built3d.js): EA's lines and points, stood up. A mesh each, like the buildings
+    let mut stands = |id: &str, key: &str, label: &str, look: Class, about: &str, bytes: Vec<u8>, said: String| {
+        println!("layers: {}: {said}, {} bytes", label.to_lowercase(), bytes.len());
+        let mut l = Layer::new(id, None, label, true, vec![look], Some(about.into()));
+        l.decl.chunk = String::new();
+        l.decl.props = None;
+        l.decl.solids = Some(key.into());
+        l.picture = Some(bytes);
+        base.push(l);
+    };
+    match crate::standing::fences(repo, stack, origin)? {
+        Some(b) => {
+            let said = crate::standing::said_fences(&b)?;
+            stands("base/fences", crate::standing::FENCES, "Fences", class("", stroke("#C3C8CC", 1.0, 1.4, 0.8, None), None, None), "EA's fence lines (its CAD), on the survey's ground. Their height and what they are made of are not surveyed: each is drawn as a common chain-link fence, 4.5 ft high with a post about every 8 ft, and breaks where the survey has no ground. Drawn standing once the view is tilted.", b, said);
+        }
+        None => skip("the fences", "data/design_gis.json"),
+    }
+    match crate::standing::poles(repo, stack, origin)? {
+        Some(b) => {
+            let said = crate::standing::said_poles(&b)?;
+            stands("base/poles", crate::standing::POLES, "Power poles", class("", None, None, sym("circle", 6.0, col("#6B5745", 1.0), Some(col("#14100C", 1.0)))), "The points EA's CAD calls power poles, on the survey's ground. Their height and crossarms are not surveyed: each is drawn as a common timber pole, 34 ft high, its crossarm square to the nearest other. EA drew no conductors and none is drawn. The lidar has most of them in its trees, as slender conifers: those are not drawn as trees while the poles are shown. Drawn standing once the view is tilted.", b, said);
+        }
+        None => skip("the power poles", "data/design_gis.json"),
     }
     // Site framework: decision units, piles, then the storm network
     match read(repo, "data/dus.json")? {
@@ -2256,7 +2280,13 @@ pub fn verify(repo: &Path, out: &Path, stack: &[Grid], origin: [f64; 2], man: &s
     for d in &cat.layers {
         // a table of trees, or a mesh, has no geometry to read back: it is itself, against its source
         if let Some(key) = d.trees.as_ref().or(d.solids.as_ref()) {
-            let read = if d.trees.is_some() { crate::trees::verify(repo, stack, origin, &file(key)?) } else { crate::trees::verify_buildings(repo, stack, origin, &file(key)?) };
+            let read = if d.trees.is_some() { crate::trees::verify(repo, stack, origin, &file(key)?) } else {
+                match key.as_str() {
+                    crate::standing::FENCES => crate::standing::verify_fences(repo, stack, origin, &file(key)?),
+                    crate::standing::POLES => crate::standing::verify_poles(repo, stack, origin, &file(key)?),
+                    _ => crate::trees::verify_buildings(repo, stack, origin, &file(key)?),
+                }
+            };
             match read {
                 Ok(said) => println!("{:<44} {said}", d.id),
                 Err(why) => {

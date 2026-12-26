@@ -10,7 +10,7 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
 
 // a small site: two groups of the project's, and the user's own
 const site = () => [
-  ["base/place_names", 1], ["base/trees", 1], ["base/buildings", 1],
+  ["base/place_names", 1], ["base/trees", 1], ["base/buildings", 1], ["base/fences", 1], ["base/poles", 1],
   ["framework/dus", 1], ["framework/piles", 1], ["framework/storm_cad", 0], ["framework/accum_streams", 0],
   ["design/gis_exc", 0], ["design/gis_lots", 0], ["design/gis_water", 0, 0.7],
   ["invest/samples", 0], ["invest/soil_borings_2025_geotech_44", 0], ["invest/survey_survey_pipe", 0],
@@ -53,7 +53,7 @@ const faded = put(water, [{ id: "base/place_names", on: true, opacity: 0.5 }]);
 check(put(faded, back(s1, faded)).find(l => l.id === "base/place_names").opacity === 0.5, "a strength set by hand meanwhile is kept through Back");
 
 // the usual
-check(unusual(start) === "" && unusual(water) === "4 layers on beyond the usual, 4 of the usual off", "the line says how what is shown differs from the usual, and nothing when it does not", unusual(water));
+check(unusual(start) === "" && unusual(water) === "4 layers on beyond the usual, 6 of the usual off", "the line says how what is shown differs from the usual, and nothing when it does not", unusual(water));
 check(unusual(put(start, [{ id: "framework/dus", on: false, opacity: 1 }])) === "1 of the usual layers off" && unusual(put(start, [{ id: "framework/dus", on: true, opacity: 0.3 }])) === "1 layer at another strength" && unusual(start.map(l => (l.id === "mywork/own_7" ? { ...l, on: false } : l))) === "", "one off, one faint; what the user has made is not counted");
 const u = put(faded, usual(faded));
 check(unusual(u) === "" && moves(start, () => null).length === 0, "back to the usual is the usual, strengths and all");

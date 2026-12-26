@@ -78,8 +78,9 @@ pub struct LayerDecl {
     /// standing on the ground. It has no geometry of its own (`chunk` is empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trees: Option<String>,
-    /// Pack key of a mesh of things that stand on the ground (`"s/buildings"`):
-    /// the layer is that mesh. It too has no geometry of its own.
+    /// Pack key of things built that stand on the ground: a mesh of them
+    /// (`"s/buildings"`), or where each stands (`"s/fences"`, `"s/poles"`). The
+    /// layer is those. It too has no geometry of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<String>,
     /// The key of the design (`"d/cap_r8"`) whose surface this layer is: a
