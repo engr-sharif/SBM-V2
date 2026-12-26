@@ -28,6 +28,7 @@ import { attachLayers } from "./layers.ts";
 import { fromBase64, httpTransport, scriptTransport, type Transport } from "./pack.ts";
 import { Stream } from "./stream.ts";
 import { attachTools } from "./tools.ts";
+import { attachTouch } from "./touch.ts";
 import { Compute } from "./compute.ts";
 import { settleLists } from "./typing.ts";
 import { layerText } from "./layerout.ts";
@@ -168,6 +169,8 @@ async function start(): Promise<void> {
   let sheets: Sheets | null = null;
   settleLists();
   const tools = attachTools(canvas, engine, compute, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); section?.refresh(); sheets?.refresh(); });
+  // a finger and a pencil: in front of every other listener on the view
+  const touch = attachTouch(canvas, engine, tools, kick);
   section = attachSection(engine, stream, tools, kick, compute, () => panel?.tem);
   const storm = attachStorm(stream, compute);
   const locate = attachLocate(engine, kick, tools.say);
@@ -189,7 +192,7 @@ async function start(): Promise<void> {
   const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, redraw: () => engine.redraw() });
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #layers, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -218,6 +221,7 @@ async function start(): Promise<void> {
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
       ground.frame();
       views.frame();
+      touch.frame();
       lastDrawn = t;
       stream.request();
     } else {
@@ -241,7 +245,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, ground, sun, locate, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },

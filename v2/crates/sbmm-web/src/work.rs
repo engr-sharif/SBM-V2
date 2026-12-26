@@ -302,7 +302,7 @@ impl Engine {
     fn aim(&self, x: f64, y: f64) -> Option<Aim> {
         let p = self.ground_under(x, y)?;
         let ft_px = self.rig.cam.ft_per_px() * self.scale;
-        if let Some((at, kind, words)) = self.snap.then(|| self.snap_at(p, SNAP_PX * ft_px, ft_px)).flatten() {
+        if let Some((at, kind, words)) = self.snap.then(|| self.snap_at(p, SNAP_PX * self.finger * ft_px, ft_px)).flatten() {
             return Some(Aim { at, snap: Some((kind, words)), held: None });
         }
         if let Some(h) = self.anchor().filter(|_| self.ortho).and_then(|a| snap::polar(a, p, snap::POLAR_STEP)) {
@@ -322,7 +322,7 @@ impl Engine {
     /// The point of the feature being changed that is under the pointer.
     fn handle_under(&self, x: f64, y: f64) -> Option<usize> {
         let e = self.editing.as_ref()?;
-        e.pts.iter().enumerate().filter_map(|(i, p)| self.on_view(*p).map(|q| (i, (q - DVec2::new(x, y)).length()))).filter(|h| h.1 <= HOLD_PX).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+        e.pts.iter().enumerate().filter_map(|(i, p)| self.on_view(*p).map(|q| (i, (q - DVec2::new(x, y)).length()))).filter(|h| h.1 <= HOLD_PX * self.finger).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
     }
 
     /// The store has changed: its layer is made again.
@@ -1033,6 +1033,15 @@ impl Engine {
         self.aimed(serde_json::json!({ "kind": kind, "points": placed, "text": text, "detail": detail }))
     }
 
+    /// How blunt the pointer is: 1 for a mouse or a pen's tip, about 2 for a
+    /// fingertip (clamped to 1..3). Every nearness that is measured in pixels —
+    /// taking hold of a point, being on a line, snapping to a vertex, being on
+    /// a feature under a pick — is that many times as wide. The page says it
+    /// event by event: a finger and a mouse on one screen each get their own.
+    pub fn set_finger(&mut self, scale: f64) {
+        self.finger = if scale.is_finite() { scale.clamp(1.0, 3.0) } else { 1.0 };
+    }
+
     /// Snap to what is drawn — its points, crossings and midpoints, the
     /// perpendicular to it and the nearest point of it — (on by default), or
     /// do not.
@@ -1140,7 +1149,7 @@ impl Engine {
         } else {
             let Some(p) = self.ground_under(x, y) else { return false };
             let ft_px = self.rig.cam.ft_per_px() * self.scale;
-            let Some((i, q, _)) = nearest_on_path(kind, &pts, p).filter(|n| n.2 <= ON_LINE_PX * ft_px) else { return false };
+            let Some((i, q, _)) = nearest_on_path(kind, &pts, p).filter(|n| n.2 <= ON_LINE_PX * self.finger * ft_px) else { return false };
             pts.insert(i + 1, q);
         }
         let done = self.work.reshape(id, &pts);

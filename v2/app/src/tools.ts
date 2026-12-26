@@ -31,6 +31,10 @@ export type Tools = {
   click(x: number, y: number): void;
   move(x: number, y: number): void;
   finish(): void;
+  /** Take back the last point of the sketch in hand (Backspace). False when there was none. */
+  back(): boolean;
+  /** Put down whatever is in hand, a shape being changed included (Esc). */
+  stop(): void;
   made(): Made[];
   remove(id: number): void;
   rename(id: number, name: string): void;
@@ -655,6 +659,8 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
     },
     move(x, y) { if (engine.editing() >= 0 || tool === RAINDROP || tool === BOUNDARY) return; engine.tool_move(x, y); aimed(); say(); kick(); },
     finish() { if (engine.editing() < 0) finish(); },
+    back() { const took = !!tool && tool !== RAINDROP && tool !== BOUNDARY && engine.tool_back(); if (took) { say(); kick(); } return took; },
+    stop() { if (engine.editing() >= 0) { engine.edit(-1); buttons(); say(); kick(); } else if (tool) take(tool); },
     made: () => JSON.parse(engine.work()) as Made[],
     remove(id) { if (engine.work_remove(id)) after(); },
     rename(id, name) { if (engine.work_rename(id, name)) after(); },

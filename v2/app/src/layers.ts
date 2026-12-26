@@ -18,7 +18,8 @@ import type { Stream } from "./stream.ts";
 import { profileChart } from "./profile.ts";
 import type { Tools, Made } from "./tools.ts";
 import { STYLES } from "./labels.ts";
-import { READ, sig2, type Reading } from "./hud.ts";
+import { READ, exactly, sig2, type Reading } from "./hud.ts";
+import { PRESS, pointerOf, slop } from "./gesture.ts";
 import { STORM } from "./storm.ts";
 import { cursorAt, stageChart, stageCsv, type StageMark } from "./stagechart.ts";
 import { coordRow } from "./goto.ts";
@@ -613,13 +614,16 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   canvas.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });
   canvas.addEventListener("pointerleave", () => { at = null; tip.hidden = true; });
   canvas.addEventListener("pointerdown", e => { const [x, y] = local(e); down = e.button === 0 ? { x, y, t: e.timeStamp } : null; tip.hidden = true; });
+  // a press that was taken away (a finger's hold is the magnifier's: touch.ts) is not a click when it lifts
+  canvas.addEventListener("pointercancel", () => { down = null; });
   canvas.addEventListener("pointerup", e => {
     const d = down;
     down = null;
     if (!d) return;
     const [x, y] = local(e);
     // a click, by the events' own clock: not a drag, not a hold
-    if (Math.hypot(x - d.x, y - d.y) > 4 || e.timeStamp - d.t > 350) return;
+    // (how far is "not a drag" is the pointer's own: a fingertip rolls as it lifts)
+    if (Math.hypot(x - d.x, y - d.y) > slop(pointerOf(e.pointerType)) || e.timeStamp - d.t > 350) return;
     if (tools.active()) { tools.click(x, y); return; }
     const found = under(x, y);
     // a click on a TEM map where nothing else is: what the model says down that point
@@ -1211,6 +1215,71 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     }
     card.insertBefore(acts, table.nextSibling);
   }
+
+  /** The ground at a place on the view: its card. What a finger held on bare ground asks (a mouse reads the same
+   *  at the foot of the view as it moves). `also`: what that place is inside, each a button to its own card. */
+  function groundAt(x: number, y: number, also: Found[] = []): boolean {
+    const p = engine.pick(x, y);
+    if (!p.length) return false;
+    const [gx, gy, z, own, slope = NaN, facing = NaN] = p as unknown as [number, number, number, number, number, number];
+    ++showing;
+    stageOn(null);
+    cutFillOff();
+    earth.cardGone();
+    card.classList.remove("haslog");
+    card.hidden = false;
+    engine.mark_place(gx, gy);
+    card.replaceChildren();
+    const n = (v: number, d = 0) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    const head = el("header");
+    head.append(el("b", "", "Ground"), el("span", "", `E ${n(gx)}  N ${n(gy)}`));
+    const close = el("button", "close", "×");
+    close.onclick = () => { card.hidden = true; };
+    head.append(close);
+    const table = el("dl");
+    const row = (k: string, v: string) => table.append(el("dt", "", k), el("dd", "", v));
+    row("Elevation", `${n(z, 1)} ft`);
+    if (!isNaN(slope)) {
+      row("Slope", `${n(slope, 1)}° · ${n(Math.tan((slope * Math.PI) / 180) * 100)} %`);
+      row("Faces", slope < 1 ? "level" : `${["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(facing / 45) % 8]} ${n(facing)}°`);
+    }
+    // what every layer of values that is on says there, as the foot of the view says it under a mouse
+    for (const v of (JSON.parse(engine.values_at(gx, gy) || "[]") as Reading[])) row(v.label, v.name !== null ? v.name : v.exact ? `${exactly(v.value)} ${v.unit}` : `${v.along <= 0 ? "≤" : v.along >= 1 ? "≥" : "≈"} ${sig2.format(v.value)} ${v.unit}`);
+    row("Ground from", own ? "the lidar survey" : "USGS 3DEP");
+    const acts = el("div", "acts");
+    const keep = el("button", "", "Keep as a point");
+    keep.title = "A point of one's own at this place";
+    keep.onclick = () => {
+      const id = engine.work_add("point", new Float64Array([gx, gy]), "Point");
+      if (id) { tools.touched(); tools.onMade(id); }
+    };
+    acts.append(keep);
+    card.append(head, table, acts);
+    if (also.length) {
+      const foot = el("footer");
+      foot.append(el("span", "", "inside"));
+      also.forEach((o, i) => { const b = el("button", "", o.name || o.label); b.onclick = () => void show(also, i); foot.append(b); });
+      card.append(foot);
+    }
+    // the card may have opened over the very place: the view moves it into what the card leaves in sight
+    const [c, v] = [card.getBoundingClientRect(), canvas.getBoundingClientRect()];
+    if (x + v.left >= c.left && x + v.left <= c.right && y + v.top >= c.top && y + v.top <= c.bottom) {
+      const to = c.width > v.width * 0.7 ? [x, (c.top - v.top) / 2] : [(c.left - v.left) / 2, y];
+      const g = engine.pick(to[0]!, to[1]!), cam = engine.camera();
+      if (g.length) engine.fly(cam[0]! + gx - g[0]!, cam[1]! + gy - g[1]!, NaN, NaN, NaN, 0.3);
+    }
+    kick();
+    return true;
+  }
+  // A finger held still on the view with no tool in hand (touch.ts) asks what is exactly there: something of
+  // the user's own, or a point or a line the finger is on, opens its card; anywhere else it is the ground's.
+  document.addEventListener(PRESS, e => {
+    const { x, y } = (e as CustomEvent<{ x: number; y: number }>).detail;
+    const found = under(x, y).filter(f => !f.tree && !f.building);
+    const on = found.findIndex(f => f.layer === WORK);
+    if (on >= 0 || found[0]?.px != null) void show(found, Math.max(0, on));
+    else if (!groundAt(x, y, found)) tools.say("No ground there.");
+  });
 
   let showing = 0;
   async function show(found: Found[], which = 0): Promise<void> {

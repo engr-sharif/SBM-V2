@@ -98,8 +98,13 @@ export function chart(r: Run, w: number, h: number): string {
     s += `<line x1="${L}" x2="${w - R}" y1="${y(q).toFixed(1)}" y2="${y(q).toFixed(1)}" stroke="rgba(255,255,255,${k ? 0.07 : 0.22})"/><text x="${L - 6}" y="${(y(q) + 3.5).toFixed(1)}" text-anchor="end">${f(q, 0)}</text>`;
   }
   const every = tMax > 30 ? 12 : tMax > 12 ? 6 : tMax > 4 ? 2 : 0.5;
-  for (let t = 0; t <= tMax + 1e-9; t += every) s += `<line x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${h - B}" y2="${h - B + 4}" stroke="rgba(255,255,255,0.3)"/><text x="${x(t).toFixed(1)}" y="${h - 6}" text-anchor="middle">${f(t, every < 1 ? 1 : 0)}</text>`;
-  s += `<text x="${w - R}" y="${h - 6}" text-anchor="end" class="u">hours</text><text x="${L + 6}" y="${T + 10}" class="u">cfs</text>`;
+  // the unit stands at the axis's end, under it — unless the last tick's own number reaches that far (a narrow
+  // chart, a phone's): then the last number carries it ("24 h"), so the two are never one word ("24hours")
+  const tick = (t: number) => f(t, every < 1 ? 1 : 0);
+  const lastT = Math.floor(tMax / every + 1e-9) * every;
+  const crowded = x(lastT) + 3 * tick(lastT).length + 5 > w - R - 30;
+  for (let t = 0; t <= tMax + 1e-9; t += every) s += `<line x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${h - B}" y2="${h - B + 4}" stroke="rgba(255,255,255,0.3)"/><text x="${x(t).toFixed(1)}" y="${h - 6}" text-anchor="middle">${tick(t)}${crowded && t + every > tMax + 1e-9 ? " h" : ""}</text>`;
+  s += `${crowded ? "" : `<text x="${w - R}" y="${h - 6}" text-anchor="end" class="u">hours</text>`}<text x="${L + 6}" y="${T + 10}" class="u">cfs</text>`;
   for (const l of lines.slice().reverse()) {
     let d = "";
     l.q.forEach((v, i) => { d += `${i ? "L" : "M"}${x((i + 0.5) * l.step).toFixed(1)} ${y(v ?? 0).toFixed(1)}`; });

@@ -41,6 +41,24 @@ const ROWS: [string, [string, string][]][] = [
   ["Numbers", [["`", "frame times and what is streaming"]]],
 ];
 
+/** What a hand does on the glass: shown in the keys' place while the pointer is a finger (the stylesheet's
+ *  touch class decides which of the two is in sight; both are always there). */
+const HAND: [string, [string, string][]][] = [
+  ["The view", [
+    ["one finger", "move the ground"],
+    ["two fingers", "zoom and turn"],
+    ["tap", "what is there: its card"],
+    ["hold", "the ground at that point, or what the finger is on"],
+  ]],
+  ["With a tool", [
+    ["tap", "a point"],
+    ["hold · slide · lift", "a point under the magnifier, placed where the finger lifts"],
+    ["two fingers", "move the view (a point being placed is dropped)"],
+    ["Done · Undo point · Cancel", "the bar at the foot, while a sketch is open"],
+    ["pencil", "places where its tip is; a hand resting beside it is ignored"],
+  ]],
+];
+
 export function attachKeys(): { toggle(): void; panel: HTMLElement } {
   const brand = document.getElementById("brand")!;
   const b = document.createElement("button");
@@ -55,10 +73,22 @@ export function attachKeys(): { toggle(): void; panel: HTMLElement } {
   el.className = "glass";
   el.hidden = true;
   el.setAttribute("aria-label", "Keys and gestures");
-  for (const [title, rows] of ROWS) {
+  // (a finger has no "press elsewhere" it can be sure of: the panel has its own cross, shown with the gestures)
+  const head = document.createElement("header");
+  const name = document.createElement("span");
+  name.textContent = "Gestures";
+  const cross = document.createElement("button");
+  cross.className = "close";
+  cross.textContent = "×";
+  cross.setAttribute("aria-label", "Close");
+  head.append(name, cross);
+  el.append(head);
+  for (const [title, rows, cls] of [...ROWS.map(r => [...r, "kb"] as const), ...HAND.map(r => [...r, "hand"] as const)]) {
     const h = document.createElement("h3");
     h.textContent = title;
+    h.className = cls;
     const dl = document.createElement("dl");
+    dl.className = cls;
     for (const [k, v] of rows) {
       const dt = document.createElement("dt");
       // each key its own cap; the dots between them are just dots
@@ -80,6 +110,7 @@ export function attachKeys(): { toggle(): void; panel: HTMLElement } {
     b.setAttribute("aria-expanded", String(!el.hidden));
   };
   b.onclick = toggle;
+  cross.onclick = toggle;
   addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey || typingIn(e)) return;
     if (e.key === "?") { toggle(); e.preventDefault(); }

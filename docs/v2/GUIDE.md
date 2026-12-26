@@ -109,6 +109,8 @@ The **Fence** tool (**F**).
 
 Through SB-9, SB-10, SB-11: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 units matched. The current app's fences open as fences.
 
+**In 3D** every hole of a layer that is on stands in the ground as a column: waste, native, bedrock by the logged contacts (a test pit by its mercury against the ROD and PMB levels), a gold collar at the native contact, blue at the water. Faint through the ground, solid in a cut. A click says what the hole is at that depth.
+
 ## TEM
 
 *Geophysics — TEM 2026*, in Investigations.
@@ -140,7 +142,12 @@ At the foot of My work.
 
 ## On a phone
 
-The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it.
+The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end.
+
+- **Placing a point**: a tap. Held still, a finger raises a magnifier; slide to the place and lift. A second finger drops it.
+- **Cancel / Undo point / Done** stand under the thumb while something is being drawn.
+- **A finger held** with no tool: what it is on, or the ground's own card there (*Keep as a point*).
+- **A pencil** places where its tip is; the palm is ignored.
 
 ## What the numbers are
 

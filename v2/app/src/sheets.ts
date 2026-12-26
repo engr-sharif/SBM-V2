@@ -17,6 +17,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
 import { typingIn } from "./typing.ts";
+import { blunt, pointerOf } from "./gesture.ts";
 
 /** Pixel to world feet: `x = a·u + b·v + c`, `y = d·u + e·v + f` (u a column, v a row from the top). */
 export type Affine = [number, number, number, number, number, number];
@@ -239,9 +240,12 @@ export function attachSheets(engine: Engine, stream: Stream, kick: () => void, t
     const was = held.get(e.pointerId);
     held.delete(e.pointerId);
     // (two fingers lifted are a pinch ended, not a click: `moved` was counted up while they were down)
-    if (!was || held.size || moved > 6 || e.type === "pointercancel" || !tools.active()) return;
+    // (how far a press may wander and still be a click, and how near a vertex it snaps to, are the pointer's own: a
+    // fingertip's are wider than a mouse's or a pencil's on the same sheet)
+    const p = pointerOf(e.pointerType);
+    if (!was || held.size || moved > 6 * blunt(p) || e.type === "pointercancel" || !tools.active()) return;
     const w = worldAt(...at(e));
-    if (w) tools.clickWorld(w[0], w[1], reach()); else tools.say(nowhere(), 4200);
+    if (w) tools.clickWorld(w[0], w[1], reach() * blunt(p)); else tools.say(nowhere(), 4200);
   };
   pane.addEventListener("pointerup", up);
   // a double-click finishes what is in hand, as it does on the view

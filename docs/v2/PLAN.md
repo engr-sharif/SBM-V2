@@ -941,6 +941,23 @@ scale it is drawn at. The list of what was made says a thing's name once, with
 what it measures beside it; a traced run's card offers no geometry edits and
 names its pipes in the network's words. Legends say kinds in words.
 
+**A finger and a pencil.** What a hand needs is decided event by event, from the
+event's own pointer type and clock (`gesture.ts`, pure; `touch.ts`, in front of
+the view's other listeners). The body carries `touch` while the hand is a finger
+and every touch rule in the stylesheet hangs on it: every control is 40 px to a
+finger, what a hover reveals is always shown, and on a phone the tools are one
+scrolling row with undo and redo pinned, the view's buttons stand in the top
+corner, and cards and drawers stop short of them. With a tool in hand, a finger
+held still for 350 ms raises a magnifier above itself (the frame just drawn,
+enlarged 2.5 times, a crosshair on the point) and the point is placed where the
+finger lifts, snapped as a click would be; a second finger drops the placement
+and the two pinch. While there is something to finish, a bar under the thumb says
+Cancel / Undo point / Done. With no tool, a finger held for half a second opens
+what it is on, or the ground's own card there. The engine's pixel tolerances are
+multiplied by the pointer's bluntness. A touch while a pencil is down, or 150 ms
+after, is the palm. A tap's late click never reaches a card that rose under the
+finger. Not yet: pressure as width on a redline, a magnifier on the flat sheet.
+
 **Tables as layers, layers as files, contours at any interval.** A CSV can
 also come in as ONE layer of the user's own. A dialog shows how its columns
 were guessed (easting and northing or latitude and longitude, the id, an

@@ -32,6 +32,10 @@ const doc = { provisional: true, source: "provisional", distribution: "NRCS Type
 check("a depression a few cells across is not a row", shown(run).map(c => c.name).join() === "North,South");
 const svg = chart(run, 400, 200);
 check("the chart draws the site's line and one a catchment shown, on an axis that holds them", (svg.match(/<path /g) ?? []).length === 3 && svg.includes(">100<") && svg.includes("<title>Site</title>") && svg.includes("<title>South</title>") && !svg.includes("puddle"), `${(svg.match(/<path /g) ?? []).length} lines`);
+// (a day's storm runs a little past its 24 hours: on a wide chart the last number and the unit stand apart, on a narrow one they would touch)
+const day = { ...run, site: { ...run.site, step_h: 0.5, q: Array.from({ length: 53 }, (_, i) => 90 * Math.exp(-((i - 20) ** 2) / 40)) }, catchments: [] };
+const [wide, narrow] = [chart(day, 600, 230), chart(day, 320, 230)];
+check("the time axis says its unit once: at its end on a wide chart, on its last number on a narrow one — never the two run together", wide.includes(">hours<") && wide.includes(">24<") && !wide.includes(">24 h<") && narrow.includes(">24 h<") && !narrow.includes(">hours<") && narrow.includes(">18<") && svg.includes(">2.5 h<") && !svg.includes("hours"));
 const csv = stormCsv(doc, run);
 check("the table to keep has the site, every catchment, the ponds, where the water goes and the cover; a name with a comma or a quote is quoted", csv.includes("Site,120.002,80,,20,,90,1,\n") && csv.includes("A puddle,0.002") && csv.includes('"Mill, the ""old"" pond",10,2,100,101,1,104,102.5,pond culvert,"held, 1.50 ft to spare",0') && csv.includes("Straight into Clear Lake,120,20") && csv.includes("Grass,120,79,C") && csv.includes("PROVISIONAL"), csv.split("\n").length + " lines");
 

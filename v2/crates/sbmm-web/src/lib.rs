@@ -194,6 +194,8 @@ pub struct Engine {
     snap_kind: sbmm_core::snap::Kind,
     /// Whether the pointer is held to a bearing from the last point placed (`set_ortho`).
     ortho: bool,
+    /// How blunt the pointer is (`set_finger`): 1 for a mouse or a pen's tip, more for a fingertip.
+    finger: f64,
     /// Counts every change to the resident heights: what a draped layer was draped on.
     backend: String,
     adapter_name: String,
@@ -501,6 +503,7 @@ impl Engine {
             snap_name: None,
             snap_kind: sbmm_core::snap::Kind::End,
             ortho: false,
+            finger: 1.0,
             surface,
             device,
             queue,
@@ -1179,7 +1182,7 @@ impl Engine {
             // feet across one pointer pixel where the ray lands
             let depth = (p - o).dot(cam.basis()[2]);
             let ft_px = depth * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
-            let found = self.layers.pick(p.x, p.y, ft_px * 7.0, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
+            let found = self.layers.pick(p.x, p.y, ft_px * 7.0 * self.finger, cam.ft_per_px() * self.scale, [x as f32, y as f32]);
             out.extend(found.iter().map(|f| {
                 let l = &self.layers.list[f.layer].decl;
                 // `px` is how far the pointer is from the feature's linework, or null when it is only inside it
