@@ -14,6 +14,7 @@ import { askOf, boxOf, byName as isByName, choices, fillChoices, capNow, padsNow
 import type { Sheets } from "./sheets.ts";
 import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
+import { pastSaid, signPast } from "./past.ts";
 import { attachTable, type Table } from "./table.ts";
 import { holeHtml, sampleHtml, type HoleMetals, type MetalsTable, type SampleMetals } from "./metals.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
@@ -930,6 +931,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       g.fillText("Mo Sharif - Jacobs 2026", c.width - 9, c.height - 9);
       g.fillStyle = "rgba(255,255,255,0.8)";
       g.fillText("Mo Sharif - Jacobs 2026", c.width - 10, c.height - 10);
+      signPast(g, c.width, c.height, 1);
       figure = c.toDataURL("image/jpeg", 0.88);
     } catch { /* a view that cannot be read is left off the sheet */ }
     const cam = engine.camera();
@@ -946,7 +948,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (design) says.push(design);
     return reportHtml({
       title: "SBMM Site Explorer — work", date: new Date().toISOString().slice(0, 10), by: "Mohammad Sharif", figure,
-      caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet`,
+      caption: `The view at E ${Math.round(cam[0]!).toLocaleString("en-US")}, N ${Math.round(cam[1]!).toLocaleString("en-US")} · State Plane feet${pastSaid() ? ` · ${pastSaid()}` : ""}`,
       items, says,
     });
   };

@@ -1248,6 +1248,90 @@ for (const mode of modes) {
       return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
     }, s0);
     check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 photo without its picture/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…,Earlier…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
+    // ---- the site through time: nothing of an earlier photograph is fetched until the strip is opened and a year looked
+    // at; then the ground wears it, its day and whose it is are said, a line down the view shows two, and with the strip
+    // away the ground is the survey's own photograph again, to the pixel
+    {
+      await S(() => { SBV2.engine.home(); SBV2.kick(); SBV2.ground.set("photo", false); });
+      await S(() => SBV2.settled());
+      const grab = () => S(() => { const c = document.createElement("canvas"); c.width = 480; c.height = 300; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 480, 300); return Array.from(g.getImageData(0, 0, 480, 300).data); });
+      // how unlike two views are over a part of the view (parts of its width), and how colourful the first is there
+      const unlike = (a, b, x0 = 0.3, x1 = 0.7) => { let d = 0, c = 0, n = 0; for (let y = 60; y < 200; y++) for (let x = Math.round(480 * x0); x < 480 * x1; x++) { const i = (y * 480 + x) * 4; d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); c += Math.max(a[i], a[i + 1], a[i + 2]) - Math.min(a[i], a[i + 1], a[i + 2]); n++; } return { d: d / n / 3, c: c / n }; };
+      const now = await grab();
+      const files = await S(() => ({ past: SBV2.engine.past(), keys: SBV2.engine.chunk_name("past1958/6/0/0"), list: SBV2.engine.chunk_name("past") }));
+      const got = name => requests.some(r => r.includes(name));
+      check(mode, "through time: the pack has earlier photographs, and none of them, nor their list, has been fetched before the strip is opened", !!files.keys && !!files.list && !got(files.keys) && !got(files.list) && JSON.parse(files.past).tiles === 0, files.past);
+
+      await page.click("#pastBtn");
+      await page.waitForFunction(() => SBV2.past.isOpen() && document.querySelectorAll("#past .stop").length > 3, null, { timeout: 60000 });
+      await S(() => SBV2.settled());
+      const strip = await S(() => ({ stops: SBV2.past.state().stops, words: [...document.querySelectorAll("#past .stop b")].map(b => b.textContent), said: document.querySelector("#past .what").textContent, tiles: SBV2.past.state().tiles }));
+      check(mode, "through time: the strip has a tick a photograph, oldest first and now at the end, and opening it fetches no picture", strip.words.length >= 8 && strip.words[0] === "1958" && strip.words.at(-1) === "Now" && strip.words.slice(0, -1).every((w, i, a) => !i || +w > +a[i - 1]) && strip.tiles === 0 && /30 January 2024/.test(strip.said), JSON.stringify(strip));
+
+      // the oldest, by a press on its tick; then along by the arrow keys
+      const at = await S(() => { const r = document.querySelector("#past .track > i").getBoundingClientRect(); return { x: r.left, y: r.top + 1, w: r.width }; });
+      await page.mouse.click(at.x + 1, at.y);
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.shown.a === "past1958" && s.shown.share === 0 && !s.waiting; }, null, { timeout: 60000 });
+      check(mode, "through time: the view of 1958 comes to rest with nothing more wanted", await S(() => SBV2.settled()));
+      const old = await grab(), dOld = unlike(old, now);
+      const said58 = await S(() => ({ b: document.querySelector("#past header b").textContent, what: document.querySelector("#past .what").textContent, net: SBV2.engine.past() }));
+      check(mode, "through time: a press on 1958 lays the photograph of 26 August 1958 on the ground, grey as its film is, and says its day, its kind and whose it is", dOld.d > 25 && dOld.c < 11 && unlike(now, now).c > 18 && said58.b === "1958" && /26 August 1958 · USDA · black-and-white film.*within \d/.test(said58.what), JSON.stringify({ ...dOld, ...said58 }));
+      await page.screenshot({ path: path.join(SHOTS, `${mode}-past-1958.png`) });
+      const ground58 = await S(() => { return { z: SBV2.engine.pick(700, 400), on: SBV2.engine.ground() }; });
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.at[0] === 1 && s.shown.share === 0 && !s.waiting; }, null, { timeout: 60000 });
+      await S(() => SBV2.settled());
+      const next = await grab(), dNext = unlike(next, old);
+      check(mode, "through time: an arrow key goes to the next photograph, and the ground wears that", dNext.d > 8 && (await S(() => document.querySelector("#past header b").textContent)) === strip.words[1], JSON.stringify({ ...dNext, label: strip.words[1] }));
+      const same = await S(() => SBV2.engine.pick(700, 400));
+      check(mode, "through time: the ground under the picture is the same ground", ground58.z.every((v, i) => v === same[i]) && same.length > 2, same.slice(0, 3).map(v => v.toFixed(2)).join(", "));
+
+      // between two, by hand: the one passes into the other, both named, and it comes to rest on one of them
+      const step = at.w / (strip.words.length - 1);
+      await page.mouse.move(at.x + step, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x + step * 1.5, at.y, { steps: 4 });
+      const mid = await S(() => ({ ...SBV2.past.state().shown, b2: document.querySelector("#past header b").textContent, wait: SBV2.past.state().waiting }));
+      await page.waitForFunction(() => SBV2.past.state().shown.share > 0.3, null, { timeout: 60000 });
+      const both = await S(() => document.querySelector("#past header b").textContent);
+      await page.mouse.move(at.x + step * 1.2, at.y, { steps: 2 });
+      await page.mouse.up();
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.at[0] === 1 && s.shown.share === 0; }, null, { timeout: 60000 });
+      check(mode, "through time: held between two years the one passes into the other and both are named; let go, it comes to rest on the nearer", both === `${strip.words[1]} → ${strip.words[2]}`, JSON.stringify({ mid, both }));
+
+      // two at once, either side of a line that the hand moves
+      await page.click("#past .cmp");
+      await S(() => SBV2.past.compare(true, "1958", "Now"));
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.shown.line === 0.5 && s.shown.a === "past1958" && s.shown.b === "" && !s.waiting; }, null, { timeout: 60000 });
+      await S(() => SBV2.settled());
+      const two = await grab();
+      const L = [unlike(two, old, 0.3, 0.49), unlike(two, now, 0.51, 0.7), unlike(two, now, 0.3, 0.49)];
+      const tags = await S(() => [...document.querySelectorAll("#wipe .tag")].map(t => t.textContent));
+      check(mode, "through time: with two compared, the left of the line is 1958 and the right is now, and each side says its day", L[0].d < 0.5 && L[1].d < 0.5 && L[2].d > 25 && /^26 August 1958/.test(tags[0]) && /^30 January 2024/.test(tags[1]), JSON.stringify({ d: L.map(l => +l.d.toFixed(2)), tags }));
+      await page.screenshot({ path: path.join(SHOTS, `${mode}-past-two.png`) });
+      const g = await S(() => { const r = document.querySelector("#wipe > button").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await page.mouse.move(g.x, g.y);
+      await page.mouse.down();
+      await page.mouse.move(g.x - 260, g.y, { steps: 5 });
+      await page.mouse.up();
+      await S(() => SBV2.settled());
+      const moved = await grab(), line = await S(() => SBV2.past.state().shown.line);
+      check(mode, "through time: the line goes with the hand, and what it uncovers is now", Math.abs(line - (0.5 - 260 / 1440)) < 0.01 && unlike(moved, now, 0.34, 0.49).d < 0.5, String(line));
+
+      // a picture of the view carries the dates; so does the report's caption
+      const pic = await S(async () => { const im = new Image(); im.src = SBV2.views.picture(); await im.decode(); const c = document.createElement("canvas"); c.width = im.width; c.height = im.height; const g = c.getContext("2d"); g.drawImage(im, 0, 0); const k = im.width / SBV2.canvas.clientWidth, d = g.getImageData(8 * k, 8 * k, 380 * k, 20 * k).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) n++; return { ink: n, said: SBV2.past.said(), rep: /photograph on the ground: 26 August 1958/.test(SBV2.report()) }; });
+      check(mode, "through time: a picture of the view and the report both say which photographs they show", pic.ink > 200 && pic.said.length === 2 && pic.rep, JSON.stringify(pic));
+
+      // away: the survey's own again, as it was
+      await page.keyboard.press("Escape");
+      await S(() => { if (SBV2.past.isOpen()) document.querySelector("#past .close").click(); });
+      await S(() => SBV2.settled());
+      const back = await grab();
+      let off = 0;
+      for (let i = 0; i < now.length; i++) if (now[i] !== back[i]) off++;
+      check(mode, "through time: with the strip away the view is what it was before, to the pixel, and a picture says nothing of the past", off === 0 && (await S(() => document.getElementById("past").hidden && document.getElementById("wipe").hidden && SBV2.past.said().length === 0)), `${off} differ`);
+    }
+
     // ---- drafting: a dimension, words, a redline; and what is made is moved, copied, turned, mirrored,
     // offset, taken apart and joined — each one edit. (On a view of its own, and cleared away after.)
     const draftWas = await S(async () => {

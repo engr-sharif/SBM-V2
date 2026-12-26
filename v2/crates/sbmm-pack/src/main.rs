@@ -11,7 +11,7 @@
 //! survey, on their own lattice origin) are built in `world.rs`. The read-only
 //! map layers — vector chunks `v/…`, their attributes `p/…` and the `catalog`
 //! that declares them — are built in `layers.rs`; the designs that come as one
-//! file each (`d/…`) in `cap.rs`.
+//! file each (`d/…`) in `cap.rs`; the site's earlier photographs in `past.rs`.
 
 mod accum;
 mod cap;
@@ -21,6 +21,7 @@ mod isopach;
 mod rain;
 mod tem;
 mod layers;
+mod past;
 mod pools;
 mod trees;
 mod world;
@@ -692,6 +693,12 @@ fn run() -> R<()> {
         layers.insert("w".to_string(), Layer { kind: "height".into(), mime: None, zmin: world::WZMIN as f32, step: world::WSTEP as f32, levels: wl, origin: Some(w.wo), water: Some(w.water) });
         layers.insert("world".to_string(), Layer { kind: "image".into(), mime: Some("image/jpeg".into()), zmin: 0.0, step: 0.0, levels: il, origin: Some(w.wo), water: None });
     }
+    // ---- earlier photographs of the site
+    let past = past::build(&repo)?;
+    match &past {
+        Some(p) => layers.extend(p.layers.clone()),
+        None => println!("no data/past/: no earlier photographs are packed"),
+    }
     // the box of every surveyed node, over all three grids
     let mut ext = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     for g in &stack {
@@ -768,6 +775,9 @@ fn run() -> R<()> {
         }
         None => println!("no data/chm.png: the canopy height model is not packed"),
     }
+    if let Some(p) = &past {
+        vchunks.push((past::LIST.to_string(), chunk_name(&p.list), p.list.clone()));
+    }
     {
         let kb: Vec<(String, Vec<u8>)> = vchunks.iter().map(|c| (c.0.clone(), c.2.clone())).collect();
         layers::guard_cultural(&repo, &kb, origin)?;
@@ -784,7 +794,7 @@ fn run() -> R<()> {
     fs::create_dir_all(out.join("http")).map_err(|e| e.to_string())?;
     fs::create_dir_all(out.join("file")).map_err(|e| e.to_string())?;
     let mut uniq: HashMap<&str, &[u8]> = HashMap::new();
-    for (name, bytes) in all.iter().map(|c| (&c.name, &c.bytes)).chain(ochunks.iter().map(|c| (&c.name, &c.bytes))).chain(vchunks.iter().map(|c| (&c.1, &c.2))) {
+    for (name, bytes) in all.iter().map(|c| (&c.name, &c.bytes)).chain(ochunks.iter().map(|c| (&c.name, &c.bytes))).chain(vchunks.iter().map(|c| (&c.1, &c.2))).chain(past.iter().flat_map(|p| p.tiles.iter().map(|t| (&t.4, &t.5)))) {
         if let Some(prev) = uniq.insert(name, bytes) {
             if prev != &bytes[..] {
                 return Err(format!("hash prefix collision on {name}"));
@@ -854,6 +864,7 @@ fn run() -> R<()> {
         ok &= verify_storm(&repo, &out, &stack, origin, &man)?;
         ok &= verify_survey(&out, &stack, &man)?;
         ok &= verify_canopy(&repo, &out, &man)?;
+        ok &= past::verify(&repo, &out, &man, &stack)?;
         println!("verified in {:.1} s total", t0.elapsed().as_secs_f64());
         if !ok {
             return Err("verification failed".into());

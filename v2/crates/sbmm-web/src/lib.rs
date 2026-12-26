@@ -9,6 +9,7 @@ mod cap;
 mod columns;
 mod layers;
 mod own;
+mod past;
 mod light;
 mod post;
 mod sheet;
@@ -292,6 +293,10 @@ pub struct Engine {
     /// keep a movement smooth at that; and the reckoning that decides it.
     part: f32,
     pace: sbmm_core::still::Pace,
+    /// The earlier photographs of the site, and which of them the ground wears.
+    past: past::Past,
+    /// Whether what stands today is drawn over an earlier photograph.
+    past_stands: bool,
     /// What the ground wears (an index into `WEARS`), and whether contours are drawn on it.
     wear: u32,
     contours: bool,
@@ -317,6 +322,12 @@ impl Engine {
     /// photograph shows every tree from above already), all of them once the
     /// view is tilted a quarter of the way over.
     fn tree_fade(&self) -> f32 {
+        // (today's do not stand on an earlier photograph, unless they are asked to)
+        if self.past_stands || self.past.share() < 0.5 { self.tilted() } else { 0.0 }
+    }
+
+    /// How far the view is tilted, as what stands comes in by it: 0 in plan, 1 from 17 degrees off it.
+    fn tilted(&self) -> f32 {
         let el = self.rig.cam.elevation.to_degrees();
         let t = ((87.0 - el) / 14.0).clamp(0.0, 1.0) as f32;
         t * t * (3.0 - 2.0 * t)
@@ -417,7 +428,7 @@ impl Engine {
         let mut post = post::Post::new(&device, &adapter, format);
         post.resize(&device, config.width, config.height, &reach);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("terrain.wgsl")).into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("past.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -457,7 +468,16 @@ impl Engine {
         });
         let volume_bind = volume_group(&device, &queue, &volume_layout, [1, 1, 1], &[0, 0, 0, 0]);
         let light = light::Light::new(&device, &queue);
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&light.layout), Some(&volume_layout)], immediate_size: 0 });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pages"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let past = past::Past::new(&device, &sampler);
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&light.layout), Some(&volume_layout), Some(&past.layout)], immediate_size: 0 });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("terrain"),
             layout: Some(&pl),
@@ -539,15 +559,6 @@ impl Engine {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
         });
         let (grid_vb, grid_ib, grid_indices) = make_grid(&device, &queue, PATCH_QUADS);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("pages"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
-            ..Default::default()
-        });
-
         let layers = layers::Layers::new(&device, &queue, format);
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
@@ -620,6 +631,8 @@ impl Engine {
             dirty: true,
             cfg: LodConfig::default(),
             lod_tint: false,
+            past,
+            past_stands: false,
             wear: 0,
             contours: false,
             elev: [f32::MAX, f32::MIN],
@@ -723,6 +736,7 @@ impl Engine {
             let n = |f: fn(&TileId) -> u32| a.ground.index.tiles_at(top).map(|t| f(&t)).max().unwrap_or(0) as f64 + 1.0;
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
+        self.past.set_manifest(&m, self.device.limits().max_texture_array_layers);
         self.dirty = true;
         self.world = Some(World { origin, sources, cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
         Ok(())
@@ -853,6 +867,10 @@ impl Engine {
 
     /// An image chunk of layer `name` has arrived, already decoded by the browser.
     pub fn put_image(&mut self, name: &str, z: i32, x: u32, y: u32, source: web_sys::ImageBitmap) -> bool {
+        if self.past.put(&self.device, &self.queue, name, TileId { z, x, y }, &source) {
+            self.dirty = true;
+            return true;
+        }
         let Some(s) = self.world.as_mut().and_then(|w| w.sources.iter_mut().find(|s| s.images_name == name)) else { return false };
         let Some(layer) = s.pager.insert(TileId { z, x, y }) else { return false };
         self.dirty = true;
@@ -1653,6 +1671,23 @@ impl Engine {
         true
     }
 
+    /// Lay an earlier photograph on the ground in place of the survey's own: two of them, by their names in the
+    /// pack (`""`: the survey's), the second showing by `share` (0 to 1) — or, with `line` from 0 to 1, the one on
+    /// the left of a line down the view and the other on its right (`line` under 0: no line). `stands`: whether
+    /// today's trees and buildings are drawn over it. The view keeps what it has until the whole site of what is
+    /// asked for is here. False for a name the pack has not.
+    pub fn set_past(&mut self, a: &str, b: &str, share: f32, line: f32, stands: bool) -> bool {
+        self.dirty = true;
+        self.past_stands = stands;
+        self.past.ask(a, b, share, (line >= 0.0).then_some(line))
+    }
+
+    /// Which photographs the ground wears, JSON: `{"shown": {"a", "b", "share", "line"}, "waiting": whether
+    /// another was asked for whose pictures are not here yet, "tiles": how many are in memory}`.
+    pub fn past(&self) -> String {
+        self.past.names()
+    }
+
     /// The ground as it is drawn now, JSON: `{wear, contours, interval, lo, hi}`
     /// — the contour interval in feet for this view, and the elevations the
     /// elevation colours run between.
@@ -1810,7 +1845,7 @@ impl Engine {
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
             fog: [1.0 / 70_000.0, view.near as f32, w, h],
-            solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
+            solid: [self.tilted(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
             cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
             cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
@@ -1825,7 +1860,7 @@ impl Engine {
 
         let stride = std::mem::size_of::<Patch>() as u64;
         let mut t1 = t0;
-        let (mut n, mut wanted_h, mut wanted_i) = (0u64, Vec::new(), Vec::new());
+        let (mut n, mut wanted_h, mut wanted_i, mut wanted_p) = (0u64, Vec::new(), Vec::new(), Vec::new());
         self.stats[4..10].fill(0.0);
         if let Some(w) = self.world.as_mut() {
             // the coverage map, as soon as the survey's tiles for it are in
@@ -1852,6 +1887,9 @@ impl Engine {
                     s.ground.select(&view, &self.cfg)
                 };
                 let images = s.pager.want(&sel, view.px_per_rad, self.aniso);
+                if !s.around {
+                    wanted_p = self.past.prepare(&self.queue, &sel, view.px_per_rad, self.aniso);
+                }
                 wanted_h.push((s.heights_name.clone(), sel.wanted.clone()));
                 wanted_i.push((s.images_name.clone(), images));
                 if s.pager.dirty {
@@ -1956,6 +1994,11 @@ impl Engine {
                     }
                 }
             }
+            // an earlier photograph asked for: what it wears is the reason the ground is looked at, so its pieces come
+            // before the survey's own, and after the ground itself
+            let at = w.wanted.iter().position(|k| k.starts_with("ortho/") || k.starts_with("world/")).unwrap_or(w.wanted.len());
+            let asked: Vec<String> = wanted_p.iter().filter_map(|(name, id)| { let key = pack::tile_key(name, id.z, id.x, id.y); w.names.get(&key).map(|f| format!("{key} {f}")) }).collect();
+            w.wanted.splice(at..at, asked);
             // last, the finest ground under what has been made: what is measured does not wait on where the eye is
             for s in &w.sources {
                 for id in s.under.missing() {
@@ -1991,7 +2034,7 @@ impl Engine {
             // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
             // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
             let (holes, prisms) = self.holes.prepare(&self.queue, [w.origin.x, w.origin.y], |id| self.layers.drawn(id));
-            self.holes.ghosted = fade > 0.0 && prisms > 0;
+            self.holes.ghosted = self.tilted() > 0.0 && prisms > 0;
             self.stats[18] = holes as f64;
             self.stats[19] = (prisms * self.holes.faces()) as f64;
             let (drawn, laid, more) = self.layers.prepare(&self.device, &self.queue, &view, self.cfg.z_scale, ft_px, detail, &Lands(&w.sources, 1.0), &|| now() - t > LAY_MS, self.calm());
@@ -2066,6 +2109,7 @@ impl Engine {
             });
             pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             pass.set_bind_group(1, &self.light.bind, &[]);
+            pass.set_bind_group(3, &self.past.bind, &[]);
             if let Some(w) = self.world.as_ref() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(2, &self.volume_bind, &[]);

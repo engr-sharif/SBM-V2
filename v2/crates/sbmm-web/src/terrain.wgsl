@@ -378,6 +378,10 @@ fn fs(i: VOut) -> FOut {
                 let next = page(at, li + 1.0);
                 if (next != 0u) { photo = mix(photo, picture(next, at, wdx, wdy), t); }
             }
+            // an earlier photograph in its place, where one is shown (past.wgsl)
+            if (O.how.x > 0.5) {
+                if (S.hq.w < 0.5) { photo = through_time(photo, at, wdx, wdy, ft_per_px, i.pos.x); } else { photo = beside_time(photo, i.pos.x); }
+            }
             // nearer than the photograph was taken from there is nothing more in it: a little of the grain ground has,
             // too fine and too faint to be taken for something that is there, keeps it from reading as a blur
             let near = (1.0 - smoothstep(0.03, 0.16, ft_per_px)) * step(1.5, G.img.w) * step(S.hq.w, 0.5);
@@ -391,7 +395,7 @@ fn fs(i: VOut) -> FOut {
         let which = textureLoad(W, vec2<i32>(floor((i.world.xy - S.pool.xy) * S.pool.z + 0.5)), 0).r;
         if (which > 0u) {
             let level = S.pools[(which - 1u) / 4u][(which - 1u) % 4u];
-            let wet = 1.0 - smoothstep(0.12, 0.45, i.elev - level);
+            let wet = (1.0 - smoothstep(0.12, 0.45, i.elev - level)) * (1.0 - old_here(i.pos.x));   // (an earlier photograph has its own water)
             if (wet > 0.0) {
                 let m = mirror(i.world, ft_per_px, sunlit);
                 col = mix(col, mix(col * 0.94, m.rgb, m.a), wet);

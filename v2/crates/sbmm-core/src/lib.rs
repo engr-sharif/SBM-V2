@@ -25,6 +25,7 @@ pub mod layerout;
 pub mod order;
 pub mod pack;
 pub mod pages;
+pub mod past;
 pub mod plane;
 pub mod relief;
 pub mod rig;

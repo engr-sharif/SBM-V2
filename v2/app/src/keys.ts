@@ -25,6 +25,7 @@ const ROWS: [string, [string, string][]][] = [
     ["L", "the layers"],
     ["Alt+↑ · Alt+↓", "there: a row over or under its neighbour"],
     ["G · C", "what the ground wears · contours"],
+    ["Y", "earlier photographs of the site"],
   ]],
   ["Measure", [
     ["D · A · P", "distance · area · point"],

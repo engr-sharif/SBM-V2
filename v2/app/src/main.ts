@@ -22,6 +22,7 @@ import { attachKeys } from "./keys.ts";
 import { attachViews } from "./views.ts";
 import { attachLock } from "./lock.ts";
 import { siteIs, type Box } from "./goto.ts";
+import { attachPast } from "./past.ts";
 import { attachOffline } from "./offline.ts";
 import { attachDrainLive } from "./drainlive.ts";
 import { attachSection, type Section } from "./section.ts";
@@ -244,6 +245,7 @@ async function start(): Promise<void> {
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
   const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
   const sun = attachSun(engine, kick);
+  const past = attachPast(canvas, engine, stream, ground, kick, tools.say);
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box
   siteIs(extent && extent.length === 4 ? (extent as Box) : null);
@@ -252,15 +254,16 @@ async function start(): Promise<void> {
   const link = __PORTABLE__ || location.protocol === "file:" ? undefined : async () => {
     const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(), g = ground.said();
     const on = (JSON.parse(engine.layers()) as { layers: { id: string; on: boolean }[] }).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id);
-    const url = linkTo(location.href, { view: { x, y, az, el, range }, on, wear: g.wear, contours: g.contours, open: lists.opened() });
+    const url = linkTo(location.href, { view: { x, y, az, el, range }, on, wear: g.wear, contours: g.contours, past: past.link(), open: lists.opened() });
     tools.say((await copyText(url)) ? "A link to this view is copied." : "The browser would not copy the link.", 3000);
   };
   const views = attachViews(canvas, engine, kick, { site: extent, url: q.get("view"), say: tools.say, link });
-  const want = asked(location.search).open;
+  const want = asked(location.search).open, years = asked(location.search).past;
+  if (years) void past.follow(years);
   if (want) void lists.openAsked(want);
 
   // everything the page can find or do, from one box (Ctrl+K)
-  const hooks = { engine, tools, views, ground, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
+  const hooks = { engine, tools, views, ground, past, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
   const palette = attachPalette(engine, {
     commands: () => commandsOf(hooks), places: () => placesOf(hooks), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
     fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
@@ -268,7 +271,7 @@ async function start(): Promise<void> {
   findBtn(palette);
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #past, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #logsheet")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -300,6 +303,7 @@ async function start(): Promise<void> {
       hud.frame(stats, lastDrawn ? t - lastDrawn : 0);
       ground.frame();
       views.frame();
+      past.frame();
       touch.frame();
       lastDrawn = t;
       stream.request();
@@ -324,7 +328,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, palette, ground, sun, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, palette, ground, sun, past, locate, touch, section, logsheet, earth, photos, sheets, storm, offline, drains, views, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },
