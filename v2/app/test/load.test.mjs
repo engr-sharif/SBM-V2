@@ -168,5 +168,27 @@ for (const text of NASTY) for (const [name, f] of Object.entries({
 delete globalThis.localStorage;
 check(!broke.length, `every reader of a stored setting takes whatever is stored (${NASTY.length} records no version wrote)`, broke.join(" | "));
 
+// the double-click version: a chunk is a script that hands its bytes over. One asked for again the moment it has come
+// (a layer saved as a drawing and then as GeoJSON reads its attributes twice running) is given again: the first
+// script's own "loaded" comes after the second asking, and must not be taken for the second's
+{
+  const { scriptTransport } = await import("../src/pack.ts");
+  const was = globalThis.document, queue = [];
+  globalThis.document = { createElement: () => ({ remove() {} }), head: { append: el => queue.push(el) } };
+  const t = scriptTransport("pack/");
+  const run = async (el, gives = true) => { if (gives) globalThis.__sbpk(el.src.slice(5, -3), btoa("bytes")); await Promise.resolve(); await new Promise(r => setImmediate(r)); el.onload(); };
+  const got = [];
+  const both = (async () => { got.push((await t.get("a")).length); got.push((await t.get("a")).length); })();
+  await run(queue.shift());
+  if (queue.length) await run(queue.shift());
+  await Promise.race([both, new Promise(r => setTimeout(r, 200))]);
+  check(got.join() === "5,5", "a chunk asked for twice running comes twice (the double-click version)", got.join());
+  // a script that hands nothing over is still an error, and only its own asking's
+  const none = t.get("b").then(() => "came", () => "refused");
+  await run(queue.shift(), false);
+  check((await none) === "refused", "a script that ran and handed nothing over is refused");
+  globalThis.document = was;
+}
+
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exit(fails ? 1 : 0);
