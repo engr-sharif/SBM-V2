@@ -487,6 +487,45 @@ for (const mode of modes) {
     // what it found is on its card as soon as it lands
     const landed = await S(() => ({ shown: !document.getElementById("card").hidden, head: document.querySelector("#card header")?.textContent ?? "", acts: [...document.querySelectorAll("#card .acts button")].map(b => b.textContent) }));
     check(mode, "a run that has landed shows its card, with no handle to reshape it by", landed.shown && /Raindrop 1/.test(landed.head) && !landed.acts.includes("Edit shape") && landed.acts.includes("Delete"), `${landed.head} · ${landed.acts.join(", ")}`);
+    // ---- the ground close to the eye: grass and stones on it, its own grain back in the photograph, trees in the wind;
+    // none of it in a plan view, none of it offered under the pointer, and a view left alone comes to rest
+    {
+      const life = await S(async () => {
+        const E = SBV2.engine, G = SBV2.ground, cam = Array.from(E.camera()), q = () => JSON.parse(E.quality()), was = { grass: G.grass(), flow: G.flow() };
+        const shot = () => { const c = document.createElement("canvas"); c.width = 360; c.height = 225; const g = c.getContext("2d", { willReadFrequently: true }); E.redraw(); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 360, 225); return g.getImageData(0, 0, 360, 225).data; };
+        const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 12) n++; return +(n / (a.length / 4)).toFixed(3); };
+        const mean = a => { let s = 0; for (let i = 0; i < a.length; i += 4) s += a[i] + a[i + 1] + a[i + 2]; return s / (a.length / 4 * 3); };
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        // open grass on the north side, from a few feet over it
+        G.setFlow(false); G.setGrass(false);
+        E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000);
+        const bare = shot(), none = q().grown;
+        // the grain is the photograph's own light: finer, and no lighter
+        E.set_anisotropy(2); SBV2.kick(); await wait(300); await SBV2.settled(60000);
+        const nap = shot(); E.set_anisotropy(1);
+        const back = differ(bare, shot());
+        G.setGrass(true); await wait(300); await SBV2.settled(60000);
+        const grown = shot(), n = q().grown, on = SBV2.engine.pick_features(450, 500);
+        const f0 = SBV2.frames; await wait(1200); const rest = SBV2.frames - f0;
+        // the wind: it blows while the view is in use, dies down, and the picture is the still one again
+        E.set_life(true, true); E.frame(performance.now());
+        const t0 = performance.now(); let up = 0;
+        for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
+        E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());
+        // contours are read off the ground, a slope is a reading of it: nothing grows over either; nor over a map
+        G.set("photo", true); shot(); const lines = q().grown;
+        G.set("slope", false); shot(); const slope = q().grown;
+        G.set("photo", false);
+        E.fly(6374058, 2130278, 0, 90, 300, 0); SBV2.kick(); await SBV2.settled(60000);
+        const mapOn = shot(), plan = q().grown; G.setGrass(false); const map = differ(mapOn, shot());
+        G.setGrass(was.grass); G.setFlow(was.flow);
+        E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
+        return { none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
+      });
+      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.1 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
+      check(mode, "the ground's own grain comes back where the photograph has run out, and makes it no lighter or darker", life.nap > 0.1 && Math.abs(life.napLight - 1) < 0.03 && life.back === 0, `${life.nap} of the view, ${life.napLight} of its light`);
+      check(mode, "the wind stirs while the view is in use and dies down; a view with grass on it rests", life.up > 0 && life.dies && life.still === 0 && life.rest === 0, `up to ${life.up}; ${life.rest} frames at rest; ${life.still} changed`);
+    }
     // it is one edit: undone and redone like any other, and kept between visits
     const und = await S(() => { const e = SBV2.engine; const before = JSON.parse(e.work()).length; document.getElementById("undo").click(); const mid = JSON.parse(e.work()).length; document.getElementById("redo").click(); return { before, mid, after: JSON.parse(e.work()).length, kept: /"flow"/.test(localStorage.getItem("sbv2.work.v1") ?? "") }; });
     check(mode, "a raindrop is one edit, undone and redone, and kept between visits", und.mid === und.before - 1 && und.after === und.before && und.kept, JSON.stringify(und));

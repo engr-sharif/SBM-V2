@@ -242,7 +242,7 @@ async function start(): Promise<void> {
   earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep, surfaces: () => stream.json<Listed[]>("g/surfaces") });
   const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
   panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
-  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches));
+  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches), { grass: q.has("grass") || !software, wind: q.has("wind") || !software });
   const sun = attachSun(engine, kick);
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box
@@ -308,7 +308,7 @@ async function start(): Promise<void> {
       hud.idle();
     }
     if (stats[10] || stats[20] || fed || stream.waiting) kick();
-    else if (engine.flowing()) beat();
+    else if (engine.flowing() || engine.breezing()) beat();
   };
 
   new ResizeObserver(() => {

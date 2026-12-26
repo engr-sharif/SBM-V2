@@ -29,7 +29,7 @@ The view, and the buttons at its right edge. Plan and 3D are one camera.
 
 The status line gives E, N and ground elevation under the pointer, and says *USGS 3DEP* beyond the survey.
 
-**What the ground wears** is the row at the top of the Layers panel: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Moving water** animates runs and flow paths.
+**What the ground wears** is the row at the top of the Layers panel: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Wind and moving water** animates runs and flow paths, and stirs trees and grass while the view is in use. **Grass and stones close up** is what covers the ground a few hundred feet from the eye and nearer: drawn for the look of the place, none of it surveyed.
 
 **The sun** is the dome below: drag the dot, or arrow keys with it focused. **As photographed** returns it to south, 33° up — the photograph's own light.
 

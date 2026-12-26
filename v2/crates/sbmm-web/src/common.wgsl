@@ -3,7 +3,7 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,   // xyz relative to the pack origin
-    hq: vec4<f32>,    // z = morph start (0..1); w = vertical scale
+    hq: vec4<f32>,    // x = how hard the wind blows (0 = still air); z = morph start (0..1); w = vertical scale
     sun: vec4<f32>,   // xyz = towards the sun now; w = share of the light that is ambient
     sun0: vec4<f32>,  // xyz = towards the sun in the photograph; w = 1 to relight
     misc: vec4<f32>,  // y = 1 when the target is not sRGB; z = tint by level; w = 1 when imagery is on
@@ -12,7 +12,7 @@ struct Globals {
     cam_u: vec4<f32>, // xyz = its up, scaled to the top of the view
     cam_f: vec4<f32>, // xyz = forward; w = eye to target, feet
     fog: vec4<f32>,   // x = 1 / (feet over which haze builds beyond the target), 0 = none
-    solid: vec4<f32>, // x = how much of the trees is let through: 0 in plan, 1 once the view is tilted; y = the clock moving water runs by, seconds (under 0: nothing animates)
+    solid: vec4<f32>, // x = how much of the trees is let through: 0 in plan, 1 once the view is tilted; y = the clock moving water runs by, seconds (under 0: nothing animates); z = the clock the wind blows by, seconds; w = how much of what grows close to the eye is drawn
     wear: vec4<f32>,  // x = what the ground wears (0 photograph, 1 relief, 2 slope, 3 aspect, 4 elevation); y = contour interval, feet (0 = none); zw = the elevations the colours run between
     cut: vec4<f32>,   // the ground cut open: the rectangle of it that is lowered, x0 y0 x1 y1 in the cut's own frame (`turn`)
     cut2: vec4<f32>,  // x = how far it is lowered, feet (y = 1), or the elevation it is lowered to (y = 2); y = 0: no cut; z = the depth the model under it reaches, feet
@@ -23,6 +23,7 @@ struct Globals {
     shades: vec4<f32>,  // x = how much of a hill's shadow is laid; y = how much of a tree's or a building's; z = how far apart a shadow's edge is read, in its map; w = the least depth that is a shadow and not the thing itself
     sun_proj: mat4x4<f32>, // the ground as the sun sees it: what a thing that stands casts through
     turn: vec4<f32>,  // the cut's own frame: xy = its x axis (a unit vector; 1, 0 when it lies with the grid), zw = the point its rectangle is counted from, relative to the pack origin
+    mir: vec4<f32>,   // where the map of what water mirrors lies (light.wgsl): xy = its corner relative to the pack origin; zw = 1 / its size in feet (0 = water mirrors the sky alone)
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -64,6 +65,17 @@ fn unshift(ndc: vec2<f32>) -> vec2<f32> {
 // a screen of dots for what fades in: a different one each time a view at rest is drawn, so that at rest it is a wash
 fn screen(frag: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(floor(frag), vec2<f32>(0.06711056, 0.00583715))) + G.jit.z * 0.618034);
+}
+
+// The wind at a place, as how far it leans what stands there (about 1 at a gust's middle): gusts that cross the ground
+// as waves some hundred feet long, and a flutter quicker than they are. Nothing in still air.
+fn breeze(xy: vec2<f32>) -> vec2<f32> {
+    if (G.hq.x <= 0.0) { return vec2<f32>(0.0); }
+    let t = G.solid.z;
+    let along = vec2<f32>(0.90, 0.44);   // off the lake, from the west
+    let gust = 0.55 + 0.30 * sin(dot(xy, along) * 0.034 - t * 1.15) + 0.15 * sin(dot(xy, vec2<f32>(0.031, -0.052)) - t * 0.63);
+    let quick = sin(dot(xy, vec2<f32>(0.71, 0.53)) + t * 4.3) * 0.16 + sin(dot(xy, vec2<f32>(-0.37, 0.94)) + t * 6.9) * 0.08;
+    return (along * (gust + quick) + vec2<f32>(-along.y, along.x) * quick * 0.8) * G.hq.x;
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {

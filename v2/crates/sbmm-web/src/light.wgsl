@@ -14,6 +14,7 @@
 @group(1) @binding(1) var L_s: sampler;
 @group(1) @binding(2) var K: texture_depth_2d;                // what stands, seen from the sun (1 = nearest it)
 @group(1) @binding(3) var K_s: sampler_comparison;
+@group(1) @binding(4) var M: texture_2d<f32>;                 // what water mirrors, feet over 1,700: r = the ground, g = the top of what stands on it
 
 // how the ground stands to the light: x = feet of shadow over it, y = the share of the sky it sees
 fn light_at(xy: vec2<f32>) -> vec2<f32> {

@@ -10,6 +10,7 @@ mod columns;
 mod layers;
 mod own;
 mod light;
+mod meadow;
 mod post;
 mod sheet;
 mod solids;
@@ -66,6 +67,7 @@ struct Globals {
     cast: [f32; 4],
     sun_proj: [f32; 16],
     turn: [f32; 4],
+    mir: [f32; 4],
 }
 
 /// The ground cut open: a rectangle of it lowered by a depth, or to an elevation.
@@ -93,6 +95,33 @@ struct Volume {
 /// worked out in the shader from the same heights that are drawn.
 const WEARS: [&str; 5] = ["photo", "relief", "slope", "aspect", "elevation"];
 
+/// The wind. It blows while the view is being moved about in and for a little after, and dies down: a view left alone
+/// comes to rest, is drawn to its last sample, and asks for nothing more.
+#[derive(Clone, Copy, Default)]
+struct Wind {
+    /// Whether it blows at all.
+    on: bool,
+    /// How hard now, 0 to 1.
+    force: f64,
+    /// When the view was last moved, ms.
+    stirred: f64,
+}
+
+impl Wind {
+    /// How long after the view was last moved it goes on blowing, and how long it takes to rise or die, ms.
+    const LINGERS: f64 = 9000.0;
+    const EASES: f64 = 1800.0;
+
+    /// A frame at `t`, `dt` ms after the last. `felt`: there is something in view near enough to be seen moving.
+    fn blow(&mut self, t: f64, dt: f64, moving: bool, felt: bool) {
+        if moving {
+            self.stirred = t;
+        }
+        let up = self.on && felt && t - self.stirred < Self::LINGERS;
+        self.force = (self.force + dt / Self::EASES * if up { 1.0 } else { -1.0 }).clamp(0.0, if self.on && felt { 1.0 } else { 0.0 });
+    }
+}
+
 /// Before any ground has arrived.
 struct NoGround;
 impl Surface for NoGround {
@@ -101,7 +130,7 @@ impl Surface for NoGround {
     }
 }
 
-/// What the shader is told about one ground (`Source` in terrain.wgsl).
+/// What the shader is told about one ground (`Source` in source.wgsl).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SourceUniform {
@@ -111,6 +140,7 @@ struct SourceUniform {
     pools: [f32; 16],
     pool: [f32; 4],
     cov: [f32; 4],
+    land: [f32; 4],
 }
 
 /// One streamed ground and its picture: the survey, or the country around it.
@@ -141,6 +171,11 @@ struct Source {
 struct World {
     origin: DVec3,
     sources: Vec<Source>,
+    /// Which body of still water each node is in or beside.
+    ponds: wgpu::Texture,
+    /// What the ground is (the land cover's kinds) and the rectangle it is known over, once it has come: it is asked for
+    /// when the eye is close enough for it to matter, to what grows there and to the ground's own grain.
+    land: (wgpu::Texture, Option<([f64; 4], [u32; 2])>),
     /// Where the survey has ground, for the country to tuck under.
     cover: wgpu::Texture,
     cover_at: Option<([f64; 2], [f64; 2])>,
@@ -154,6 +189,10 @@ struct World {
     /// The box that holds every surveyed node, world feet.
     extent: Option<[f64; 4]>,
 }
+
+/// The land cover's layer, and its grid in the pack.
+const COVER_LAYER: &str = "framework/cover";
+const COVER_CHUNK: &str = "r/cover";
 
 /// The level whose nodes make the coverage map: 16-ft cells, and in the boot bundle.
 const COVER_Z: i32 = 4;
@@ -270,6 +309,9 @@ pub struct Engine {
     forest: trees::Forest,
     /// The buildings.
     built: solids::Built,
+    /// Grass and stones close to the eye; and the wind that moves them and the trees.
+    meadow: meadow::Meadow,
+    wind: Wind,
     /// A section standing in the ground, when one does; and its trench: the cut
     /// beside it, with how long it runs and how far it reaches, feet. The trench
     /// is not the TEM's cut (`cut`): each is set and cleared by its own owner,
@@ -417,7 +459,7 @@ impl Engine {
         let mut post = post::Post::new(&device, &adapter, format);
         post.resize(&device, config.width, config.height, &reach);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("terrain.wgsl")).into()) });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("terrain"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("source.wgsl"), include_str!("terrain.wgsl")).into()) });
         let tex = |binding, sample_type, view_dimension, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -434,9 +476,9 @@ impl Engine {
                     count: None,
                 },
                 tex(1, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                tex(2, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::FRAGMENT),
+                tex(2, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-                tex(4, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
+                tex(4, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -445,6 +487,7 @@ impl Engine {
                 },
                 tex(6, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 tex(7, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
+                tex(8, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
             ],
         });
         // the model under the ground: a block of colour, in a group of its own so that one arriving re-binds nothing else
@@ -551,6 +594,7 @@ impl Engine {
         let layers = layers::Layers::new(&device, &queue, format);
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
+        let meadow = meadow::Meadow::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &layout, &light.layout);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
         let holes = columns::Holes::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &reach);
@@ -559,6 +603,8 @@ impl Engine {
             layers,
             forest,
             built,
+            meadow,
+            wind: Wind::default(),
             strip,
             trench: None,
             holes,
@@ -697,6 +743,10 @@ impl Engine {
             wgpu::Extent3d { width: map.w as u32, height: map.h as u32, depth_or_array_layers: 1 },
         );
 
+        // no land cover until it comes: one cell that is nothing
+        let land = meadow::grid(&self.device, "land cover", 1, 1, wgpu::TextureFormat::R8Uint);
+        meadow::write(&self.queue, &land, &[0], 1, 1, 1);
+
         let mut sources = Vec::new();
         for (heights_name, images_name, around, hl, il, pin) in [("h", "ortho", false, HEIGHT_LAYERS, IMAGE_LAYERS, PIN_Z), ("w", "world", true, AROUND_HEIGHT_LAYERS, AROUND_IMAGE_LAYERS, AROUND_PIN_Z)] {
             let (Some(hi), Some(ii)) = (TileIndex::from_manifest(&m, heights_name), TileIndex::from_manifest(&m, images_name)) else {
@@ -706,7 +756,7 @@ impl Engine {
                 return Err(JsValue::from_str("the pack has no survey layers"));
             };
             let water = m.layers[heights_name].water.unwrap_or(-1.0e9);
-            sources.push(self.make_source(heights_name, images_name, around, water, hi, ii, hl, il, pin, &cover, &ponds));
+            sources.push(self.make_source(heights_name, images_name, around, water, hi, ii, hl, il, pin, &cover, &ponds, &land));
         }
 
         // open on the whole survey, in plan; the camera may go as far as the ground does
@@ -724,12 +774,12 @@ impl Engine {
             self.rig.bounds = [o[0], o[1], o[0] + n(|t| t.x) * side, o[1] + n(|t| t.y) * side];
         }
         self.dirty = true;
-        self.world = Some(World { origin, sources, cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
+        self.world = Some(World { origin, sources, ponds, land: (land, None), cover, cover_at: None, pools, cover_map: None, names, wanted: Vec::new(), extent: m.extent });
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make_source(&self, heights_name: &str, images_name: &str, around: bool, water: f32, hi: TileIndex, ii: TileIndex, height_layers: u32, image_layers: u32, pin: i32, cover: &wgpu::Texture, ponds: &wgpu::Texture) -> Source {
+    fn make_source(&self, heights_name: &str, images_name: &str, around: bool, water: f32, hi: TileIndex, ii: TileIndex, height_layers: u32, image_layers: u32, pin: i32, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: &wgpu::Texture) -> Source {
         let array = |label, format, side, layers, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -771,21 +821,7 @@ impl Engine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let view = |t: &wgpu::Texture, d| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d), ..Default::default() });
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("terrain"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view(&heights, wgpu::TextureViewDimension::D2Array)) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(&images, wgpu::TextureViewDimension::D2Array)) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view(&table, wgpu::TextureViewDimension::D2)) },
-                wgpu::BindGroupEntry { binding: 5, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view(cover, wgpu::TextureViewDimension::D2)) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&view(ponds, wgpu::TextureViewDimension::D2)) },
-            ],
-        });
+        let bind = self.bind_source(&heights, &images, &table, &uniform, cover, ponds, land);
         let instance_cap = 1024u64;
         let instances = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("patches"),
@@ -813,6 +849,42 @@ impl Engine {
         }
     }
 
+    /// One ground's bindings (`source.wgsl`).
+    #[allow(clippy::too_many_arguments)]
+    fn bind_source(&self, heights: &wgpu::Texture, images: &wgpu::Texture, table: &wgpu::Texture, uniform: &wgpu::Buffer, cover: &wgpu::Texture, ponds: &wgpu::Texture, land: &wgpu::Texture) -> wgpu::BindGroup {
+        let view = |t: &wgpu::Texture, d| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d), ..Default::default() });
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view(heights, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(images, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view(table, wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 5, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&view(cover, wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&view(ponds, wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&view(land, wgpu::TextureViewDimension::D2)) },
+            ],
+        })
+    }
+
+    /// The land cover has come: a kind a cell, the north row first, over `rect` (world feet).
+    fn put_land(&mut self, rect: [f64; 4], size: [u32; 2], steps: &[u8]) {
+        let most = self.device.limits().max_texture_dimension_2d;
+        let Some(mut w) = self.world.take() else { return };
+        if size[0] <= most && size[1] <= most && steps.len() == (size[0] * size[1]) as usize {
+            let t = meadow::grid(&self.device, "land cover", size[0], size[1], wgpu::TextureFormat::R8Uint);
+            meadow::write(&self.queue, &t, steps, size[0], size[1], 1);
+            w.land = (t, Some((rect, size)));
+            for s in w.sources.iter_mut() {
+                s.bind = self.bind_source(&s.heights, &s.images, &s.table, &s.uniform, &w.cover, &w.ponds, &w.land.0);
+            }
+        }
+        self.world = Some(w);
+    }
+
     /// A height chunk of layer `name` has arrived. False when there is no room for it this frame.
     pub fn put_height(&mut self, name: &str, bytes: &[u8]) -> Result<bool, JsValue> {
         let Some(s) = self.world.as_mut().and_then(|w| w.sources.iter_mut().find(|s| s.heights_name == name)) else { return Ok(false) };
@@ -837,6 +909,9 @@ impl Engine {
         let span = sbmm_core::pack::TILE as f64 * (2.0f64).powi(t.z);
         let o = s.ground.index.origin;
         let apron = span / 64.0;
+        if !s.around {
+            self.meadow.ground_changed([o[0] + t.x as f64 * span, o[1] + t.y as f64 * span, o[0] + (t.x + 1) as f64 * span, o[1] + (t.y + 1) as f64 * span]);
+        }
         self.layers.ground_changed([o[0] + t.x as f64 * span - apron, o[1] + t.y as f64 * span - apron, o[0] + (t.x + 1) as f64 * span + apron, o[1] + (t.y + 1) as f64 * span + apron]);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &s.heights, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
@@ -897,6 +972,18 @@ impl Engine {
         if self.layers.columns().is_some_and(|c| c.0 == key) {
             self.holes.put(&self.device, bytes).map_err(js_err)?;
             return Ok(true);
+        }
+        if key == COVER_CHUNK && w.land.1.is_none() {
+            // (what grows close to the eye goes by the land cover; its layer, if that is on, takes the same grid)
+            if let Some(v) = self.layers.find(COVER_LAYER).and_then(|i| self.layers.list[i].decl.values.clone()) {
+                let (size, steps) = sbmm_core::catalog::Values::decode(bytes).map_err(js_err)?;
+                if size == v.size {
+                    self.put_land(v.rect, size, &steps);
+                }
+            }
+            if !self.layers.wanted().any(|k| k == key) {
+                return Ok(true);
+            }
         }
         if key.starts_with("r/") {
             return self.layers.put_values(&self.device, &self.queue, &self.globals, &self.reach, key, bytes).map_err(js_err);
@@ -1675,6 +1762,19 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// Whether grass, weeds and stones are drawn on the ground close to the eye, and whether the wind blows. Both are
+    /// for the look of the place: neither is surveyed, and neither is in a plan view.
+    pub fn set_life(&mut self, grass: bool, wind: bool) {
+        self.meadow.on = grass;
+        self.wind.on = wind;
+        self.dirty = true;
+    }
+
+    /// Whether the wind is moving something on the view: the page then asks for frames at the animation's pace.
+    pub fn breezing(&self) -> bool {
+        self.wind.force > 0.0
+    }
+
     /// Whether trees and buildings cast shadows once the sun is moved.
     pub fn set_shadows(&mut self, on: bool) {
         self.light.things_cast = on;
@@ -1682,9 +1782,10 @@ impl Engine {
     }
 
     /// How the last frame was drawn, JSON: `{"still": times the view at rest has been drawn, "stills": of how
-    /// many, "part": of the view's pixels each way, "shadows": whether any are laid, "ms": a moving frame's time}`.
+    /// many, "part": of the view's pixels each way, "shadows": whether any are laid, "ms": a moving frame's time,
+    /// "grown": the cells of ground close to the eye asked for grass or a stone, "wind": how hard it blows, 0 to 1}`.
     pub fn quality(&self) -> String {
-        serde_json::json!({ "still": self.still, "stills": self.stills, "part": self.part, "shadows": self.relit(), "ms": self.pace.ms }).to_string()
+        serde_json::json!({ "still": self.still, "stills": self.stills, "part": self.part, "shadows": self.relit(), "ms": self.pace.ms, "grown": self.meadow.drawn, "wind": self.wind.force }).to_string()
     }
 
     /// Draw the view as it stands to the last sample of it, now: for a picture that is read in the same breath.
@@ -1766,7 +1867,13 @@ impl Engine {
         self.face_trench();
         self.stats[10] = moving as u32 as f64;
         self.stats[11] = 0.0;
-        let flowing = self.flowing();
+        // how far the eye is over the ground under it, and how much of what grows close to it is drawn: on the
+        // photograph, tilted, near enough, and never over contours (which are read off the ground itself)
+        let eye = self.rig.cam.eye();
+        let up = self.world.as_ref().and_then(|w| Scaled(&w.sources[0].ground, self.cfg.z_scale).height(eye.x, eye.y)).map_or(f64::MAX, |h| eye.z - h);
+        let life = if self.meadow.on && self.wear == 0 && self.imagery && !self.contours && up < sbmm_core::meadow::REACH { self.tree_fade() } else { 0.0 };
+        self.wind.blow(t_ms, dt * 1000.0, moving, life > 0.0 || (self.tree_fade() > 0.0 && self.rig.cam.range < 2500.0 && self.forest.shown() > 0));
+        let flowing = self.flowing() || self.breezing();
         self.stats[20] = 0.0;
         // a view that nothing has changed is drawn again only until it has been drawn enough times
         let same = !moving && !self.dirty && !flowing;
@@ -1789,6 +1896,15 @@ impl Engine {
         if openness {
             self.light_ground();
         }
+        // what water mirrors, once there is water seen across: the ground's coarse nodes are always in memory
+        if self.aniso > 1.5 && self.tree_fade() > 0.0 {
+            let trees = self.forest.list().filter(|_| self.layers.trees().is_some_and(|t| t.2)).unwrap_or(&[]);
+            if !self.light.mirrored(trees.len()) {
+                if let Some(r) = self.world.as_ref().and_then(|w| w.sources[0].ground.relief(COVER_Z)) {
+                    self.light.put_mirror(&self.device, &self.queue, &r, trees);
+                }
+            }
+        }
         // the piece of ground what stands on it casts over: as much of it as is in view, about its middle
         let fade = self.tree_fade();
         let standing = relit && self.light.things_cast && fade > 0.0;
@@ -1801,7 +1917,7 @@ impl Engine {
         let g = Globals {
             view_proj: shifted.to_cols_array(),
             eye: [view.eye_rel.x, view.eye_rel.y, view.eye_rel.z, 0.0],
-            hq: [0.0, 0.02, self.cfg.morph_start, self.cfg.z_scale],
+            hq: [(self.wind.force * self.wind.force * (3.0 - 2.0 * self.wind.force)) as f32, 0.02, self.cfg.morph_start, self.cfg.z_scale],
             sun: [self.sun.x, self.sun.y, self.sun.z, 0.38],
             sun0: [self.sun0.x, self.sun0.y, self.sun0.z, 1.0],
             misc: [self.scale as f32 * self.part, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
@@ -1810,7 +1926,7 @@ impl Engine {
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
             fog: [1.0 / 70_000.0, view.near as f32, w, h],
-            solid: [self.tree_fade(), if flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, 0.0, 0.0],
+            solid: [self.tree_fade(), if self.flow && flowing { (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32 } else { -1.0 }, (t_ms / 1000.0).rem_euclid(layers::FLOW_WRAP_S) as f32, life],
             wear: [self.wear as f32, if self.contours { self.interval() as f32 } else { 0.0 }, self.elev_range()[0], self.elev_range()[1]],
             cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
             cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
@@ -1821,6 +1937,8 @@ impl Engine {
             cast: [if relit { 1.0 } else { 0.0 }, if standing { fade } else { 0.0 }, 1.0 / 2048.0, fit.foot() * 1.2],
             sun_proj: fit.proj().to_cols_array(),
             turn: shown.map_or([1.0, 0.0, 0.0, 0.0], |c| [c.axis[0] as f32, c.axis[1] as f32, (c.pivot[0] - origin.x) as f32, (c.pivot[1] - origin.y) as f32]),
+            // (a renderer in software has no time to walk a ray at every pixel of a lake)
+            mir: if self.aniso > 1.5 && self.imagery { self.light.mirror_place([origin.x, origin.y]) } else { [0.0; 4] },
         };
 
         let stride = std::mem::size_of::<Patch>() as u64;
@@ -1895,6 +2013,10 @@ impl Engine {
                     pools: w.pools.0,
                     pool: if s.around { [0.0; 4] } else { w.pools.1 },
                     cov,
+                    land: w.land.1.filter(|_| !s.around).map_or([0.0; 4], |(r, n)| {
+                        let a = rel([r[0], r[3]]);
+                        [a[0], a[1], (n[0] as f64 / (r[2] - r[0])) as f32, (n[1] as f64 / (r[3] - r[1])) as f32]
+                    }),
                 };
                 self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -1934,6 +2056,12 @@ impl Engine {
             if let Some((_, key, true)) = self.layers.solids().filter(|_| self.built.count().is_none()) {
                 if let Some(file) = w.names.get(key) {
                     w.wanted.push(format!("{key} {file}"));
+                }
+            }
+            // the land cover, once the eye is close enough to the ground for something to grow there
+            if w.land.1.is_none() && self.wear == 0 && (life > 0.0 || (self.aniso > 1.5 && self.rig.cam.range < 1500.0 && self.rig.cam.elevation < 1.4)) {
+                if let Some(file) = w.names.get(COVER_CHUNK) {
+                    w.wanted.push(format!("{COVER_CHUNK} {file}"));
                 }
             }
             // the trees' table, once their layer is on
@@ -1987,6 +2115,8 @@ impl Engine {
             let (stood, faces) = self.forest.prepare(&view, self.cfg.z_scale, shown);
             self.built.shown = fade > 0.0 && self.layers.solids().is_some_and(|t| t.2);
             self.stats[16] = stood as f64;
+            let ground = &w.sources[0].ground;
+            self.meadow.prepare(&self.queue, &view, self.cfg.z_scale, if life > 0.0 && w.land.1.is_some() { up } else { f64::MAX }, |x, y| ground.height_at(x, y));
             self.stats[17] = faces as f64;
             // the holes' columns: those of the layers that are on; what the ground hides of them is drawn
             // over it once the view is tilted (straight down, a hole is a dot under its own symbol)
@@ -2079,6 +2209,9 @@ impl Engine {
                 }
             }
             // what stands on the ground, against the ground's own depth
+            if let Some(w) = self.world.as_ref() {
+                self.meadow.draw(&mut pass, &w.sources[0].bind);
+            }
             self.forest.draw(&mut pass);
             self.built.draw(&mut pass);
             self.cap.sheet.draw(&mut pass);
