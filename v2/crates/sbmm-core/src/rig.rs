@@ -527,8 +527,11 @@ impl Rig {
         }
         if dur <= 0.0 {
             if low {
-                (self.walker, self.passage, self.seated) = (None, None, false);
+                (self.walker, self.passage) = (None, None);
             }
+            // put there and not flown: its ground is found at once. Settling onto it from the height of the place that was
+            // left, the eye would be under this one's hills for a moment, and be tipped up over them for good
+            self.seated = false;
             self.cam = to;
             self.cam.azimuth = wrap(self.cam.azimuth);
             return;
@@ -1009,6 +1012,24 @@ mod tests {
             }
         }
         assert!((r.cam.target.z - Hills.height(6000.0, 3000.0).unwrap()).abs() < 1e-9, "and the target ends on the ground");
+    }
+
+    #[test]
+    fn a_view_put_somewhere_higher_looks_from_where_it_was_asked_to() {
+        // a plain with a table land 400 ft over it
+        struct Step;
+        impl Surface for Step {
+            fn height(&self, x: f64, _: f64) -> Option<f64> {
+                Some(if x > 5000.0 { 1800.0 } else { 1400.0 })
+            }
+        }
+        let mut r = rig(0.6, &Step);
+        r.fly_to(Pose { target: Some(DVec3::new(3000.0, 3000.0, 0.0)), elevation: Some(FRAC_PI_2), ..Default::default() }, Some(0.0));
+        settle(&mut r, &Step);
+        r.fly_to(Pose { target: Some(DVec3::new(8000.0, 3000.0, 0.0)), azimuth: Some(1.0), elevation: Some(0.25), range: Some(240.0) }, Some(0.0));
+        settle(&mut r, &Step);
+        assert!((r.cam.elevation - 0.25).abs() < 1e-9, "tipped up to {} rad", r.cam.elevation);
+        assert!((r.cam.target.z - 1800.0).abs() < 1e-6);
     }
 
     #[test]

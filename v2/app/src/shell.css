@@ -567,9 +567,23 @@ body.touch #mode em { display: none; }
   #card, #card:is(.haslog, .hasgw) { left: 0; right: 0; top: auto; bottom: var(--tabs); width: auto; max-height: min(58%, 560px); border-width: 1px 0 0; border-radius: 16px 16px 0 0; z-index: 6; }
   :is(#section, #xsec, #table, #storm, #piper) { left: 0; bottom: var(--tabs); max-height: 58%; z-index: 7; border-radius: 16px 16px 0 0; }
   :is(#logsheet, #sheet), #sheet.wide { left: 0; right: 0; top: 0; bottom: 0; width: auto; z-index: 8; border: 0; border-radius: 0; }
-  #keys { left: 0; right: 0; top: auto; bottom: var(--tabs); width: auto; max-height: 70%; border-radius: 16px 16px 0 0; }
+  #keys { left: 0; right: 0; top: auto; bottom: var(--tabs); width: auto; max-height: min(70%, 100% - var(--tabs) - 236px); border-radius: 16px 16px 0 0; }
   #done { left: var(--g); right: var(--g); bottom: calc(var(--tabs) + 8px); transform: none; }
   #done .go { margin-left: auto; min-width: 96px; }
   body.sketching #tools { visibility: hidden; }
   #palette { padding: 8px; }
 }
+
+/* a swatch in a dark colour is still a shape on a dark panel */
+:is(#layers .sw, #legend .sw) svg { filter: drop-shadow(0 0 0.7px rgb(255 255 255 / 0.55)); }
+
+/* the tools where they are wider than the glass (touch.ts says so): the row slides under a finger, undo and redo stay at
+   its end, and what has slid past either end fades: there is more */
+body.touch #tools[data-scroll] { padding-right: 0; }
+body.touch #tools[data-scroll] :is(#undo, #redo) { position: sticky; z-index: 1; background: var(--ink); border-radius: 0; opacity: 1; }
+body.touch #tools :is(#undo, #redo):disabled svg { opacity: 0.35; }
+body.touch #tools[data-scroll] #redo { right: 0; border-radius: 0 9px 9px 0; box-shadow: -2px 0 0 var(--ink); }
+body.touch #tools[data-scroll] #undo { right: 43px; box-shadow: -1px 0 0 var(--line-2); }
+body.touch #tools[data-scroll] #undo::before { content: ""; position: absolute; right: calc(100% + 1px); top: 0; bottom: 0; width: 18px; background: linear-gradient(to right, transparent, var(--ink)); pointer-events: none; }
+body.touch #tools[data-scroll]::before { content: ""; position: sticky; left: -4px; z-index: 1; flex: none; align-self: stretch; width: 18px; margin: -4px -20px -4px -4px; background: linear-gradient(to right, var(--ink), transparent); pointer-events: none; opacity: 0; transition: opacity 0.12s; }
+body.touch #tools[data-scroll][data-more]::before { opacity: 1; }

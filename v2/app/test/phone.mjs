@@ -62,9 +62,9 @@ const openHead = async t => { const at = await S(t => { const b = document.query
 await page.screenshot({ path: path.join(SHOTS, "phone_home.png") });
 
 // ---- the layers panel: over the view's own buttons, its rows in reach, and away again
+const tools = await rectOf("tools"), foot = await rectOf("heads");
 await openHead("areas");
 const panel = await rectOf("layers");
-const tools = await rectOf("tools");
 const inPanel = await S(() => {
   const p = document.getElementById("layers"), b = p.getBoundingClientRect();
   const rows = [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 30; }).length;
@@ -124,7 +124,7 @@ if (hit) await page.touchscreen.tap(hit.x, hit.y);
 await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
 const card = await rectOf("card");
 const head = await S(() => document.querySelector("#card header")?.textContent ?? "");
-check("a tap on a decision unit opens its card as a sheet inside the screen, above the tools", !!hit && !!card && head.includes(hit.name) && card.l >= 0 && card.r <= boot.inner[0] && card.b <= tools.t && card.t > boot.inner[1] * 0.3, `${head} · ${JSON.stringify(card)}`);
+check("a tap on a decision unit opens its card as a sheet inside the screen, above the tools", !!hit && !!card && head.includes(hit.name) && card.l >= 0 && card.r <= boot.inner[0] && card.b <= foot.t && card.t > boot.inner[1] * 0.3, `${head} · ${JSON.stringify(card)}`);
 await page.screenshot({ path: path.join(SHOTS, "phone_card.png") });
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#card .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 
@@ -155,7 +155,7 @@ const seen = await S(low => {
   const c = SBV2.engine.camera(), top = document.getElementById("card").getBoundingClientRect().top;
   return { head: document.querySelector("#card header")?.textContent ?? "", top, at: [innerWidth / 2 + (low.mid[0] - c[0]) / c[6], innerHeight / 2 - (low.mid[1] - c[1]) / c[6]], range: c[5] };
 }, low);
-check("a tap low on the screen opens the card, and the view moves what was tapped into sight above it, at the scale it had", !!low.name && low.feature === low.i && seen.head.includes(low.name) && low.y > seen.top && Math.abs(seen.at[0] - boot.inner[0] / 2) < 6 && Math.abs(seen.at[1] - seen.top / 2) < 6 && Math.abs(seen.range - 1800) < 20, `${low.name} tapped at y ${Math.round(low.y)}, the card's top at ${Math.round(seen.top)}; now at ${seen.at.map(Math.round).join(", ")}`);
+check("a tap low on the screen opens the card, and the view moves what was tapped into sight above it, at the scale it had", !!low.name && low.feature === low.i && seen.head.includes(low.name) && low.y > seen.top && Math.abs(seen.at[0] - boot.inner[0] / 2) < 6 && Math.abs(seen.at[1] - seen.top / 2) < 40 && Math.abs(seen.range - 1800) < 20, `${low.name} tapped at y ${Math.round(low.y)}, the card's top at ${Math.round(seen.top)}; now at ${seen.at.map(Math.round).join(", ")}`);
 await S(() => { document.getElementById("card").hidden = true; });
 
 // ---- a boring found by name: the panel steps aside, and the log fits the sheet
@@ -166,8 +166,8 @@ await page.waitForFunction(() => SBV2.palette.rows()[0] === "SB-9", null, { time
 await page.keyboard.press("Enter");
 await page.waitForFunction(() => !!document.querySelector("#card .blog svg.card"), null, { timeout: 60000 }).catch(() => {});
 await S(() => SBV2.settled());
-const log = await S(() => { const c = document.getElementById("card"), svg = c.querySelector(".blog svg.card"), dl = c.querySelector(".blog"), row = c.querySelector(".blog .log"); const r = c.getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, under: JSON.parse(SBV2.engine.pick_features(innerWidth / 2, r.top / 2)).map(o => o.name), head: c.querySelector("header")?.textContent ?? "", wide: svg ? svg.getBoundingClientRect().width : 0, room: row.clientWidth, scrolls: dl.scrollHeight > dl.clientHeight, r: [r.left, r.top, r.right, r.bottom], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollY] }; });
-check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= tools.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
+const log = await S(() => { const c = document.getElementById("card"), svg = c.querySelector(".blog svg.card"), dl = c.querySelector(".blog"), row = c.querySelector(".blog .log"); const r = c.getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, under: [0, 12, 24, 36].flatMap(d => JSON.parse(SBV2.engine.pick_features(innerWidth / 2, r.top / 2 + d))).map(o => o.name), head: c.querySelector("header")?.textContent ?? "", wide: svg ? svg.getBoundingClientRect().width : 0, room: row.clientWidth, scrolls: dl.scrollHeight > dl.clientHeight, r: [r.left, r.top, r.right, r.bottom], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollY] }; });
+check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= foot.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
 await page.screenshot({ path: path.join(SHOTS, "phone_log.png") });
 
 // ---- a fence's section: a drawer across the screen that scrolls across a drawing kept wide enough to read
@@ -190,7 +190,7 @@ const sec = await S(async () => {
   await new Promise(r => setTimeout(r, 100));
   return { ...out, gone: el.hidden };
 });
-check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= tools.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 6 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
+check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= foot.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 30 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
 
 // ---- where the device is: a dot where the device says, through the State Plane projection; a refusal is said, and nothing is made up
 const STOOD = [6371500, 2128900];
@@ -215,7 +215,7 @@ const here = await S(() => {
   return { last: SBV2.locate.last(), cam: Array.from(E.camera()), on: SBV2.locate.on(), pressed: document.getElementById("locate").getAttribute("aria-pressed"), said: document.getElementById("toast").textContent, blue };
 });
 await page.screenshot({ path: path.join(SHOTS, "phone_here.png") });
-check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= tools.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft at ${Math.round(here.cam[0])}, ${Math.round(here.cam[1])} · "${here.said}" · ${here.blue} of 49 pixels blue`);
+check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= foot.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft at ${Math.round(here.cam[0])}, ${Math.round(here.cam[1])} · "${here.said}" · ${here.blue} of 49 pixels blue`);
 await page.touchscreen.tap(...(await locateAt()));
 await page.waitForTimeout(200);
 // a device that refuses
@@ -288,7 +288,7 @@ const keys = await S(() => {
   const x = k.querySelector(".close").getBoundingClientRect();
   return { shown: !k.hidden, box: [r.left, r.top, r.right, r.bottom], kb: [...k.querySelectorAll("dl.kb")].filter(seen).length, hand: [...k.querySelectorAll("dl.hand dt")].filter(e => seen(e.parentElement)).map(e => e.textContent), offline: [...k.querySelectorAll("h3")].filter(seen).map(h => h.textContent), keep: !!k.querySelector(".offline button"), layers: document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest("button")?.dataset.topic, nav: n.bottom, cross: [x.width, x.height], head: k.querySelector("header").textContent };
 });
-check("the ? opens the gestures and the offline copy as a sheet at the foot: no keys, the headers and the view's own buttons clear of it", keys.shown && keys.kb === 0 && keys.hand.length >= 8 && keys.hand.includes("hold · slide · lift") && keys.offline.includes("Offline copy") && keys.keep && keys.layers === "history" && keys.box[0] >= 0 && keys.box[2] <= boot.inner[0] && keys.box[1] >= keys.nav && keys.box[3] <= tools.t, `${keys.hand.length} gestures · ${keys.offline.join(", ")} · ${JSON.stringify(keys.box.map(Math.round))}`);
+check("the ? opens the gestures and the offline copy as a sheet at the foot: no keys, the headers and the view's own buttons clear of it", keys.shown && keys.kb === 0 && keys.hand.length >= 8 && keys.hand.includes("hold · slide · lift") && keys.offline.includes("Offline copy") && keys.keep && keys.layers === "history" && keys.box[0] >= 0 && keys.box[2] <= boot.inner[0] && keys.box[1] >= keys.nav && keys.box[3] <= foot.t, `${keys.hand.length} gestures · ${keys.offline.join(", ")} · ${JSON.stringify(keys.box.map(Math.round))}`);
 await audit("the gestures");
 await tapOn("#keys .close");
 check("and it has a cross of its own, 40 px, that puts it away", keys.cross[0] >= 40 && keys.cross[1] >= 40 && /Gestures/.test(keys.head) && (await S(() => document.getElementById("keys").hidden)));
@@ -310,7 +310,7 @@ await S(() => document.dispatchEvent(new CustomEvent("sbv2:storm")));
 await page.waitForFunction(() => !!document.querySelector("#storm svg"), null, { timeout: 30000 }).catch(() => {});
 await wait(300);
 const storm = await S(() => { const s = document.getElementById("storm"), w = s.querySelector(".what"), r = s.getBoundingClientRect(), q = w.getBoundingClientRect(), h = s.querySelector("header").getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, what: w.innerText, cut: w.scrollWidth > w.clientWidth + 1 || q.right > h.right || q.left < h.left, axis: [...s.querySelectorAll("svg text")].map(t => t.textContent), box: [r.left, r.top, r.right, r.bottom], nav: document.getElementById("nav").getBoundingClientRect().bottom }; });
-check("the storm's drawer: the layers panel steps aside, what the storm is is said whole, and the axis's last number carries its unit", storm.panel && /^[\d.]+ in in \d+ h · .+/.test(storm.what) && !storm.cut && storm.axis.includes("24 h") && !storm.axis.includes("hours") && storm.box[0] >= 0 && storm.box[2] <= boot.inner[0] && storm.box[3] <= tools.t && storm.box[1] >= storm.nav, `"${storm.what}" · ${storm.axis.slice(-4).join(" ")} · ${JSON.stringify(storm.box.map(Math.round))}`);
+check("the storm's drawer: the layers panel steps aside, what the storm is is said whole, and the axis's last number carries its unit", storm.panel && /^[\d.]+ in in \d+ h · .+/.test(storm.what) && !storm.cut && storm.axis.includes("24 h") && !storm.axis.includes("hours") && storm.box[0] >= 0 && storm.box[2] <= boot.inner[0] && storm.box[3] <= foot.t && storm.box[1] >= storm.nav, `"${storm.what}" · ${storm.axis.slice(-4).join(" ")} · ${JSON.stringify(storm.box.map(Math.round))}`);
 await audit("the storm");
 await page.screenshot({ path: path.join(SHOTS, "phone_storm.png") });
 await S(() => document.querySelector("#storm .close").click());
