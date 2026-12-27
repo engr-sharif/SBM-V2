@@ -8,7 +8,7 @@ import zlib from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decodePNG } from "../../../test/lib/png.mjs";
-import { inflate, relief } from "../src/login.scene.ts";
+import { LANDING, inflate, relief } from "../src/login.scene.ts";
 import { BODY, HEAD } from "../src/login.relief.ts";
 
 let fails = 0;
@@ -45,5 +45,9 @@ check(world.what[at(world, 6366000, 2127500)] >> 1 === 1 && Math.abs(world.z[at(
 let top = 0, where = 0;
 for (let i = 0; i < world.z.length; i++) if (world.z[i] > top) { const y = world.head.y0 + Math.floor(i / world.head.w) * world.head.cell; if (y > 2108000 && y < 2125000) { top = world.z[i]; where = world.head.x0 + (i % world.head.w) * world.head.cell; } }
 check(top > 2700 && where < 6352000, "Mount Konocti stands across it", `${Math.round(top + HEAD.lake)} ft, ${Math.round((6372800 - where) / 5280 * 10) / 10} mi west`);
+// the scene comes down exactly where the app is waiting: two files, one place
+const close = /CLOSE: Pose = \{ x: (\d+), y: (\d+), az: (\d+), el: (\d+), range: (\d+) \}/.exec(fs.readFileSync(new URL("../src/views.ts", import.meta.url), "utf8"))?.slice(1).map(Number);
+check(close?.join() === [LANDING.x, LANDING.y, LANDING.az, LANDING.el, LANDING.range].join(), "the way down ends where the app's first view waits", close?.join(", "));
+
 console.log(fails ? `${fails} FAILED` : "all passed");
 process.exit(fails ? 1 : 0);

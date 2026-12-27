@@ -55,8 +55,8 @@ export type Views = {
   tours: Tours;
 };
 
-/** Where a first visit begins, and where it comes down from. */
-const ARRIVAL: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 3900 }, ABOVE: Pose = { x: 6371950, y: 2128200, az: 246, el: 34, range: 8200 };
+/** Where a first visit draws back to, and where it waits: where the login's scene comes down. */
+const ARRIVAL: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 3900 }, CLOSE: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 2400 };
 
 /** Whose a picture is, in its corner: `k` is its pixels to one of the page's. */
 export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: number): void {
@@ -111,7 +111,9 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     kick();
   };
   let above = first;
-  if (first) { const p = over(ABOVE); engine.fly(p.x, p.y, p.az, p.el, p.range, 0); }
+  // (the panel is no part of it: the gate's own scene comes down to exactly here — login.scene.ts LANDING, which a check
+  // holds it to — so what fades in under the last of its points is the same hills in the same place)
+  if (first) engine.fly(CLOSE.x, CLOSE.y, CLOSE.az, CLOSE.el, CLOSE.range, 0);
   /** The view as the store was last brought up to date with (as it is written: a record's own rounding is all that counts as the same view). */
   let last = JSON.stringify(record(seen()));
   let timer = 0;

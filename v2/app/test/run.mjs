@@ -79,14 +79,14 @@ for (const mode of modes) {
     const g = await cold.evaluate(() => ({ up: !document.getElementById("gate").hidden, locked: SBV2.gate.locked, note: document.querySelector("#gate .note").textContent, typed: document.querySelector("#gate input").value.length, cam: Array.from(SBV2.engine.camera()), saved: localStorage.getItem("sbmm.gate.v1") }));
     check(mode, "the gate is up on a browser that has not been unlocked, and a wrong password is refused", g.up && g.locked && /not the password/i.test(g.note) && g.saved === null, g.note);
     check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
-    // unlocked, the first view comes down over the mine; where it waits above is not remembered as a view
+    // unlocked, the first view draws back over the mine; where it waits is not remembered as a view
     await cold.evaluate(h => { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); }, GATE_HASH);
     const above = await cold.evaluate(() => localStorage.getItem("sbv2.view.v1"));
     await cold.reload();
     await cold.waitForFunction("globalThis.SBV2 !== undefined && !SBV2.gate.locked", null, { timeout: 180000 });
     await cold.waitForFunction(() => { const c = SBV2.engine.camera(); return Math.abs(c[4] - 15) < 0.2 && Math.abs(c[5] - 3900) < 25; }, null, { timeout: 60000 }).catch(() => {});
     const land = await cold.evaluate(() => { const c = Array.from(SBV2.engine.camera()), p = document.getElementById("layers"), mid = (p.offsetWidth + SBV2.canvas.clientWidth) / 2, s = SBV2.engine.screen_of(6371950, 2128200, SBV2.engine.ground_at(6371950, 2128200)); return { az: c[3], el: c[4], range: c[5], off: Math.abs(s[0] - mid), start: SBV2.shell.topic }; });
-    check(mode, "a first visit waits high over the site while the gate is up, and comes down over the mine, looking to the lake and Mount Konocti, as it opens, the mine in the middle of what the panel leaves", before[4] > 30 && before[5] > 8000 && above === null && Math.abs(land.az - 246) < 0.2 && Math.abs(land.el - 15) < 0.2 && Math.abs(land.range - 3900) < 25 && land.off < 40 && land.start === "start", JSON.stringify({ from: before.slice(3, 6).map(Math.round), land }));
+    check(mode, "a first visit waits where the login's scene comes down, over the mine, and draws back as it opens, looking to the lake and Mount Konocti, the mine in the middle of what the panel leaves", Math.abs(before[0] - 6371950) < 5 && Math.abs(before[1] - 2128200) < 5 && Math.abs(before[4] - 15) < 0.2 && Math.abs(before[5] - 2400) < 5 && above === null && Math.abs(land.az - 246) < 0.2 && Math.abs(land.el - 15) < 0.2 && Math.abs(land.range - 3900) < 25 && land.off < 40 && land.start === "start", JSON.stringify({ from: before.slice(3, 6).map(Math.round), land }));
     await cold.close();
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

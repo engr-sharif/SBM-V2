@@ -361,7 +361,8 @@ async function start(): Promise<void> {
 
   g.status("Ready");
   // a first visit comes down to the site as the gate opens
-  void g.unlocked.then(() => views.arrive());
+  // (held for the moment the login's last points fade over it: one picture turning into the other, then the way back)
+  void g.unlocked.then(() => setTimeout(() => views.arrive(), 450));
 
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
