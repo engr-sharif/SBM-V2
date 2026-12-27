@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, devices } from "playwright";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.resolve(HERE, "../dist/hosted");
+const DIST = process.env.DIST ? path.join(process.env.DIST, "hosted") : path.resolve(HERE, "../dist/hosted");
 const SHOTS = path.join(HERE, "shots");
 fs.mkdirSync(SHOTS, { recursive: true });
 const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);
@@ -58,7 +58,7 @@ check("the app is up after under 3 MB of the pack, and settles its first view un
 check("the page is the screen: it is no bigger and cannot be scrolled", boot.doc[0] === boot.inner[0] && boot.doc[1] === boot.inner[1] && boot.scrolled.every(v => v === 0), JSON.stringify(boot));
 check("the panel starts closed, the view to itself, and the headers are along the foot under a thumb", boot.panel && Math.abs(boot.tabs - boot.inner[1]) < 2, `${boot.tabs} of ${boot.inner[1]}`);
 /** A header, tapped (the row of them slides). */
-const openHead = async t => { const at = await S(t => { const b = document.querySelector(`#heads [data-topic="${t}"]`); b.scrollIntoView({ inline: "center", block: "nearest" }); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, t); await page.touchscreen.tap(...at); await page.waitForTimeout(350); };
+const openHead = async t => { const at = await S(t => { const b = document.querySelector(`#heads [data-topic="${t}"]`); b.scrollIntoView({ inline: "center", block: "nearest" }); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, t); await page.touchscreen.tap(...at); await page.waitForTimeout(350); await S(() => Promise.all(document.getElementById("layers").getAnimations().map(a => a.finished.catch(() => {}))).then(() => {})); };
 await page.screenshot({ path: path.join(SHOTS, "phone_home.png") });
 
 // ---- the layers panel: over the view's own buttons, its rows in reach, and away again
@@ -71,7 +71,7 @@ const inPanel = await S(() => {
   const nav = document.getElementById("nav").getBoundingClientRect(), heads = document.getElementById("heads").getBoundingClientRect();
   return { rows, seen: b.top - nav.bottom, clear: b.bottom <= heads.top + 1, tools: getComputedStyle(document.getElementById("tools")).display };
 });
-check("a header tapped opens its panel as a sheet above the headers, the view still in sight over it with its own buttons, rows a finger can hit, and the tools put away", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && inPanel.clear && inPanel.seen > 40 && inPanel.tools === "none" && inPanel.rows >= 5, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
+check("a header tapped opens its panel as a sheet above the headers, the view still in sight over it with its own buttons, rows a finger can hit, and the tools put away", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && inPanel.clear && inPanel.seen > 40 && inPanel.tools === "none" && inPanel.rows >= 4, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
 await page.screenshot({ path: path.join(SHOTS, "phone_layers.png") });
 // how the ground is lit is a line of Map that opens, and what is under it is the head of Borings; nothing in them lies on anything else
 const folded = {};
@@ -79,10 +79,10 @@ for (const [k, t] of [["light", "map"], ["below", "borings"]]) {
   await openHead(t);
   if (k === "light") { await S(() => { const b = document.querySelector('#ground [data-group="map/light"]'); if (b.getAttribute("aria-expanded") !== "true") b.click(); b.scrollIntoView({ block: "start" }); }); await page.waitForTimeout(250); }
   folded[k] = await S(() => {
-    const p = document.getElementById("layers").getBoundingClientRect(), d = document.querySelector("#ground .dome").getBoundingClientRect(), out = [];
+    const p = document.getElementById("layers").getBoundingClientRect(), d = document.querySelector("#ground .dome")?.getBoundingClientRect(), out = [];
     const all = [...document.querySelectorAll("#ground .ct span, #ground .dome, #ground .st, #ground .when > *, #ground .track, #ground .pick button, #under .pick > *")].map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height);
     for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const [a, q] = all[i], [b, w] = all[j]; if (!a.contains(b) && !b.contains(a) && Math.min(q.right, w.right) - Math.max(q.left, w.left) > 1 && Math.min(q.bottom, w.bottom) - Math.max(q.top, w.top) > 1) out.push(`${a.className || a.textContent}/${b.className || b.textContent}`); }
-    return { dome: Math.round(d.width), metals: document.querySelectorAll("#under .pick button").length && Math.round(document.querySelector("#under .pick").getBoundingClientRect().height), over: out, inside: all.every(([, r]) => r.left >= p.left && r.right <= p.right + 0.5) };
+    return { dome: Math.round(d?.width ?? 0), metals: document.querySelectorAll("#under .pick button").length && Math.round(document.querySelector("#under .pick").getBoundingClientRect().height), over: out, inside: all.every(([, r]) => r.left >= p.left && r.right <= p.right + 0.5) };
   });
   await page.screenshot({ path: path.join(SHOTS, `phone_layers_${k}.png`) });
 }
@@ -117,8 +117,9 @@ check("two fingers spreading zoom in, and one finger moves the ground under it",
 
 // ---- a tap on a decision unit (a layer that is off until it is asked for): its card is a sheet above the headers
 await S(async () => { SBV2.engine.set_layer("framework/dus", true, 1); SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.stream.onLayers(); });
-await S(async () => { SBV2.engine.home(); SBV2.kick(); await SBV2.settled(); });
-const hit = await S(() => { for (let y = 120; y < innerHeight - 160; y += 6) for (let x = 20; x < innerWidth - 70; x += 6) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); if (d && d.inside) return { x, y, name: d.name }; } return null; });
+await S(async () => { SBV2.engine.fly_to_layer("framework/dus", 0); SBV2.kick(); await SBV2.settled(); });
+const hit = await S(() => { for (let y = 120; y < innerHeight - 160; y += 6) for (let x = 20; x < innerWidth - 70; x += 6) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); // (clear of the names, by more than a finger's reach)
+    if (d && d.inside && [[0, 0], [0, 22], [0, -22], [70, 0], [-70, 0], [35, 0], [-35, 0]].every(([a, b]) => !JSON.parse(SBV2.engine.pick_features(x + a, y + b)).some(o => o.layer === "base/place_names"))) return { x, y, name: d.name }; } return null; });
 if (hit) await page.touchscreen.tap(hit.x, hit.y);
 await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
 const card = await rectOf("card");

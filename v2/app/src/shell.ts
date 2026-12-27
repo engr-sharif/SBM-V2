@@ -165,8 +165,8 @@ export function attachShell(): Shell {
     const card = phone.matches ? null : seen("card"), R = card ? card.offsetWidth + 58 : 0;
     const D = phone.matches ? 0 : Math.max(0, ...DRAWERS.map(id => seen(id)?.offsetHeight ?? 0));
     const L = k.shut || phone.matches ? 0 : panel.offsetWidth, free = innerWidth - L - R;
-    // (a finger's buttons are wider: their words go sooner)
-    const tight = free < (body.classList.contains("touch") ? 850 : 690);
+    // (narrower than the tools with their names beside them, and room to stand in)
+    const tight = free < 850;
     const now = [L, R, D, free < 900, tight].join();
     if (now === wrote) return;
     wrote = now;
