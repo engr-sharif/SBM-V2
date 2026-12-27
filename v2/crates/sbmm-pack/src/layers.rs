@@ -149,8 +149,9 @@ const NAMED: [(&str, Option<f64>, f32); 13] = [
     ("framework/storm_nodes", Some(1.6), 1.0),
 ];
 
-/// The layers that are on the first time the app is opened (see `build`).
-const FIRST_VISIT_ON: [&str; 7] = ["base/place_names", "base/trees", "base/buildings", "base/fences", "base/poles", "framework/dus", "framework/piles"];
+/// The layers that are on the first time the app is opened (see `build`), by what their ids begin with: the site as it
+/// stands, the names of its places, and the wells. The work on it (decision units, piles, the design) is a press away.
+const FIRST_VISIT_ON: [&str; 6] = ["base/place_names", "base/trees", "base/buildings", "base/fences", "base/poles", "invest/monitoring_wells"];
 
 pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     let skip = |what: &str, rel: &str| println!("layers: no {rel}: {what} not built");
@@ -327,7 +328,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     // the current app is not it — there, a first visit switches every vector layer
     // off — and a map that opens with forty layers on is not a map anyone reads.
     for l in &mut layers {
-        l.decl.on = FIRST_VISIT_ON.contains(&l.decl.id.as_str());
+        l.decl.on = FIRST_VISIT_ON.iter().any(|f| l.decl.id.starts_with(f));
         // WHICH LAYERS SHOW THEIR NAMES, from how close, and which names win: also a
         // decision made here. The current app prints none of these on the map.
         if let Some(&(_, max, priority)) = NAMED.iter().find(|n| l.decl.id == n.0 || (n.0.ends_with('*') && l.decl.id.starts_with(n.0.trim_end_matches('*')))) {

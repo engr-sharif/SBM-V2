@@ -55,9 +55,8 @@ const partsOf = (date: string): [number, number, number] | null => {
 const today = (): string => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
 
 /** `clouds`: the sky there is until one is chosen. */
-export function attachSun(engine: Engine, kick: () => void, clouds: Clouds): Sun {
+export function attachSun(engine: Engine, kick: () => void, clouds: Clouds, host: HTMLElement): Sun {
   const ask = engine.constructor as unknown as Ask;
-  const host = document.getElementById("ground")!;
   const row = document.createElement("div");
   row.className = "sun";
   row.innerHTML = `<div class="dome" role="slider" tabindex="0" aria-label="Where the sun is"><i></i></div><div class="st"><b></b><button type="button">As photographed</button></div>`;
@@ -65,8 +64,8 @@ export function attachSun(engine: Engine, kick: () => void, clouds: Clouds): Sun
   hours.className = "hours";
   hours.innerHTML = `<div class="when"><button type="button" class="play" aria-pressed="false" aria-label="Play the day"></button><output></output><input type="date" aria-label="The date" min="1900-01-01" max="2100-12-31"></div>
 <div class="track"><div class="day"></div><input type="range" min="${FROM}" max="${TO}" step="5" aria-label="The hour"><div class="t"><span></span><span></span></div></div>
-<div class="pick sky" role="radiogroup" aria-label="Clouds"></div><label class="ct sh"><input type="checkbox"><span>Cloud shadows</span></label>`;
-  host.append(row, hours);
+<div class="pick sky" role="radiogroup" aria-label="Clouds"></div><label class="ct sh"><span>Cloud shadows</span><input type="checkbox" role="switch"></label>`;
+  host.prepend(row, hours);
   const dome = row.querySelector<HTMLElement>(".dome")!;
   const dot = row.querySelector<HTMLElement>(".dome i")!;
   const text = row.querySelector<HTMLElement>("b")!;

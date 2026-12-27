@@ -84,7 +84,7 @@ const HAND: [string, [string, string][]][] = [
 ];
 
 export function attachKeys(): { toggle(): void; panel: HTMLElement } {
-  const brand = document.getElementById("brand")!;
+  const brand = document.getElementById("sys")!;
   const b = document.createElement("button");
   b.id = "keysBtn";
   b.textContent = "?";

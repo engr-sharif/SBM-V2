@@ -149,6 +149,28 @@ pub fn free_band(size: DVec2, blocked: &[[f32; 4]]) -> [f64; 2] {
     if bottom - top < size.y * 0.25 { [0.0, size.y] } else { [top, bottom] }
 }
 
+/// The same across: `[left, right]` of the view that is not under a panel the
+/// height of it standing at one side (the page's own panel of layers, `SIDE_SPAN`
+/// of the height or more, from one edge). Where under a third of the width is
+/// left the whole view stands.
+pub fn free_span(size: DVec2, blocked: &[[f32; 4]]) -> [f64; 2] {
+    let (mut left, mut right) = (0.0f64, size.x);
+    for b in blocked {
+        let (x0, y0, x1, y1) = (b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64);
+        if y1.min(size.y) - y0.max(0.0) < size.y * SIDE_SPAN || x1.min(size.x) - x0.max(0.0) >= size.x * SHEET_SPAN {
+            continue;
+        }
+        if x0 <= 1.0 {
+            left = left.max(x1);
+        } else if x1 >= size.x - 1.0 {
+            right = right.min(x0);
+        }
+    }
+    if right - left < size.x / 3.0 { [0.0, size.x] } else { [left, right] }
+}
+/// How much of the view's height a panel at its side spans before it takes that side.
+pub const SIDE_SPAN: f64 = 0.7;
+
 /// Where the camera looks so that the point of ground `at` is seen `down`
 /// pixels below the middle of the view (above it for a negative number), at
 /// `ft_per_px` feet a pixel there, looking along `azimuth` from `elevation`
@@ -1020,6 +1042,11 @@ mod tests {
         assert_eq!(free_band(phone, &[[14.0, 14.0, 379.0, 552.0]]), [0.0, 660.0]);
         // a bar across the top takes the view above its bottom
         assert_eq!(free_band(phone, &[[0.0, 0.0, 393.0, 60.0], card]), [60.0, 235.0]);
+        // the page's panel down the left side takes that side; a card beside the right edge, or half as tall, takes none
+        let (bar, panel) = ([0.0, 0.0, 1440.0, 52.0], [0.0, 52.0, 344.0, 900.0]);
+        assert_eq!(free_span(desk, &[bar, panel]), [344.0, desk.x]);
+        assert_eq!(free_span(desk, &[bar, [1034.0, 66.0, desk.x as f32 - 66.0, 880.0], [0.0, 60.0, 340.0, 420.0]]), [0.0, desk.x]);
+        assert_eq!(free_span(phone, &[bar, [0.0, 100.0, 393.0, 640.0]]), [0.0, phone.x]);
 
         // to see a place 100 px above the middle the camera looks 100 px further down the screen: against the bearing
         let at = DVec2::new(1000.0, 2000.0);

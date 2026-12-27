@@ -33,9 +33,9 @@ export function attachLock(gate: Gate, panel: HTMLElement): Lock {
   b.id = "lockBtn";
   b.title = "Lock the app now";
   b.setAttribute("aria-label", "Lock the app");
-  b.innerHTML = `<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round"/></svg>`;
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.400" stroke-linecap="round"/></svg>`;
   b.onclick = () => gate.lock();
-  document.getElementById("brand")!.append(b);
+  document.getElementById("sys")!.append(b);
 
   const h = document.createElement("h3");
   h.textContent = "Lock";

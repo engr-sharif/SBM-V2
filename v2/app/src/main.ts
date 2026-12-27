@@ -6,7 +6,7 @@
 
 import { asked, copyText, linkTo } from "./link.ts";
 import { attachPalette, findBtn } from "./palette.ts";
-import { commandsOf, placesOf, START } from "./commands.ts";
+import { commandsOf, moreOf, overtop, placesOf, START } from "./commands.ts";
 import init, { Engine } from "./pkg/sbmm_web.js";
 import wasmUrl from "./pkg/sbmm_web_bg.wasm?url";
 import { causeOf, fetchInto, insist, LoadError, NoGraphics, settingsOf, sumOf, thisIs } from "./load.ts";
@@ -23,7 +23,12 @@ import { attachViews } from "./views.ts";
 import { attachWalk } from "./walk.ts";
 import "./walk.css";
 import { attachLock } from "./lock.ts";
-import { siteIs, type Box } from "./goto.ts";
+import type { Box } from "./goto.ts";
+import { attachShell } from "./shell.ts";
+import { attachStart } from "./start.ts";
+import { attachHistory } from "./history.ts";
+import { leadBy, placeRunner } from "./places.ts";
+import type { Known } from "./layers.ts";
 import { attachPast } from "./past.ts";
 import { attachOffline } from "./offline.ts";
 import { attachDrainLive } from "./drainlive.ts";
@@ -222,6 +227,9 @@ async function start(): Promise<void> {
 
   const backend = engine.backend();
   attachInput(canvas, engine, kick);
+  const shell = attachShell();
+  let start: (id: string) => void = () => {};
+  attachStart(shell, id => start(id));
   const hud: Hud = attachHud(canvas, engine, stream, kick, backend, T);
   // what the user makes: its names are drawn again and its list shown again whenever it changes
   let panel: ReturnType<typeof attachLayers> | undefined;
@@ -245,15 +253,15 @@ async function start(): Promise<void> {
   document.getElementById("photoBtn")!.onclick = () => photos.pick();
   earth = attachEarth(engine, compute, kick, { changed: () => tools.touched(), say: tools.say, keep: tools.keep, surfaces: () => stream.json<Listed[]>("g/surfaces") });
   const drains = attachDrainLive(engine, stream, compute, () => tools.water(), () => { nameLayers(engine, dpr, kick); panel?.render(); kick(); });
-  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains);
-  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches), { grass: q.has("grass") || !software, wind: q.has("wind") || !software });
+  panel = attachLayers(canvas, engine, stream, compute, kick, tools, () => nameLayers(engine, dpr, kick), section, logsheet, earth, sheets, drains, shell);
+  const ground = attachGround(engine, kick, q.has("flow") || (!software && !matchMedia("(prefers-reduced-motion: reduce)").matches), { grass: q.has("grass") || !software, wind: q.has("wind") || !software }, shell);
   // a storm being watched rains as hard as it did (watch.ts)
   document.addEventListener("sbv2:rain", e => { engine.set_rain(Number((e as CustomEvent).detail) || 0); kick(); });
-  const sun = attachSun(engine, kick, software ? "clear" : "few");   // (clouds cost a renderer in software a part of its frame)
+  const sun = attachSun(engine, kick, software ? "clear" : "few", ground.light);   // (clouds cost a renderer in software a part of its frame)
   const past = attachPast(canvas, engine, stream, ground, kick, tools.say);
+  attachHistory(past, shell);
   // where the view was at the last visit (or the view the address names) is put back here, before the loop below has
   // drawn anything; a coordinate typed in the find box is held to the same surveyed box
-  siteIs(extent && extent.length === 4 ? (extent as Box) : null);
   // a link to what is on the view: a page opened from the disk has no address to give anyone
   const lists = panel;
   const link = __PORTABLE__ || location.protocol === "file:" ? undefined : async () => {
@@ -267,26 +275,39 @@ async function start(): Promise<void> {
   const fit = () => { size(); engine.resize(canvas.clientWidth, canvas.clientHeight, dpr); kick(); };
   const hold = (on: boolean) => { filming = on; if (!on) { fit(); chromeWas = ""; obstacles(); } };
   /** Something is in front of the view that Esc puts away before it ends a walk or a tour. */
-  const busy = () => tools.active() || views.turning() || ["card", "keys", "views", "sheet", "logsheet"].some(id => { const e = document.getElementById(id); return !!e && !e.hidden && e.offsetParent !== null; })
+  const busy = () => tools.active() || views.turning() || ["card", "keys", "sheet", "logsheet"].some(id => { const e = document.getElementById(id); return !!e && !e.hidden && e.offsetParent !== null; })
     // (these take Esc only while they are what is being used: standing open they are not in its way)
     || ["section", "storm", "watch", "past"].some(id => { const e = document.getElementById(id); return !!e && !e.hidden && e.contains(document.activeElement); });
   const seen = attachWatch(engine, compute, tools, storm, () => panel?.cap, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
   const walk = attachWalk(canvas, engine, kick, { say: tools.say, busy });
-  const views = attachViews(canvas, engine, kick, { stream, hold, busy, site: extent, url: q.get("view"), say: tools.say, link });
+  const views = attachViews(canvas, engine, kick, { stream, hold, busy, lead: e => shell.lead("start", e), site: extent, url: q.get("view"), say: tools.say, link });
   const want = asked(location.search).open, years = asked(location.search).past;
   if (years) void past.follow(years);
   if (want) void lists.openAsked(want);
 
   // everything the page can find or do, from one box (Ctrl+K)
-  const hooks = { engine, tools, views, walk, ground, past, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
+  const hooks = { engine, shell, tools, views, walk, ground, past, storm, kick, lock: () => lock.now(), keys: () => keys.toggle(), locate: () => locate.toggle(), photo: () => photos.pick(), panel: lists, link };
+  let named: Known[] = [];
   const palette = attachPalette(engine, {
-    commands: () => commandsOf(hooks), places: () => placesOf(hooks), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
+    commands: () => commandsOf(hooks), places: async () => { named = await lists.known(); return placesOf(named, hooks); }, more: moreOf(hooks, () => named), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
     fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
   });
   findBtn(palette);
+  lists.deeds.overtop = () => overtop(lists);
+  start = placeRunner({
+    engine, shell, past, presets: lists.presets, kick,
+    walk: () => { if (!walk.on()) walk.start(); }, tour: () => void views.tours.play("The site in a minute"),
+    metal: sym => lists.underground.set({ metal: sym, see: true }), cap: () => lists.showCap(),
+    openTem: () => void lists.tem.open(),
+  });
+  leadBy(shell, () => (JSON.parse(engine.layers()) as { layers: { id: string; on: boolean }[] }).layers, (id, on) => lists.layer(id, on));
+  // the bars that play something stand one over another along the foot of the view
+  for (const id of ["watch", "gwbar", "past", "tour", "walk"]) { const e = document.getElementById(id); if (e) shell.foot.append(e); }
+  shell.measure();
+  lists.render();
 
   // the page's panels, as the engine needs to know them: no name is placed under one
-  const chrome = [...document.querySelectorAll<HTMLElement>("#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #past, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #watch, #logsheet, #gwbar, #piper, #walk, #stick, #riser, #tour")];
+  const chrome = [...document.querySelectorAll<HTMLElement>("#bar, #layersBtn, #layers, #legend, #card, #nav, #past, #status, #perf, #tools, #done, #mode, #section, #xsec, #sheet, #table, #storm, #watch, #logsheet, #gwbar, #piper, #walk, #stick, #riser, #tour")];
   let chromeWas = "";
   const obstacles = () => {
     const view = canvas.getBoundingClientRect();
@@ -341,7 +362,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
-    engine, stream, compute, tools, palette, ground, sun, past, locate, touch, section, logsheet, earth, photos, sheets, storm, watch: seen, offline, drains, views, walk, lock, timings: T, backend, canvas,
+    engine, stream, compute, tools, palette, ground, sun, past, shell, locate, touch, section, logsheet, earth, photos, sheets, storm, watch: seen, offline, drains, views, walk, lock, timings: T, backend, canvas,
     kick,
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },

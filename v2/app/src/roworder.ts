@@ -8,11 +8,12 @@
 // moved the list says what is on top, and "As shipped" gives both back.
 
 import type { Engine } from "./pkg/sbmm_web.js";
+import { seatOf } from "./topics.ts";
 
-const KEY = "sbv2.order.v1";
+const KEY = "sbv2.order.v2";
 
-/** Which heading a row is under: its group, and the sub-heading if it has one. */
-export const heading = (l: { group: string; sub: string | null }): string => `${l.group}|${l.sub ?? ""}`;
+/** Which heading a row is under: the group it has in the panel (topics.ts). */
+export const heading = (l: { id: string; label: string }): string => seatOf(l).group;
 
 /** The rows of a heading as they are listed: as they were left, and any that has come since beside the one it follows as shipped. */
 export function ordered(shipped: readonly string[], kept: readonly string[] | undefined): string[] {
@@ -44,8 +45,9 @@ export function readOrders(text: string | null): Record<string, string[]> {
 }
 
 export type Order = {
-  /** A heading's rows in the order they are listed, given in the order they are shipped; and the engine told, where it has not been. */
-  list(head: string, shipped: readonly string[]): string[];
+  /** A heading's rows in the order they are listed, given in the order they are listed as shipped; and the engine told, where
+   *  it has not been. `declared`: the order the pack declares them in, which is how it draws them. */
+  list(head: string, shipped: readonly string[], declared?: readonly string[]): string[];
   /** Whether somebody has ordered a heading. */
   set(head: string): boolean;
   /** Stand a row before another (`null`: last). False if that is where it stands. */
@@ -60,7 +62,7 @@ export function attachOrder(engine: Engine, kick: () => void): Order {
   try { kept = readOrders(localStorage.getItem(KEY)); } catch { /* nothing kept: as shipped */ }
   const keep = () => { try { if (Object.keys(kept).length) localStorage.setItem(KEY, JSON.stringify(kept)); else localStorage.removeItem(KEY); } catch { /* not kept */ } };
   /** What each heading's rows are as shipped, and the order the engine was last given for it. */
-  const shipped = new Map<string, readonly string[]>(), told = new Map<string, string>();
+  const shipped = new Map<string, readonly string[]>(), drawn = new Map<string, readonly string[]>(), told = new Map<string, string>();
   const tell = (head: string, topDown: readonly string[]) => {
     const says = topDown.join("\n");
     if (told.get(head) === says) return;
@@ -76,8 +78,9 @@ export function attachOrder(engine: Engine, kick: () => void): Order {
     return true;
   };
   return {
-    list(head, ids) {
+    list(head, ids, declared) {
       shipped.set(head, ids);
+      if (declared) drawn.set(head, declared);
       if (!kept[head]) return [...ids];
       const l = now(head);
       tell(head, l);
@@ -95,7 +98,7 @@ export function attachOrder(engine: Engine, kick: () => void): Order {
       delete kept[head];
       keep();
       // the pack draws its layers in the order it declares them, the last over the rest
-      tell(head, [...(shipped.get(head) ?? [])].reverse());
+      tell(head, [...(drawn.get(head) ?? shipped.get(head) ?? [])].reverse());
       told.delete(head);
     },
   };

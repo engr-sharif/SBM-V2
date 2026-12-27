@@ -324,6 +324,8 @@ pub struct Engine {
     rig: Rig,
     /// Where "the whole site" is: the middle of the survey and the range that fits it.
     home: Option<(DVec3, f64)>,
+    /// Where the whole site was last framed: while the view is still there, a panel coming or going frames it again.
+    at_home: Option<(f64, f64, f64)>,
     moving: bool,
     /// When the movement in hand began, ms (`frame`'s clock).
     moving_since: f64,
@@ -722,6 +724,7 @@ impl Engine {
                 Rig::new(cam, DVec2::new(css_w, css_h))
             },
             home: None,
+            at_home: None,
             moving: false,
             moving_since: 0.0,
             scale,
@@ -830,6 +833,7 @@ impl Engine {
             self.rig.cam.target = DVec3::new((e[0] + e[2]) * 0.5, (e[1] + e[3]) * 0.5, 0.0);
             self.rig.cam.range = fit * 1.04;
             self.home = Some((self.rig.cam.target, self.rig.cam.range));
+            self.at_home = Some((self.rig.cam.target.x, self.rig.cam.target.y, self.rig.cam.range));
             self.rig.bounds = e;
         }
         if let Some(a) = sources.iter().find(|s| s.around) {
@@ -1509,8 +1513,17 @@ impl Engine {
     /// each, CSS pixels. No name is placed under one.
     pub fn set_obstacles(&mut self, rects: &[f32]) {
         let was = sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked);
+        let across = sbmm_core::rig::free_span(self.rig.size(), &self.layers.blocked);
         self.layers.blocked = rects.chunks_exact(4).map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]).collect();
         self.dirty = true;
+        // the whole site, where it was last framed: again, in what there is of the view now
+        if (across != sbmm_core::rig::free_span(self.rig.size(), &self.layers.blocked) || was != sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked)) && !self.rig.on_foot() && !self.rig.is_carried() {
+            let c = &self.rig.cam;
+            if self.at_home.is_some_and(|h| (c.target.x - h.0).abs() < 1.0 && (c.target.y - h.1).abs() < 1.0 && (c.range - h.2).abs() < 1.0 && self.rig.is_plan()) {
+                self.go_home(Some(0.0));
+                return;
+            }
+        }
         // a sheet has come over the place being looked at, or gone: the place is framed in what can be seen
         if sbmm_core::rig::free_band(self.rig.size(), &self.layers.blocked) != was {
             if let Some((id, feature)) = self.framed.clone() {
@@ -1926,6 +1939,7 @@ impl Engine {
         let Some(b) = self.layers.find(id).and_then(|i| self.layers.extent(i, (feature >= 0).then_some(feature as u32))).or_else(hidden).or_else(|| self.cap_extent(id)) else { return false };
         let size = self.rig.size();
         let band = sbmm_core::rig::free_band(size, &self.layers.blocked);
+        let span = sbmm_core::rig::free_span(size, &self.layers.blocked);
         let (mut w, mut h) = (b[2] - b[0], b[3] - b[1]);
         // tilted, the box is seen from some side: give its diagonal room both ways
         if !self.rig.is_plan() {
@@ -1933,24 +1947,41 @@ impl Engine {
             h = w;
         }
         // the box in the middle three fifths of what can be seen; a single point at a working scale
-        let ft_px = (w / (size.x * 0.6)).max(h / ((band[1] - band[0]) * 0.6)).max(0.35);
+        let ft_px = (w / ((span[1] - span[0]) * 0.6)).max(h / ((band[1] - band[0]) * 0.6)).max(0.35);
         let range = self.rig.cam.range * ft_px / (self.rig.cam.ft_per_px() * self.scale);
         let at = DVec2::new((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
-        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation);
+        let look = sbmm_core::rig::look_for(at, (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, self.rig.cam.azimuth, self.rig.cam.elevation) - self.aside(span, self.rig.cam.azimuth, ft_px);
         let z = self.world.as_ref().and_then(|w| Lands(&w.sources, self.cfg.z_scale).height(look.x, look.y)).unwrap_or(self.rig.cam.target.z);
         self.rig.fly_to(Pose { target: Some(DVec3::new(look.x, look.y, z)), azimuth: None, elevation: None, range: Some(range) }, None);
         self.dirty = true;
         true
     }
 
+    /// How far to the right of what is looked at the middle of the view is, in feet of ground, so that it stands in the
+    /// middle of `span` (what the panel leaves of the view's width).
+    fn aside(&self, span: [f64; 2], azimuth: f64, ft_px: f64) -> DVec2 {
+        DVec2::new(azimuth.cos(), -azimuth.sin()) * (((span[0] + span[1]) - self.rig.size().x) * 0.5 * ft_px)
+    }
+
     /// Fly to the whole site, in plan, north up.
     pub fn home(&mut self) {
         self.framed = None;
         self.sighted = None;
-        if let Some((t, r)) = self.home {
-            self.rig.fly_to(Pose { target: Some(t), azimuth: Some(0.0), elevation: Some(std::f64::consts::FRAC_PI_2), range: Some(r) }, None);
-            self.dirty = true;
-        }
+        self.go_home(None);
+    }
+
+    /// The whole site in the middle of what the page's panels leave of the view.
+    fn go_home(&mut self, seconds: Option<f64>) {
+        let Some((t, r)) = self.home else { return };
+        let (size, blocked) = (self.rig.size(), &self.layers.blocked);
+        let (span, band) = (sbmm_core::rig::free_span(size, blocked), sbmm_core::rig::free_band(size, blocked));
+        // (as far off as it takes: the pose is one that fills the view's lesser side)
+        let r = r * (size.x.min(size.y) / (span[1] - span[0]).min(band[1] - band[0])).clamp(1.0, 1.6);
+        let ft_px = self.rig.cam.ft_per_px() * self.scale * r / self.rig.cam.range;
+        let at = sbmm_core::rig::look_for(DVec2::new(t.x, t.y), (band[0] + band[1]) * 0.5 - size.y * 0.5, ft_px, 0.0, std::f64::consts::FRAC_PI_2) - self.aside(span, 0.0, ft_px);
+        self.rig.fly_to(Pose { target: Some(DVec3::new(at.x, at.y, t.z)), azimuth: Some(0.0), elevation: Some(std::f64::consts::FRAC_PI_2), range: Some(r) }, seconds);
+        self.at_home = Some((at.x, at.y, r));
+        self.dirty = true;
     }
 
     /// Straight down with north up, or back to a tilted view.

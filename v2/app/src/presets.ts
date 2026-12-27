@@ -113,6 +113,10 @@ export type Deps = {
   say(text: string, ms?: number): void;
 };
 export type Presets = {
+  /** The sets as a block of the panel, and the line that says how what is on differs from the opening map. */
+  block: HTMLElement; line: HTMLElement;
+  /** Any set of layers shown as one is: by a rule, with the way back. */
+  show(name: string, has: (id: string) => boolean): boolean;
   /** The sets there are: the app's, then one's own. */
   sets(): { name: string; says: string; own: boolean }[];
   /** Say how things stand (with every drawing of the panel). */
@@ -131,8 +135,8 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   return e;
 };
 
-export function attachPresets(panel: HTMLElement, d: Deps): Presets {
-  let own: Own[] = [], steps: Step[] = [], open = false, naming = false, known = false;
+export function attachPresets(d: Deps): Presets {
+  let own: Own[] = [], steps: Step[] = [], naming = false, known = false;
   try { own = readOwn(localStorage.getItem(OWN)); steps = readSteps(localStorage.getItem(BACK)); } catch { /* a browser that keeps nothing still switches layers */ }
   const keep = () => { try { localStorage.setItem(OWN, JSON.stringify(own)); if (steps.length) localStorage.setItem(BACK, JSON.stringify(steps)); else localStorage.removeItem(BACK); } catch { /* not kept */ } };
 
@@ -150,15 +154,13 @@ export function attachPresets(panel: HTMLElement, d: Deps): Presets {
     return steps.at(-1) ?? null;
   };
 
-  // the button beside the panel's name, and what it opens
-  const head = panel.querySelector("header")!;
-  const btn = el("button", "sets", "Presets");
-  btn.title = "The layers for a piece of work, all at once: the ones that come with the app, and your own";
-  btn.setAttribute("aria-expanded", "false");
-  btn.setAttribute("aria-controls", "layerSets");
-  head.insertBefore(btn, head.querySelector(".close"));
+  // the sets, for the panel that begins things; and the line that says how what is on differs from the opening map, for
+  // the list of what is on (legendcard.ts)
+  const block = el("section");
+  block.id = "sets";
+  block.append(el("h3", "", "Sets of layers"));
   const line = el("p", "stand");
-  const text = el("span"), backB = el("button", "back", "Back"), usualB = el("button", "usual", "Back to the usual");
+  const text = el("span"), backB = el("button", "back", "Back"), usualB = el("button", "usual", "Opening map");
   backB.title = "Every layer as it was before";
   usualB.title = "The layers this opens with on a first visit";
   line.append(text, backB, usualB);
@@ -166,11 +168,12 @@ export function attachPresets(panel: HTMLElement, d: Deps): Presets {
   const box = el("div", "setbox");
   box.id = "layerSets";
   box.setAttribute("role", "group");
-  box.setAttribute("aria-label", "Presets");
-  box.hidden = true;
-  head.after(line, box);
+  box.setAttribute("aria-label", "Sets of layers");
+  block.append(box);
 
   const self: Presets = {
+    block, line,
+    show: (name, has) => make(name, bySet(d.rows(), has)),
     sets: () => [...SETS.map(s => ({ name: s.name, says: s.says, own: false })), ...own.map(s => ({ name: s.name, says: "", own: true }))],
     render(rows) {
       if (!rows.length) return;
@@ -184,8 +187,8 @@ export function attachPresets(panel: HTMLElement, d: Deps): Presets {
       backB.hidden = !t;
       usualB.hidden = !odd;
       // the button just pressed has gone: the keyboard goes to the one beside it, or to the one that opens the sets
-      if ((inBack && (!t || line.hidden)) || (inUsual && (!odd || line.hidden))) (!line.hidden && t ? backB : !line.hidden && odd ? usualB : btn).focus({ preventScroll: true });
-      if (!box.hidden) chips(rows);
+      if ((inBack && (!t || line.hidden)) || (inUsual && (!odd || line.hidden))) (!line.hidden && t ? backB : usualB).focus({ preventScroll: true });
+      chips(rows);
     },
     apply(name) {
       const o = own.find(s => s.name === name), s = SETS.find(x => x.name === name);
@@ -266,16 +269,6 @@ export function attachPresets(panel: HTMLElement, d: Deps): Presets {
     box.replaceChildren(...SETS.map(s => chip(s.name, s.says)), ...mineNow, save);
     if (on && !naming) box.querySelector<HTMLElement>(`[data-k="${CSS.escape(on)}"]`)?.focus({ preventScroll: true });
   };
-  const show = (to: boolean) => {
-    open = to;
-    naming = false;
-    drawn = "";
-    box.hidden = !open;
-    btn.setAttribute("aria-expanded", String(open));
-    if (open) chips(d.rows());
-  };
-  btn.onclick = () => show(!open);
-  box.onkeydown = e => { if (e.key === "Escape") { e.stopPropagation(); show(false); btn.focus({ preventScroll: true }); } };
   backB.onclick = () => { self.back(); };
   usualB.onclick = () => { self.usual(); };
   return self;

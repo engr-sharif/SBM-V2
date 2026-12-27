@@ -11,43 +11,47 @@ Written before the second interface was built, and kept in step with it. Anythin
 
 ## The idea
 
-**A question first, then its layers.** Down the left, a rail of eight topics in plain words. One topic is open at a time, in one panel the height of the window. What is on is said in one other place, always the same.
+**The site first, then the big investigations, one press each.** It is a twin of the site: whoever opens it sees the ground as it stands, with the wells and the names of places on it and nothing else. Across the top are the things there are to look at, in plain words, the four big bodies of data first. One is open at a time, in one panel at the left the height of the window.
 
 ```
-┌────┬────────────┬───────────────────────────────────────────┐
-│ ▲  │ Water    × │  ⌕ Find anything      ── tools ──     ↶ ↷ │
-│    │            │                                     ┌─────┐│
-│Expl│ Groundwater│                                     │card ││
-│Map │  ▣ map     │                                     │     ││
-│Site│  ▢ wells   │              the view               └─────┘│
-│Watr│ Ponds, lake│                                        N   │
-│Sub │ Storm drain│                                        3D  │
-│Dsgn│ …          │ ┌On the map┐                           ＋－│
-│Hist│            │ └──────────┘   ── what is playing ──       │
-│Work│            │  scale · E N z                             │
-└────┴────────────┴───────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│ ▲ SBMM │ History  Water levels  TEM  Borings │ Map Drainage Areas Design │ My work   ⌕  ? │
+├────────────┬─────────────────────────────────────────────────────────────┤
+│ Water      │                 ── tools ──                        ┌───────┐ │
+│ levels     │                                                    │ card  │ │
+│            │                                                    └───────┘ │
+│ ▣ map      │                      the view                             N  │
+│ ▣ wells    │                                                          3D  │
+│ …          │ ┌On the map┐                                            + −  │
+│            │ └──────────┘        ── what is playing ──                     │
+│            │  scale · E N z                                                │
+└────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
-| topic | the question | holds |
+| header | the question | holds |
 |---|---|---|
-| **Explore** | where do I start | places to start (each a view, its layers and its panel in one press), tours, saved views |
-| **Map** | what am I looking at | the photograph or a reading of the lidar, contours, names, trees and structures, light and weather |
-| **Site** | whose, and what is where | decision units, waste piles, areas, lots and parcels, what EA mapped, the 2026 survey |
-| **Water** | where does the water go | groundwater map, wells, ponds and overtopping, storm drains, drainage, design storm |
-| **Subsurface** | what is under it | borings and pits, metals by depth, bottom of waste, TEM, the ground cut open |
-| **Design** | what will be built | pit cap, excavation and staging, drawing sheets, EA's CAD |
-| **History** | what was here | the photographs, 1958 to now, and two compared |
+| *the mark* → **Start** | where do I begin | the big four as pictures, then places to start, tours, saved views |
+| **History** | what was here | the aerial photographs, 1958 to now, and two compared |
+| **Water levels** | where is the groundwater | the water table through time, the wells, what is in the water |
+| **TEM** | what does the ground conduct | the 2026 model: slices, intervals, conductive zones, soundings |
+| **Borings** | what is in the ground | logs and pits, metals by depth, bottom of waste, sections |
+| **Map** | what am I looking at | photograph or a reading of the lidar, contours, names, trees and structures, light and weather |
+| **Drainage** | where does the rain go | ponds and overtopping, storm drains, catchments, design storm |
+| **Areas** | whose, and what is where | decision units, waste piles, lots and parcels, what EA mapped, the 2026 survey |
+| **Design** | what will be built | pit cap, excavation, drawing sheets, EA's CAD |
 | **My work** | what have I made | measurements, files, exports |
+
+**On arrival**: the photograph, trees, buildings, fences and poles; the names of places; the monitoring wells. No decision units, no piles, no lines: those are work, and a press away.
 
 Rules that keep it simple:
 
 1. **A row says what it shows, not where it came from.** The source is in its tooltip and in ⓘ.
-2. **Three levels, no more**: topic → group (folds) → row. A row that is on opens its own legend and controls in place.
-3. A topic opens on its **leading group**; the rest are folded with a line saying what is in them and how many are on.
-4. **On the map** (over the scale) lists what is on, with its legend. × takes it off; its name opens the topic it lives in.
+2. **Three levels, no more**: header → group (folds) → row. A row that is on opens its own legend and controls in place.
+3. A header opens on its **leading group**; the rest are folded with a line saying what is in them and how many are on.
+4. **On the map** (over the scale) lists what is on, with its legend. × takes it off; its name opens the header it lives under.
 5. **One search** (Ctrl+K, /): layers, places, tools, things to do, coordinates; by the words people use ("aerial", "groundwater", "old photos").
 6. One panel at the left, one card at the right, one bar at the foot. Opening another replaces the one there.
-7. Pressing the open topic, or `[`, folds the panel: only the rail is left.
+7. Pressing the open header, or `L`, folds the panel away.
 8. Nothing scrolls inside something that scrolls. A wheel over a panel never moves the view.
 
 ## The look
@@ -57,7 +61,7 @@ A survey instrument at night. The site is the light in the room; the page is the
 | token | value | for |
 |---|---|---|
 | `--void` | `#05080a` | behind everything; the login |
-| `--ink` | `#0a0f12` | rail, panel, card (opaque: **no blur behind anything**) |
+| `--ink` | `#0a0f12` | bar, panel, card (opaque: **no blur behind anything**) |
 | `--ink-2` | `#10171b` | a thing raised on it |
 | `--ink-3` | `#18222700` → `#182227` | under the pointer, pressed |
 | `--line`, `--line-2` | `rgb(173 216 224 / .11)`, `/ .22` | hairlines |
@@ -68,11 +72,11 @@ A survey instrument at night. The site is the light in the room; the page is the
 
 The three colours are the site's: the lidar that measured it, cinnabar (the mercury ore), and the sulphur the bank is named for. One of them at a time; most of the page has none.
 
-- **Type**, all carried with the app (`src/fonts/`): *Archivo* (variable width) for the mark, titles and rail; *Inter* for words; *JetBrains Mono* for every number, tabular.
+- **Type**, all carried with the app (`src/fonts/`): *Archivo* (variable width) for the mark, titles and headers; *Inter* for words; *JetBrains Mono* for every number, tabular.
   Sizes: 11 · 12.5 · 14 · 18 · 28. Nothing under 11.
 - **Space**: steps of 4. Rows 32 px (40 under a finger). Corners 6 (controls), 10 (panels).
 - **Motion**: state 140 ms; a panel 260 ms `cubic-bezier(.2,.8,.2,1)`; `transform` and `opacity` only. None under *reduce motion*.
-- **Icons**: 20-px box, 1.6 stroke, round ends, and always with a word in the rail.
+- **Icons**: 20-px box, 1.6 stroke, round ends.
 - Focus is a 2-px `--lidar` ring. Words on a colour pass 4.5 : 1.
 
 ## The login

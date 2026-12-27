@@ -9,6 +9,7 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import { parseCoord, resolve, said, type Box } from "./goto.ts";
 import { best, type Item } from "./rank.ts";
+import { typingIn } from "./typing.ts";
 
 export type Command = Item & {
   id: string;
@@ -28,11 +29,11 @@ export type Palette = { open(text?: string): void; close(): void; shown(): boole
 const STORE = "sbv2.palette.v1";
 const MOST = 11, KEPT = 6;
 
-export function attachPalette(engine: Engine, o: { commands(): Command[]; places(): Promise<Command[]>; site: Box | null; fly(x: number, y: number): void; start: string[] }): Palette {
+export function attachPalette(engine: Engine, o: { commands(): Command[]; places(): Promise<Command[]>; /** Rows a rule finds that no name would: a hole and a metal, a class of a layer. */ more?(typed: string): Command[]; site: Box | null; fly(x: number, y: number): void; start: string[] }): Palette {
   const back = document.createElement("div");
   back.id = "palette";
   back.hidden = true;
-  back.innerHTML = `<div class="glass" role="dialog" aria-label="Find or do"><input type="text" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" aria-label="Find or do" placeholder="A command, a layer, a boring, a coordinate" autocomplete="off" autocapitalize="off" spellcheck="false"><ul id="paletteList" role="listbox"></ul><p class="none" hidden>Nothing by that name.</p></div>`;
+  back.innerHTML = `<div class="glass" role="dialog" aria-label="Find or do"><input type="text" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" aria-label="Find or do" placeholder="Groundwater, SB-12, 1958, a lot, a tool, a coordinate" autocomplete="off" autocapitalize="off" spellcheck="false"><ul id="paletteList" role="listbox"></ul><p class="none" hidden>Nothing by that name.</p></div>`;
   document.body.append(back);
   const [q, list, none] = [back.querySelector("input")!, back.querySelector("ul")!, back.querySelector<HTMLElement>(".none")!];
   let all: Command[] = [], places: Command[] = [], rows: Command[] = [], at = 0, turn = 0;
@@ -57,6 +58,7 @@ export function attachPalette(engine: Engine, o: { commands(): Command[]; places
     // "fence 9 10 11": a command that takes words, with its words
     const cut = /^(\S+)\s+(.+)$/.exec(typed);
     if (cut) for (const c of all) if (c.takes && (c.short ?? []).concat(c.name).some(s => s.toLowerCase() === cut[1]!.toLowerCase())) out.push({ ...c, name: `${c.name} ${cut[2]}`, run: () => c.run(cut[2]!) });
+    out.push(...(o.more?.(typed) ?? []));
     return [...out, ...best(typed, [...all, ...places], MOST)].slice(0, MOST);
   };
   const paint = () => {
@@ -127,6 +129,7 @@ export function attachPalette(engine: Engine, o: { commands(): Command[]; places
   back.addEventListener("pointerdown", e => { if (e.target === back) { close(); e.preventDefault(); } });
   // (in the capture phase, on the document: behind the gate no key is heard, and a tool's own keys do not take it)
   document.addEventListener("keydown", e => {
+    if (e.key === "/" && back.hidden && !e.ctrlKey && !e.metaKey && !e.altKey && !typingIn(e)) { e.preventDefault(); e.stopPropagation(); open(); return; }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
       e.stopPropagation();
@@ -136,19 +139,14 @@ export function attachPalette(engine: Engine, o: { commands(): Command[]; places
   return { open, close, shown: () => !back.hidden, rows: () => rows.map(r => r.name) };
 }
 
-/** The box's own button, beside the layers': a way in for a hand that knows no keys. */
+/** The box's own field, in the bar: a way in for a hand that knows no keys. */
 export function findBtn(p: Palette): void {
   const b = document.createElement("button");
   b.id = "findBtn";
-  b.className = "glass";
-  b.title = "Find or do anything (Ctrl+K)";
+  b.type = "button";
+  b.title = "Find or do anything (Ctrl+K, or /)";
   b.setAttribute("aria-label", "Find or do anything");
-  b.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15 15 5 5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg><kbd>Ctrl K</kbd>`;
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15 15 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Find anything</span><kbd>Ctrl K</kbd>`;
   b.onclick = () => p.open();
-  const by = document.getElementById("layersBtn")!;
-  by.after(b);
-  // (beside it whatever number of layers it says are on)
-  const place = () => { b.style.left = `${by.offsetLeft + by.offsetWidth + 8}px`; };
-  new ResizeObserver(place).observe(by, { box: "border-box" });
-  place();
+  document.getElementById("sys")!.prepend(b);
 }

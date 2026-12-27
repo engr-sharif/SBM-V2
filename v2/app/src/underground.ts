@@ -142,6 +142,8 @@ export type Deps = {
   rows(): Row[]; setLayer(id: string, on: boolean, opacity: number): void; remember(): void; render(): void;
   /** Whether the TEM has the ground cut open: one cut at a time, and that one is its own. */
   temCut(): boolean;
+  /** Put at the head of its panel. */
+  lead(e: HTMLElement): void;
 };
 
 export function attachUnderground(d: Deps): Underground {
@@ -156,7 +158,7 @@ export function attachUnderground(d: Deps): Underground {
   const box = el("section");
   box.id = "under";
   const head = el("div", "head");
-  head.append(el("b", "", "Underground"));
+  head.append(el("b", "", "Show down every hole"));
   const pick = el("div", "pick");
   pick.setAttribute("role", "radiogroup");
   pick.setAttribute("aria-label", "What the holes' columns show");
@@ -182,11 +184,14 @@ export function attachUnderground(d: Deps): Underground {
   const open = el("div", "open");
   box.append(head, pick, open);
 
+  d.lead(box);
+
   const check = (text: string, tip: string, on: () => boolean, change: (on: boolean) => void) => {
     const l = el("label", "ct"), i = el("input");
     i.type = "checkbox";
+    i.setAttribute("role", "switch");
     i.onchange = () => change(i.checked);
-    l.append(i, el("span", "", text));
+    l.append(el("span", "", text), i);
     l.title = tip;
     return { el: l, paint: () => { i.checked = on(); } };
   };
@@ -199,7 +204,7 @@ export function attachUnderground(d: Deps): Underground {
   depth.setAttribute("aria-label", "How deep the ground is cut");
   const deep = el("em");
   depth.oninput = () => set({ depth: Number(depth.value) });
-  cut.el.append(deep);
+  cut.el.insertBefore(deep, cut.el.lastElementChild);
   const sources = el("div", "sources"), scale = el("div"), count = el("p", "count"), acts = el("div", "acts");
   const results = el("button", "", "Results");
   results.title = "Every sample of the holes that are on, as a table: every metal with its qualifier, sorted, narrowed, and out as CSV";
@@ -222,16 +227,12 @@ export function attachUnderground(d: Deps): Underground {
 
   function sync(now: Row[]): void {
     rows = now;
-    // (what the ground wears is put in the panel after the layers are)
-    if (!box.isConnected) document.getElementById("ground")?.after(box);
     for (const [k, b] of choices) b.setAttribute("aria-checked", String(k === S.metal));
     const other = !!S.metal && !LEAD.includes(S.metal);
     more.value = other ? S.metal : "";
     more.classList.toggle("on", other);
     const with_ = holes(rows), any = rows.some(r => r.on && r.columns !== null), body = rows.some(r => r.id === BODY && r.on);
     box.hidden = !with_.length;
-    const fold = document.querySelector<HTMLButtonElement>('#ground .folds [data-fold="below"]');
-    if (fold) { fold.hidden = box.hidden; fold.textContent = S.metal ? `Underground · ${S.metal}` : "Underground"; }
     open.hidden = !S.metal && !any && !body;
     for (const r of with_) {
       let b = chips.get(r.id);

@@ -36,6 +36,10 @@ export type Past = {
   /** What a link says of it: `"1958"`, `"1958|Now"`, or nothing; and a link opened. */
   link(): string;
   follow(years: string[]): Promise<void>;
+  /** Every photograph, oldest first and the survey's own last; the list is fetched the first time the strip is opened. */
+  photos(): Photo[];
+  /** Told whenever what is shown, or how, is another. */
+  changed(f: () => void): void;
   state(): Shown & { stops: string[]; at: number[]; compare: boolean };
 };
 
@@ -70,17 +74,8 @@ export const pastSaid = (): string => signs().map(s => s.replace(/^Photograph/, 
 
 export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, ground: Ground, kick: () => void, say: (text: string, ms?: number) => void): Past {
   const any = () => engine.chunk_name("past") !== undefined;
+  const heard: (() => void)[] = [];
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
-
-  // ---- the button that opens it, beside the view's own
-  const btn = make("button");
-  btn.id = "pastBtn";
-  btn.title = "The site through time: earlier photographs (Y)";
-  btn.setAttribute("aria-label", "The site through time");
-  btn.setAttribute("aria-pressed", "false");
-  btn.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4.500 12a7.500 7.500 0 1 0 2.300-5.400M4.500 4.500v3.200h3.200M12 8v4.300l2.800 1.700" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  btn.hidden = !any();
-  document.getElementById("nav")!.append(btn);
 
   // ---- the strip
   const el = make("section", "glass");
@@ -156,9 +151,10 @@ export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: St
     if (!open) return;
     const s = seen(), n = Math.max(last(), 1);
     const plan = (engine.camera()[4] ?? 90) > 86.5;
-    const key = JSON.stringify([plan, s.shown, s.waiting, at, comparing, line, stands, stops.length, ground.said().wear, comparing && [canvas.clientWidth, document.getElementById("layers")?.hidden]]);
+    const key = JSON.stringify([plan, s.shown, s.waiting, at, comparing, line, stands, stops.length, ground.said().wear, comparing && [canvas.clientWidth, document.body.classList.contains("panelled")]]);
     if (key === wrote) return;
     wrote = key;
+    for (const f of heard) f();
     for (const [k, t] of thumbs.entries()) {
       t.style.left = `${(at[k]! / n) * 100}%`;
       const p = stops[Math.round(at[k]!)]!;
@@ -325,7 +321,6 @@ export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: St
     open = true;
     wrote = "";
     el.hidden = false;
-    btn.setAttribute("aria-pressed", "true");
     document.body.classList.add("timed");
     if (year) go(year, false); else ask();
     thumbs[0].focus({ preventScroll: true });
@@ -341,8 +336,9 @@ export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: St
     ask();
     el.hidden = true;
     wipe.hidden = true;
-    btn.setAttribute("aria-pressed", "false");
     document.body.classList.remove("timed");
+    wrote = "";
+    for (const f of heard) f();
     if (el.contains(document.activeElement) || document.activeElement === grip) canvas.focus({ preventScroll: true });
   };
   const go = (label: string, slowly = true): boolean => {
@@ -352,7 +348,6 @@ export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: St
     return true;
   };
   const toggle = () => { if (open) close(); else void openIt(); };
-  btn.onclick = toggle;
   cross.onclick = close;
   el.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
   grip.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
@@ -365,6 +360,7 @@ export function attachPast(canvas: HTMLCanvasElement, engine: Engine, stream: St
   lineAt = () => (open ? seen().shown.line : null);
 
   return {
+    photos: () => [...stops], changed: f => void heard.push(f),
     any, open: openIt, close, toggle, isOpen: () => open, go, compare, line: setLine, frame: paint, said: () => signs(),
     link: () => (!open ? "" : comparing ? `${stops[Math.round(at[0])]!.label}|${stops[Math.round(at[1])]!.label}` : Math.round(at[0]) === last() ? "" : stops[Math.round(at[0])]!.label),
     follow: async ([a, b]) => { if (any() && a && (await openIt(a)) && b) compare(true, a, b); },
