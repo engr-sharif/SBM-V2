@@ -280,7 +280,7 @@ async function start(): Promise<void> {
     || ["section", "storm", "watch", "past"].some(id => { const e = document.getElementById(id); return !!e && !e.hidden && e.contains(document.activeElement); });
   const seen = attachWatch(engine, compute, tools, storm, () => panel?.cap, kick, () => { nameLayers(engine, dpr, kick); panel?.render(); });
   const walk = attachWalk(canvas, engine, kick, { say: tools.say, busy });
-  const views = attachViews(canvas, engine, kick, { stream, hold, busy, lead: e => shell.lead("start", e), site: extent, url: q.get("view"), say: tools.say, link });
+  const views = attachViews(canvas, engine, kick, { stream, hold, busy, lead: e => shell.lead("start", e), site: extent, url: q.get("view"), say: tools.say, link, stands: !software });
   const want = asked(location.search).open, years = asked(location.search).past;
   if (years) void past.follow(years);
   if (want) void lists.openAsked(want);
@@ -291,6 +291,7 @@ async function start(): Promise<void> {
   const palette = attachPalette(engine, {
     commands: () => commandsOf(hooks), places: async () => { named = await lists.known(); return placesOf(named, hooks); }, more: moreOf(hooks, () => named), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
     fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
+    say: tools.say,
   });
   findBtn(palette);
   lists.deeds.overtop = () => overtop(lists);
@@ -358,12 +359,15 @@ async function start(): Promise<void> {
   kick();
 
   g.status("Ready");
+  // a first visit comes down to the site as the gate opens
+  void g.unlocked.then(() => views.arrive());
 
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
     engine, stream, compute, tools, palette, ground, sun, past, shell, locate, touch, section, logsheet, earth, photos, sheets, storm, watch: seen, offline, drains, views, walk, lock, timings: T, backend, canvas,
     kick,
+    get panel() { return panel; },
     get tem() { return panel?.tem; },
     get datasets() { return panel?.datasets; },
     get contours() { return panel?.contours; },

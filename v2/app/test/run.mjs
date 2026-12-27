@@ -106,6 +106,14 @@ for (const mode of modes) {
     await page.goto((file ? PORTABLE : HOSTED) + "?perf" + (mode === "gl" ? "&gl" : ""));
     await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
     const S = (fn, arg) => page.evaluate(fn, arg);
+    /** Look for something in the one search, as a hand does: "/", its name, and what is asked for is first in the list. */
+    const ask = async text => {
+      await page.keyboard.press("/");
+      await page.keyboard.type(text);
+      await page.waitForFunction(t => SBV2.palette.rows()[0]?.toLowerCase().startsWith(t), text.toLowerCase(), { timeout: 30000 }).catch(() => {});
+    };
+    // in the page: open the header a layer lives under, at its row; and a header by itself
+    await S(() => { globalThis.__row = id => { SBV2.shell.fold(false); SBV2.panel.showRow(id); return document.querySelector(`#layers .row[data-layer="${id}"]`); }; globalThis.__head = (t, o) => { SBV2.shell.fold(false); SBV2.shell.go(t, o); }; });
     const boot = await S(() => ({ ...SBV2.timings, backend: SBV2.backend }));
     check(mode, "the app starts and names its backend", /WebGpu|Gl/.test(boot.backend), boot.backend);
     if (mode === "webgpu") check(mode, "WebGPU is the backend when the browser has it", /WebGpu/.test(boot.backend) && !boot.fallback);
@@ -131,8 +139,12 @@ for (const mode of modes) {
     // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
-    const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 7, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
+    const firstOn = t0.layers.filter(l => l.on && l.group !== "mywork"), wells = firstOn.find(l => l.id.startsWith("invest/monitoring_wells"));
+    check(mode, "a first visit has the site as it stands, the names of its places and the wells on it, loaded from the boot bundle, and no work: no decision units, no piles", t0.groups.length >= 4 && t0.layers.length >= 30 && firstOn.length === 6 && wells?.loaded && wells.features === 95 && firstOn.every(l => l === wells || /^base\/(place_names|trees|buildings|fences|poles)$/.test(l.id)), `${t0.layers.length} layers in ${t0.groups.length} groups; on: ${firstOn.map(l => l.id).join(", ")}`);
+    // (what follows was written over the decision units and the piles, with no wells: they are put on for it, and are its "usual" from here)
+    await S(id => { const E = SBV2.engine; for (const [l, on] of [["framework/dus", true], ["framework/piles", true], [id, false]]) E.set_layer(l, on, 1); SBV2.kick(); SBV2.stream.onLayers(); }, wells.id);
+    await page.waitForFunction(() => ["framework/dus", "framework/piles"].every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), null, { timeout: 60000 });
+    const dus = (await tree()).layers.find(l => l.id === "framework/dus");
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
@@ -200,22 +212,18 @@ for (const mode of modes) {
     await S(() => SBV2.settled());
 
     // ---- a place is found by name, in a layer that has never been on
-    await page.keyboard.press("/");
-    await page.keyboard.type("MW-32");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
-    const offered = await S(() => [...document.querySelectorAll("#layers .place span")].map(e => e.textContent));
+    await ask("MW-32");
+    const offered = await S(() => SBV2.palette.rows());
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /MW-32/.test(document.querySelector("#card header")?.textContent ?? "") && document.querySelectorAll("#card dd").length > 0, null, { timeout: 60000 }).catch(() => {});
     await S(() => SBV2.settled());
     const found = await S(() => { const c = SBV2.engine.camera(); const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")); return { head: document.querySelector("#card header")?.textContent ?? "", on: l.on, loaded: l.loaded, ftPx: c[6], under: JSON.parse(SBV2.engine.pick_features(SBV2.canvas.clientWidth / 2, SBV2.canvas.clientHeight / 2)).map(f => f.name) }; });
-    check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", offered.length >= 1 && offered.every(n => /MW-32/i.test(n)) && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
+    check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", /^MW-32/.test(offered[0] ?? "") && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
     // back as it was
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
 
     // ---- a boring's card leads with what was logged down the hole
-    await page.keyboard.press("/");
-    await page.keyboard.type("SB-9");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("SB-9");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => !!document.querySelector("#card dd.log svg"), null, { timeout: 60000 }).catch(() => {});
     const bl = await S(() => {
@@ -260,13 +268,11 @@ for (const mode of modes) {
     check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(560, lsheet.at5.room - 18)) < 2 && lsheet.at5.heads.includes("DESCRIPTION") && lsheet.at5.heads[0] === "FT BGS" && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "ELEV ft" && lsheet.byElev.at(-1) === "FT BGS", JSON.stringify({ at5: lsheet.at5, at10: lsheet.at10, byElev: lsheet.byElev }));
     check(mode, "the log prints as the current app's sheet: Letter pages of 43 ft at one inch to five feet, each drawing 7.5 in wide, the lidar's ground beside the surveyed", lsheet.print.button && lsheet.print.pages >= 1 && lsheet.print.last && lsheet.print.wide === lsheet.print.pages && lsheet.print.letter && lsheet.print.lidar, JSON.stringify(lsheet.print));
     check(mode, "Compare stands a hole beside its three nearest on one elevation datum, their horizons joined; a neighbour's name opens its log; closing brings the card back", lsheet.cmp.said.view === "compare" && lsheet.cmp.names.length === 4 && lsheet.cmp.names[0] === "SB-9" && lsheet.cmp.said.compared.join() === lsheet.cmp.names.join() && lsheet.cmp.links > 0 && lsheet.cmp.chips === 4 && lsheet.cmp.fits && lsheet.other.view === "log" && lsheet.other.hole === lsheet.cmp.names[1] && lsheet.closed, JSON.stringify({ cmp: lsheet.cmp, other: lsheet.other, closed: lsheet.closed }));
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
     // ---- what the laboratory found is on the card of the place it was sampled at
-    await page.keyboard.press("/");
-    await page.keyboard.type("W01");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("W01");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /^W01/.test(document.querySelector("#card header b")?.textContent ?? "") && !!document.querySelector("#card dd.metals table"), null, { timeout: 60000 }).catch(() => {});   // (its own: the card before it may have one as well)
     const lab = await S(() => {
@@ -276,7 +282,7 @@ for (const mode of modes) {
       return { head: c.querySelector("header")?.textContent ?? "", cells, ex: m?.querySelector(".lmex")?.textContent ?? "", key: m?.querySelector(".lmkey")?.textContent ?? "", lat };
     });
     check(mode, "a sample location's card carries the laboratory's result: over the ROD in red, a non-detect as its detection limit, and what it exceeds", /W01/.test(lab.head) && lab.cells.length === 2 && lab.cells[0].join() === ",Hg,As,Sb,Tl" && lab.cells[1].join() === "Shallow,1,300D!,2.7J-,1.9J-~,<0.87U" && /^exceeds · ROD Hg · PMB Hg, Sb, Tl$/.test(lab.ex) && /ROD Hg 204/.test(lab.key) && (lab.lat === "" || /^\d+\.\d{6}$/.test(lab.lat)), `${lab.cells[1]?.join(" | ")} · ${lab.ex}${lab.lat ? " · lat " + lab.lat : ""}`);
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
     // ---- the keys and the gestures are looked up under the brand, and put away by a press elsewhere
@@ -351,7 +357,7 @@ for (const mode of modes) {
       E.set_layer(l.id, true, 1); SBV2.kick();
       for (let k = 0; k < 400 && !JSON.parse(E.layers()).layers.find(x => x.id === l.id).loaded; k++) await wait(50);
       await wait(200);
-      const row = [...document.querySelectorAll("#layers .row")].find(r => r.textContent.includes("Soil borings (2025"));
+      const row = globalThis.__row(l.id);
       row.querySelector(".more").click();
       await wait(100);
       const button = [...document.querySelectorAll("#layers .strip button")].find(b => b.textContent === "Table");
@@ -389,15 +395,13 @@ for (const mode of modes) {
     check(mode, "a layer's table: its rows sorted by a column and narrowed by words, and a row goes to its feature, framed above the drawer", tab.button && tab.what === "44 rows" && tab.cols > 10 && tab.asIs.join() === "SB-1,SB-2,SB-3" && tab.down.join() === "SB-10,SB-18,SB-17" && tab.sort === "descending" && tab.up[0] !== "SB-10" && /^\d+ of 44 rows$/.test(tab.narrowed.what) && tab.narrowed.n > 0 && tab.narrowed.n < 44 && tab.narrowed.all && tab.box[0] >= 0 && tab.box[2] <= tab.view[0] && tab.box[3] <= tab.view[1] && /^SB-10/.test(tab.card) && tab.at.join() === "SB-10" && tab.under.includes("SB-10") && tab.closed, `${tab.what} · ${tab.cols} columns · deepest ${tab.down.join(", ")} · ${tab.narrowed.what} · a row: ${tab.card.slice(0, 5)}`);
 
     // ---- a pond too small to name from far is found by name, framed, and named there
-    await page.keyboard.press("/");
-    await page.keyboard.type("green pond");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("green pond");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /Green Pond/.test(document.querySelector("#card header")?.textContent ?? ""), null, { timeout: 60000 }).catch(() => {});
     await S(() => SBV2.settled());
     const pond = await S(() => { SBV2.engine.frame(performance.now()); const c = SBV2.engine.camera(); const n = JSON.parse(SBV2.engine.labels()).find(l => l.layer === "base/place_names" && l.name === "Green Pond"); return { head: document.querySelector("#card header")?.textContent ?? "", ftPx: c[6], box: n?.box ?? null, w: SBV2.canvas.clientWidth, h: SBV2.canvas.clientHeight }; });
     check(mode, "a pond is found by name, framed by its own size, and named where it is", /Green Pond/.test(pond.head) && pond.ftPx < 1 && !!pond.box && Math.abs(pond.box[0] - pond.w / 2) < 80 && Math.abs(pond.box[1] - pond.h / 2) < 80, `${pond.ftPx.toFixed(2)} ft/px; name at ${pond.box?.slice(0, 2).map(v => v.toFixed(0))}`);
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; });
+    await S(() => { document.getElementById("card").hidden = true; });
 
     // ---- what EA wrote on the drawing is written on the view, from close
     const NOTES = "design/cad_anno";
@@ -640,6 +644,7 @@ for (const mode of modes) {
     const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.work.v1") ?? "[]").length);
     check(mode, "what was made is written on the view, undone and redone, and kept for the next visit", written.length >= 1 && /ft|ac/.test(written.join()) && afterUndo === 1 && afterRedo.length === 2 && afterRedo[1].id === m2[1].id && kept === 2, `on the view: ${written.join(", ")}; ${afterUndo} after undo, ${afterRedo.length} after redo, ${kept} kept`);
     // out of the app: GeoJSON the current app reads (WGS84 and State Plane), and a table
+    await S(() => globalThis.__head("work"));
     const files = await S(() => ({ ll: SBV2.engine.work_export("geojson"), sp: SBV2.engine.work_export("geojson-6418"), csv: SBV2.engine.work_export("csv"), dxf: SBV2.engine.work_export("dxf"), buttons: [...document.querySelectorAll("#layers .out:not(.file) button")].map(b => b.textContent) }));
     const [gll, gsp] = [JSON.parse(files.ll || "{}"), JSON.parse(files.sp || "{}")];
     const c0 = gll.features?.[0]?.geometry.coordinates[0] ?? [], s0 = gsp.features?.[0]?.geometry.coordinates[0] ?? [];
@@ -817,6 +822,7 @@ for (const mode of modes) {
       const r = SBV2.canvas.getBoundingClientRect();
       SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
       // (read at most once a frame, and a frame is slow on a software renderer)
+      globalThis.__row(RA);
       for (let k = 0; k < 200 && !/upstream/.test(document.getElementById("coords").textContent); k++) await wait(50);
       const box = document.querySelector('#layers .scale[data-layer="framework/accum_raster"]');
       const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent };
@@ -843,10 +849,11 @@ for (const mode of modes) {
       // the impoundment is open water; a decision unit is mine waste; off the survey there is nothing to say
       const at = (x, y) => JSON.parse(E.values_at(x, y) || "[]").map(v => v.name).join();
       const read = { water: at(6372711, 2127863), waste: at(6371660, 2129057), off: at(6360000, 2127863) };
+      globalThis.__row(ID);
       const key = document.querySelector('#layers .key[data-layer="framework/cover"]');
       const legend = { kinds: key ? key.children.length : 0, bar: !!document.querySelector('#layers .scale[data-layer="framework/cover"]') };
       // the storms: asked for from the layers panel's own button
-      const button = [...document.querySelectorAll("#layers h4 button")].find(b => b.textContent === "Results");
+      const button = [...document.querySelectorAll("#layers .deeds button")].find(b => b.textContent === "Results");
       const net = SBV2.stream.net.files;
       button?.click();
       for (let k = 0; k < 200 && !document.querySelector("#storm .sum"); k++) await wait(50);
@@ -896,6 +903,7 @@ for (const mode of modes) {
       const cut = JSON.parse(E.values_at(LOT13[0], LOT13[1]) || "[]"), none = E.values_at(6370733, 2129400);
       const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
       SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
+      globalThis.__row(ID);
       for (let k = 0; k < 200 && !/design less ground/.test(document.getElementById("coords").textContent); k++) await wait(50);
       const box = document.querySelector(`#layers .scale[data-layer="${ID}"]`);
       const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent, bar: box?.querySelector(".bar").style.background ?? "" };
@@ -932,12 +940,12 @@ for (const mode of modes) {
     const tem = await S(async () => {
       const { engine: E, tem: T, compute: C, stream } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_slice");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       localStorage.removeItem("sbv2.tem.v1");
       const out = { declared: { worked: layer("invest/tem_slice")?.worked, values: layer("invest/tem_slice")?.values, on: layer("invest/tem_slice")?.on }, before: C.net.files };
       // its group is opened, and its box ticked: that is the whole of asking
-      if (!row()) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+      globalThis.__row("invest/tem_slice");
       row()?.querySelector("input").click();
       out.answered = await until(() => T.shown() && layer("invest/tem_slice").values?.arrived);
       const s = T.shown(), v = layer("invest/tem_slice").values;
@@ -995,7 +1003,7 @@ for (const mode of modes) {
     const dmap = await S(async () => {
       const { engine: E, tem: T, compute: C } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /an interval, or the top/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_map");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       localStorage.removeItem("sbv2.temmap.v1");
       const files = C.net.files;
@@ -1046,7 +1054,7 @@ for (const mode of modes) {
     const interp = await S(async () => {
       const { engine: E, tem: T, compute: C } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = re => [...document.querySelectorAll("#layers label.row")].find(r => re.test(r.textContent));
+      const row = re => globalThis.__row(re.test("Base of waste") ? "invest/tem_waste" : "invest/tem_seep");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       const rows = p => Object.fromEntries(p.shown()?.rows ?? []);
       for (const k of ["sbv2.temwaste.v1", "sbv2.temseep.v1"]) localStorage.removeItem(k);
@@ -1158,7 +1166,7 @@ for (const mode of modes) {
       out.closed = JSON.parse(E.cut()).cut;
       tick.click();
       // (the panel is drawn again at every switch: the row is found anew)
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_slice");
       row().querySelector("input").click();
       out.offWithLayer = JSON.parse(E.cut()).cut;
       row().querySelector("input").click();
@@ -1202,9 +1210,7 @@ for (const mode of modes) {
     check(mode, "a click on the slice where nothing else is opens what the model says down that point: the model layer by layer over what the nearest sounding measured, the slice ruled across, and the sounding a click away", !!probed && /^TEM at this point/.test(probed.head) && probed.paths === 2 && probed.mark && /^[\d.]+ Ω·m · 30 ft down · layer 7 of 20$/.test(probed.at) && /^ID\d+ · \d+ ft away · measured [\d.]+ Ω·m at that depth$/.test(probed.near) && /the model's own$/.test(probed.ground) && /interpolated/.test(probed.note) && /^ID\d+$/.test(probed.go), probed ? `${probed.head} · ${probed.at} · ${probed.near}${probed.refused ? ` · no reading: ${probed.refused}` : ""}` : "no place found to click");
     await page.mouse.move(700, 430);
     // a sounding's card leads with what was measured there: its own model, resistivity by depth, the slice ruled across it
-    await page.keyboard.press("/");
-    await page.keyboard.type("ID501");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("ID501");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
     const snd = await S(async () => {
@@ -1220,7 +1226,6 @@ for (const mode of modes) {
       const d = svg?.querySelector("path")?.getAttribute("d") ?? "";
       const out = { head: card.querySelector("header")?.textContent ?? "", steps: (d.match(/[ML]/g) ?? []).length, layers: m.nl, mark: !!svg?.querySelector("line.at"), at: pairs["At the slice"] ?? "", own: 10 ** (Math.log10(m.r[k * m.nl + l]) * (1 - share) + Math.log10(m.r[k * m.nl + l + 1]) * share), least: pairs["least ohm m"], wide: svg?.getBoundingClientRect().width ?? 0, room: card.clientWidth, on: JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === "invest/tem_soundings").on };
       // back as it was
-      const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
       card.hidden = true;
       for (const id of ["invest/tem_slice", "invest/tem_soundings"]) SBV2.engine.set_layer(id, false, 1);
       SBV2.engine.home(); SBV2.kick();
@@ -1301,9 +1306,9 @@ for (const mode of modes) {
       const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, flow: SBV2.ground.flow() }));
       if (was.panel) await page.click("#layersBtn");
       await S(() => { SBV2.ground.setFlow(false); });
-      // (on a glass this short the light is a button that opens)
-      const folded = await page.isVisible('#ground .folds [data-fold="light"]');
-      if (folded) await page.click('#ground .folds [data-fold="light"]');
+      await S(() => globalThis.__head("map"));
+      const folded = await S(() => document.querySelector('#ground [data-group="map/light"]').getAttribute("aria-expanded") !== "true");
+      if (folded) await page.click('#ground [data-group="map/light"]');
       const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
       const shot = () => S(async () => { await SBV2.settled(120000); const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); });
       const parts = (a, b, y0 = 0, y1 = 250) => { let n = 0; for (let i = y0 * 1600; i < y1 * 1600; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n / ((y1 - y0) * 400); };
@@ -1376,7 +1381,7 @@ for (const mode of modes) {
       await S(() => document.querySelector("#ground .sun button").click());
       await S(f => { SBV2.ground.setFlow(f); localStorage.removeItem("sbv2.sky.v1"); document.activeElement?.blur?.(); }, was.flow);
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
-      if (folded) await page.click('#ground .folds [data-fold="light"]');
+      if (folded) await page.click('#ground [data-group="map/light"]');
       if (was.panel) await page.click("#layersBtn");
     }
 
@@ -1396,6 +1401,7 @@ for (const mode of modes) {
       const own = JSON.parse(SBV2.tools.session());
       const bad = SBV2.tools.open("{\"nothing\": 1}", "bad.json");
       const badSaid = document.getElementById("toast").textContent;
+      globalThis.__head("work");
       const buttons = [...document.querySelector("#layers .out.file").querySelectorAll("button")].map(b => b.textContent);
       const undid = SBV2.engine.work_undo();
       const after = SBV2.tools.made().length;
@@ -1421,7 +1427,7 @@ for (const mode of modes) {
       const got = name => requests.some(r => r.includes(name));
       check(mode, "through time: the pack has earlier photographs, and none of them, nor their list, has been fetched before the strip is opened", !!files.keys && !!files.list && !got(files.keys) && !got(files.list) && JSON.parse(files.past).tiles === 0, files.past);
 
-      await page.click("#pastBtn");
+      await page.click('#heads [data-topic="history"]');
       await page.waitForFunction(() => SBV2.past.isOpen() && document.querySelectorAll("#past .stop").length > 3, null, { timeout: 60000 });
       await S(() => SBV2.settled());
       const strip = await S(() => ({ stops: SBV2.past.state().stops, words: [...document.querySelectorAll("#past .stop b")].map(b => b.textContent), said: document.querySelector("#past .what").textContent, tiles: SBV2.past.state().tiles }));
@@ -1696,9 +1702,8 @@ for (const mode of modes) {
 
       // EA's existing ground, as a layer: by its row in the panel, read under the pointer
       await S(async () => { const E = SBV2.engine; E.fly(6371744, 2128677, 0, 90, 700, 0); SBV2.kick(); await SBV2.settled(60000); });
-      await page.fill("#layers input", "less lidar");
-      await page.waitForTimeout(300);
-      const found = await S(() => { const rows = [...document.querySelectorAll("#layers .row")]; const r = rows.find(r => /^EA ground less lidar$/.test(r.querySelector(".name")?.textContent ?? "")); r?.querySelector("input")?.click(); return rows.map(r => r.querySelector(".name")?.textContent); });
+      await ask("EA ground less lidar");
+      const found = await S(() => { const names = SBV2.palette.rows(); SBV2.palette.close(); globalThis.__row("design/eg_ea").querySelector("input").click(); return names; });
       await until(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "design/eg_ea"); return l?.on && l.values?.arrived && l.loaded; });
       await S(async () => { SBV2.kick(); await SBV2.settled(60000); });
       // somewhere the two differ: a difference within the rasters' own steps is not drawn
@@ -1709,7 +1714,6 @@ for (const mode of modes) {
       await page.screenshot({ path: `${SHOTS}/ea_ground_check_${mode}.png` });
       const back = await S(async () => {
         const E = SBV2.engine, w = window.__dw;
-        const find = document.querySelector("#layers input"); find.value = ""; find.dispatchEvent(new Event("input", { bubbles: true })); find.blur();
         document.getElementById("card").hidden = true;
         for (let k = 0; k < 40 && SBV2.tools.made().length > w.n; k++) E.work_undo();
         SBV2.tools.touched();
@@ -1758,6 +1762,7 @@ for (const mode of modes) {
       const ok = SBV2.tools.open("Location,Easting,Northing,Hg (mg/kg)\nT-1,6371500,2129300,12.5\nT-2,6371520,2129310,\n,,,4\n", "pits.csv");
       const said = document.getElementById("toast").textContent, m = SBV2.tools.made().slice(before);
       // what was made as a table: a row a feature, a CSV's own columns among the columns; it follows what is made
+      globalThis.__head("work");
       [...document.querySelectorAll("#layers .out button")].find(b => b.textContent === "Table")?.click();
       const heads = [...document.querySelectorAll("#table th")].map(t => t.textContent.trim()), n = document.querySelectorAll("#table tbody tr").length;
       const cells = [...(document.querySelectorAll("#table tbody tr")[before]?.children ?? [])].map(td => td.textContent);
@@ -2142,6 +2147,7 @@ for (const mode of modes) {
         const before = { line: SBV2.drains.line(), acres: await acres(), prov: row().provenance };
         SBV2.tools.setBroken("herman_pipe_s", true); SBV2.tools.setBroken("herman_pipe_n", true);
         await wait(100);
+        globalThis.__row(ID);
         const stale = { line: SBV2.drains.line(), dom: document.querySelector("#layers p.live")?.textContent ?? null, button: document.querySelector("#layers p.live button")?.textContent ?? null };
         document.querySelector("#layers p.live button")?.click();
         await wait(50);
@@ -2178,8 +2184,8 @@ for (const mode of modes) {
       const here = await camNow();
 
       // a view saved under a name, gone back to from somewhere else, and removed
-      await S(() => { document.getElementById("viewsBtn").click(); const f = document.querySelector("#views form"); f.querySelector("input").value = "  Suite   view "; f.requestSubmit(); });
-      const saved = await S(() => ({ open: !document.getElementById("views").hidden, rows: [...document.querySelectorAll("#views .saved .go")].map(b => b.textContent), list: SBV2.views.list(), store: JSON.parse(localStorage.getItem("sbv2.views.v1") ?? "[]"), next: document.querySelector("#views form input").placeholder }));
+      await S(() => { globalThis.__head("start"); const f = document.querySelector("#views form"); f.querySelector("input").value = "  Suite   view "; f.requestSubmit(); });
+      const saved = await S(() => ({ open: !!document.getElementById("views").offsetParent, rows: [...document.querySelectorAll("#views .saved .go")].map(b => b.textContent), list: SBV2.views.list(), store: JSON.parse(localStorage.getItem("sbv2.views.v1") ?? "[]"), next: document.querySelector("#views form input").placeholder }));
       await put(AX + 260, AY - 180, 30, 90, 900);
       await S(() => { [...document.querySelectorAll("#views .saved .go")].find(b => b.textContent === "Suite view")?.click(); });
       await still();
@@ -2210,10 +2216,9 @@ for (const mode of modes) {
       // a coordinate typed where a place is looked for: State Plane feet, then a latitude and longitude
       const type = async text => {
         await page.keyboard.press("/");
-        await page.keyboard.press("Control+A");
         await page.keyboard.type(text);
-        await page.waitForFunction(() => !!document.querySelector("#layers .coord"), null, { timeout: 30000 }).catch(() => {});
-        return S(() => ({ first: document.querySelector("#layers .body .place")?.textContent ?? "", note: document.querySelector("#layers .coord .none")?.textContent ?? "", coord: !!document.querySelector("#layers .coord .place") }));
+        await page.waitForFunction(() => /^Go to E /.test(SBV2.palette.rows()[0] ?? ""), null, { timeout: 30000 }).catch(() => {});
+        return S(() => ({ first: SBV2.palette.rows()[0] ?? "", of: document.querySelector("#palette li em")?.textContent ?? "" }));
       };
       const marks = () => S(() => ({ marked: Array.from(SBV2.engine.marked()).join(), made: JSON.parse(SBV2.engine.work()).length, card: document.getElementById("card").hidden }));
       const m0 = await marks();
@@ -2222,7 +2227,7 @@ for (const mode of modes) {
       await still();
       const g1 = await camNow();
       const m1 = await marks();
-      check(mode, "a State Plane pair typed where a place is looked for is the first thing offered, and Enter flies the view's target there to the foot, as close as it was, dropping nothing", /^Go to E 6,371,820 N 2,129,140State Plane feet$/.test(o1.first) && Math.hypot(g1[0] - 6371820, g1[1] - 2129140) < 1 && Math.abs(g1[5] - 700) < 1 && g1[4] > 89.9 && JSON.stringify(m1) === JSON.stringify(m0), `"${o1.first}" → ${g1[0].toFixed(2)}, ${g1[1].toFixed(2)} from ${g1[5].toFixed(0)} ft`);
+      check(mode, "a State Plane pair typed where a place is looked for is the first thing offered, and Enter flies the view's target there to the foot, as close as it was, dropping nothing", o1.first === "Go to E 6,371,820 N 2,129,140" && o1.of === "Coordinate" && Math.hypot(g1[0] - 6371820, g1[1] - 2129140) < 1 && Math.abs(g1[5] - 700) < 1 && g1[4] > 89.9 && JSON.stringify(m1) === JSON.stringify(m0), `"${o1.first}" → ${g1[0].toFixed(2)}, ${g1[1].toFixed(2)} from ${g1[5].toFixed(0)} ft`);
       const o2 = await type("39.0057, -122.6627");
       await page.keyboard.press("Enter");
       await still();
@@ -2232,8 +2237,8 @@ for (const mode of modes) {
       await page.keyboard.press("Enter");
       await still();
       const g3 = await camNow();
-      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.6/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.50, g2[1] - 2128765.57) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
-      await S(panel => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
+      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355(\.5)? N 2,128,76[56](\.6)?$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.50, g2[1] - 2128765.57) < 3 && o3.first === "Go to E 6,471,500 N 2,129,300" && o3.of === "outside the surveyed ground" && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.first}": ${o3.of}`);
+      await S(panel => { if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
 
       // the view as a picture: a PNG of the canvas's own size, the view (its edges gathered finer than a single frame's) and whose it is, in its corner
       const pic = await S(async () => {
@@ -2266,7 +2271,7 @@ for (const mode of modes) {
       const calm = await S(async () => { document.getElementById("flyRound").click(); await new Promise(r => setTimeout(r, 400)); return { turning: SBV2.views.turning(), said: document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent, az: SBV2.engine.camera()[3] }; });
       await page.emulateMedia({ reducedMotion: null });
       check(mode, "under reduced motion the view is not turned, and that is said", !calm.turning && /Reduced motion is on: the view is not turned/.test(calm.said) && turnOff(calm.az, 20) < 1e-6, calm.said);
-      const t0 = await S(() => { const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.getElementById("flyRound").click(); return { turning: SBV2.views.turning(), pressed: document.getElementById("flyRound").getAttribute("aria-pressed"), away: v.hidden }; });
+      const t0 = await S(() => { globalThis.__head("start"); document.getElementById("flyRound").click(); return { turning: SBV2.views.turning(), pressed: document.getElementById("flyRound").getAttribute("aria-pressed") }; });
       await page.waitForFunction(() => Math.abs(((SBV2.engine.camera()[3] - 20 + 540) % 360) - 180) > 3, null, { timeout: 120000 }).catch(() => {});
       const t1 = await S(() => ({ turning: SBV2.views.turning(), cam: Array.from(SBV2.engine.camera()), moving: SBV2.stats[10] }));
       await page.keyboard.press("Shift");
@@ -2302,15 +2307,15 @@ for (const mode of modes) {
       check(mode, "the padlock by the \"?\" puts the gate up at once, forgets the unlock, and the view behind it hears nothing; unlocked again the app is back. The idle limit is chosen in the \"?\" panel", lock.skipped || (lock.open.gate && !lock.open.locked && lock.open.by === "keysBtn" && lock.open.limit === 0 && lock.open.shown === "0" && lock.open.choices === "5,15,30,60,0" && lock.lim.kept === "15" && lock.lim.limit === 15 && lock.shut.up && lock.shut.locked && lock.shut.record === null && lock.shut.cam && lock.again.gate && !lock.again.locked), JSON.stringify(lock));
 
       // as it was: the view, the panels, and what the browser keeps (a view kept by this block is not left for a later reload)
-      await S(c => { const v = document.getElementById("views"); if (!v.hidden) document.getElementById("viewsBtn").click(); SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); }, was.cam);
+      await S(c => { SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); }, was.cam);
       await still();
       await page.waitForTimeout(1300);
       const end = await S(w => {
         for (const [k, v] of [["sbv2.view.v1", w.kept], ["sbv2.views.v1", w.views]]) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
         const c = Array.from(SBV2.engine.camera());
-        return { cam: c, off: Math.hypot(c[0] - w.cam[0], c[1] - w.cam[1]), kept: localStorage.getItem("sbv2.view.v1") === w.kept, views: localStorage.getItem("sbv2.views.v1") === w.views, panel: document.getElementById("layers").hidden === w.panel, popover: document.getElementById("views").hidden, turning: SBV2.views.turning(), made: JSON.parse(SBV2.engine.work()).length === w.made, typed: document.querySelector("#layers .find input").value };
+        return { cam: c, off: Math.hypot(c[0] - w.cam[0], c[1] - w.cam[1]), kept: localStorage.getItem("sbv2.view.v1") === w.kept, views: localStorage.getItem("sbv2.views.v1") === w.views, panel: document.getElementById("layers").hidden === w.panel, found: !SBV2.palette.shown(), turning: SBV2.views.turning(), made: JSON.parse(SBV2.engine.work()).length === w.made };
       }, was);
-      check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.popover && !end.turning && end.made && end.typed === "", JSON.stringify({ ...end, cam: undefined }));
+      check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.found && !end.turning && end.made, JSON.stringify({ ...end, cam: undefined }));
     }
 
     // ---- on foot, and on a tour: down to eye level where the pointer is and back; the keys walk, a drag looks, up at the
@@ -2447,7 +2452,7 @@ for (const mode of modes) {
 
       // one of one's own, from the panel: made of the saved views, changed there, and in the session
       await over(6371600, 2129090, 20, 35, 500);
-      await S(() => { SBV2.views.save("Suite pile"); const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.querySelector("#views .tours .new").click(); });
+      await S(() => { SBV2.views.save("Suite pile"); globalThis.__head("start"); document.querySelector("#views .tours .new").click(); });
       const made = await S(() => {
         const q = document.querySelectorAll("#views .edit .stop");
         const cap = q[1].querySelector(":scope > input"); cap.value = "Pile 1"; cap.dispatchEvent(new Event("change"));
@@ -2460,7 +2465,6 @@ for (const mode of modes) {
         localStorage.removeItem("sbv2.tours.v1"); localStorage.removeItem("sbv2.views.v1");
         const ok = SBV2.tools.open(text, "suite.sbmm2.json");
         const said = document.getElementById("toast").textContent;
-        document.getElementById("viewsBtn").click();
         // (what is made here was in the file too, and opening it added it again: one edit, taken back)
         if (SBV2.tools.made().length > n) { SBV2.engine.work_undo(); SBV2.tools.touched(); }
         return { ok, said, left: SBV2.tools.made().length - n, tours: SBV2.views.tours.list().filter(t => t.own).map(t => t.name), views: SBV2.views.list().length, features: "features" in JSON.parse(text) };
@@ -2504,7 +2508,6 @@ for (const mode of modes) {
         SBV2.views.tours.stop();
         SBV2.engine.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0);
         for (const [k, v] of w.store) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
-        const p = document.getElementById("views"); if (!p.hidden) document.getElementById("viewsBtn").click();
         document.getElementById("card").hidden = true;
         SBV2.kick();
         return { walk: SBV2.walk.on(), tour: SBV2.views.tours.active(), cls: document.body.className };
@@ -2635,9 +2638,9 @@ for (const mode of modes) {
       const SOIL = JSON.parse(fs.readFileSync(path.join(HERE, "../../../data/pdi/soil_metals.json"), "utf8")), hg = SOIL.symbols.indexOf("Hg");
       const found = await S(async () => {
         const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), rows = () => JSON.parse(E.layers()).layers;
-        globalThis.__was = { cam: Array.from(E.camera()), rows: rows().map(l => [l.id, l.on, l.opacity]), panel: document.getElementById("layers").hidden, card: document.getElementById("card").hidden, set: SBV2.underground.setting(), find: document.querySelector("#layers .find input").value };
+        globalThis.__was = { cam: Array.from(E.camera()), rows: rows().map(l => [l.id, l.on, l.opacity]), panel: document.getElementById("layers").hidden, card: document.getElementById("card").hidden, set: SBV2.underground.setting() };
         for (const l of rows()) if (l.on && l.group !== "base") E.set_layer(l.id, false, 1);
-        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        globalThis.__head("borings");
         SBV2.underground.set({ metal: "", see: false, sunk: true, cut: false, depth: 50 });
         // SB-35, west of the dam, from the south
         const hole = id => { for (const l of rows().filter(l => l.metals && l.columns !== null)) { const i = JSON.parse(E.feature_names(l.id)).indexOf(id); if (i >= 0) { const xy = E.feature_points(l.id); return [xy[i * 2], xy[i * 2 + 1]]; } } return null; };
@@ -2687,14 +2690,12 @@ for (const mode of modes) {
       const asked = await S(async () => {
         const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
         document.querySelector("#card .close")?.click();
-        const q = document.querySelector("#layers .find input");
-        q.focus(); q.value = "SB-24 arsenic"; q.dispatchEvent(new Event("input"));
-        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
-        const first = document.querySelector("#layers .place")?.textContent;
-        document.querySelector("#layers .place")?.click();
+        SBV2.palette.open("SB-24 arsenic");
+        for (let k = 0; k < 100 && !/^SB-24/.test(SBV2.palette.rows()[0] ?? ""); k++) await wait(50);
+        const first = SBV2.palette.rows()[0];
+        document.querySelector("#palette li")?.click();
         for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
         const out = { first, card: document.querySelector("#card header b")?.textContent, metal: SBV2.underground.setting().metal };
-        q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
         SBV2.underground.set({ metal: "Hg" });
         await SBV2.underground.results();
         const t = document.getElementById("table");
@@ -2766,15 +2767,15 @@ for (const mode of modes) {
     // a round of readings, the date moved by the keyboard and by itself; a well's card with its water, what is in it and
     // what its ions make it; the ground cut open at it; every water on one Piper diagram; and the runoff's own card
     {
-      const kept = await S(() => ({ g: localStorage.getItem("sbv2.gwater.v1"), l: localStorage.getItem("sbv2.layers.v1"), cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, rows: JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.id.startsWith("mywork/")).map(l => [l.id, l.on, l.opacity]) }));
+      const kept = await S(() => ({ g: localStorage.getItem("sbv2.gwater.v1"), l: localStorage.getItem("sbv2.layers.v2"), cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, rows: JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.id.startsWith("mywork/")).map(l => [l.id, l.on, l.opacity]) }));
       await S(() => {
         const wait = ms => new Promise(r => setTimeout(r, ms));
         globalThis.__gw = {
           wait, row: id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith(id)),
           until: async (f, n = 300) => { for (let k = 0; k < n; k++) { if (f()) return true; await wait(100); } return false; },
           // a layer switched by its own row, as a hand does it
-          sw: async (id, on) => { if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click(); const l = globalThis.__gw.row(id); if (l.on !== on) { SBV2.engine.set_layer(l.id, on, l.opacity); SBV2.kick(); } const q = document.querySelector("#layers .find input"); q.value = "zz"; q.dispatchEvent(new Event("input")); q.value = ""; q.dispatchEvent(new Event("input")); },
-          visit: async (of, name, site = name) => { const q = document.querySelector("#layers .find input"); q.value = name; q.dispatchEvent(new Event("input")); let b; await globalThis.__gw.until(() => (b = [...document.querySelectorAll("#layers .place")].find(e => e.querySelector("span").textContent === name && e.querySelector("em").textContent.startsWith(of)))); b?.click(); await globalThis.__gw.until(() => document.getElementById("card").dataset.well === site); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); },
+          sw: async (id, on) => { const l = globalThis.__gw.row(id), row = globalThis.__row(l.id); if (l.on !== on) row.querySelector("input").click(); },
+          visit: async (of, name, site = name) => { SBV2.palette.open(name); let b; await globalThis.__gw.until(() => (b = [...document.querySelectorAll("#palette li")].find(e => e.querySelector("span").textContent === name && e.querySelector("em").textContent.startsWith(of)))); b?.click(); await globalThis.__gw.until(() => document.getElementById("card").dataset.well === site); },
         };
       });
       const table = await S(async () => {
@@ -2862,8 +2863,7 @@ for (const mode of modes) {
         await wait(100);
         const shut = document.getElementById("gwbar").hidden && !globalThis.__gw.row("invest/water_table").on;
         for (const [id, on, o] of k.rows) SBV2.engine.set_layer(id, on, o);
-        const q = document.querySelector("#layers .find input"); q.value = "zz"; q.dispatchEvent(new Event("input")); q.value = ""; q.dispatchEvent(new Event("input"));
-        for (const [key, v] of [["sbv2.gwater.v1", k.g], ["sbv2.layers.v1", k.l]]) if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v);
+        for (const [key, v] of [["sbv2.gwater.v1", k.g], ["sbv2.layers.v2", k.l]]) if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v);
         document.getElementById("card").hidden = true;
         if (document.getElementById("layers").hidden !== k.panel) document.getElementById("layersBtn").click();
         SBV2.engine.fly(k.cam[0], k.cam[1], k.cam[3], k.cam[4], k.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
@@ -2933,7 +2933,7 @@ for (const mode of modes) {
         const wait = ms => new Promise(r => setTimeout(r, ms));
         const key = (k, target = document.activeElement ?? document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         const layers0 = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
-        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        globalThis.__head("map");
         // a tick box has the keyboard: 3 still tilts the view
         E.fly(cam[0], cam[1], 0, 90, cam[5], 0); SBV2.kick(); await SBV2.settled();
         const box = document.querySelector('#layers input[type="checkbox"]');
@@ -2949,15 +2949,15 @@ for (const mode of modes) {
         const afterKey = document.activeElement === sel;
         sel.remove();
         // the search box: Enter goes to the place and leaves the box; Esc clears, then leaves
-        const q = document.querySelector("#layers .find input, #layers input[aria-label='Find a layer or a place']");
-        q.focus(); q.value = "MW-05"; q.dispatchEvent(new Event("input"));
-        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
+        const q = document.querySelector("#palette input");
+        SBV2.palette.open("MW-05");
+        for (let k = 0; k < 200 && !/^MW-05/.test(SBV2.palette.rows()[0] ?? ""); k++) await wait(50);
         key("Enter", q);
         await wait(100);
-        const leftOnEnter = document.activeElement !== q;
-        q.focus(); q.value = "zz"; q.dispatchEvent(new Event("input"));
-        key("Escape", q); const cleared = q.value === "" && document.activeElement === q;
-        key("Escape", q); const leftOnEsc = document.activeElement !== q;
+        const leftOnEnter = document.activeElement !== q && !SBV2.palette.shown();
+        SBV2.palette.open("zz");
+        const asked = document.activeElement === q && q.value === "zz";
+        key("Escape", q); const cleared = asked, leftOnEsc = document.activeElement !== q && !SBV2.palette.shown();
         for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
         await SBV2.settled();
         // the card is under the tools' band and beside nothing of theirs
@@ -2968,6 +2968,7 @@ for (const mode of modes) {
         // what was made: its ways out wrap inside the panel
         const id = E.work_add("distance", new Float64Array([cam[0] - 60, cam[1], cam[0] + 60, cam[1]]), "Walk");
         SBV2.tools.touched();
+        globalThis.__head("work");
         await wait(50);
         const out = document.querySelector("#layers .out"), panel = r(document.getElementById("layers"));
         const outs = [...out.querySelectorAll("button")].map(b => r(b));
@@ -3062,10 +3063,7 @@ for (const mode of modes) {
         const { engine: E } = SBV2;
         const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
         const out = { n: SBV2.tools.made().length, on: ["invest/tem_slice", "invest/tem_map", "invest/tem_waste", "invest/tem_seep", "invest/tem_soundings"].map(id => [id, !!layer(id)?.on]), cam: Array.from(E.camera()), panel: document.getElementById("layers").hidden };
-        if (out.panel) document.getElementById("layersBtn").click();
-        // (the TEM's rows are under Investigations: its group is opened if it is shut)
-        const tick = id => [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
-        if (![...document.querySelectorAll("#layers label.row")].some(r => /a slice at a depth/.test(r.textContent))) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+        const tick = id => globalThis.__row(id)?.querySelector("input").click();
         for (const id of ["invest/tem_map", "invest/tem_waste", "invest/tem_seep"]) if (layer(id)?.on) tick(id);
         if (!layer("invest/tem_slice").on) tick("invest/tem_slice");
         await SBV2.tem.set({ datum: "depth", depth: 30 });
@@ -3139,7 +3137,7 @@ for (const mode of modes) {
         const { engine: E } = SBV2;
         // every TEM layer off, each through its own box, as a reader leaves them
         const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-        for (const [id] of w.on) if (layer(id)?.on) [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
+        for (const [id] of w.on) if (layer(id)?.on) globalThis.__row(id)?.querySelector("input").click();
         if (w.panel) document.getElementById("layersBtn").click();
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -3210,9 +3208,7 @@ for (const mode of modes) {
         await until(() => T.made().slice(was.n).some(m => m.kind === "raindrop"), 1200);
         const mine = T.made().slice(was.n).map(m => m.id);
         const made = () => T.made().filter(m => mine.includes(m.id));
-        const group = name => [...panel.querySelectorAll("button.group")].find(b => b.textContent.includes(name));
-        const open = name => { const g = group(name); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); };
-        open("My work");
+        globalThis.__head("work");
         await until(() => panel.querySelectorAll(".made li").length >= T.made().length, 100);
         // the list: each row's own name, and beside it what it measures — not its name again
         const list = [...panel.querySelectorAll(".made li")].slice(-3).map(li => [li.querySelector("span").textContent, li.querySelector("em").textContent, li.querySelector("span").scrollWidth <= li.querySelector("span").clientWidth + 1]);
@@ -3242,23 +3238,22 @@ for (const mode of modes) {
         const tool = { bar: document.querySelector('[data-tool="boundary"] span').textContent, line: document.querySelector("#mode b").textContent };
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         // a decision unit's card: what its outline encloses, and how long the outline is
-        const q = panel.querySelector(".find input");
-        q.value = "DU-1N"; q.dispatchEvent(new Event("input"));
-        await until(() => panel.querySelectorAll(".place").length > 0, 600);
-        panel.querySelector(".place")?.click();
+        SBV2.palette.open("DU-1N");
+        await until(() => SBV2.palette.rows()[0] === "DU-1N", 600);
+        document.querySelector("#palette li")?.click();
         await until(() => !card.hidden && /DU-1N/.test(card.querySelector("header").textContent) && card.querySelectorAll("dl dt").length >= 2, 400);
         const du = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
         const ring = E.ring("framework/dus", JSON.parse(E.feature_names("framework/dus")).indexOf("DU-1N"));
         let a2 = 0; for (let i = 0, n = ring.length / 2; i < n; i++) { const j = (i + 1) % n; a2 += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1]; }
-        q.value = ""; q.dispatchEvent(new Event("input")); card.hidden = true;
+        card.hidden = true;
         // the storm structures' legend says each kind in words; a sub-heading is said once; the ground's own
         // contours are named apart from the survey's
-        E.set_layer("framework/storm_nodes", true, 1); SBV2.kick();
+        E.set_layer("framework/storm_nodes", true, 1); SBV2.kick(); globalThis.__row("framework/storm_nodes");
         await until(() => row("framework/storm_nodes").loaded && !!panel.querySelector('.key[data-layer="framework/storm_nodes"]'), 400);
         const kinds = [...panel.querySelectorAll('.key[data-layer="framework/storm_nodes"] > *')].map(k => k.textContent);
-        open("Residential design");
+        globalThis.__head("design");
         await wait(100);
-        const heads = [...group("Residential design").parentElement.querySelectorAll("h4")].map(h => h.firstChild?.textContent ?? "");
+        const heads = [...panel.querySelectorAll("button.group > span")].map(h => h.firstChild.textContent);
         const tick = document.querySelector("#ground .ct span").textContent;
         const hairline = getComputedStyle(panel.querySelector(".sw svg")).filter;
         // a fence through three borings at five times the heights: its drawing is taller than its drawer, and the
@@ -3315,7 +3310,7 @@ for (const mode of modes) {
       check(mode, "the tool is Trace on the bar and trace in its line", lg.tool.bar === "Trace" && lg.tool.line === "trace", JSON.stringify(lg.tool));
       const duAc = parseFloat(lg.du["Area (outline)"] ?? "");
       check(mode, "a decision unit's card says what its outline encloses and how long it is", Math.abs(duAc - lg.duArea / 43560) < 0.0006 && Math.abs(duAc - 2.251) < 0.002 && /98,04\d sq ft$/.test(lg.du["Area (outline)"]) && /^[\d,.]+ ft$/.test(lg.du["Perimeter"] ?? ""), JSON.stringify(lg.du));
-      check(mode, "a legend says a kind in words, a sub-heading is said once, the ground's own contours are named apart from the survey's, and a swatch has a hairline round it", lg.kinds.includes("flared end section") && !lg.kinds.includes("fes") && lg.kinds.includes("pipe end") && lg.heads.length > 2 && new Set(lg.heads).size === lg.heads.length && lg.heads.includes("Design areas") && lg.tick === "Contours at this zoom" && /drop-shadow/.test(lg.hairline), JSON.stringify({ kinds: lg.kinds, heads: lg.heads, tick: lg.tick }));
+      check(mode, "a legend says a kind in words, a sub-heading is said once, the ground's own contours are named apart from the survey's, and a swatch has a hairline round it", lg.kinds.includes("flared end section") && !lg.kinds.includes("fes") && lg.kinds.includes("pipe end") && lg.heads.length > 2 && new Set(lg.heads).size === lg.heads.length && lg.heads.includes("Residential excavation") && lg.tick === "Contours at this zoom" && /drop-shadow/.test(lg.hairline), JSON.stringify({ kinds: lg.kinds, heads: lg.heads, tick: lg.tick }));
       check(mode, "a section taller than its drawer keeps its station axis in sight at the drawer's foot, the plot scrolling under it and the keys coming up after it; every hole is named and no two of its texts are on each other", lg.fence.plot > lg.fence.room && lg.fence.axisTop > 0 && Math.abs(lg.fence.axisFoot) <= 1 && lg.fence.stations.includes("0+00") && lg.fence.named && lg.fence.over === 0 && lg.fence.small === 0 && lg.fence.texts > 30 && Math.abs(lg.end.axis) <= 1 && lg.end.key >= 0, JSON.stringify({ fence: { ...lg.fence, stations: lg.fence.stations.length }, end: lg.end }));
       check(mode, "the storms side by side: every pond's column is inside the drawer, its highest water over what became of it", lg.cmp.cols >= 10 && lg.cmp.lastRight <= lg.cmp.room && lg.cmp.scroll <= 0 && / ft · /.test(lg.cmp.cell) && lg.left === 0, JSON.stringify(lg.cmp));
     }
@@ -3330,13 +3325,10 @@ for (const mode of modes) {
         // what other checks have made is set aside, and put back at the end
         window.__aside = E.work_json(); window.__asideN = SBV2.tools.made().length; E.work_clear(); SBV2.tools.touched();
         const panel = document.getElementById("layers"), shut = panel.hidden;
-        if (shut) document.getElementById("layersBtn").click();
+        globalThis.__head("work");
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
         await SBV2.settled(60000);
-        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
-        const open = group.getAttribute("aria-expanded") === "true";
-        if (!open) group.click();
-        return { cam, shut, open, n: SBV2.tools.made().length, classes: localStorage.getItem("sbv2.classes.v1"), folders: localStorage.getItem("sbv2.made.v1") };
+        return { cam, shut, n: SBV2.tools.made().length, classes: localStorage.getItem("sbv2.classes.v1"), folders: localStorage.getItem("sbv2.made.v1") };
       });
       // (a click on the view is sent whole — the press and the release together — so a slow frame between them is not read as a hold)
       const tap = async (x, y) => { await page.mouse.move(x, y); await Promise.all([page.mouse.down(), page.mouse.up()]); };
@@ -3470,8 +3462,6 @@ for (const mode of modes) {
         document.activeElement?.blur?.();
         if (w.classes === null) localStorage.removeItem("sbv2.classes.v1"); else localStorage.setItem("sbv2.classes.v1", w.classes);
         if (w.folders === null) localStorage.removeItem("sbv2.made.v1"); else localStorage.setItem("sbv2.made.v1", w.folders);
-        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
-        if (!w.open && group.getAttribute("aria-expanded") === "true") group.click();
         if (w.shut) document.getElementById("layersBtn").click();
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -3485,12 +3475,11 @@ for (const mode of modes) {
     // they do; the legend on the view; a least height for the trees, in the picture, the counts and the table; and all
     // of it from the keyboard, on rows that are changed in place. (The layers, the view and what is kept: as found.)
     {
-      const KEEPS = ["sbv2.layers.v1", "sbv2.sets.v1", "sbv2.layerback.v1", "sbv2.order.v1", "sbv2.trees.v1", "sbv2.legend.v1"];
+      const KEEPS = ["sbv2.layers.v2", "sbv2.sets.v1", "sbv2.layerback.v1", "sbv2.order.v2", "sbv2.trees.v1", "sbv2.legend.v1"];
       const LOTS = "design/gis_lots", PARCELS = "design/gis_parcels", OUS = "design/gis_ou";
       const lxWas = await S(async KEEPS => {
-        const E = SBV2.engine, panel = document.getElementById("layers"), shut = panel.hidden, q = document.querySelector("#layers .find input");
-        if (shut) document.getElementById("layersBtn").click();
-        q.value = ""; q.dispatchEvent(new Event("input"));
+        const E = SBV2.engine, panel = document.getElementById("layers"), shut = panel.hidden;
+        globalThis.__head("start");
         document.getElementById("card").hidden = true;
         const was = { shut, cam: Array.from(E.camera()), layers: JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]), kept: KEEPS.map(k => localStorage.getItem(k)) };
         // from the usual layers, and no way back but what is made here
@@ -3502,43 +3491,46 @@ for (const mode of modes) {
       }, KEEPS);
       const lxOn = () => S(() => JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on).map(l => l.id));
       const lxRow = id => page.locator(`#layers label.row[data-layer="${id}"]`);
-      const lxStand = () => S(() => { const p = document.querySelector("#layers .stand"); return p.hidden ? "" : [...p.children].filter(e => !e.hidden).map(e => e.textContent).join(" · "); });
+      const lxStand = () => S(() => { const p = document.querySelector("#legend .stand"); return p.hidden ? "" : [...p.children].filter(e => !e.hidden).map(e => e.textContent).join(" · "); });
 
       // a preset, by its button; the usual is not said, and what differs is, with the way back
       const lxStart = await lxOn(), lxQuiet = await lxStand();
-      await page.click("#layers .sets");
-      await page.click('#layers .setbox .chip:text-is("Water")');
+      await page.click('#sets .chip:text-is("Water")');
       const lxRule = await S(() => JSON.parse(SBV2.engine.layers()).layers.map(l => l.id).filter(id => id === "base/place_names" || /^framework\/storm_/.test(id) || id === "framework/accum_streams" || id === "design/gis_water" || /^invest\/survey_survey_(pipe|wall)$/.test(id)));
       const lxWater = (await lxOn()).filter(id => !id.startsWith("mywork/")), lxSaid = await lxStand();
       const lxMine = (await lxOn()).filter(id => id.startsWith("mywork/")).join() === lxStart.filter(id => id.startsWith("mywork/")).join();
-      const lxLit = await S(() => document.querySelector('#layers .setbox .chip[aria-pressed="true"]')?.textContent);
-      check(mode, "a preset puts on exactly its rule's layers and leaves what the user has made; the panel says so in a line, which was not there while the layers were the usual ones", lxQuiet === "" && lxRule.length === 8 && lxWater.join() === lxRule.join() && lxMine && lxLit === "Water" && lxSaid === "Water · Back · Back to the usual", `${lxWater.length} on · "${lxSaid}"`);
+      const lxLit = await S(() => document.querySelector('#sets .chip[aria-pressed="true"]')?.textContent);
+      check(mode, "a preset puts on exactly its rule's layers and leaves what the user has made; the list of what is on says so in a line, which was not there while the layers were the usual ones", lxQuiet === "" && lxRule.length === 8 && lxWater.join() === lxRule.join() && lxMine && lxLit === "Water" && lxSaid === "Water · Back · Opening map", `${lxWater.length} on · "${lxSaid}"`);
 
       // one of one's own, kept under a name; one row alone in its group; and back, a step at a time
-      await page.click("#layers .setbox .save");
+      await page.click("#sets .save");
       await page.keyboard.type("Pond day"); await page.keyboard.press("Enter");
-      const lxOwn = await S(() => ({ kept: JSON.parse(localStorage.getItem("sbv2.sets.v1") ?? "[]").map(s => [s.name, Object.keys(s.on).length]), chip: document.querySelector("#layers .setbox .own .chip")?.textContent, lit: document.querySelector("#layers .setbox .own .chip")?.getAttribute("aria-pressed"), focus: document.activeElement?.className }));
+      const lxOwn = await S(() => ({ kept: JSON.parse(localStorage.getItem("sbv2.sets.v1") ?? "[]").map(s => [s.name, Object.keys(s.on).length]), chip: document.querySelector("#sets .own .chip")?.textContent, lit: document.querySelector("#sets .own .chip")?.getAttribute("aria-pressed"), focus: document.activeElement?.className }));
+      await S(() => void globalThis.__row("framework/storm_cad"));
       await lxRow("framework/storm_cad").locator(".more").click();
       await page.click("#layers .reach .only");
       const lxAlone = await lxOn(), lxAloneSaid = await lxStand();
-      await page.click("#layers .stand .back");
+      await page.click("#legend .stand .back");
       const lxBack1 = await lxOn();
-      await page.click("#layers .stand .back");
+      await page.click("#legend .stand .back");
       const lxBack2 = await lxOn(), lxBackSaid = await lxStand();
       check(mode, "a layer shown alone puts the rest of its group off and nothing else; Back restores it exactly, and again to before the preset; one's own preset is kept under its name", lxOwn.kept.join() === "Pond day,8" && lxOwn.chip === "Pond day" && lxOwn.lit === "true" && /save/.test(lxOwn.focus) && lxAlone.join() === lxWater.concat(lxStart.filter(id => id.startsWith("mywork/"))).filter(id => !id.startsWith("framework/") || id === "framework/storm_cad").join() && /^Only Storm conduits/.test(lxAloneSaid) && lxBack1.filter(id => !id.startsWith("mywork/")).join() === lxWater.join() && lxBack2.join() === lxStart.join() && lxBackSaid === "", JSON.stringify({ lxOwn, alone: lxAlone.length, lxAloneSaid, back: lxBackSaid }));
       // moved by hand since, and the way back is gone
-      await page.click('#layers .setbox .chip:text-is("Site as it stands")');
+      await S(() => globalThis.__head("start"));
+      await page.click('#sets .chip:text-is("Site as it stands")');
+      await S(() => void globalThis.__row("framework/dus"));
       await lxRow("framework/dus").locator("input").click();
       const lxHand = await lxStand();
-      await page.click("#layers .stand .usual");
-      await page.click("#layers .setbox .own .x");
+      await page.click("#legend .stand .usual");
+      await S(() => globalThis.__head("start"));
+      await page.click("#sets .own .x");
       const lxUsual = await S(() => ({ on: JSON.parse(SBV2.engine.layers()).layers.every(l => l.id.startsWith("mywork/") || l.on === !!l.usual[0]), sets: localStorage.getItem("sbv2.sets.v1") }));
-      check(mode, "a switch moved by hand drops the way back, and what is left is how the layers differ from the usual, with the way there", lxHand === "2 layers on beyond the usual, 1 of the usual off · Back to the usual" && lxUsual.on && lxUsual.sets === "[]", `"${lxHand}" · ${JSON.stringify(lxUsual)}`);
-      await page.click("#layers .sets");
+      check(mode, "a switch moved by hand drops the way back, and what is left is how the layers differ from the usual, with the way there", lxHand === "1 layer on beyond the usual, 1 of the usual off · Opening map" && lxUsual.on && lxUsual.sets === "[]", `"${lxHand}" · ${JSON.stringify(lxUsual)}`);
 
       // the keyboard: Space on a switch works it and stays on it, a chunk landing meanwhile; the same row, the same box
       await S(ids => { for (const id of ids) SBV2.engine.set_layer(id, true, 1); SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); SBV2.engine.set_layer("base/trees", false, 1); for (const id of ["base/buildings", "base/fences", "base/poles"]) SBV2.engine.set_layer(id, false, 1); SBV2.kick(); SBV2.stream.onLayers(); }, [LOTS, PARCELS]);
       await page.waitForFunction(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [LOTS, PARCELS], { timeout: 60000 });
+      await S(LOTS => void globalThis.__row(LOTS), LOTS);
       await lxRow(LOTS).locator("input").focus();
       await S(LOTS => { window.__lx = document.activeElement; }, LOTS);
       await page.keyboard.press("Space");
@@ -3582,9 +3574,9 @@ for (const mode of modes) {
       const lxList = () => S(() => [...document.querySelectorAll('#layers .row[data-layer^="design/gis_"]')].map(r => r.dataset.layer).filter(id => /_(lots|ou|parcels)$/.test(id)).map(id => id.slice(11)).join());
       const lxShip = lxAt ? await lxClick() : "no place";
       const lxShipList = await lxList();
-      // the parcels' row dragged up over the operable units': the heading is ordered now, and its top row is over the rest
-      await lxRow(PARCELS).scrollIntoViewIfNeeded();
-      const lxFrom = await lxRow(PARCELS).locator(".name").boundingBox(), lxTo = await lxRow(OUS).boundingBox();
+      // the lots' row dragged up over the operable units': the heading is ordered now, and its top row is over the rest
+      await lxRow(LOTS).scrollIntoViewIfNeeded();
+      const lxFrom = await lxRow(LOTS).locator(".name").boundingBox(), lxTo = await lxRow(OUS).boundingBox();
       await page.mouse.move(lxFrom.x + 20, lxFrom.y + lxFrom.height / 2);
       await page.mouse.down();
       await page.mouse.move(lxFrom.x + 20, lxFrom.y - 6, { steps: 2 });
@@ -3593,14 +3585,14 @@ for (const mode of modes) {
       await page.mouse.up();
       await page.waitForTimeout(150);
       const lxDragList = await lxList(), lxDrag = lxAt ? await lxClick() : "";
-      const lxTold = await S(() => ({ said: document.querySelector("#layers .order")?.textContent, on: JSON.parse(SBV2.engine.layers()).layers.filter(l => /_(lots|parcels)$/.test(l.id) && l.on).length, kept: Object.keys(JSON.parse(localStorage.getItem("sbv2.order.v1") ?? "{}")) }));
+      const lxTold = await S(() => ({ said: document.querySelector("#layers .order")?.textContent, on: JSON.parse(SBV2.engine.layers()).layers.filter(l => /_(lots|parcels)$/.test(l.id) && l.on).length, kept: Object.keys(JSON.parse(localStorage.getItem("sbv2.order.v2") ?? "{}")) }));
       // and from the keyboard, the row keeping it
       await lxRow(LOTS).locator("input").focus();
-      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press("Alt+ArrowDown"); await page.keyboard.press("Alt+ArrowDown");
       const lxKeyList = await lxList(), lxKeyAt = await S(() => document.activeElement?.closest(".row")?.dataset.layer), lxKey = lxAt ? await lxClick() : "";
       await page.click("#layers .order button");
-      const lxShipped = { list: await lxList(), card: lxAt ? await lxClick() : "", kept: await S(() => localStorage.getItem("sbv2.order.v1")), line: await S(() => !!document.querySelector("#layers .order")) };
-      check(mode, "a row dragged over its neighbour orders its heading, and a click where two layers overlap opens the upper one's card; Alt+↓ puts it under again, the keyboard still on it; As shipped gives the first order back", !!lxAt && /parcels/i.test(lxShip) && lxShipList === "lots,ou,parcels" && lxLine === OUS && lxDragList === "lots,parcels,ou" && /lots/i.test(lxDrag) && /top row is drawn over the rest/.test(lxTold.said) && lxTold.on === 2 && lxTold.kept.join() === "design|Boundaries" && lxKeyList === "parcels,lots,ou" && lxKeyAt === LOTS && /parcels/i.test(lxKey) && lxShipped.list === "lots,ou,parcels" && /parcels/i.test(lxShipped.card) && lxShipped.kept === null && !lxShipped.line, JSON.stringify({ lxAt, lxShip, lxLine, lxDragList, lxDrag, lxTold, lxKeyList, lxKeyAt, lxKey, lxShipped }));
+      const lxShipped = { list: await lxList(), card: lxAt ? await lxClick() : "", kept: await S(() => localStorage.getItem("sbv2.order.v2")), line: await S(() => !!document.querySelector("#layers .order")) };
+      check(mode, "a row dragged over its neighbour orders its heading, and a click where two layers overlap opens the upper one's card; Alt+↓ twice puts it under again, the keyboard still on it; As shipped gives the first order back", !!lxAt && /parcels/i.test(lxShip) && lxShipList === "ou,lots,parcels" && lxLine === OUS && lxDragList === "lots,ou,parcels" && /lots/i.test(lxDrag) && /top row is drawn over the rest/.test(lxTold.said) && lxTold.on === 2 && lxTold.kept.join() === "areas/lots" && lxKeyList === "ou,parcels,lots" && lxKeyAt === LOTS && /parcels/i.test(lxKey) && lxShipped.list === "ou,lots,parcels" && /parcels/i.test(lxShipped.card) && lxShipped.kept === null && !lxShipped.line, JSON.stringify({ lxAt, lxShip, lxLine, lxDragList, lxDrag, lxTold, lxKeyList, lxKeyAt, lxKey, lxShipped }));
 
       // the legend on the view: the layers that are on and have something to say, no others; glass to the pointer but for its heading
       await S(() => { document.getElementById("card").hidden = true; const E = SBV2.engine; for (const id of ["framework/dus", "framework/accum_raster", "framework/storm_nodes", "base/trees", "base/place_names", "design/sheet_c_106"]) E.set_layer(id, true, 1); SBV2.kick(); SBV2.stream.onLayers(); });
@@ -3610,20 +3602,21 @@ for (const mode of modes) {
       await S(() => SBV2.stream.onLayers());
       const lxLeg = await S(() => {
         const card = document.getElementById("legend"), b = card.getBoundingClientRect(), bar = document.getElementById("status").getBoundingClientRect();
-        const want = JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && l.id !== "mywork/features" && l.picture === null && l.trees === null && l.solids === null && (l.values || l.classes.some(c => c.stroke || c.fill || c.point))).map(l => l.id);
-        const got = [...card.querySelectorAll(".lay")].map(l => l.dataset.layer), hidden = [...card.querySelectorAll(".lay")].filter(l => l.hidden).length;
+        const want = JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !/^base\/(place_names|trees|buildings|fences|poles)$/.test(l.id) && l.id !== "mywork/features" && l.picture === null && l.trees === null && l.solids === null && (l.values || l.classes.some(c => c.stroke || c.fill || c.point))).map(l => l.id);
+        const got = [...card.querySelectorAll(".lay")].map(l => l.dataset.layer), also = [...card.querySelectorAll(".also [data-layer]")].map(l => l.dataset.layer), hidden = [...card.querySelectorAll(".lay")].filter(l => l.hidden).length;
         const du = [...card.querySelectorAll('.lay[data-layer="framework/dus"] .key span')].map(k => [k.textContent, k.dataset.colour]);
         const classes = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "framework/dus").classes.map(c => [c.name, c.stroke.color.toLowerCase()]);
-        const lay = card.querySelector(".lay").getBoundingClientRect(), head = card.querySelector("button").getBoundingClientRect(), on = (x, y) => document.elementFromPoint(x, y);
-        return { want, got, hidden, du, classes, glass: on(lay.left + 8, lay.top + 8) === SBV2.canvas, head: card.querySelector("button").contains(on(head.left + 20, head.top + 8)), above: b.bottom <= bar.top, clear: b.left >= document.getElementById("layers").getBoundingClientRect().right };
+        const head = card.querySelector("button").getBoundingClientRect(), on = (x, y) => document.elementFromPoint(x, y);
+        return { want, got, also, hidden, du, classes, head: card.querySelector("button").contains(on(head.left + 20, head.top + 8)), above: b.bottom <= bar.top, clear: b.left >= document.getElementById("layers").getBoundingClientRect().right };
       });
       const lxC = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
       await page.mouse.move(lxC[0] + 40, lxC[1] + 20); await page.mouse.move(...lxC); await page.waitForTimeout(400);
+      await S(() => void globalThis.__row("framework/accum_raster"));
       const lxMark = await S(() => { const m = p => { const e = document.querySelector(`${p} .scale[data-layer="framework/accum_raster"] .mark`); return e && !e.hidden ? e.style.left : null; }; return [m("#legend"), m("#layers")]; });
       await page.click("#legend > button");
       const lxFold = await S(() => ({ open: document.querySelector("#legend > button").getAttribute("aria-expanded"), rows: document.querySelector("#legend .body").offsetHeight, kept: localStorage.getItem("sbv2.legend.v1") }));
       await page.click("#legend > button");
-      check(mode, "the legend on the view has exactly the layers that are on and have something to say, each class in its colour, its scale marked at the pointer as the panel's is; the view goes on under it, and its heading folds it", lxLeg.got.join() === lxLeg.want.join() && lxLeg.got.length >= 5 && !lxLeg.got.includes("design/sheet_c_106") && !lxLeg.got.includes("base/place_names") && JSON.stringify(lxLeg.du) === JSON.stringify(lxLeg.classes) && lxLeg.glass && lxLeg.head && lxLeg.above && lxLeg.clear && lxMark[0] !== null && parseFloat(lxMark[0]) > 50 && lxMark[0] === lxMark[1] && lxFold.open === "false" && lxFold.rows === 0 && lxFold.kept === "shut", JSON.stringify({ ...lxLeg, lxMark, lxFold }));
+      check(mode, "the legend on the view has exactly the layers that are on and have something to say, each class in its colour, its scale marked at the pointer as the panel's is; a sheet, which explains itself, is listed with no legend; and its heading folds it", lxLeg.got.join() === lxLeg.want.join() && lxLeg.got.length >= 5 && !lxLeg.got.includes("design/sheet_c_106") && lxLeg.also.join() === "design/sheet_c_106" && !lxLeg.got.includes("base/place_names") && JSON.stringify(lxLeg.du) === JSON.stringify(lxLeg.classes) && lxLeg.head && lxLeg.above && lxLeg.clear && lxMark[0] !== null && parseFloat(lxMark[0]) > 50 && lxMark[0] === lxMark[1] && lxFold.open === "false" && lxFold.rows === 0 && lxFold.kept === "shut", JSON.stringify({ ...lxLeg, lxMark, lxFold }));
 
       // the trees of 40 ft and over: what the engine draws is what the table counts, and what the CSV holds
       await S(() => { const E = SBV2.engine; for (const l of JSON.parse(E.layers()).layers) if (!l.id.startsWith("mywork/")) E.set_layer(l.id, l.id === "base/trees", 1); SBV2.stream.onLayers(); });
@@ -3636,7 +3629,8 @@ for (const mode of modes) {
         const b = new DataView((await SBV2.stream.fetchChunk("t/trees")).slice().buffer), n = b.getUint32(4, true), want = [0, 0, 0];
         for (let i = 0; i < n; i++) if (b.getUint16(28 + i * 14 + 6, true) >= 400) want[b.getUint8(28 + i * 14 + 9)]++;
         const all = drawn();
-        document.querySelector('#layers .row[data-layer="base/trees"] .more').click();
+        globalThis.__row("base/trees");
+        if (document.querySelector('#layers .row[data-layer="base/trees"] .more').getAttribute("aria-expanded") !== "true") document.querySelector('#layers .row[data-layer="base/trees"] .more').click();
         const r = document.querySelector("#layers .trees input[type=range]");
         r.value = "40"; r.dispatchEvent(new Event("input", { bubbles: true }));
         await SBV2.settled(60000);
@@ -3706,10 +3700,11 @@ for (const mode of modes) {
       }, ID);
       // from the legend: the layer found by a class's name, the class lit; a click puts it away and it is remembered by name
       const name = cls0.names[cls0.which] ?? "";
-      await page.fill("#layers input", name.toLowerCase());
+      await ask(name.toLowerCase());
+      await page.keyboard.press("Enter");
       await page.waitForTimeout(250);
       const nth = `#layers .key[data-layer="${ID}"] button:nth-of-type(${cls0.which + 1})`;
-      const found = await S(([ID, nth]) => ({ keys: [...document.querySelectorAll("#layers .key")].map(k => k.dataset.layer), hit: [...document.querySelectorAll(`#layers .key[data-layer="${ID}"] button.hit`)].map(b => b.textContent), title: document.querySelector(nth)?.title ?? "" }), [ID, nth]);
+      const found = await S(([ID, nth]) => ({ keys: [...document.querySelectorAll("#layers .key")].filter(k => k.querySelector(".hit")).map(k => k.dataset.layer), hit: [...document.querySelectorAll(`#layers .key[data-layer="${ID}"] button.hit`)].map(b => b.textContent), title: document.querySelector(nth)?.title ?? "" }), [ID, nth]);
       await page.click(nth);
       await page.waitForTimeout(150);
       const off = await S(([ID, nth]) => ({ away: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === ID).away, kept: JSON.parse(localStorage.getItem("sbv2.classes.v1") ?? "{}")[ID], pressed: document.querySelector(nth).getAttribute("aria-pressed") }), [ID, nth]);
@@ -3720,7 +3715,6 @@ for (const mode of modes) {
       await page.click(`#layers .key[data-layer="${ID}"] button.all`);
       await page.waitForTimeout(150);
       const end = await S(async ([ID, was]) => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers.find(l => l.id === ID); const out = { away: l.away, tints: l.tints, kept: localStorage.getItem("sbv2.classes.v1"), all: !!document.querySelector(`#layers .key[data-layer="${ID}"] button.all`) }; E.set_layer(ID, was.on, 1); E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); return out; }, [ID, cls0.was]);
-      await page.fill("#layers input", "");
       await S(() => document.activeElement?.blur?.());
       check(mode, "a class of a layer is drawn in another colour, put away and brought back: put away it is neither drawn nor picked", cls0.names.length === 5 && cls0.none === 0 && cls0.which >= 0 && cls0.lit > 20 && cls0.away === 0 && cls0.back === 0 && cls0.hitBefore > 0 && cls0.hitAway < cls0.hitBefore && cls0.hitBack === cls0.hitBefore && cls0.awayList.join() === String(cls0.which) && cls0.tints.length === 1 && !cls0.bad, JSON.stringify({ ...cls0, was: undefined }));
       check(mode, "a layer of the CAD is found by one of EA's own layer names; its legend puts that class away with a click (remembered by name), shows it alone with Shift, and puts all as drawn", found.keys.join() === ID && found.hit.includes(name) && /click: put away · Shift-click: only this · Alt-click: another colour/.test(found.title) && off.away.join() === String(cls0.which) && off.kept?.away.join() === name && off.pressed === "false" && solo.length === cls0.names.length - 1 && !solo.includes(cls0.which) && end.away.length === 0 && end.tints.length === 0 && end.kept === "{}" && !end.all, `${name}: ${JSON.stringify(found)} ${JSON.stringify(off)} solo ${solo} ${JSON.stringify(end)}`);
@@ -4273,7 +4267,7 @@ for (const mode of modes) {
       const blue = c => c[2] - (c[0] + c[1]) / 2;
 
       const [first, before] = [await layers(), await cap()];
-      const head = await S(() => !!document.querySelector('#layers [data-act="cap"]'));
+      const head = await S(() => { globalThis.__row("framework/cap_3d_surface"); return !!document.querySelector('#layers [data-act="cap"]'); });
       check(mode, "the cap's rows stand under their own heading of Site framework, all off", first.length === 18 && first.every(l => !l.on && l.group === "framework" && l.sub === "Northwest Pit cap") && before.designs.map(d => d.rev).join() === "r8,r7" && before.used === 0 && head, JSON.stringify([first.length, before, head]));
 
       // the design's card, by its button on the heading; the volume is worked out here beside the file's own
@@ -4418,12 +4412,14 @@ for (const mode of modes) {
       const ds = await S(async () => {
         const E = SBV2.engine, own = JSON.parse(E.own_layers()).at(-1), l = JSON.parse(E.layers()).layers.find(x => x.id === own.layer);
         await SBV2.settled(60000);
+        globalThis.__row(own.layer);
         const key = document.querySelector(`#layers .key[data-layer="${own.layer}"]`);
         return { own, features: l?.features, group: l?.group, sub: l?.sub, classes: l?.classes.map(c => c.name), key: key ? [...key.children].map(k => k.textContent) : [], toast: document.getElementById("toast").textContent };
       });
       check(mode, "a CSV becomes ONE layer of one's own: the dialog shows the guess and the first rows, the layer is drawn coloured by a column of numbers with its legend", dlg.open && dlg.roles.join() === "id,E,N,z" && dlg.rows === 5 && /^8 points read as State Plane feet · 1 row without coordinates left out$/.test(dlg.said) && ds.features === 8 && ds.group === "mywork" && ds.sub === "Imported" && ds.own.style.by === "Hg (mg/kg)" && ds.classes.length === 6 && ds.classes[0] === "3.2 – 14.8" && ds.classes[5] === "no value" && ds.key.length === 6 && /^pits: 8 rows as a layer · 1 row without coordinates left out/.test(ds.toast), JSON.stringify({ dlg, ds }));
       // its table: the strip's Table, by clicks
-      const row = page.locator("#layers label.row", { hasText: /^\s*pits/ }).first();
+      await S(id => void globalThis.__row(id), ds.own.layer);
+      const row = page.locator(`#layers .row[data-layer="${ds.own.layer}"]`);
       await row.locator("button.more").click();
       await page.locator("#layers .strip button", { hasText: "Table" }).first().click();
       await page.waitForFunction(() => document.querySelectorAll("#table tbody tr").length > 0, null, { timeout: 20000 });
@@ -4459,7 +4455,8 @@ for (const mode of modes) {
       doing("the panel drawn again");
       await S(() => SBV2.tools.touched());
       doing("the row's more button");
-      await page.locator("#layers label.row", { hasText: pl.label }).first().locator("button.more").click();
+      await S(id => void globalThis.__row(id), PILES);
+      await page.locator(`#layers .row[data-layer="${PILES}"] button.more`).click();
       doing("the GeoJSON download");
       const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.locator(`#layers .lout[data-layer="${PILES}"] button`, { hasText: "GeoJSON" }).click()]);
       doing("the download saved");
@@ -4473,6 +4470,7 @@ for (const mode of modes) {
       // ---- contours at 10 ft over an area of one's own: the Contours… form, by clicks; the layer's lines are the job's
       const ring = [[6371450, 2128450], [6371850, 2128450], [6371850, 2128800], [6371450, 2128800]];
       const area = await S(r => SBV2.tools.keep("Contour test", r, true), ring);
+      await S(() => globalThis.__head("work"));
       await page.locator("#layers .own button", { hasText: "Contours…" }).click();
       await page.fill("#ctdialog input >> nth=0", "10");
       await page.selectOption("#ctdialog select", String(area));
@@ -4549,9 +4547,7 @@ for (const mode of modes) {
 
       // everything cleared; the version before it is gone back to from the panel
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(400);
-      if (await S(() => document.getElementById("layers").hidden)) await page.click("#layersBtn");
-      // (the button stands in the group of what is made: open it if an earlier check left it shut)
-      await S(() => { const g = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent)); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); });
+      await page.click('#heads [data-topic="work"]');
       await page.waitForFunction(() => [...document.querySelectorAll("#layers .out.file button")].some(b => b.textContent === "Earlier…"), null, { timeout: 30000 });
       await S(() => { [...document.querySelectorAll("#layers .out.file button")].find(b => b.textContent === "Earlier…").click(); });
       await page.waitForFunction(() => document.querySelector("#layers .earlier"), null, { timeout: 5000 });
@@ -4599,7 +4595,7 @@ for (const mode of modes) {
       await type("o"); await page.keyboard.press("Enter"); await wait(100);
       const none = await S(() => document.getElementById("toast").textContent);
       await S(() => { SBV2.engine.work_add("distance", new Float64Array([6371500, 2129300, 6371620, 2129360]), "Line"); SBV2.tools.touched(); });
-      await S(() => document.querySelector("#layersBtn[aria-pressed='false']")?.click());
+      await S(() => globalThis.__head("work"));
       await type("line 1"); await page.waitForFunction(() => SBV2.palette.rows()[0] === "Line 1", null, { timeout: 20000 }).catch(() => {});
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && c.querySelector("header b")?.textContent === "Line 1"; }, null, { timeout: 60000 }).catch(() => {});
@@ -4614,7 +4610,7 @@ for (const mode of modes) {
     // layers, the same ground and the same card — and leaves what the visitor's own page remembers alone
     if (mode === "gl") {
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
-      const kept = await S(() => localStorage.getItem("sbv2.layers.v1"));
+      const kept = await S(() => localStorage.getItem("sbv2.layers.v2"));
       const url = await S(async () => {
         const E = SBV2.engine;
         E.fly(6371742, 2128411, 30, 40, 900, 0); SBV2.ground.set("slope", false);
@@ -4630,7 +4626,7 @@ for (const mode of modes) {
       await other.goto(to);
       await other.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 120000 });
       const card = await other.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && /DU-3/.test(c.textContent); }, null, { timeout: 90000 }).then(() => true, () => false);
-      const there = await other.evaluate(() => ({ eye: Array.from(SBV2.engine.camera()), on: JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id).sort().join(), wear: SBV2.ground.said().wear, kept: localStorage.getItem("sbv2.layers.v1") }));
+      const there = await other.evaluate(() => ({ eye: Array.from(SBV2.engine.camera()), on: JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id).sort().join(), wear: SBV2.ground.said().wear, kept: localStorage.getItem("sbv2.layers.v2") }));
       await cx.close();
       const near = [0, 1, 3, 4, 5].every(i => Math.abs(there.eye[i] - url.eye[i]) < (i < 2 ? 1.5 : i === 5 ? 1.5 : 0.1));
       check(mode, "a link copied from the views panel opens on the same view, layers, ground and card, and changes nothing the visitor's page remembers", /view=6371742,2128411,30,40,900&on=framework\/dus,framework\/piles&ground=slope$/.test(url.text) && url.said === "A link to this view is copied." && near && there.on === "framework/dus,framework/piles" && there.wear === "slope" && card && there.kept === kept, JSON.stringify({ url: url.text, said: url.said, there, card, near }));
@@ -4701,16 +4697,15 @@ for (const mode of modes) {
       // a boring's log and its row
       const sb = await N(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.logs); return { id: l.id, label: l.label, prefix: l.logs, log: SBV2.engine.chunk_name(l.logs + "SB-12"), log10: SBV2.engine.chunk_name(l.logs + "SB-10"), props: SBV2.engine.chunk_name(l.props) }; });
       fail(sb.log); fail(sb.props);
-      await np.fill("#layers .find input", "SB-12");
-      await until(() => [...document.querySelectorAll("#layers .place span")].some(s => s.textContent === "SB-12"));
-      await np.locator("#layers .place", { hasText: "SB-12" }).first().click();
+      await N(() => SBV2.palette.open("SB-12"));
+      await until(() => SBV2.palette.rows()[0] === "SB-12");
+      await np.locator("#palette li").first().click();
       const cut = await until(() => !!document.querySelector("#card > .failed"));
       const said = await N(() => ({ text: document.querySelector("#card > .failed")?.textContent, strip: !!document.querySelector("#card .log svg"), head: document.querySelector("#card header b")?.textContent }));
       faults.clear();
       await np.click("#card > .failed button");
       const whole = await until(() => !!document.querySelector("#card .log svg") && !document.querySelector("#card > .failed") && !!document.querySelector("#card dt.fold"));
       check(mode, "a boring whose log and attributes did not load says so on its card, in words; Try again brings both", cut && said.head === "SB-12" && !said.strip && /^Its log and its attributes did not load: .+\. Try again$/.test(said.text) && plain(said.text) && whole, JSON.stringify({ said, whole, errs }));
-      await np.fill("#layers .find input", "");
 
       // a fence through a hole whose log did not load
       fail(sb.log10);
@@ -4752,8 +4747,8 @@ for (const mode of modes) {
       await until(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [tabA.id, tabB.id]);
       // (the row's own controls: its … and then Table)
       const openTable = async l => {
-        await np.fill("#layers .find input", l.label.replace(/\s*\(\d+\)$/, "").toLowerCase());
-        const r = np.locator("#layers .row", { hasText: l.label.replace(/\s*\(\d+\)$/, "") }).first();
+        await N(id => { SBV2.shell.fold(false); SBV2.panel.showRow(id); }, l.id);
+        const r = np.locator(`#layers .row[data-layer="${l.id}"]`);
         if ((await r.locator(".more").getAttribute("aria-expanded")) !== "true") await r.locator(".more").click();
         await np.locator("#layers .strip button", { hasText: "Table" }).first().click();
       };
@@ -4776,7 +4771,6 @@ for (const mode of modes) {
       const table = await until(() => !!document.querySelector("#table table"));
       check(mode, "the table shows the rows of the layer it is headed by, whichever layer's came last; a table that did not load says so and is brought by Try again", isB && race.title === tabB.label && race.rows === rowsB && none && /^The table did not load: .+Try again$/.test(noTable) && plain(noTable) && table, JSON.stringify({ race: { ...race, rows: race.rows?.slice(0, 60) }, noTable, table }));
       await N(() => document.querySelector("#table .close").click());
-      await np.fill("#layers .find input", "");
       // and the same layer as a file: with its attributes, or not at all
       fail(third.props, { status: 503 }, 1);
       const files = await N(async id => { const a = await SBV2.layerText(id, "geojson-6418"), b = await SBV2.layerText(id, "geojson-6418"); return { why: a.why, none: a.text === "", then: b.why ?? "", props: Object.keys(JSON.parse(b.text).features[0].properties).length }; }, third.id);
@@ -4805,9 +4799,9 @@ for (const mode of modes) {
       // the TEM slice's soundings
       const tem = await N(() => SBV2.engine.chunk_name("g/tem"));
       fail(tem);
-      await N(() => { SBV2.engine.set_layer("invest/tem_slice", true, 1); SBV2.kick(); document.querySelector("#layers .find input").dispatchEvent(new Event("input")); });
+      await N(() => { SBV2.engine.set_layer("invest/tem_slice", true, 1); SBV2.kick(); SBV2.panel.showRow("invest/tem_slice"); });
       const no = await until(() => !!document.querySelector("#layers .worked .failed"));
-      const noSlice = await N(() => ({ text: document.querySelector("#layers .worked .failed")?.textContent, waiting: !!document.querySelector("#layers .worked .failed").closest(".worked").parentElement.querySelector(`.row[title^="${JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "invest/tem_slice").label}"] .wait`) }));
+      const noSlice = await N(() => ({ text: document.querySelector("#layers .worked .failed")?.textContent, waiting: !!document.querySelector("#layers .worked .failed").closest(".worked").parentElement.querySelector('.row[data-layer="invest/tem_slice"] .wait') }));
       faults.clear();
       await np.locator("#layers .worked .failed button").first().click();
       const sliced = await until(() => !!SBV2.tem.shown() && !document.querySelector("#layers .worked .failed"), null, 60000);
@@ -4874,7 +4868,7 @@ for (const mode of modes) {
 
       // whatever is stored, the page starts; a start the network stops says that and not that the browser is too old
       await N(() => { SBV2.engine.work_add("point", new Float64Array([6371500, 2129000]), "Kept"); SBV2.tools.touched(); });
-      await cx.addInitScript(() => { if (!sessionStorage.getItem("nasty")) return; const bad = { "sbv2.layers.v1": "null", "sbv2.classes.v1": "{\"base/x\":{\"away\":5},\"design/gis_exc\":null}", "sbv2.ground.v1": "5", "sbv2.sun.v1": "[null,1e999]", "sbv2.tem.v1": "[]", "sbv2.temmap.v1": "\"x\"", "sbv2.water.v1": "[7]", "sbv2.view.v1": "{\"x\":\"far\"}", "sbv2.views.v1": "{}" }; for (const k in bad) localStorage.setItem(k, bad[k]); });
+      await cx.addInitScript(() => { if (!sessionStorage.getItem("nasty")) return; const bad = { "sbv2.layers.v2": "null", "sbv2.classes.v1": "{\"base/x\":{\"away\":5},\"design/gis_exc\":null}", "sbv2.ground.v1": "5", "sbv2.sun.v1": "[null,1e999]", "sbv2.tem.v1": "[]", "sbv2.temmap.v1": "\"x\"", "sbv2.water.v1": "[7]", "sbv2.view.v1": "{\"x\":\"far\"}", "sbv2.views.v1": "{}" }; for (const k in bad) localStorage.setItem(k, bad[k]); });
       await N(() => sessionStorage.setItem("nasty", "1"));
       await np.goto(url);
       const nasty = await until(() => globalThis.SBV2 !== undefined, null, 120000);

@@ -36,6 +36,8 @@ export type Views = {
   frame(): void;
   /** How the opening view was chosen: named in the address, kept from the last visit, or neither (the whole site). */
   readonly opened: "url" | "kept" | "";
+  /** Down to where a first visit begins, from above it: done as the gate opens. Nothing for a view that was asked for or kept. */
+  arrive(): void;
   list(): Named[];
   /** Keep the view under a name (none: the next "View n"). Answers "" or why not. */
   save(name?: string): string;
@@ -53,6 +55,9 @@ export type Views = {
   tours: Tours;
 };
 
+/** Where a first visit begins, and where it comes down from. */
+const ARRIVAL: Pose = { x: 6371850, y: 2128650, az: 72, el: 19, range: 3000 }, ABOVE: Pose = { x: 6371850, y: 2128650, az: 40, el: 58, range: 11000 };
+
 /** Whose a picture is, in its corner: `k` is its pixels to one of the page's. */
 export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: number): void {
   g.font = `600 ${Math.round(13 * k)}px system-ui, sans-serif`;
@@ -65,7 +70,7 @@ export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: numbe
   signPast(g, w, h, k);
 }
 
-export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { stream: Stream; hold(on: boolean): void; busy(): boolean; lead(e: HTMLElement): void; site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined }): Views {
+export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { stream: Stream; hold(on: boolean): void; busy(): boolean; lead(e: HTMLElement): void; site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined; /** Whether the machine can draw the site standing as it is opened: a first visit then arrives over the lake, not on a map. */ stands: boolean }): Views {
   const seen = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
   /** On foot, the view is the place one stands on and where one looks; from up in the air, the ground looked at from there. */
   const pose = (): Pose => {
@@ -93,18 +98,32 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   else if (was) opened = "kept";
   if (was?.stand) engine.walk_start(was.x, was.y, was.az, was.el, 0);
   else if (was) engine.fly(was.x, was.y, was.az, was.el, was.range, 0);
+  // a first visit arrives from over Clear Lake: the shore, the mine and its impoundment, and the hills behind them
+  const first = o.url === "arrive" || (!named && !was && o.stands);
+  const over = (from: Pose): Pose => {
+    const panel = document.getElementById("layers"), [, , , , , now = 1, ftPx = 1] = engine.camera(), a = (from.az * Math.PI) / 180;
+    const aside = (!panel || panel.hidden || innerWidth <= 700 ? 0 : panel.offsetWidth / 2) * (ftPx / now) * from.range;
+    return { ...from, x: from.x - Math.cos(a) * aside, y: from.y + Math.sin(a) * aside };
+  };
+  const arrive = (seconds: number) => {
+    const p = over(ARRIVAL);
+    engine.fly(p.x, p.y, p.az, p.el, p.range, seconds);
+    kick();
+  };
+  let above = first;
+  if (first) { const p = over(ABOVE); engine.fly(p.x, p.y, p.az, p.el, p.range, 0); }
   /** The view as the store was last brought up to date with (as it is written: a record's own rounding is all that counts as the same view). */
   let last = JSON.stringify(record(seen()));
   let timer = 0;
   const keep = () => {
     timer = 0;
     // (a place stood on is a visit and not where the view is: what is remembered is the view it was gone to from; nor is a tour)
-    if (engine.walk().length || tours.active() || tours.recording()) return;
+    if (above || engine.walk().length || tours.active() || tours.recording()) return;
     const now = seen(), text = JSON.stringify(record(now));
     if (text === last) return;
     last = text;
-    // the whole site is what a visit opens on anyway: it is kept as no record at all
-    if (same(now, home)) store.del(VIEW);
+    // what a visit opens on anyway is kept as no record at all
+    if (same(now, o.stands ? over(ARRIVAL) : home)) store.del(VIEW);
     else store.set(VIEW, text);
   };
   const frame = () => { if (!timer) timer = window.setTimeout(keep, WRITE_MS); };
@@ -314,5 +333,5 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     e.stopPropagation();
   }, true);
 
-  return { frame: () => { frame(); tours.frame(); }, pose, tours, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
+  return { frame: () => { frame(); tours.frame(); }, pose, tours, arrive: () => { if (above) { above = false; arrive(calm.matches ? 0 : 3.6); } }, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
 }

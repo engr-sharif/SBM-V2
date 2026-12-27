@@ -66,7 +66,7 @@ const ship = ["a", "b", "c", "d"];
 check(ordered(ship, undefined).join("") === "abcd" && ordered(ship, ["c", "a", "b", "d"]).join("") === "cabd", "rows are listed as shipped until they are ordered");
 check(ordered(["a", "b", "x", "c", "d"], ["c", "b", "gone", "a", "d", "c"]).join("") === "cbxad" && ordered(["n", "a", "b"], ["b", "a"]).join("") === "nba", "a layer that has come since stands beside the one it follows as shipped; one that has gone is passed over");
 check(moved(ship, "d", "b").join("") === "adbc" && moved(ship, "a", null).join("") === "bcda" && moved(ship, "a", "a").join("") === "abcd" && moved(ship, "z", "a").join("") === "abcd", "a row is stood before another, or last");
-check(heading({ group: "invest", sub: null }) === "invest|" && heading({ group: "invest", sub: "Datasets" }) !== heading({ group: "invest", sub: null }) && JSON.stringify(readOrders('{"h":["a","b"],"i":["a"],"j":3}')) === '{"h":["a","b"]}' && JSON.stringify(readOrders("[")) === "{}", "orders are kept a heading at a time");
+check(heading({ id: "invest/water_table", label: "x" }) === "levels/table" && heading({ id: "invest/tem_slice", label: "x" }) !== heading({ id: "invest/water_table", label: "x" }) && JSON.stringify(readOrders('{"h":["a","b"],"i":["a"],"j":3}')) === '{"h":["a","b"]}' && JSON.stringify(readOrders("[")) === "{}", "orders are kept a heading at a time");
 
 // the legend: what a layer that is on has to say
 const L = o => ({ id: "x/y", label: "Y", on: true, opacity: 1, classes: [{ name: "", stroke: { color: "#fff", width: 1 } }], away: [], tints: [], picture: null, trees: null, solids: null, worked: null, values: null, ...o });

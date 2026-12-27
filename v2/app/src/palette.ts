@@ -29,7 +29,7 @@ export type Palette = { open(text?: string): void; close(): void; shown(): boole
 const STORE = "sbv2.palette.v1";
 const MOST = 11, KEPT = 6;
 
-export function attachPalette(engine: Engine, o: { commands(): Command[]; places(): Promise<Command[]>; /** Rows a rule finds that no name would: a hole and a metal, a class of a layer. */ more?(typed: string): Command[]; site: Box | null; fly(x: number, y: number): void; start: string[] }): Palette {
+export function attachPalette(engine: Engine, o: { commands(): Command[]; places(): Promise<Command[]>; /** Rows a rule finds that no name would: a hole and a metal, a class of a layer. */ more?(typed: string): Command[]; site: Box | null; fly(x: number, y: number): void; say(text: string): void; start: string[] }): Palette {
   const back = document.createElement("div");
   back.id = "palette";
   back.hidden = true;
@@ -54,7 +54,7 @@ export function attachPalette(engine: Engine, o: { commands(): Command[]; places
     }
     const out: Command[] = [];
     const place = parseCoord(typed), to = place && resolve(place, (lon, lat) => Array.from(engine.to_plane(lon, lat)), o.site);
-    if (to) out.push({ id: "go", name: `Go to ${said(to.x, to.y)}`, of: to.inside ? "Coordinate" : "outside the survey", run: () => o.fly(to.x, to.y) });
+    if (to) out.push({ id: "go", name: `Go to ${said(to.x, to.y)}`, of: to.inside ? "Coordinate" : "outside the surveyed ground", run: () => (to.inside ? o.fly(to.x, to.y) : o.say(`${said(to.x, to.y)} is outside the surveyed ground.`)) });
     // "fence 9 10 11": a command that takes words, with its words
     const cut = /^(\S+)\s+(.+)$/.exec(typed);
     if (cut) for (const c of all) if (c.takes && (c.short ?? []).concat(c.name).some(s => s.toLowerCase() === cut[1]!.toLowerCase())) out.push({ ...c, name: `${c.name} ${cut[2]}`, run: () => c.run(cut[2]!) });

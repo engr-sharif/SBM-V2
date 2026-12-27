@@ -170,7 +170,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Built> {
     let gis = read(repo, "data/design_gis.json")?;
     // the names of the places (js/home.js `placeSpecs`): Base, after the contours
     if let Some(d) = &gis {
-        base.push(places(d, stack, origin));
+        base.push(places(d, read(repo, "data/site_areas.json")?.as_ref(), read(repo, "data/dus.json")?.as_ref(), stack, origin));
     }
     // the trees (js/trees.js): Base. Not geometry: a table, each tree stood on the ground
     match crate::trees::build(repo, stack, origin)? {
@@ -573,7 +573,9 @@ pub const PLACE_MIN_PX: f32 = 40.0;
 /// one name — each a point that is nothing but its name, carrying how far
 /// across the thing it names is so the view can tell when it is big enough to
 /// be named (js/home.js `placeSpecs`; the piles are named by their own layer).
-fn places(d: &J, stack: &[Grid], origin: [f64; 2]) -> Layer {
+/// With them the named areas of the site plan that EA's data does not name, and
+/// the ground between the piles, so the opening map says where everything is.
+fn places(d: &J, areas: Option<&J>, dus: Option<&J>, stack: &[Grid], origin: [f64; 2]) -> Layer {
     let classes = vec![
         names("Clear Lake", "lake", 0.0, 0.0, 4.0),
         names("Water", "water", PLACE_MIN_PX, 0.0, 3.0),
@@ -581,7 +583,7 @@ fn places(d: &J, stack: &[Grid], origin: [f64; 2]) -> Layer {
         // a name for all the lots goes once the view is among them (zoom 1: half a foot to the pixel)
         names("Residential lots", "area", 0.0, 0.5, 1.0),
     ];
-    let prov = "Names from EA's geodatabase (data/design_gis.json: water bodies, operable units, repository and stockpiles), each placed inside the largest outline of that name.";
+    let prov = "Names from EA's geodatabase (data/design_gis.json: water bodies, operable units, repository and stockpiles) and from the site plan (SBMM.kmz: the waste rock cells, West Rock Dam, the borrow and staging areas), each placed inside the largest outline of that name.";
     let mut l = Layer::new("base/place_names", None, "Place names", true, classes, Some(prov.into()));
     l.decl.label_priority = 8.5;
     // the biggest outline of each name
@@ -641,7 +643,30 @@ fn places(d: &J, stack: &[Grid], origin: [f64; 2]) -> Layer {
         l.geom.push_place(3, "Residential lots", at, 0.0);
         l.props.push(obj(vec![("name", st("Residential lots")), ("lots", num(lots.len() as f64)), ("excavation_limits", num(exc as f64)), ("source", st("EA geodatabase"))]));
     }
+    // the site plan's own names, where the geodatabase has none of that name
+    for f in areas.map(|a| a.get("features").arr()).unwrap_or_default() {
+        let (name, ring) = (jstr(f.get("name")), path(f.get("rings").at(0)));
+        if ring.len() < 3 || best.iter().any(|b| b.1 == name) {
+            continue;
+        }
+        let Some(at) = name_point(&ring) else { continue };
+        let area = ring_area(&ring);
+        l.geom.push_place(2, area_called(&name), at, area.sqrt());
+        l.props.push(obj(vec![("name", st(area_called(&name))), ("kind", st("Site area")), ("acres", num((area / 43560.0 * 100.0).round() / 100.0)), ("source", st("SBMM.kmz · not surveyed"))]));
+    }
+    // the ground between the piles: what the decision units divide, named once, in the biggest of them
+    let units: Vec<Vec<[f64; 2]>> = dus.map(|d| d.arr().iter().map(|u| path(u.get("ring"))).filter(|r| r.len() >= 3).collect()).unwrap_or_default();
+    if let Some(at) = units.iter().max_by(|a, b| ring_area(a).total_cmp(&ring_area(b))).and_then(|r| name_point(r)) {
+        let area: f64 = units.iter().map(|r| ring_area(r)).sum();
+        l.geom.push_place(2, BETWEEN, at, area.sqrt());
+        l.props.push(obj(vec![("name", st(BETWEEN)), ("kind", st("Site area")), ("acres", num((area / 43560.0 * 100.0).round() / 100.0)), ("source", st("the decision units"))]));
+    }
     l
+}
+const BETWEEN: &str = "Area between piles";
+/// What an area of the site plan is called on the view: its own name, but for the one that says how it was placed.
+fn area_called(name: &str) -> &str {
+    if name == "Borrow Area Location Approximate" { "Borrow Area" } else { name }
 }
 
 /// `(key, label, colour, on, index interval)` of js/layers.js: the 10-ft site
@@ -2137,6 +2162,16 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
         if feats.iter().any(|f| f["properties"]["layer"] == "lots" && f["geometry"]["type"] == "Polygon") {
             out.extend(RefF::new(Kind::Point, 3, "Residential lots".into(), vec![(vec![PLACE_LAKE], false)]));
         }
+        for f in vread(repo, "data/site_areas.json").iter().flat_map(|d| arr(&d["features"])) {
+            let (name, ring) = (vs(&f["name"]), vpath(&f["rings"][0]));
+            if !seen.iter().any(|e| e.1 == name) {
+                out.extend(RefF::new(Kind::Point, 2, area_called(&name).to_string(), vec![(vec![name_point(&ring).unwrap_or(ring[0])], false)]));
+            }
+        }
+        let units: Vec<Vec<[f64; 2]>> = vread(repo, "data/dus.json").iter().flat_map(|d| arr(d)).map(|u| vpath(&u["ring"])).collect();
+        if let Some(ring) = units.iter().max_by(|a, b| shoelace(a).abs().total_cmp(&shoelace(b).abs())) {
+            out.extend(RefF::new(Kind::Point, 2, "Area between piles".into(), vec![(vec![name_point(ring).unwrap_or(ring[0])], false)]));
+        }
         m.insert("base/place_names".into(), out);
     }
     // the drawing sheets: each one's rectangle, straight from its registration
@@ -2159,6 +2194,7 @@ fn places_stand(repo: &Path, v: &VectorLayer) -> Vec<String> {
     let Some(d) = vread(repo, "data/design_gis.json") else { return vec!["data/design_gis.json not read".into()] };
     let empty = Vec::new();
     let feats = d["features"].as_array().unwrap_or(&empty);
+    let (areas, dus) = (vread(repo, "data/site_areas.json").unwrap_or_default(), vread(repo, "data/dus.json").unwrap_or_default());
     let rings = |f: &serde_json::Value| -> Vec<Vec<[f64; 2]>> {
         let g = &f["geometry"];
         match g["type"].as_str() {
@@ -2188,11 +2224,18 @@ fn places_stand(repo: &Path, v: &VectorLayer) -> Vec<String> {
             _ if f.label == "Mine area · OU-1" => (&["ou"], "OU-1"),
             _ => (&["water", "ou", "repo"], f.label.as_str()),
         };
-        let own: Vec<Vec<[f64; 2]>> = feats.iter().filter(|g| layer.contains(&g["properties"]["layer"].as_str().unwrap_or("")) && (name.is_empty() || g["properties"]["name"] == name)).flat_map(rings).filter(|r| r.len() >= 3).collect();
+        // the ones the geodatabase has not: the site plan's, and the ground the decision units divide
+        let mut own: Vec<Vec<[f64; 2]>> = feats.iter().filter(|g| layer.contains(&g["properties"]["layer"].as_str().unwrap_or("")) && (name.is_empty() || g["properties"]["name"] == name)).flat_map(rings).filter(|r| r.len() >= 3).collect();
+        let between = name == "Area between piles";
+        if between {
+            own = dus.as_array().unwrap_or(&empty).iter().map(|u| vpath(&u["ring"])).collect();
+        } else if own.is_empty() {
+            own = areas["features"].as_array().unwrap_or(&empty).iter().filter(|g| area_called(g["name"].as_str().unwrap_or("")) == name).map(|g| vpath(&g["rings"][0])).collect();
+        }
         if !own.iter().any(|r| inside(r, at)) {
             bad.push(format!("{:?} does not stand inside an outline of that name", f.label));
         }
-        let across = if f.class == 0 || f.class == 3 { 0.0 } else { own.iter().map(|r| shoelace(r).abs()).fold(0.0, f64::max).sqrt().round() };
+        let across = if f.class == 0 || f.class == 3 { 0.0 } else if between { own.iter().map(|r| shoelace(r).abs()).sum::<f64>().sqrt().round() } else { own.iter().map(|r| shoelace(r).abs()).fold(0.0, f64::max).sqrt().round() };
         if f.extent as f64 != across {
             bad.push(format!("{:?} is {} ft across, its outline {across}", f.label, f.extent));
         }
