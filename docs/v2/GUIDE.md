@@ -30,7 +30,7 @@ Everything is under a header at the top; press one and its panel opens at the le
 | **Design** | the Northwest Pit cap, the residential excavation, the drawing sheets, EA's CAD |
 | **My work** | what you have measured and drawn, files in and out |
 
-The first time, the view comes down over the lake to the site as it stands, with the names of its areas and the monitoring wells on it (**3** for straight down, **H** for all of it). Everything else is a press away. **On the map**, over the scale bar, lists what is on with its legend: **×** takes one off, its name opens the header it lives under, **Opening map** goes back to how it began.
+The first time, the view comes down to the site as it stands, looking over the lake to Mount Konocti, with the names of its areas and the monitoring wells on it (**3** for straight down, **H** for all of it). Everything else is a press away. **On the map**, over the scale bar, lists what is on with its legend: **×** takes one off, its name opens the header it lives under, **Opening map** goes back to how it began.
 
 The four big headers show their data as they are pressed, and take it away again when you go to another, unless you have changed something meanwhile.
 

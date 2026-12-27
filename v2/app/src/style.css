@@ -479,7 +479,7 @@ body.touch :is(input:not([type="range"], [type="checkbox"], [type="radio"]), sel
 /* ---- the view's own buttons, the brand's, the layers' */
 
 /* ---- a panel's and a card's own line: the name, and buttons a finger can tell apart */
-body.touch :is(#layers, #card) > header { align-items: center; min-height: 46px; padding: 3px 4px 3px 12px; }
+body.touch #card > header { align-items: center; min-height: 48px; padding: 4px 6px 4px 16px; }
 
 /* ---- the layers panel */
 /* what a hover shows a mouse is always shown to a finger */

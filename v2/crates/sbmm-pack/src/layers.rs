@@ -617,10 +617,10 @@ fn places(d: &J, areas: Option<&J>, dus: Option<&J>, stack: &[Grid], origin: [f6
         let lake = name == "Clear Lake";
         let at = match (lake, site) {
             // the lake's outline is the whole lake and its middle is miles away: the vertex
-            // nearest the site, 500 ft further out into the water (js/home.js `lakePoint`)
+            // nearest the site, 1,400 ft further out into the water: clear of the wells along the shore
             (true, Some(c)) => ring.iter().copied().min_by(|a, b| (a[0] - c[0]).hypot(a[1] - c[1]).total_cmp(&(b[0] - c[0]).hypot(b[1] - c[1]))).map(|v| {
                 let far = (v[0] - c[0]).hypot(v[1] - c[1]).max(1.0);
-                let out = [v[0] + (v[0] - c[0]) / far * 500.0, v[1] + (v[1] - c[1]) / far * 500.0];
+                let out = [v[0] + (v[0] - c[0]) / far * 1400.0, v[1] + (v[1] - c[1]) / far * 1400.0];
                 if in_ring(ring, out[0], out[1]) { out } else { v }
             }),
             _ => name_point(ring),

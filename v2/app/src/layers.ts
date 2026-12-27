@@ -633,7 +633,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   /** Where something that stands on the ground is — a tree, a building, a fence, a pole, a wire; undefined for what lies on it. */
   const standing = (f: Found) => f.tree ?? f.building ?? f.fence ?? f.pole ?? f.wire;
-  const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
+  /** (each under the name its layer has in the panel) */
+  const under = (x: number, y: number) => (JSON.parse(engine.pick_features(x, y)) as Found[]).map(f => ({ ...f, label: seatOf({ id: f.layer, label: f.label }).name }));
   // the mark goes when the card does, however the card went
   new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   const hover = () => {

@@ -56,7 +56,7 @@ export type Views = {
 };
 
 /** Where a first visit begins, and where it comes down from. */
-const ARRIVAL: Pose = { x: 6371850, y: 2128650, az: 72, el: 19, range: 3000 }, ABOVE: Pose = { x: 6371850, y: 2128650, az: 40, el: 58, range: 11000 };
+const ARRIVAL: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 3900 }, ABOVE: Pose = { x: 6371950, y: 2128200, az: 246, el: 34, range: 8200 };
 
 /** Whose a picture is, in its corner: `k` is its pixels to one of the page's. */
 export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: number): void {
@@ -98,7 +98,7 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   else if (was) opened = "kept";
   if (was?.stand) engine.walk_start(was.x, was.y, was.az, was.el, 0);
   else if (was) engine.fly(was.x, was.y, was.az, was.el, was.range, 0);
-  // a first visit arrives from over Clear Lake: the shore, the mine and its impoundment, and the hills behind them
+  // a first visit arrives from the east, as the gate's own scene looks: the mine and its impoundment, Clear Lake, Mount Konocti
   const first = o.url === "arrive" || (!named && !was && o.stands);
   const over = (from: Pose): Pose => {
     const panel = document.getElementById("layers"), [, , , , , now = 1, ftPx = 1] = engine.camera(), a = (from.az * Math.PI) / 180;

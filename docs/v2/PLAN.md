@@ -1529,7 +1529,7 @@ listed under *Other*, never lost.
 
 A first visit has the site as it stands, the names of its areas and its wells,
 and no work on it: decision units, piles and the design are a press away. Where
-the machine has a graphics card it arrives over the lake, in 3D.
+the machine has a graphics card it arrives in 3D, looking over the mine to the lake and Mount Konocti.
 
 The pictures in the panel are the app's own views, taken from it by
 `app/tools/shots.mjs`; take them again when what they show changes.
