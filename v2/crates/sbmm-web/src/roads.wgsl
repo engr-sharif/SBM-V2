@@ -15,7 +15,7 @@
 // road to be when it was surveyed, and it has spread since: there the
 // photograph says what is gravel, and the edges only which way it runs.
 //
-// `common.wgsl` and `source.wgsl` are prepended; `grain`, `speck` and `nap` are
+// `common.wgsl`, `source.wgsl` and `fabric.wgsl` are prepended; `grain`, `speck` and `nap` are
 // the ground's (terrain.wgsl).
 
 // how much of something `len` feet across is put in: none of it where the photograph (`texel` feet a pixel) has it
@@ -23,31 +23,6 @@
 fn fits(len: f32, px: f32, texel: f32) -> f32 {
     return (1.0 - smoothstep(texel * 2.5, texel * 6.0, len)) * smoothstep(px * 1.3, px * 3.2, len);
 }
-
-// Stones `len` feet from one to the next, each a tone of its own, lit from the photograph's sun and dark between: about 0
-// on the mean. `worn` = pressed flat.
-fn stones(xy: vec2<f32>, len: f32, worn: f32) -> f32 {
-    // (pushed about by lumps two stones across, and one in five of them missing, or they would stand in ranks)
-    let far = xy / (len * 2.3);
-    let p = xy / len + 1.7 * vec2<f32>(grain(far).z, grain(far + 19.0).z);
-    let row = floor(p.y);
-    let q = vec2<f32>(p.x + 0.5 * (row - 2.0 * floor(row * 0.5)) + 0.37 * speck(vec2<f32>(row, 7.0)), p.y);
-    let c = floor(q);
-    let size = 0.34 + 0.15 * speck(c + 11.0);
-    let mid = vec2<f32>(size) + (1.0 - 2.0 * size) * vec2<f32>(speck(c + 23.0), speck(c + 41.0));
-    let d = (fract(q) - mid) / size;
-    // not round: longer one way, whichever that is
-    let turn = speck(c + 67.0) * 3.14159;
-    let ax = vec2<f32>(cos(turn), sin(turn));
-    let e = length(vec2<f32>(dot(d, ax) * 0.92, dot(d, vec2<f32>(-ax.y, ax.x)) * 1.18));
-    let on = (1.0 - smoothstep(0.78, 1.04, e)) * step(0.2, speck(c + 101.0));
-    let tone = (speck(c + 89.0) - 0.5) * 0.85;
-    let lit = dot(d, G.sun0.xy) / max(length(G.sun0.xy), 0.1) * 0.30 * (1.0 - 0.7 * worn);
-    // (the stones cover COVERED of the ground: they are as much lighter as what is between is darker, over the whole of it)
-    let deep = 0.085 * (1.0 - 0.6 * worn);
-    return mix(-deep, deep * (1.0 - COVERED) / COVERED + tone * (1.0 - 0.35 * worn) + lit, on);
-}
-const COVERED: f32 = 0.333;
 
 // how much of a pixel `px` feet across a line `w` feet wide takes up, `d` feet from its middle
 fn line(d: f32, w: f32, px: f32) -> f32 {
@@ -82,11 +57,30 @@ fn ridges(xy: vec2<f32>, r: Road, len: f32) -> f32 {
     return (n.x * dot(right, -G.sun0.xy) * 0.22 + n.z * 0.34) * smoothstep(-0.30, 0.18, grain(xy / 17.0 + 50.0).z) * r.sure;
 }
 
-// loose stone, over what lies under it: three sizes of it
+// loose stone on it, up to an inch or two across; `worn` = pressed flat. About 0 on the mean.
 fn loose(xy: vec2<f32>, px: f32, texel: f32, worn: f32) -> f32 {
-    return stones(xy, 0.24, worn) * fits(0.24, px, texel) * 0.55
-         + stones(vec2<f32>(xy.y, -xy.x) + 3.7, 0.105, worn) * fits(0.105, px, texel) * 0.62
-         + stones(xy + 8.1, 0.045, worn) * fits(0.045, px, texel) * 0.50;
+    let near = smoothstep(1.0, 3.0, texel / px);
+    if (near <= 0.0) { return 0.0; }
+    let a = cloth(ROCK, xy, vec2<f32>(0.6216, 0.7833), 2.3);
+    let b = cloth(EARTH, xy + 5.3, vec2<f32>(0.8253, -0.5646), 3.1);
+    let f = mix(a, b, clamp(0.55 + worn * 0.5 + (b.z - a.z) * 1.2, 0.0, 1.0));
+    // (quietly: the photograph beside it is dust, and a road that stood out of it as cobbles would be no road here)
+    return (raked(f.xy) * 0.24 + f.w * 0.42) * near * (1.0 - 0.45 * worn);
+}
+
+// asphalt: its stones, small and set in it, most of them its own dark; `worn` = polished
+fn asphalt(xy: vec2<f32>, px: f32, texel: f32, worn: f32) -> f32 {
+    let near = smoothstep(1.0, 3.0, texel / px);
+    if (near <= 0.0) { return 0.0; }
+    let a = cloth(TARMAC, xy, vec2<f32>(1.0, 0.0), 3.6);
+    let b = cloth(TARMAC, xy + 7.7, vec2<f32>(0.2675, 0.9636), 2.7);
+    let f = mix(a, b, smoothstep(-0.16, 0.16, grain(xy / 5.0 + 9.0).z));
+    return (raked(f.xy) * 0.20 + f.w * 0.75) * near * (1.0 - 0.35 * worn);
+}
+
+// how much of the ground at a place is growing, by the photograph's own green
+fn green(photo: vec3<f32>) -> f32 {
+    return smoothstep(0.025, 0.060, (photo.g - max(photo.r, photo.b)) / (photo.r + photo.g + photo.b + 1e-4));
 }
 
 // What the ground at a place is multiplied by where it is a road or beside one, and what `nap_of` says anywhere else.
@@ -95,7 +89,7 @@ fn road_look(k: u32, xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f3
     let r = road(xy);
     if (k != PAVED && k != GRAVEL && r.made != TRACK) { return nap_of(k, xy, px, texel); }
     // (green where the map says gravel is a verge that has grown over it, or never was one)
-    let growth = smoothstep(0.025, 0.060, (photo.g - max(photo.r, photo.b)) / (photo.r + photo.g + photo.b + 1e-4));
+    let growth = green(photo);
     if (k != PAVED || r.made == TRACK) {
         // what it is without the road: the land cover's gravel is a band along each edge EA drew, whatever is there
         var bare = 1.0;
@@ -113,16 +107,13 @@ fn road_look(k: u32, xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f3
     if (r.made != 0u) { in = r.half - abs(r.across) + (grain(xy / 2.3).z * 0.34 + grain(xy / 0.5 + 40.0).z * 0.16) * select(1.0, 0.3, r.made == KERBED); }
     var s = 0.0;
     if (in > -0.25 || r.made == KERBED) {
-        // asphalt: its stones, small and set in it, most of them its own dark
         var worn = 0.3;
         if (r.made != 0u) {
             // two wheels to a lane; a narrow road is one lane down its middle
             let lane = select(abs(r.across), abs(abs(r.across) - r.half * 0.5), r.half > 8.5);
             worn = 1.0 - smoothstep(0.5, 1.7, abs(lane - 2.7));
         }
-        s += stones(xy, 0.062, 0.45 + 0.4 * worn) * fits(0.062, px, texel) * (0.62 - 0.20 * worn);
-        s += stones(vec2<f32>(xy.y, -xy.x) + 5.3, 0.030, 0.6) * fits(0.030, px, texel) * 0.42;
-        s += grain(xy / 0.17).z * fits(0.17, px, texel) * (0.24 - 0.10 * worn) + stones(xy + 2.9, 0.14, 0.6) * fits(0.14, px, texel) * (0.30 - 0.12 * worn) + grain(xy / 0.42 + 13.0).z * fits(0.42, px, texel) * 0.11 + grain(xy / 1.3 + 21.0).z * fits(1.3, px, texel) * 0.05;
+        s += asphalt(xy, px, texel, worn) + grain(xy / 0.42 + 13.0).z * fits(0.42, px, texel) * 0.11 + grain(xy / 1.3 + 21.0).z * fits(1.3, px, texel) * 0.05;
         // the seam where two lanes were laid, and what has cracked: here and there, and not wide
         let age = select(0.55, 1.0, r.made == KERBED);
         let near = 1.0 - smoothstep(0.05, 0.22, px);

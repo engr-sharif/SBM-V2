@@ -11,7 +11,6 @@
 // stricter in one thing: the text must be two numbers and nothing else, so a
 // name with numbers in it ("SB-9 10") is never taken for a place.
 
-import type { Engine } from "./pkg/sbmm_web.js";
 
 export type Place = { kind: "plane"; x: number; y: number } | { kind: "lonlat"; lon: number; lat: number };
 export type Box = [number, number, number, number];
@@ -90,48 +89,6 @@ export function resolve(p: Place, toPlane: (lon: number, lat: number) => number[
 const n0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const n1 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const feet = (v: number) => (Number.isInteger(v) ? n0 : n1).format(v);
-const deg = (v: number) => v.toFixed(4).replace("-", "−");
 
 /** How a place is said: `E 6,371,500 N 2,129,300`. */
 export const said = (x: number, y: number): string => `E ${feet(Math.round(x * 10) / 10)} N ${feet(Math.round(y * 10) / 10)}`;
-
-/** The box of the surveyed ground (the pack's own): a place outside it is not gone to, because the view's target cannot leave it. */
-let site: Box | null = null;
-export const siteIs = (box: Box | null): void => { site = box; };
-/** A place gone to is seen from no further than this (feet, eye to ground); a view already closer stays as close. */
-const CLOSE_FT = 900;
-
-/**
- * What the find box shows for a typed coordinate, or null when the text is
- * not one: a first result that flies the view there and drops nothing; or,
- * for a place off the surveyed ground, a line that says so.
- */
-export function coordRow(text: string, engine: Engine, kick: () => void): HTMLElement | null {
-  const p = parseCoord(text);
-  if (!p) return null;
-  const at = resolve(p, (lon, lat) => Array.from(engine.to_plane(lon, lat)), site);
-  const sec = document.createElement("section");
-  sec.className = "places coord";
-  const h = document.createElement("h4");
-  h.textContent = "Coordinate";
-  sec.append(h);
-  const note = (words: string) => { const n = document.createElement("p"); n.className = "none"; n.textContent = words; sec.append(n); return sec; };
-  if (!at) return note("This site's data does not say where on the earth it is.");
-  const typed = at.place.kind === "lonlat" ? `${deg(at.place.lat)}, ${deg(at.place.lon)}` : "State Plane feet";
-  if (!at.inside) return note(`${at.place.kind === "lonlat" ? `${typed} (${said(at.x, at.y)})` : said(at.x, at.y)} is outside the surveyed ground.`);
-  const b = document.createElement("button");
-  b.className = "place";
-  const name = document.createElement("span"), kind = document.createElement("em");
-  name.textContent = `Go to ${said(at.x, at.y)}`;
-  kind.textContent = typed;
-  b.append(name, kind);
-  b.onclick = () => {
-    // on a phone the panel is over the place being gone to: it steps aside
-    const panel = document.getElementById("layers");
-    if (matchMedia("(max-width: 600px)").matches && panel && !panel.hidden) document.getElementById("layersBtn")?.click();
-    engine.fly(at.x, at.y, NaN, NaN, Math.min(engine.camera()[5] ?? CLOSE_FT, CLOSE_FT), NaN);
-    kick();
-  };
-  sec.append(b);
-  return sec;
-}

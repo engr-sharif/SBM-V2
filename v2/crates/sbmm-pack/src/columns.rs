@@ -339,7 +339,10 @@ mod tests {
         for (key, class) in [("waste", columns::WASTE), ("native", columns::NATIVE), ("bedrock", columns::BEDROCK), ("unknown", columns::NOT_LOGGED)] {
             assert!(page.contains(&format!("{key}: {}", hex(columns::CLASSES[class as usize].2))), "{key}");
         }
-        assert!(page.contains(&format!("contact: {}", hex(columns::CONTACT))));
-        assert!(page.contains(&hex(columns::WATER)));
+        let ink = std::fs::read_to_string(repo().join("v2/app/src/ink.ts")).expect("the drawing's inks");
+        let night = &ink[ink.find("NIGHT").expect("the dark ink")..];
+        for (key, c) in [("contact", columns::CONTACT), ("water", columns::WATER)] {
+            assert!(night[..night.find("};").unwrap()].contains(&format!("{key}: {}", hex(c))), "{key}");
+        }
     }
 }

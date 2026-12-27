@@ -23,8 +23,12 @@ pub fn offset(n: u32) -> [f32; 2] {
 
 /// How a machine that cannot keep up is helped: while the view moves, frames that come too slowly are drawn with
 /// fewer pixels, a step at a time, until they come in time. A view at rest always has all of them. What was
-/// found is kept from one movement to the next, and once in a while a step is tried back.
-#[derive(Clone, Debug, Default)]
+/// found is kept from one movement to the next, and once in a while a step is tried back — less and less often on a
+/// machine that has shown it has no use for it, for the trying is itself seen.
+///
+/// Only the graphics are helped by fewer pixels. A frame that was late because the page was busy says nothing of
+/// them, and frames that come no sooner for it are given their pixels back.
+#[derive(Clone, Debug)]
 pub struct Pace {
     /// A moving frame's time, evened out over the last few, ms.
     pub ms: f64,
@@ -32,22 +36,47 @@ pub struct Pace {
     run: u32,
     held: u32,
     step: usize,
-    /// Movements in a row that needed no help.
+    /// Movements in a row that needed no help, and how many of them it takes for a step to be tried back.
     easy: u32,
+    patience: u32,
+    /// The last step was one back, tried.
+    trying: bool,
+    /// A frame's time when it had all its pixels, and for how many movements more it is left with them: fewer did nothing.
+    whole: f64,
+    spared: u32,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { ms: 0.0, run: 0, held: 0, step: 0, easy: 0, patience: 3, trying: false, whole: 0.0, spared: 0 }
+    }
 }
 
 /// The parts of the view's pixels a moving frame may be drawn with, each way.
 pub const PARTS: [f32; 4] = [1.0, 0.8, 0.64, 0.5];
 
+/// Later than this on the whole and a movement is seen to stick: one frame in four missed, on a screen of sixty.
+const LATE: f64 = 21.0;
+
 impl Pace {
-    /// A frame has come, `dt_ms` after the one before it.
-    pub fn frame(&mut self, moving: bool, dt_ms: f64) {
+    /// A machine that was found to need this step the last time.
+    pub fn at(step: usize) -> Pace {
+        Pace { step: step.min(PARTS.len() - 1), patience: if step > 0 { 6 } else { 3 }, ..Pace::default() }
+    }
+
+    /// A frame has come, `dt_ms` after the one before it, for `busy_ms` of which the page itself was at work.
+    pub fn frame(&mut self, moving: bool, dt_ms: f64, busy_ms: f64) {
         if !moving {
             if self.run > 20 {
-                self.easy = if self.ms < 20.0 { self.easy + 1 } else { 0 };
-                if self.easy >= 3 && self.step > 0 {
+                self.spared = self.spared.saturating_sub(1);
+                self.easy = if self.ms < LATE { self.easy + 1 } else { 0 };
+                if self.easy >= self.patience && self.step > 0 {
                     self.step -= 1;
                     self.easy = 0;
+                    self.trying = true;
+                } else if self.easy > 1 {
+                    // (it has stood for a movement: the step was a good one)
+                    self.trying = false;
                 }
             }
             self.run = 0;
@@ -57,22 +86,41 @@ impl Pace {
         self.run += 1;
         self.held += 1;
         // (the first frames of a movement bring in what it newly shows: they say nothing about the machine)
-        if self.run < 4 || dt_ms > 1000.0 {
+        if self.run < 4 || dt_ms > 1000.0 || (dt_ms > LATE && busy_ms > dt_ms * 0.5) {
             return;
         }
         // (one very late frame is a hitch and not a pace: it counts as a slow one, no more)
         let dt_ms = dt_ms.min(50.0);
-        self.ms = if self.run == 4 { dt_ms } else { self.ms + (dt_ms - self.ms) * 0.15 };
-        if self.ms > 26.0 && self.held > 9 && self.step + 1 < PARTS.len() {
-            self.step += 1;
-            self.held = 0;
-            self.easy = 0;
+        self.ms = if self.ms == 0.0 || self.run == 4 { dt_ms } else { self.ms + (dt_ms - self.ms) * 0.12 };
+        if self.ms <= LATE || self.held <= 12 || self.spared > 0 {
+            return;
         }
+        if self.step + 1 < PARTS.len() {
+            if self.step == 0 {
+                self.whole = self.ms;
+            }
+            if self.trying {
+                self.patience = (self.patience * 2).min(48);
+                self.trying = false;
+            }
+            self.step += 1;
+        } else if self.held > 40 && self.whole > 0.0 && self.ms > self.whole * 0.9 {
+            // a quarter of the pixels, and no quicker for it: it is something else that is slow
+            self.step = 0;
+            self.spared = 12;
+        } else {
+            return;
+        }
+        self.held = 0;
+        self.easy = 0;
     }
 
     /// The part a moving frame is drawn with now.
     pub fn part(&self) -> f32 {
         PARTS[self.step]
+    }
+    pub fn step(&self) -> usize {
+        self.step
     }
 }
 
@@ -136,39 +184,87 @@ mod tests {
         assert!(mid[0].abs() < 0.06 && mid[1].abs() < 0.06, "{mid:?}");
     }
 
+    /// A movement of `n` frames on a machine whose graphics take `gpu(part)` ms and whose screen shows sixty a second.
+    fn move_on(p: &mut Pace, n: usize, gpu: impl Fn(f32) -> f64) {
+        for _ in 0..n {
+            let ms = (gpu(p.part()) / 16.7).ceil().max(1.0) * 16.7;
+            p.frame(true, ms, 3.0);
+        }
+        p.frame(false, 0.0, 0.0);
+    }
+
     #[test]
     fn a_slow_machine_is_given_fewer_pixels_while_it_moves_and_a_quick_one_all_of_them() {
         let mut p = Pace::default();
-        for _ in 0..200 {
-            p.frame(true, 16.7);
-        }
+        move_on(&mut p, 200, |_| 9.0);
         assert_eq!(p.part(), 1.0);
-        for _ in 0..200 {
-            p.frame(true, 60.0);
-        }
-        assert_eq!(p.part(), 0.5, "as few as there are");
+        // 30 ms with all its pixels: at two thirds of them each way it is in time
+        move_on(&mut p, 200, |k| 30.0 * (k * k) as f64);
+        assert_eq!(p.part(), 0.64);
         // one late frame among good ones changes nothing
         let mut q = Pace::default();
         for k in 0..100 {
-            q.frame(true, if k == 50 { 90.0 } else { 16.7 });
+            q.frame(true, if k == 50 { 90.0 } else { 16.7 }, 3.0);
         }
         assert_eq!(q.part(), 1.0);
-        // three easy movements give a step back
-        for _ in 0..3 {
-            p.frame(false, 0.0);
-            for _ in 0..60 {
-                p.frame(true, 10.0);
+        // a movement too short to tell says nothing
+        for _ in 0..10 {
+            q.frame(false, 0.0, 0.0);
+            q.frame(true, 500.0, 3.0);
+        }
+        assert_eq!(q.part(), 1.0);
+        // one frame in three late is a movement that sticks
+        for k in 0..45 {
+            q.frame(true, if k % 3 == 0 { 33.4 } else { 16.7 }, 3.0);
+        }
+        assert!(q.part() < 1.0);
+    }
+
+    #[test]
+    fn a_step_is_tried_back_and_less_often_each_time_it_was_no_use() {
+        let slow = |k: f32| 30.0 * (k * k) as f64;
+        let mut p = Pace::default();
+        move_on(&mut p, 200, slow);
+        let mut tried = Vec::new();
+        for m in 0..120 {
+            move_on(&mut p, 60, slow);
+            if p.part() > 0.64 {
+                tried.push(m);
             }
         }
-        p.frame(false, 0.0);
-        assert_eq!(p.part(), 0.64);
-        // a movement too short to tell says nothing
-        let was = p.part();
-        for _ in 0..10 {
-            p.frame(false, 0.0);
-            p.frame(true, 500.0);
+        // (0.8 of them is too many for it: found out within the movement, every time)
+        assert!(tried.len() >= 3 && tried.len() <= 7, "{tried:?}");
+        assert!(tried.windows(3).all(|w| w[2] - w[1] >= w[1] - w[0]), "{tried:?}");
+        // and a machine that has got quicker has all of them again before long
+        for _ in 0..120 {
+            move_on(&mut p, 60, |_| 5.0);
         }
-        assert_eq!(p.part(), was);
+        assert_eq!(p.part(), 1.0);
+        assert_eq!(Pace::at(2).part(), 0.64);
+    }
+
+    #[test]
+    fn what_is_not_the_graphics_fault_takes_no_pixels() {
+        // the page at work for most of a late frame
+        let mut p = Pace::default();
+        for k in 0..300 {
+            let late = k % 2 == 0;
+            p.frame(true, if late { 40.0 } else { 16.7 }, if late { 30.0 } else { 3.0 });
+        }
+        assert_eq!(p.part(), 1.0);
+        // a screen that shows thirty a second whatever it is given: tried, found to be no help, and given back
+        let mut q = Pace::default();
+        for _ in 0..200 {
+            q.frame(true, 33.4, 3.0);
+        }
+        assert_eq!(q.part(), 1.0);
+        for _ in 0..8 {
+            q.frame(false, 0.0, 0.0);
+            for _ in 0..60 {
+                q.frame(true, 33.4, 3.0);
+            }
+            assert_eq!(q.part(), 1.0);
+        }
     }
 
     #[test]

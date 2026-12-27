@@ -3,7 +3,9 @@
 // The short names are the ones the current app's command line and AutoCAD give
 // the same thing (js/cmdline.js), so a hand that types DI, O or ZE need not learn others.
 
-import { METAL_NAMES } from "./metals.ts";
+import { METAL_NAMES, metalAsked } from "./metals.ts";
+import { groupsOf, seatOf, TOPICS, topicOf } from "./topics.ts";
+import type { Shell } from "./shell.ts";
 import type { Underground } from "./underground.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Command } from "./palette.ts";
@@ -16,11 +18,11 @@ import type { Views } from "./views.ts";
 import type { Walk } from "./walk.ts";
 import { OUTS, sendOut } from "./sendout.ts";
 
-type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean };
+type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; metals: string | null; columns: number | null; classes: { name: string }[] };
 type Hooks = {
-  engine: Engine; tools: Tools; views: Views; walk: Walk; ground: Ground; past: Past; storm: StormDrawer; kick(): void;
+  engine: Engine; shell: Shell; tools: Tools; views: Views; walk: Walk; ground: Ground; past: Past; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; visit(k: Known): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
+  panel: { known(): Promise<Known[]>; whyNoPlaces(): string; visit(k: Known): void; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -32,6 +34,18 @@ const CARD: Record<string, [string[], string]> = {
 const OPS = ["Offset", "Move", "Copy", "Rotate", "Mirror", "Explode", "Join", "Volume", "Pad", "Sections"];
 
 const press = (sel: string) => document.querySelector<HTMLButtonElement>(sel)?.click();
+
+/** The impoundment's card, and its levels worked out on it. */
+export function overtop(panel: Pick<Hooks["panel"], "known" | "visit">): void {
+  const card = document.getElementById("card")!;
+  void panel.known().then(all => {
+    const k = all.find(p => p.name === "Herman Impoundment");
+    if (!k) return;
+    panel.visit(k);
+    const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
+    setTimeout(() => press2(60), 200);
+  });
+}
 
 export function commandsOf(h: Hooks): Command[] {
   const out: Command[] = [];
@@ -72,13 +86,7 @@ export function commandsOf(h: Hooks): Command[] {
   const an = (id: string, name: string, short: string[], words: string, run: () => void, on?: boolean) => out.push({ id, name, short, words, of: "Analysis", lift: 2, run, ...(on === undefined ? {} : { on }) });
   const layers = (JSON.parse(h.engine.layers()) as { groups: { id: string; label: string }[]; layers: Layer[] });
   an("storm", "Design storm", ["RAIN", "RUNOFF"], "rainfall hydrology peak flow ponds curve number 25-year", () => void h.storm.open());
-  an("overtop", "Overtopping — Herman Impoundment", ["OVERTOP", "SPILL"], "freeboard water level stage storage pond", () => void h.panel.known().then(all => {
-    const k = all.find(p => p.name === "Herman Impoundment");
-    if (!k) return;
-    h.panel.visit(k);
-    const press2 = (tries: number) => { const b = [...card.querySelectorAll<HTMLButtonElement>(".acts button")].find(x => x.textContent === "Overtopping" && !card.hidden); if (b) b.click(); else if (tries) setTimeout(() => press2(tries - 1), 200); };
-    setTimeout(() => press2(60), 200);
-  }));
+  an("overtop", "Overtopping — Herman Impoundment", ["OVERTOP", "SPILL"], "freeboard water level stage storage pond how full before it spills", () => overtop(h.panel));
   const see = (id: string, name: string, words: string, what: string) => an(id, name, [], `watch animation play movie ${words}`, () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what } })));
   see("watch:fill", "Watch — the impoundment fills", "herman overtopping water level rising spill", "fill");
   see("watch:storm", "Watch — a storm over the site", "rain runoff ponds hydrograph", "storm");
@@ -146,21 +154,51 @@ export function commandsOf(h: Hooks): Command[] {
   for (const s of h.panel.presets.sets()) out.push({ id: `set:${s.name}`, name: s.name, words: `preset layers show ${s.says}`, of: s.own ? "Your preset" : "Preset", lift: 1, run: () => { h.panel.presets.apply(s.name); } });
   out.push({ id: "set:usual", name: "Back to the usual layers", words: "preset reset default layers", of: "Preset", run: () => h.panel.presets.usual() });
 
-  // every layer, switched here
+  // the headers
+  for (const t of TOPICS) out.push({ id: `head:${t.id}`, name: t.label, words: `open panel ${t.says} ${t.id === "history" ? "historical photographs aerial old compare" : ""}`, of: "Header", lift: 2, run: () => h.shell.go(t.id) });
+
+  // every layer, switched here; switched on, it is brought into sight in its panel
   for (const l of layers.layers) {
     if (l.id.startsWith("mywork/")) continue;
-    const group = layers.groups.find(x => x.id === l.group)?.label ?? "";
-    out.push({ id: `layer:${l.id}`, name: l.label.replace(/\s*\(\d+\)$/, ""), words: `layer ${l.sub ?? ""} ${group}`, of: l.sub ?? group, on: l.on, lift: 1, run: () => {
+    const at = seatOf(l), group = groupsOf(at.topic).find(g => g.id === at.group)?.label ?? "";
+    out.push({ id: `layer:${l.id}`, name: at.name, words: `layer ${at.words} ${at.says} ${l.label} ${l.sub ?? ""} ${group}`, of: `${topicOf(at.topic).label} · ${group}`, on: l.on, lift: 1, run: () => {
       h.panel.layer(l.id, !l.on);
-      h.tools.say(`${l.label.replace(/\s*\(\d+\)$/, "")} ${l.on ? "off" : "on"}`, 1600);
+      if (!l.on && innerWidth > 700) h.panel.showRow(l.id);
+      h.tools.say(`${at.name} ${l.on ? "off" : "on"}`, 1600);
     } });
   }
   return out;
 }
 
-/** Everything named, as rows to go to. */
-export const placesOf = async (h: Pick<Hooks, "panel">): Promise<Command[]> =>
-  (await h.panel.known()).map(k => ({ id: `place:${k.layer}|${k.i}`, name: k.name, of: k.of, words: k.of, run: () => h.panel.visit(k) }));
+/** Everything named, as rows to go to; and when the names did not come, a row that says so. */
+export function placesOf(known: Known[], h: Pick<Hooks, "panel">): Command[] {
+  const why = h.panel.whyNoPlaces();
+  return [
+    ...(why ? [{ id: "pick:noplaces", name: "The places did not load", words: "place boring well lot", of: why, lift: 9, run: () => {} } as Command] : []),
+    ...known.map(k => ({ id: `place:${k.layer}|${k.i}`, name: k.name, of: k.of, words: k.of, run: () => h.panel.visit(k) })),
+  ];
+}
+
+/** What a rule finds and a name would not: a hole and a metal ("SB-24 mercury": the hole, its column showing that metal),
+ *  and a class of a drawing's layer by EA's own name for it ("V-STRM"). `known`: the places, once they are here. */
+export function moreOf(h: Pick<Hooks, "engine" | "panel">, known: () => Known[]): (typed: string) => Command[] {
+  return typed => {
+    const words = typed.toLowerCase().split(/\s+/).filter(Boolean), out: Command[] = [];
+    const list = (JSON.parse(h.engine.layers()) as { layers: Layer[] }).layers;
+    const ask = metalAsked(words);
+    if (ask) {
+      const tested = new Set(list.filter(l => l.metals && l.columns !== null).map(l => l.id)), whole = ask.rest.join(" ");
+      const hits = known().filter(k => tested.has(k.layer) && ask.rest.every(w => k.name.toLowerCase().includes(w)))
+        .sort((a, b) => Number(b.name.toLowerCase().startsWith(whole)) - Number(a.name.toLowerCase().startsWith(whole)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true }));
+      for (const k of hits.slice(0, 5)) out.push({ id: `pick:metal:${k.name}`, name: `${k.name} · ${METAL_NAMES[ask.metal]} by depth`, of: k.of, run: () => h.panel.visitFor(k, ask.metal) });
+    }
+    if (typed.trim().length >= 3) for (const l of list) for (const c of l.classes ?? []) {
+      if (out.length > 7) break;
+      if (c.name && /[A-Z]-[A-Z]/.test(c.name) && words.every(w => c.name.toLowerCase().includes(w))) out.push({ id: `pick:class:${c.name}`, name: c.name, of: `in ${seatOf(l).name}`, run: () => h.panel.showRow(l.id, words) });
+    }
+    return out;
+  };
+}
 
 /** What the box offers before anything has been done with it. */
-export const START = ["tool:distance", "tool:area", "tool:fence", "storm", "overtop", "wear:slope", "view:iso", "view:round", "file:open", "app:keys"];
+export const START = ["layer:invest/water_table", "past:compare", "layer:invest/tem_slice", "under:Hg", "overtop", "storm", "view:walk", "tool:distance", "tool:fence", "file:open", "app:keys"];

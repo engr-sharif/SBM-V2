@@ -94,6 +94,24 @@ impl Camera {
         2.0 * self.range * (FOV_OPEN * 0.5).tan() / self.viewport_h
     }
 
+    /// Where a camera that was this one a moment ago and is `now` one will be, going on `by` times as far again: `None`
+    /// where it is hardly moving, or was put somewhere else and did not go there.
+    pub fn ahead(&self, now: &Camera, by: f64) -> Option<Camera> {
+        let step = now.target - self.target;
+        let closer = (now.range / self.range).ln();
+        let turn = (now.azimuth - self.azimuth + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        if step.length() > now.range || closer.abs() > 0.5 || turn.abs() > 0.5 || (step.length() < now.range * 5e-4 && closer.abs() < 1e-3 && turn.abs() < 1e-3) {
+            return None;
+        }
+        Some(Camera {
+            target: now.target + step * by,
+            azimuth: now.azimuth + (turn * by).clamp(-0.8, 0.8),
+            elevation: (now.elevation + (now.elevation - self.elevation) * by).clamp(0.05, FRAC_PI_2),
+            range: now.range * (closer * by).clamp(-1.0, 1.0).exp(),
+            ..*now
+        })
+    }
+
     /// Resolve for a frame. `origin` is any point near the scene; the site's
     /// south-west corner is used so buffers built once stay valid.
     pub fn view(&self, origin: DVec3) -> View {
@@ -265,5 +283,17 @@ mod tests {
         let ground = foot.0 + foot.1 * t;
         let lean = (c.project(ground + DVec3::Z * 200.0, SIZE).0 - c.project(ground, SIZE).0).length();
         assert!(lean < 3.0, "a 200-ft rise moved {lean} px in plan");
+    }
+
+    #[test]
+    fn a_camera_going_somewhere_is_seen_ahead_and_one_that_is_put_somewhere_is_not() {
+        let a = Camera { target: DVec3::new(100.0, 200.0, 10.0), azimuth: 6.2, elevation: 0.6, range: 1000.0, aspect: 1.6, viewport_h: 900.0 };
+        let b = Camera { target: DVec3::new(110.0, 200.0, 10.0), azimuth: 0.0168, range: 990.0, ..a };
+        let c = a.ahead(&b, 20.0).unwrap();
+        assert!((c.target.x - 310.0).abs() < 1e-9 && c.target.y == 200.0);
+        assert!((c.azimuth - 0.8168).abs() < 1e-3, "past north the short way round, and no further than is worth it: {}", c.azimuth);
+        assert!((c.range - 990.0 * 0.99f64.powi(20)).abs() < 1e-6);
+        assert!(a.ahead(&a, 20.0).is_none(), "at rest");
+        assert!(a.ahead(&Camera { target: DVec3::new(9000.0, 0.0, 0.0), ..a }, 20.0).is_none(), "put somewhere else");
     }
 }

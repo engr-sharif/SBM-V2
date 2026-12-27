@@ -213,7 +213,7 @@ export function attachStorm(stream: Stream, compute: Compute): StormDrawer {
     const goes = `<table><thead><tr><th>Where the water goes</th><th class="n">ac</th><th class="n">ac-ft</th></tr></thead><tbody>${r.goes.map(g => `<tr><td>${esc(g.name)}</td><td class="n">${f(g.acres, 2)}</td><td class="n">${f(g.volume_acft, 1)}</td></tr>`).join("")}</tbody></table>`;
     const a = d.assumptions;
     const rules = `<p class="rules">NRCS curve number, AMC II · TR-55 time of concentration (sheet to ${a["sheet_max_ft"]} ft, channel from ${a["channel_start_ac"]} ac upstream) · SCS unit hydrograph · no Rational peak over ${a["rational_max_ac"]} ac · ponds by level-pool routing, each on all the ground whose water meets it first (smaller depressions taken as full), conduits pass their inflow (no surveyed capacity) · ${d.grid_ft}-ft lidar${d.drains ? ", storm drains assumed working" : ""} · planning-level</p>`;
-    body.innerHTML = `<div class="left">${head}${cats}${ponds}${goes}${rules}</div><div class="right">${chart(r, Math.max(320, Math.min(620, Math.round(el.clientWidth * 0.42))), 230)}</div>`;
+    body.innerHTML = `<div class="left">${head}${cats}${ponds}${goes}${rules}</div><div class="right">${chart(r, Math.max(300, Math.min(620, Math.round(el.clientWidth * (el.clientWidth < 1280 ? 0.33 : 0.42)))), 230)}</div>`;
   };
   const close = () => {
     if (el.hidden) return;

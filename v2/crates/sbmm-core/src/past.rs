@@ -154,9 +154,9 @@ mod tests {
         let mut a = album(16);
         a.insert(1, TileId { z: 4, x: 0, y: 0 });
         // 2 ft of ground to a pixel: the 512-pixel tile over 1024 ft, which is level 2
-        assert_eq!(a.want(&[1], &over(1100.0, 2100.0, 64.0, 1600.0), 800.0, 1.0), vec![(1, TileId { z: 2, x: 1, y: 2 })]);
+        assert_eq!(a.want(&[1], &over(1100.0, 2100.0, 64.0, 1600.0), 800.0, 1.0)[0], (1, TileId { z: 2, x: 1, y: 2 }));
         // 4 ft to a pixel: level 3
-        assert_eq!(a.want(&[1], &over(1100.0, 2100.0, 64.0, 3200.0), 800.0, 1.0), vec![(1, TileId { z: 3, x: 0, y: 1 })]);
+        assert_eq!(a.want(&[1], &over(1100.0, 2100.0, 64.0, 3200.0), 800.0, 1.0)[0], (1, TileId { z: 3, x: 0, y: 1 }));
         // and from so far off that a pixel is coarser than the coarsest, nothing more
         assert_eq!(a.want(&[1], &over(1100.0, 2100.0, 64.0, 640_000.0), 800.0, 1.0), vec![]);
     }
@@ -170,16 +170,18 @@ mod tests {
         }
         let mut w = a.want(&[0, 5], &see, 800.0, 1.0);
         w.sort();
-        assert_eq!(w, vec![(0, TileId { z: 2, x: 1, y: 2 }), (5, TileId { z: 2, x: 1, y: 2 })]);
+        // (each year's own, and the level over it, for what is sampled from further off)
+        let up = TileId { z: 3, x: 0, y: 1 };
+        assert_eq!(w, vec![(0, TileId { z: 2, x: 1, y: 2 }), (0, up), (5, TileId { z: 2, x: 1, y: 2 }), (5, up)]);
         let layers: Vec<u32> = w.iter().map(|(k, id)| a.insert(*k, *id).unwrap()).collect();
-        assert_ne!(layers[0], layers[1]);
+        assert_ne!(layers[0], layers[2]);
         // the table has each in its own block
         let t = a.pager.table();
         let (z, n) = (0usize, 4usize); // level 2 is the finest; a block is 4 tiles of it
         let side = a.pager.table_side() as usize;
         let of = |k: usize| t[z][(2 + (k / 4) * n) * side + 1 + (k % 4) * n];
         assert_eq!(of(0) & 0xffff, layers[0] + 1);
-        assert_eq!(of(5) & 0xffff, layers[1] + 1);
+        assert_eq!(of(5) & 0xffff, layers[2] + 1);
         assert_eq!(of(1), crate::pages::NO_PAGE);
         assert_eq!(a.corner(5), [4096.0, 4096.0]);
         // one year for a while, and then the other again: nothing is fetched twice

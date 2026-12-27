@@ -1,0 +1,204 @@
+/* The wells and the water: a well's card (its pipe and its water on one axis, what is in the water, what its ions make
+   it), the bar the rounds are walked by, and every water on one Piper diagram. One accent, the water's own blue; what is
+   over a level is the over colour, and the rest is quiet. */
+#card.hasgw, #gwbar, #piper { --w: #5cc1f2; --w-soft: rgb(92 193 242 / 0.16); --over: #ff6a4d; --mid: #f0b04a; --screen: #e2bb6c; --soil: #c4a67c; }
+
+/* ---- the card */
+#card .gw { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+#card .gwfold { flex: 0 1 auto; min-height: 30px; display: flex; flex-direction: column; border-top: 1px solid var(--line); overflow: hidden; }
+#card .gwfold summary { flex: none; padding: 8px 12px; font-size: 12.5px; color: var(--dim); cursor: pointer; }
+#card .gwfold summary:hover { color: var(--text); }
+#card .gwfold .gw { max-height: 52vh; }
+#card .gwfold[open] { flex: 1 1 260px; min-height: 180px; }
+#card .gw figure { margin: 0; }
+#card .gw .hydro { padding: 6px 12px 0; }
+#card .gw .trend { padding: 0 12px; }
+#card .gw svg { display: block; width: 100%; height: auto; outline: 0; }
+#card .gw svg:focus-visible { box-shadow: 0 0 0 2px var(--lidar); border-radius: 6px; }
+#card .gw :is(.hydro, .trend) svg { cursor: crosshair; touch-action: pan-y; }
+#card .gw svg text { font: 11px var(--mono); fill: var(--dim); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--ink); stroke-width: 3.5px; stroke-linejoin: round; }
+#card .gw .said { min-height: 34px; margin: 0; padding: 4px 0 0; font: 400 12px/1.4 var(--sans); color: var(--text); font-variant-numeric: tabular-nums; }
+#card .gw .hydro { position: relative; }
+#card .gw .hydro.inset .said { position: absolute; left: calc(12px + (100% - 24px) * 0.366); right: 14px; top: 26px; min-height: 0; padding: 0; }
+#card .gw :is(.g, .tk) { stroke: var(--line); }
+#card .gw .tk { stroke: var(--line-2); }
+#card .gw .ax { stroke: var(--line-2); }
+
+/* the facts, as a log's: the number leads */
+#card .gw dl.lv { display: grid; grid-template-columns: 0.8fr 1.2fr; gap: 14px 12px; padding: 10px 12px 16px; overflow: visible; }
+#card .gw dl.lv > div { min-width: 0; }
+#card .gw dl.lv dt { font: 400 11px/1.35 var(--sans); color: var(--dim); }
+#card .gw dl.lv dd { margin: 0; text-align: left; font: 400 11px/1.4 var(--sans); color: var(--dim); overflow-wrap: normal; }
+#card .gw dl.lv dd b { display: block; margin: 2px 0 1px; font: 500 18px/1.2 var(--mono); letter-spacing: -0.03em; color: var(--text); white-space: nowrap; }
+#card .gw dl.lv > div:nth-child(2) dd b { font-size: 17px; line-height: 21.6px; letter-spacing: -0.05em; }
+#card .gw dl.lv > div:first-child dd b { color: var(--w); }
+#card .gw dl.lv small { display: block; font: inherit; color: inherit; }
+
+/* the pipe in the ground */
+#card .hydro .soil { fill-opacity: 0.62; }
+#card .hydro .grd { stroke: var(--soil); stroke-width: 1.5; fill: none; }
+#card .hydro .bore { fill: #0c1317; }
+#card .hydro .case { fill: none; stroke: #b9c8cd; stroke-width: 1.5; }
+#card .hydro .cap { fill: none; stroke: #e6eff1; stroke-width: 3; stroke-linecap: round; }
+#card .hydro .wat { fill: var(--w); fill-opacity: 0.62; }
+#card .hydro .top { fill: none; stroke: #d8f1fd; stroke-width: 1.6; }
+#card .hydro .scr { fill: none; stroke: var(--screen); stroke-width: 2.2; }
+#card .hydro .slot { stroke-width: 1; stroke-opacity: 0.85; }
+#card .hydro .wrng { fill: none; stroke: var(--w); stroke-width: 1.3; }
+#card .hydro .snap path { fill: none; stroke: #8fa3aa; stroke-width: 0.9; }
+#card .hydro .snap .gap { stroke: var(--ink); stroke-width: 5; }
+#card .hydro .same { fill: none; stroke: var(--w); stroke-width: 1; stroke-opacity: 0.45; stroke-dasharray: 1.5 3; }
+/* and its water through the years */
+#card .hydro .spring { fill: rgb(173 216 224 / 0.045); }
+#card .hydro .band { fill: var(--screen); fill-opacity: 0.075; }
+#card .hydro .ref { fill: none; stroke: #7f949c; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; stroke-opacity: 0.8; }
+#card .hydro .ref.lake { stroke: #5b8f86; }
+#card .gw svg text.rf { font: 11px var(--sans); fill: #9db0b7; }
+#card .gw svg text.rf.lake { fill: #7cb3a9; }
+#card .gw svg text.gn { font: 11px var(--sans); fill: var(--soil); }
+#card .hydro .srv { fill: none; stroke: var(--text); stroke-width: 1.4; }
+#card .hydro .also { stroke: var(--sulphur); stroke-opacity: 0.8; stroke-width: 1; }
+#card .hydro .now { stroke: var(--text); stroke-opacity: 0.3; stroke-width: 1; }
+#card .hydro .ln { fill: none; stroke: var(--w); stroke-width: 1.4; stroke-opacity: 0.75; stroke-linejoin: round; }
+#card .hydro .pt { fill: #bfe7fb; }
+#card .hydro .new { fill: var(--text); stroke: var(--w); stroke-width: 2; }
+#card .hydro .dry { fill: none; stroke: var(--mid); stroke-width: 1.1; }
+#card .gw .c line { stroke: var(--lidar); stroke-opacity: 0.7; }
+#card .gw .c circle { fill: var(--ink); stroke: var(--lidar); stroke-width: 2; }
+
+/* what is in its water */
+#card .gw h5 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 12px 8px; border-top: 1px solid var(--line); font: 600 12.5px/1.2 var(--sans); color: var(--text); }
+#card .gw :is(h5 select, h5 button, .opts button, .when) { height: 28px; border: 1px solid var(--line); background: var(--ink-2); color: var(--text); border-radius: 6px; padding: 0 8px; font: 400 12px/1 var(--sans); cursor: pointer; transition: background 140ms, border-color 140ms; }
+#card .gw :is(h5 select, h5 button, .opts button, .when):hover { background: var(--ink-3); border-color: var(--line-2); }
+#card .gw :is(select, button, summary):focus-visible { outline: 2px solid var(--lidar); outline-offset: 1px; border-radius: 6px; }
+#card .gw select :is(option, optgroup) { background: var(--ink-2); }
+#card .gw h5 select { flex: 1 1 0; min-width: 0; margin-left: auto; }
+#card .gw h5 select.when { flex: 0 1 136px; margin-left: 0; }
+#card .gw h5 > span { white-space: nowrap; }
+#card .gw .ions h5 select { flex: 0 1 auto; }
+#card .gw h5 button { flex: none; }
+#card .gw .ions h5 > :nth-child(1) { margin-left: auto; }
+#card .gw .opts { display: flex; justify-content: flex-end; gap: 6px; margin: 0; padding: 0 12px 6px; }
+#card .gw .opts:not(:has(> :not([hidden]))) { display: none; }
+#card .gw .opts button[aria-pressed="true"] { color: var(--lidar); border-color: color-mix(in srgb, var(--lidar) 55%, var(--line)); background: var(--ink-3); }
+#card .gw :is(.when, .note)[hidden] { display: none; }
+#card .gw svg text.u { font: 11px var(--sans); }
+#card .trend .over { fill: var(--over); fill-opacity: 0.06; }
+#card .trend .lv.site { stroke: var(--over); stroke-width: 1; stroke-dasharray: 5 3; }
+#card .trend .lv.mcl { stroke: var(--mid); stroke-width: 1; stroke-dasharray: 2 3; }
+#card .gw svg text.ln.site { font: 11px var(--sans); fill: #ff9a85; }
+#card .gw svg text.ln.mcl { font: 11px var(--sans); fill: #f4c67c; }
+#card .trend .tl { fill: none; stroke-width: 1.4; stroke-linejoin: round; stroke-opacity: 0.6; }
+#card .trend .tl.tt { stroke: var(--text); }
+#card .trend .tl.ds { stroke: var(--w); }
+#card .trend .m { stroke-width: 1.5; }
+#card .trend .m.tt { fill: var(--text); stroke: var(--text); }
+#card .trend .m.ds { fill: var(--w); stroke: var(--w); }
+#card .trend .m.nd { fill: var(--ink); }
+#card .trend .m.dup { opacity: 0.4; }
+#card .trend .m.off { opacity: 0.4; }
+#card .trend .m.at { stroke: var(--lidar); stroke-width: 2.6; opacity: 1; }
+#card .trend .lt { fill: none; stroke-width: 1.2; }
+#card .trend .lt.tt { stroke: var(--text); }
+#card .trend .lt.ds { stroke: var(--w); }
+#card .trend .sn { stroke-width: 2; stroke: var(--line-2); }
+#card .trend .sn.sp, #card .gw .tkey b.sp { stroke: #8fc7a0; background: #8fc7a0; }
+#card .trend .sn.au, #card .gw .tkey b.au { stroke: #c88a55; background: #c88a55; }
+#card .gw .tkey { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 4px 12px 12px; font-size: 11px; color: var(--dim); }
+#card .gw .tkey i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border: 1.4px solid var(--text); background: var(--text); border-radius: 50%; vertical-align: -1px; }
+#card .gw .tkey i.ds { width: 7px; height: 7px; border-color: var(--w); background: var(--w); border-radius: 0; transform: rotate(45deg); }
+#card .gw .tkey i.sq { border-radius: 0; }
+#card .gw .tkey i.nd { background: none; }
+#card .gw .tkey i.dup { opacity: 0.4; }
+#card .gw .tkey b { display: inline-block; width: 2.5px; height: 9px; margin-right: 6px; vertical-align: -1px; }
+#card .gw .note { font-size: 11px; }
+
+/* what its ions make it */
+#card .gw .pair { display: flex; gap: 4px; padding: 4px 12px 0; align-items: center; }
+#card .gw .pair figure { flex: 1 1 0; min-width: 0; position: relative; }
+#card .gw .pair figcaption { position: absolute; right: 0; bottom: -10px; font-size: 11px; color: var(--dim); }
+#card .gw .ions .said { padding: 12px 12px 10px; }
+#card .gw .acts { flex-wrap: wrap; padding-top: 4px; }
+
+/* ---- a Piper and a Stiff, on a card and in the drawer of every water */
+.piper .fld { fill: rgb(173 216 224 / 0.03); }
+.piper .g { fill: none; stroke: var(--line); stroke-width: 0.8; }
+.piper .ed { fill: none; stroke: rgb(173 216 224 / 0.45); stroke-width: 1; stroke-linejoin: round; }
+.piper text, .stiff text { font: 11px var(--mono); fill: var(--dim); }
+.piper text.nm { font: 11.5px var(--sans); fill: var(--text); }
+#card .gw svg.piper text.nm, #card .gw svg.stiff text { font: 11px var(--sans); }
+.piper .mk circle { fill: var(--i); stroke: var(--ink); stroke-width: 0.8; }
+.piper .mk.ho circle { fill: var(--ink); fill-opacity: 0.75; stroke: var(--i); stroke-width: 1.7; }
+.piper .mk.bk { opacity: 0.35; }
+.piper .mk:is(.on, .hot) circle { stroke: #fff; stroke-width: 1.6; }
+.piper .mk.on.ho circle { fill: var(--i); fill-opacity: 0.55; }
+.piper .mk.hot { opacity: 1; }
+.stiff .g { stroke: var(--line); }
+.stiff .ax { stroke: rgb(173 216 224 / 0.45); }
+.stiff .sh { fill: var(--i); fill-opacity: 0.34; stroke: var(--i); stroke-width: 1.5; stroke-linejoin: round; }
+#piper[hidden] { display: none; }
+#piper > header { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--line); }
+#piper > header b { font: 600 18px/1.2 var(--display); letter-spacing: -0.01em; white-space: nowrap; }
+#piper > header .what { flex: 1 1 0; min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12.5px/1.2 var(--sans); color: var(--dim); }
+#piper :is(select, button) { height: 30px; border: 1px solid var(--line); background: var(--ink-2); color: var(--text); border-radius: 6px; padding: 0 10px; font: 400 12.5px/1 var(--sans); cursor: pointer; transition: background 140ms, border-color 140ms; }
+#piper select option { background: var(--ink-2); }
+#piper button:hover { background: var(--ink-3); border-color: var(--line-2); }
+#piper :is(select, button):focus-visible { outline: 2px solid var(--lidar); outline-offset: 1px; }
+#piper > header .close { border: 0; background: none; width: 30px; padding: 0; font-size: 20px; color: var(--dim); }
+#piper .body { flex: 1 1 auto; min-height: 0; display: flex; gap: 24px; padding: 14px 16px; }
+#piper .big { flex: 1 1 54%; min-width: 0; margin: 0; display: grid; place-items: center; }
+#piper .big svg { display: block; max-width: 100%; }
+#piper .big .mk { cursor: pointer; }
+#piper .side { flex: 1 1 46%; min-width: 0; display: flex; flex-direction: column; }
+#piper .fams { display: flex; flex-wrap: wrap; gap: 6px; }
+#piper .fams button { height: 28px; }
+#piper .fams button[aria-pressed="false"] { opacity: 0.45; }
+#piper .fams i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
+#piper .side .said { margin: 10px 0; min-height: 36px; font-size: 12.5px; line-height: 1.45; }
+#piper .stiffs { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+#piper .stiffs button { height: auto; padding: 8px 6px 6px; text-align: left; }
+#piper .stiffs button span { display: block; padding: 0 4px 5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#piper .stiffs button[aria-pressed="true"] { border-color: var(--lidar); background: var(--ink-3); }
+#piper .stiffs svg { display: block; width: 100%; height: auto; }
+#piper .stiffs svg text { font: 11px var(--sans); }
+@media (max-width: 900px) { #piper .body { flex-direction: column; overflow-y: auto; } #piper .big, #piper .side, #piper .stiffs { flex: none; } #piper .stiffs { overflow: visible; } }
+
+/* ---- the bar: the date across the foot of the view, over how the site's water has stood */
+/* (it stands in the foot of the page: shell.css) */
+#gwbar[hidden] { display: none; }
+#gwbar > header { display: flex; align-items: center; gap: 6px; }
+#gwbar > header p { flex: 1 1 0; min-width: 0; margin: 0 4px; line-height: 1.25; }
+#gwbar > header p b, #gwbar > header p span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#gwbar > header p b { font: 600 14px/1.3 var(--display); color: var(--text); }
+#gwbar > header p span { font-size: 11px; color: var(--dim); }
+#gwbar button { height: 28px; border: 1px solid var(--line); background: var(--ink-2); color: var(--text); border-radius: 6px; padding: 0 9px; font: 400 12px/1 var(--sans); cursor: pointer; transition: background 140ms, border-color 140ms; }
+#gwbar button:hover { background: var(--ink-3); border-color: var(--line-2); }
+#gwbar button:focus-visible { outline: 2px solid var(--lidar); outline-offset: 1px; }
+#gwbar button[aria-pressed="true"]:not(.play) { color: var(--lidar); border-color: color-mix(in srgb, var(--lidar) 55%, var(--line)); background: var(--ink-3); }
+#gwbar .play { flex: none; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: var(--w); border-color: transparent; color: #04202d; }
+#gwbar .play:hover { background: #8bd5f8; border-color: transparent; }
+#gwbar .seg { display: flex; }
+#gwbar .seg button:first-child { border-radius: 6px 0 0 6px; }
+#gwbar .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+#gwbar .close { border: 0; background: none; font-size: 20px; padding: 0 5px; color: var(--dim); }
+#gwbar .track { position: relative; height: 46px; margin-top: 6px; }
+#gwbar .track svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#gwbar .track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; -webkit-appearance: none; appearance: none; touch-action: none; }
+#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 46px; }
+#gwbar .track input::-moz-range-thumb { width: 16px; height: 46px; border: 0; }
+#gwbar .track:focus-within { outline: 2px solid var(--lidar); outline-offset: 2px; border-radius: 4px; }
+#gwbar .track .z { stroke: var(--line-2); stroke-dasharray: 2 3; }
+#gwbar .track .a { fill: var(--w-soft); }
+#gwbar .track .l { fill: none; stroke: var(--w); stroke-width: 1.4; stroke-linejoin: round; }
+#gwbar .track .t { stroke: rgb(173 216 224 / 0.4); }
+#gwbar .track text { font: 11px var(--mono); fill: var(--dim); }
+#gwbar .track .c line { stroke: var(--text); stroke-width: 1.4; }
+#gwbar .track .c circle { fill: var(--text); stroke: var(--ink); stroke-width: 1.5; }
+#gwbar .leg { display: flex; align-items: center; gap: 8px; margin-top: 6px; font: 11px/1 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
+#gwbar .leg i { position: relative; flex: 1 1 0; height: 6px; border-radius: 3px; }
+#gwbar .leg em { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); }
+#gwbar .leg small { font: 11px/1 var(--sans); }
+#gwbar.only :is(.leg, .seg, .flow, .round) { display: none; }
+#gwbar.busy .play { animation: gwbusy 0.9s ease-in-out infinite alternate; }
+@media (max-width: 600px) { #gwbar .round { display: none; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 80px); } #gwbar > header .close { order: 1; } #gwbar .seg, #gwbar .flow { order: 2; } }
+@media (prefers-reduced-motion: reduce) { #gwbar *, #piper *, #card .gw * { transition: none !important; } #gwbar.busy .play { animation: none; } }

@@ -4,23 +4,26 @@
 //
 // It checks, for all 44 holes of the payload, the recorded facts of the sheet
 // (43 ft a page, SB-10 on three pages, a 720-px drawing, the Letter page and
-// its margins); that no two texts of any page overlap; and identity with the
-// current app — js/borelogs.js, js/borewin.js and js/report.js loaded in a
-// sandbox, the sheet asked for through printSheet and captured where it is
-// handed to the report engine's preview — page by page (the depth ranges), the
-// header text for text, each page's drawing element by element, and the whole
-// document character for character; then "print all", "print area" and a set
-// of made-up holes for the corners. Prints PASS/FAIL lines; any FAIL exits 1.
+// its margins); that no two texts of any page overlap, and that the pages of a
+// hole between them hold everything its log does, on white paper; and identity
+// with the current app — js/borelogs.js, js/borewin.js and js/report.js loaded
+// in a sandbox, the sheet asked for through printSheet and captured where it
+// is handed to the report engine's preview — page by page: the depth ranges,
+// the header text for text, the foot; then "print all", "print area" and a set
+// of made-up holes for the corners. (The drawing itself is this app's own:
+// src/logdraw.ts, checked against the payload.) Prints PASS/FAIL lines; any
+// FAIL exits 1.
 
 import fs from "node:fs";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseXml, flat, allText, sameAttrs, barless } from "./svgcheck.mjs";
-import { MONO_EM } from "../src/borelog.ts";
-import { PAGE_FT, PAGE_W, PRINT_CSS, pagesOf, pageRanges, printHtml as printHtml0, areaHoles } from "../src/logprint.ts";
+import { parseXml, flat } from "./svgcheck.mjs";
+import { clashes, wrongs, house, els as elsOf } from "./logcheck.mjs";
+import { drawLog } from "../src/logdraw.ts";
+import { PAPER } from "../src/ink.ts";
+import { PAGE_FT, PAGE_W, PRINT_CSS, pagesOf, pageRanges, printHtml, areaHoles } from "../src/logprint.ts";
 
-function printHtml(holes, opts) { return barless(printHtml0(holes, opts)); }
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
 const T0 = Date.now();
@@ -100,7 +103,7 @@ const PORT = new Map();
     if (a.width === "720" && a.viewBox.startsWith("0 0 720 ")) wide++;
     // 30 px of headings, 19.2 px a foot, a 10 px foot
     if (Math.abs(+a.height - (30 + (p.to - p.from) * 19.2 + 10)) < 1) tall++;
-    if (p.els.some(e => e.tag === "text" && e.text === "FT BGS")) headed++;
+    if (p.els.some(e => e.tag === "text" && e.text === "Depth, ft") && p.els.some(e => e.tag === "text" && e.text === "Description")) headed++;
     if (p.header.includes(`page ${i + 1} of ${pgs.length}<br>1&Prime; = 5&prime;<br>${DATE}`) && p.header.includes(`<h1>Boring ${id}</h1>`)) numbered++;
   });
   const most = Math.max(...[...PORT.values()].flat().map(p => p.to - p.from));
@@ -141,30 +144,25 @@ const PORT = new Map();
   check(t && t[1] === new Date().toISOString().slice(0, 10), "left out, the date is today's in UTC", t && t[1]);
 }
 
-// ---- 2. no two texts of a page overlap ----------------------------------------
-// The measure of borelog.test.mjs section 5: a glyph box from the size and the
-// em advance, more than half a pixel on both axes, a halo twin and anything in
-// a <title> excluded.
+// ---- 2. the drawing on every page ----------------------------------------------
+// No two texts on each other and none off the paper; everything logged between a page's two depths at its place on it;
+// and paper: no dark ground, nothing drawn in the screen's light inks.
 {
-  let texts = 0, n = 0; const hits = [];
+  let texts = 0, n = 0; const hits = [], bad = [], rules = new Set(), dark = [], count = { units: 0, horizons: 0, drives: 0, readings: 0 };
   for (const [id, pgs] of PORT) for (const p of pgs) {
     n++;
-    const bs = p.els.filter(e => e.tag === "text" && e.parent !== "title").map(e => {
-      const s = allText(e.el), size = +(e.attrs["font-size"] || 9);
-      const em = (/SBMM Inter/.test(e.attrs.style || "") ? 0.58 : MONO_EM) + (e.attrs["letter-spacing"] ? parseFloat(e.attrs["letter-spacing"]) : 0);
-      const wd = [...s].length * size * em, x = +e.attrs.x, y = +e.attrs.y, an = e.attrs["text-anchor"];
-      const x0 = an === "end" ? x - wd : an === "middle" ? x - wd / 2 : x;
-      return { s, x, y, x0, x1: x0 + wd, y0: y - 0.8 * size, y1: y + 0.2 * size };
-    });
-    texts += bs.length;
-    for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
-      const a = bs[i], b = bs[j];
-      if (a.s === b.s && Math.abs(a.x - b.x) < 1.5 && Math.abs(a.y - b.y) < 1.5) continue;
-      if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0.5 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.5)
-        hits.push(`${id} ${p.from}-${p.to} "${a.s}" / "${b.s}"`);
-    }
+    const h = HOLES.find(q => q.id === id), list = elsOf(p.svg), c = clashes(list);
+    texts += c.n;
+    hits.push(...c.hits, ...c.off.map(s => `off ${s}`));
+    const d = drawLog(h, { w: PAGE_W, ppf: 19.2, top: p.from, bot: p.to, ink: PAPER, flat: true, heads: true }), w = wrongs(h, d, [], list);
+    bad.push(...w.out);
+    for (const k in count) count[k] += w.count[k];
+    for (const q of house(list)) rules.add(q);
+    for (const e of list) if (/^#(0A0F12|E6EFF1|8FA3AA|7C9098|D3E2E6)$/i.test(e.attrs.fill ?? "") || /url\(/.test(e.attrs.fill ?? "")) dark.push(`${id} ${e.tag} ${e.attrs.fill}`);
   }
-  check(hits.length === 0, `no two texts of any page overlap (${texts} texts on ${n} pages)`, `${hits.length} overlaps`, hits.slice(0, 6).join("; "));
+  check(hits.length === 0, `no two texts of any page overlap, and none runs off it (${texts} texts on ${n} pages)`, `${hits.length}`, hits.slice(0, 6).join("; "));
+  check(bad.length === 0 && count.units > 285 && count.drives >= HOLES.reduce((s, h) => s + h.spt.length, 0), `every page holds what was logged between its two depths, each thing at its own (${Object.entries(count).map(([k, v]) => `${v} ${k}`).join(", ")})`, `${bad.length} not`, bad.slice(0, 6).join("; "));
+  check(rules.size === 0 && dark.length === 0, "a page is paper: no screen ink and no shading on it, nothing under 11 px", `${rules.size} rules broken, ${dark.length} screen inks`, [...rules, ...dark].slice(0, 5).join("; "));
 }
 
 // ---- 3. identity with the current app ----------------------------------------
@@ -198,29 +196,26 @@ const withSurroundings = (on, holes) => {
     S.watermark = { text: () => MARK };
   } else { delete S.datasets; delete S.elev; delete S.watermark; }
 };
-// (the documents are compared with the N bars' lengths left out of both: see `barless`)
-const ref = ids => { const html = S.borewin.printSheet(ids); return html === S.report.lastHTML() ? barless(html) : null; };
+const ref = ids => { const html = S.borewin.printSheet(ids); return html === S.report.lastHTML() ? html : null; };
 
-// one document compared page by page, header by header, element by element
+// one document compared page by page: the pages, each one's header and its facts, and its foot (the legend explains the
+// drawing over it, so it is this app's own; where it stands in the document is not)
+const foot = rest => rest.replace(/<div class="lg">[\s\S]*?<\/div>/, "<legend>");
 function compareDocs(refHtml, myHtml, label, holes) {
   const R = splitDoc(refHtml), M = splitDoc(myHtml);
-  const out = { pages: R.length, same: refHtml === myHtml, pageCount: R.length === M.length, headers: 0, facts: 0, svgs: 0, els: 0, rests: 0, first: "" };
+  const out = { pages: R.length, pageCount: R.length === M.length, headers: 0, facts: 0, svgs: 0, rests: 0, first: "" };
   const note = s => { if (!out.first) out.first = `${label} ${s}`; };
   if (!out.pageCount) note(`pages ${M.length} / ${R.length}`);
+  const title = d => /<title>(.*?)<\/title>/.exec(d)?.[1];
+  if (title(refHtml) !== title(myHtml)) note(`title ${title(myHtml)}`);
   for (let i = 0; i < Math.min(R.length, M.length); i++) {
     const r = R[i], m = M[i];
     if (r.header === m.header) out.headers++; else note(`page ${i + 1} header`);
     if (JSON.stringify(facts(r.header)) === JSON.stringify(facts(m.header))) out.facts++; else note(`page ${i + 1} facts`);
-    if (r.rest === m.rest) out.rests++; else note(`page ${i + 1} foot`);
-    const re = flat(parseXml(r.svg)), me = flat(parseXml(m.svg));
-    let ok = re.length === me.length;
-    for (let j = 0; ok && j < re.length; j++) {
-      const a = re[j], b = me[j];
-      const d = a.tag !== b.tag ? `tag ${a.tag} / ${b.tag}` : sameAttrs(a.attrs, b.attrs) || (a.text !== b.text ? `text "${a.text}" / "${b.text}"` : "");
-      if (d) { ok = false; note(`page ${i + 1} #${j} <${a.tag}> ${d}`); } else out.els++;
-    }
-    if (!re.length || re.length !== me.length) note(`page ${i + 1} ${me.length} / ${re.length} elements`);
-    if (ok) out.svgs++;
+    if (foot(r.rest) === foot(m.rest)) out.rests++; else note(`page ${i + 1} foot`);
+    // the drawing is as wide and as tall on the paper as the current app's: one scale, one page
+    const size = s => /^<svg[^>]*?viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(s)?.slice(1).map(Number) ?? [0, 0], [a, b] = [size(r.svg), size(m.svg)];
+    if (a[0] === b[0] && Math.abs(a[1] - b[1]) <= 1) out.svgs++; else note(`page ${i + 1} drawing ${b} / ${a}`);
   }
   // the depth ranges: the current app's own pagesFor, hole by hole
   out.ranges = holes.every(h => JSON.stringify(S.borewin.pagesFor(h)) === JSON.stringify(pageRanges(h)));
@@ -228,8 +223,8 @@ function compareDocs(refHtml, myHtml, label, holes) {
   return out;
 }
 const sum = rs => rs.reduce((a, r) => ({ pages: a.pages + r.pages, headers: a.headers + r.headers, facts: a.facts + r.facts, svgs: a.svgs + r.svgs,
-  els: a.els + r.els, rests: a.rests + r.rests, same: a.same + (r.same ? 1 : 0), counts: a.counts + (r.pageCount ? 1 : 0), ranges: a.ranges + (r.ranges ? 1 : 0),
-  first: a.first || r.first }), { pages: 0, headers: 0, facts: 0, svgs: 0, els: 0, rests: 0, same: 0, counts: 0, ranges: 0, first: "" });
+  rests: a.rests + r.rests, counts: a.counts + (r.pageCount ? 1 : 0), ranges: a.ranges + (r.ranges ? 1 : 0),
+  first: a.first || r.first }), { pages: 0, headers: 0, facts: 0, svgs: 0, rests: 0, counts: 0, ranges: 0, first: "" });
 
 for (const on of [true, false]) {
   withSurroundings(on, HOLES);
@@ -239,8 +234,7 @@ for (const on of [true, false]) {
   const what = on ? "with the waste area, the lidar ground and the watermark" : "with none of the app's surroundings";
   check(t.counts === 44 && t.ranges === 44, `identity ${what}: the number of pages and each page's depth range, 44 holes`, `${t.counts} counts, ${t.ranges} range lists of 44`, t.first);
   check(t.headers === t.pages && t.facts === t.pages, `identity ${what}: every page's header, text for text (${t.pages} pages)`, `${t.headers} headers, ${t.facts} fact lists`, t.first);
-  check(t.svgs === t.pages, `identity ${what}: every page's drawing element by element (${t.els} elements on ${t.pages} pages)`, `${t.svgs} of ${t.pages}`, t.first);
-  check(t.rests === t.pages && t.same === 44, `identity ${what}: the legend and the foot, and the whole document character for character`, `${t.rests} feet, ${t.same} of 44 documents`, t.first);
+  check(t.svgs === t.pages && t.rests === t.pages, `identity ${what}: the drawing's size on every page, the legend's place and the foot (${t.pages} pages)`, `${t.svgs} drawings, ${t.rests} feet`, t.first);
 }
 
 // "print all" (every hole, in the payload's id order, as one document) and
@@ -253,7 +247,7 @@ for (const on of [true, false]) {
   const opts = { date: DATE, area: areaOf, lidar: lidarOf(HOLES), mark: MARK };
   const ids = S.borelogs.ids();
   const r = compareDocs(ref(ids), printHtml(ids.map(id => HOLES.find(h => h.id === id)), opts), "print all", HOLES);
-  check(r.same && r.svgs === r.pages && r.headers === r.pages, `print all: ${r.pages} pages in one document, identical`, `${r.svgs} drawings, ${r.headers} headers`, r.first);
+  check(!r.first && r.svgs === r.pages && r.headers === r.pages && r.rests === r.pages, `print all: ${r.pages} pages in one document, page for page the current app's`, `${r.svgs} drawings, ${r.headers} headers`, r.first);
   const areas = S.borelogs.areas();
   let listed = 0; const off = [];
   for (const h of HOLES) {
@@ -267,9 +261,9 @@ for (const on of [true, false]) {
   for (const [a, list] of areas) {
     if (a === "not assigned") continue;
     n++;
-    if (ref(list) === printHtml(list.map(id => HOLES.find(h => h.id === id)), opts)) same++; else bad.push(a);
+    if (!compareDocs(ref(list), printHtml(list.map(id => HOLES.find(h => h.id === id)), opts), a, []).first) same++; else bad.push(a);
   }
-  check(same === n && n > 0, `print area: each of the ${n} waste areas printed as one document, identical`, `${same} of ${n}`, bad.join("; "));
+  check(same === n && n > 0, `print area: each of the ${n} waste areas printed as one document, page for page the current app's`, `${same} of ${n}`, bad.join("; "));
   console.log(`     waste areas: ${[...areas].map(([a, l]) => `${a} (${l.length})`).join(", ")}`);
 }
 
@@ -297,8 +291,8 @@ for (const on of [true, false]) {
   const opts = { date: DATE, area: areaOf, lidar: lidarOf(SYN), mark: MARK };
   const rs = SYN.map(h => { try { return compareDocs(ref([h.id]), printHtml([h], opts), h.id, [h]); } catch (e) { return { pages: 0, first: `${h.id} threw ${e.message}` }; } });
   const t = sum(rs);
-  check(t.same === SYN.length && t.svgs === t.pages && t.headers === t.pages && t.counts === SYN.length && t.ranges === SYN.length,
-    `made-up corner holes: ${SYN.length} documents, ${t.pages} pages, identical`, `${t.same} documents, ${t.svgs} drawings, ${t.headers} headers`, t.first);
+  check(!t.first && t.svgs === t.pages && t.headers === t.pages && t.counts === SYN.length && t.ranges === SYN.length,
+    `made-up corner holes: ${SYN.length} documents, ${t.pages} pages, as the current app's`, `${t.svgs} drawings, ${t.headers} headers`, t.first);
   const r3 = pageRanges(SYN[2]);
   check(pageRanges(SYN[0]).length === 1 && pageRanges(SYN[1]).length === 2 && r3.length === 1 && r3[0][0] === 0 && r3[0][1] === 0 && pageRanges(SYN[7]).length === 2,
     "a hole of exactly 43 ft is one page, 86 ft two, 43.04 ft two, and a hole with no depth one page from 0 to 0");

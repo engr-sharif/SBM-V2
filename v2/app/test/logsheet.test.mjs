@@ -9,8 +9,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseXml, flat } from "./svgcheck.mjs";
-import { compareSvg, nearest, MOST, SCALES } from "../src/logsheet.ts";
-import { textBox } from "../src/borelog.ts";
+import { compareSvg, units } from "../src/logdraw.ts";
+import { nearest, MOST, SCALES } from "../src/logsheet.ts";
+import { clashes, near, nums } from "./logcheck.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOLES = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../data/borings_logs.json"), "utf8")).holes;
@@ -28,23 +29,35 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
   // every collar is where its own ground is on that datum: nothing per hole is added to it
   const worst = Math.max(...c.collars.map((k, i) => Math.abs((k.y - c.collars[0].y) - (set[0].elev - set[i].elev) * ppf)));
   const high = c.collars[set.indexOf(set.find(h => h.elev === top))];
-  check(worst < 1e-9 && Math.abs(high.y - (40 + 2 * ppf)) < 1e-9, "each collar is drawn where its ground is: one datum for every column", `worst ${worst.toExponential(1)} px; the highest at y ${high.y.toFixed(2)}`);
+  check(worst < 1e-9 && Math.abs(high.y - c.yOf(top)) < 1e-9 && Math.abs(c.yOf(top) - c.yOf(top - 10) + 10 * ppf) < 1e-9, "each collar is drawn where its ground is: one datum for every column", `worst ${worst.toExponential(1)} px; the highest at y ${high.y.toFixed(2)}`);
   // the columns stand apart, in the order given, each named
   const who = els.filter(e => e.tag === "text" && e.attrs.class === "who").map(e => e.attrs["data-hole"]);
   const xs = c.collars.map(k => k.x);
   check(who.join() === "SB-9,SB-10,SB-11" && xs[1] - xs[0] === xs[2] - xs[1] && xs[1] - xs[0] > 92, "the columns stand in the order given, each under its own name", `${who.join(" ")} at x ${xs.join(", ")}`);
   // a horizon is joined between two holes that both met it, and ends on each one's own contact
-  const y = (h, d) => 40 + (c.zTop - (h.elev - d)) * ppf;
+  const y = (h, d) => c.yOf(h.elev - d);
   const want = [];
   for (let i = 0; i + 1 < set.length; i++) for (const [key, at] of [["native", h => h.contacts.native_contact], ["rock", h => h.contacts.bedrock_top], ["water", h => (h.water && h.water.encountered ? h.water.depth : null)]]) {
     const [a, b] = [at(set[i]), at(set[i + 1])];
     if (a != null && b != null) want.push({ key, y1: y(set[i], a), y2: y(set[i + 1], b) });
   }
-  const drawn = els.filter(e => e.tag === "line" && /^lk-/.test(e.attrs.class ?? "")).map(e => ({ key: e.attrs.class.slice(3), y1: +e.attrs.y1, y2: +e.attrs.y2 }));
+  const drawn = els.filter(e => /^lk lk-/.test(e.attrs.class ?? "")).map(e => { const [, y1, , y2] = nums(e.attrs.d); return { key: e.attrs.class.slice(6), y1, y2 }; });
+  const order = (a, b) => a.key.localeCompare(b.key) || a.y1 - b.y1;
+  want.sort(order); drawn.sort(order);
   const same = want.length === drawn.length && want.every((w, i) => w.key === drawn[i].key && Math.abs(w.y1 - drawn[i].y1) < 0.06 && Math.abs(w.y2 - drawn[i].y2) < 0.06);
   check(same && want.length === c.links.length && want.some(w => w.key === "native"), "a horizon is joined between two holes that both met it, from one's contact to the other's", `${drawn.length} lines: ${drawn.map(d => d.key).join(" ")}`);
   // (SB-11 logs no bedrock: nothing is joined to it that it did not meet)
   check(by("SB-11").contacts.bedrock_top == null && !c.links.some(l => l.key === "rock" && l.to === "SB-11"), "a hole that did not reach a horizon is not joined to it");
+  // and what stands at each hole is that hole: its units and its horizons at their own elevations
+  const wrong = [];
+  for (const g of els.filter(e => e.attrs.class === "hole")) {
+    const h = by(g.attrs["data-hole"]), list = flat(g.el), us = units(h), gu = list.filter(e => e.attrs.class === "unit");
+    if (gu.length !== us.length) wrong.push(`${h.id}: ${gu.length} units of ${us.length}`);
+    gu.forEach((e, k) => { const q = e.el.kids.find(z => z.tag === "rect").attrs; if (!near(+q.y, y(h, us[k].top), 0.2) || e.attrs["data-cls"] !== us[k].cls) wrong.push(`${h.id} at ${us[k].top} ft`); });
+    const hz = list.filter(e => e.attrs.class === "hz");
+    if (hz.length !== [h.contacts.native_contact, h.contacts.bedrock_top, h.water?.encountered ? h.water.depth : null].filter(v => v != null).length || hz.some(e => !near(nums(e.attrs.d)[1], y(h, +e.attrs["data-ft"])))) wrong.push(`${h.id}: its horizons`);
+  }
+  check(wrong.length === 0, "each hole is its own log: every unit and horizon at its own elevation", wrong.join("; "));
   // how far apart two neighbours are is said between them
   const said = els.filter(e => e.tag === "text" && e.attrs.class === "apart").map(e => e.text);
   const apart = [0, 1].map(i => Math.round(Math.hypot(set[i + 1].x - set[i].x, set[i + 1].y - set[i].y)).toLocaleString("en-US") + " ft");
@@ -78,33 +91,18 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
     // the scale in the drawing's foot is what a ruler on the drawing reads: 96 px to the inch, c.ppf px to the foot
     const scale = els.find(e => e.tag === "text" && e.attrs.class === "scale")?.text ?? "";
     const ft = +(/^1 in = ([\d.]+) ft/.exec(scale)?.[1] ?? NaN);
-    const y = z => +els.find(e => e.tag === "text" && e.attrs["text-anchor"] === "end" && e.text === Math.round(z).toLocaleString("en-US"))?.attrs.y;
-    const step = c.ppf >= 6 ? 5 : c.ppf >= 2 ? 10 : 25, z0 = Math.ceil(c.zBot / step) * step;
-    const drawn = (y(z0) - y(z0 + step)) / step;
-    if (!(Math.abs(ft - 96 / c.ppf) <= (ft >= 10 ? 0.5 : 0.05) + 1e-9) || Math.abs(drawn - c.ppf) > 0.02 || Math.abs(c.ft_per_in - 96 / c.ppf) > 1e-9 || (!o.room && Math.abs(c.ppf - o.ppf) > 1e-12))
+    const zs = els.filter(e => e.attrs.class === "z").map(e => [+e.attrs["data-z"], +e.attrs.y]), [p, q] = [zs[0], zs[zs.length - 1]];
+    const drawn = (p[1] - q[1]) / (q[0] - p[0]);
+    if (!(Math.abs(ft - 96 / c.ppf) <= (ft >= 10 ? 0.5 : 0.05) + 1e-9) || !(Math.abs(drawn - c.ppf) <= 0.02) || Math.abs(c.ft_per_in - 96 / c.ppf) > 1e-9 || (!o.room && Math.abs(c.ppf - o.ppf) > 1e-12))
       wrong.push(`${set.map(h => h.id).join(" ")} ${JSON.stringify(o)}: says ${ft}, drawn ${(96 / drawn).toFixed(2)}`);
-    // every text, with its place on the drawing (a column's texts are inside its translate)
-    const boxes = [];
-    const walk = (el, dx, col) => {
-      const m = /translate\(([-\d.]+),/.exec(el.attrs.transform || "");
-      const ox = dx + (m ? +m[1] : 0);
-      if (m) col = ox;
-      if (el.tag === "text") {
-        const t = el.kids.filter(k => typeof k === "string").join(""), size = +(el.attrs["font-size"] || 9);
-        if (size < 10) small.push(`"${t}" ${size} px`);
-        boxes.push({ t, col, b: textBox(ox + +el.attrs.x, +el.attrs.y, t, size, el.attrs["text-anchor"] || null) });
-      }
-      for (const k of el.kids) if (typeof k !== "string") walk(k, ox, col);
-    };
-    walk(root, 0, null);
-    texts += boxes.length;
-    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-      const [a, b] = [boxes[i].b, boxes[j].b];
-      if (Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 1 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 1) over.push(`${set.map(h => h.id).join(" ")} ${JSON.stringify(o)}: "${boxes[i].t}" / "${boxes[j].t}"`);
-    }
+    // every text: none under 11 px, none on another, none off the drawing
+    for (const e of els) if (/^(text|tspan)$/.test(e.tag) && +(e.attrs["font-size"] ?? 11) < 11) small.push(`"${e.text}" ${e.attrs["font-size"]} px`);
+    const k = clashes(els);
+    texts += k.n;
+    over.push(...[...k.hits, ...k.off].map(q2 => `${set.map(h => h.id).join(" ")} ${JSON.stringify(o)}: ${q2}`));
   }
   check(wrong.length === 0, `the scale a comparison says in its foot is the scale it is drawn at — fitted to a room or at 1 in = 5, 10 and 20 ft (${n} drawings)`, wrong.slice(0, 3).join("; "));
-  check(small.length === 0 && over.length === 0, `no text of a comparison is under 10 px, and no two are on each other (${texts} texts)`, [...small, ...over].slice(0, 5).join("; "));
+  check(small.length === 0 && over.length === 0, `no text of a comparison is under 11 px, and no two are on each other (${texts} texts)`, [...small, ...over].slice(0, 5).join("; "));
 }
 
 // ---- 3. the nearest holes, itself first

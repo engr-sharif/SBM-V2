@@ -10,7 +10,7 @@
 import type { Class } from "./classes.ts";
 import { inHand, settle } from "./settle.ts";
 import { heading, type Order } from "./roworder.ts";
-import { plain } from "./presets.ts";
+import { seatOf } from "./topics.ts";
 
 /** As much of a layer as a row says. */
 export type RowLayer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; provenance: string | null; props: string | null; picture: boolean | null; classes: Class[] };
@@ -63,6 +63,7 @@ export class LayerRow {
   #box = el("input");
   #sw = el("span", "sw");
   #name = el("span", "name");
+  #says = el("small");
   #wait = el("i", "wait");
   #count = el("em");
   #sheet = el("button", "sheet", "⤢");
@@ -114,7 +115,7 @@ export class LayerRow {
       d.render();
       const list = d.order.list(heading(this.#l), this.#now.among);
       const i = list.indexOf(l.id);
-      d.said(`${plain(this.#l.label)}: ${i + 1} of ${list.length} from the top`);
+      d.said(`${seatOf(this.#l).name}: ${i + 1} of ${list.length} from the top`);
       this.el.scrollIntoView({ block: "nearest" });
     };
     this.#up.onclick = () => step(-1);
@@ -185,19 +186,21 @@ export class LayerRow {
     this.#now = now;
     this.el.classList.toggle("on", l.on);
     if (this.#box.checked !== l.on) this.#box.checked = l.on;
-    const name = plain(l.label);
+    const seat = seatOf(l), name = seat.name;
     const drawn = this.#swatch(l.classes[0]!);
     if (drawn !== this.#drawn) { this.#drawn = drawn; this.#sw.innerHTML = drawn; }
     // (a layer of one's own can be given another name: every control says the one it has now)
-    if (this.#name.textContent !== name) {
+    if (this.#name.textContent !== name + seat.says) {
       this.#name.textContent = name;
+      this.#says.textContent = seat.says;
+      if (seat.says) this.#name.append(this.#says);
       for (const [e, say] of [[this.#sheet, `Lay ${name} out flat`], [this.#more, `More of ${name}`], [this.#range, `Opacity of ${name}`], [this.#only, `Only ${name}`], [this.#up, `Draw ${name} over the one above`], [this.#down, `Draw ${name} under the one below`]] as const) e.setAttribute("aria-label", say);
     }
     put(this.#box, "aria-label", now.count ? `${name}, ${now.count}` : name);
     put(this.el, "title", l.provenance ? `${l.label} · ${l.provenance}` : l.label);
     word(this.#count, now.count);
     put(this.#more, "aria-expanded", String(now.open));
-    settle(this.el, [this.#box, this.#sw, this.#name, ...(now.waiting ? [this.#wait] : now.count ? [this.#count] : []), ...(l.picture !== null ? [this.#sheet] : []), ...(l.on ? [this.#more] : [])]);
+    settle(this.el, [this.#sw, this.#name, ...(now.waiting ? [this.#wait] : now.count ? [this.#count] : []), ...(l.picture !== null ? [this.#sheet] : []), ...(l.on ? [this.#more] : []), this.#box]);
     if (!now.open) return;
     // the slider is left alone while it is in the hand: it is what is setting the number
     if (!inHand(this.#range)) {

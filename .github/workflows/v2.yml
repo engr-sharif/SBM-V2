@@ -7,13 +7,14 @@
 #   pack      the data pack built from the repository's rasters, every height verified
 #   app       the engine compiled to WebAssembly, the page type-checked and built twice
 #
-# and hands the two builds on. The job `browser` then drives them, a job a
-# mode, side by side (one after the other they are most of an hour on a
-# software renderer):
+# and hands the two builds on. The job `browser` then drives them, in shares
+# side by side (v2/app/test/part.mjs: one after the other they are hours on a
+# software renderer, and a share that stops says nothing of the others):
 #
-#   gl        the hosted build on WebGL2; then on a phone's screen, with
-#             fingers; then its shaders as a WebGPU browser reads them
-#   file      the portable build, opened from the disk
+#   gl        the hosted build on WebGL2, in five
+#   file      the portable build, opened from the disk, in five
+#   phone     the hosted build on a phone's screen, with fingers; the login by
+#             itself; then the shaders as a WebGPU browser reads them
 #
 # Beside them, `identity` runs every analysis of V2 against the current app's
 # own code (v2/identity.sh): both sides do the jobs the cards do, and any value
@@ -134,11 +135,14 @@ jobs:
   browser:
     needs: v2
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         mode: [gl, file]
+        share: [1, 2, 3, 4, 5]
+        include:
+          - { mode: phone, share: 1 }
     defaults:
       run:
         working-directory: v2/app
@@ -168,16 +172,21 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Browser
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs ${{ matrix.mode }}
+        if: matrix.mode != 'phone'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/part.mjs ${{ matrix.mode }} ${{ matrix.share }}/5
 
       - name: Browser, on a phone
-        if: matrix.mode == 'gl'
+        if: ${{ !cancelled() && matrix.mode == 'phone' }}
         run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs
+
+      - name: Browser, the login by itself
+        if: ${{ !cancelled() && matrix.mode == 'phone' }}
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/login.mjs
 
       # the suite runs on WebGL2, where the shaders reach the browser translated; a WebGPU
       # browser reads them as written and is stricter (it passes, saying so, where there is no adapter)
       - name: Browser, the shaders on WebGPU
-        if: matrix.mode == 'gl'
+        if: ${{ !cancelled() && matrix.mode == 'phone' }}
         run: xvfb-run -a -s "-screen 0 1600x1000x24" node test/webgpu.mjs
 
       - name: Upload screenshots
@@ -186,7 +195,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: v2-shots-${{ matrix.mode }}
+          name: v2-shots-${{ matrix.mode }}-${{ matrix.share }}
           path: v2/app/test/shots
           retention-days: 7
           if-no-files-found: ignore

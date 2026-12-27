@@ -10,7 +10,7 @@ import { causeOf, fetchInto, fetchOk, footLine, insist, limitFor, listOf, LoadEr
 import { Stream } from "../src/stream.ts";
 import { httpTransport } from "../src/pack.ts";
 import { passing, WORKER_DIED } from "../src/died.ts";
-import { sha256Here } from "../src/gate.ts";
+import { sha256Here } from "../src/sha.ts";
 import { read as readClasses, restore as restoreClasses } from "../src/classes.ts";
 import { mapSettingFrom, seepSettingFrom, settingFrom, wasteSettingFrom } from "../src/tem.ts";
 import { readPose, readViews } from "../src/viewstore.ts";
@@ -88,11 +88,11 @@ check(L(0, 0, false).text === "" && L(3, 0, false).text === "3 layers did not lo
 // ---- a start that failed
 const c = [new LoadError("busy"), new LoadError("newer"), new NoGraphics("no adapter"), new TypeError("Cannot read properties of null (reading 'base/x')")].map(causeOf);
 check(/did not load/.test(c[0].title) && !/WebGL/.test(c[0].text) && /newer version/.test(c[1].title) && /WebGL2/.test(c[2].text) && !c[2].defaults && c[3].defaults && !/WebGL|null/.test(c[3].text), "a start that failed says which it was: the network, the graphics, or the app", c.map(x => x.title).join(" | "));
-check(settingsOf(["sbv2.layers.v1", "sbv2.tem.v1", "sbv2.view.v1", "sbv2.work.v1", "sbv2.views.v1", "sbmm.gate.v1", "sbmm.gate.idle", "sbmm_layers"]).join() === "sbv2.layers.v1,sbv2.tem.v1,sbv2.view.v1", "the default settings are the page's own settings put away: not what was made, the views saved by name, the gate or the current app's");
+check(settingsOf(["sbv2.layers.v2", "sbv2.tem.v1", "sbv2.view.v1", "sbv2.work.v1", "sbv2.views.v1", "sbmm.gate.v1", "sbmm.gate.idle", "sbmm_layers"]).join() === "sbv2.layers.v2,sbv2.tem.v1,sbv2.view.v1", "the default settings are the page's own settings put away: not what was made, the views saved by name, the gate or the current app's");
 
 // ---- the stream
 // (as the page has it: a frame that something went into is drawn, and a drawn frame asks for what it lacks)
-const ENGINE = () => ({ want: [], got: [], bad: new Set(), wanted() { return this.want.filter(w => !this.got.includes(w.split(" ")[0])); }, calm: () => true, chunk_name: k => k.replace(/\W/g, ""), put_chunk(k) { if (this.bad.has(k)) throw "Corrupt(\"vector chunk\")"; this.got.push(k); } });
+const ENGINE = () => ({ want: [], got: [], bad: new Set(), wanted() { return this.want.filter(w => !this.got.includes(w.split(" ")[0])); }, calm: () => true, resting: () => true, chunk_name: k => k.replace(/\W/g, ""), put_chunk(k) { if (this.bad.has(k)) throw "Corrupt(\"vector chunk\")"; this.got.push(k); } });
 const streamOf = () => { const e = ENGINE(), s = new Stream(e, httpTransport(""), new Set(), () => { if (s.feed(Infinity)) s.request(); }); let said = 0; s.onTrouble = () => said++; return { e, s, said: () => said }; };
 {
   const { e, s } = streamOf();

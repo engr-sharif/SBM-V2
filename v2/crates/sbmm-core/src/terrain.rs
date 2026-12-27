@@ -32,6 +32,28 @@ pub struct TileId {
     pub y: u32,
 }
 
+/// Tiles are looked up some thousands of times a frame, and by three small numbers of our own: the standard hash, made
+/// to withstand keys chosen by an enemy, was a good part of the time it took to choose what to draw.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TileHash(u64);
+impl std::hash::Hasher for TileHash {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u32(*b as u32);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0.rotate_left(5) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_i32(&mut self, v: i32) {
+        self.write_u32(v as u32);
+    }
+}
+pub type ByTile = std::hash::BuildHasherDefault<TileHash>;
+
 /// Which height tiles the pack has.
 #[derive(Clone, Debug)]
 pub struct TileIndex {
@@ -41,18 +63,18 @@ pub struct TileIndex {
     /// Finest and coarsest level.
     pub z_lo: i32,
     pub z_hi: i32,
-    tiles: HashSet<TileId>,
-    partial: HashSet<i32>,
+    tiles: HashSet<TileId, ByTile>,
+    partial: Vec<i32>,
 }
 
 impl TileIndex {
     pub fn from_manifest(m: &Manifest, layer: &str) -> Option<TileIndex> {
         let l = m.layers.get(layer)?;
-        let mut tiles = HashSet::new();
-        let mut partial = HashSet::new();
+        let mut tiles = HashSet::default();
+        let mut partial = Vec::new();
         for (&z, lv) in &l.levels {
             if lv.partial {
-                partial.insert(z);
+                partial.push(z);
             }
             for t in &lv.tiles {
                 tiles.insert(TileId { z, x: t.0, y: t.1 });
@@ -64,10 +86,10 @@ impl TileIndex {
     }
 
     pub fn new(origin: [f64; 2], zmin: f32, step: f32, ids: impl IntoIterator<Item = TileId>, partial: &[i32]) -> TileIndex {
-        let tiles: HashSet<TileId> = ids.into_iter().collect();
+        let tiles: HashSet<TileId, ByTile> = ids.into_iter().collect();
         let z_lo = tiles.iter().map(|t| t.z).min().unwrap_or(0);
         let z_hi = tiles.iter().map(|t| t.z).max().unwrap_or(0);
-        TileIndex { origin, zmin, step, z_lo, z_hi, tiles, partial: partial.iter().copied().collect() }
+        TileIndex { origin, zmin, step, z_lo, z_hi, tiles, partial: partial.to_vec() }
     }
 
     #[inline]
@@ -320,7 +342,7 @@ fn tiles_under(index: &TileIndex, path: &[[f64; 2]], need: &mut std::collections
 /// The resident set: which tiles are on the GPU, and in which texture layer.
 pub struct Ground {
     pub index: TileIndex,
-    slots: HashMap<TileId, Slot>,
+    slots: HashMap<TileId, Slot, ByTile>,
     free: Vec<u32>,
     frame: u64,
     /// Levels at or above this are never evicted: the floor the view falls
@@ -331,7 +353,7 @@ pub struct Ground {
 impl Ground {
     /// `layers` is the capacity of the height texture array.
     pub fn new(index: TileIndex, layers: u32, pin_z: i32) -> Ground {
-        Ground { index, slots: HashMap::new(), free: (0..layers).rev().collect(), frame: 1, pin_z }
+        Ground { index, slots: HashMap::default(), free: (0..layers).rev().collect(), frame: 1, pin_z }
     }
 
     pub fn resident(&self) -> usize {

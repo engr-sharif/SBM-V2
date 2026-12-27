@@ -1,7 +1,6 @@
 // The view, kept and gone back to: where it was at the last visit, the views
 // saved under a name, the standard ones a drawing board has, a turn about the
-// target, and the view as a picture. One button beside the view's own opens
-// all of it — on a phone too, where a column of six more would crowd the hand.
+// target, and the view as a picture. All of it is under Start, in the panel.
 //
 // What is believed of a kept view is decided in viewstore.ts (pure, tested in
 // node); this file is the page around it. Everything moves through the rig the
@@ -37,6 +36,8 @@ export type Views = {
   frame(): void;
   /** How the opening view was chosen: named in the address, kept from the last visit, or neither (the whole site). */
   readonly opened: "url" | "kept" | "";
+  /** Down to where a first visit begins, from above it: done as the gate opens. Nothing for a view that was asked for or kept. */
+  arrive(): void;
   list(): Named[];
   /** Keep the view under a name (none: the next "View n"). Answers "" or why not. */
   save(name?: string): string;
@@ -54,6 +55,9 @@ export type Views = {
   tours: Tours;
 };
 
+/** Where a first visit draws back to, and where it waits: where the login's scene comes down. */
+const ARRIVAL: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 3900 }, CLOSE: Pose = { x: 6371950, y: 2128200, az: 246, el: 15, range: 2400 };
+
 /** Whose a picture is, in its corner: `k` is its pixels to one of the page's. */
 export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: number): void {
   g.font = `600 ${Math.round(13 * k)}px system-ui, sans-serif`;
@@ -66,7 +70,7 @@ export function sign(g: CanvasRenderingContext2D, w: number, h: number, k: numbe
   signPast(g, w, h, k);
 }
 
-export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { stream: Stream; hold(on: boolean): void; busy(): boolean; site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined }): Views {
+export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () => void, o: { stream: Stream; hold(on: boolean): void; busy(): boolean; lead(e: HTMLElement): void; site: number[] | null; url: string | null; say(text: string, ms?: number): void; link?: (() => Promise<void>) | undefined; /** Whether the machine can draw the site standing as it is opened: a first visit then arrives over the lake, not on a map. */ stands: boolean }): Views {
   const seen = (): Pose => { const [x = 0, y = 0, , az = 0, el = 90, range = 1] = engine.camera(); return { x, y, az, el, range }; };
   /** On foot, the view is the place one stands on and where one looks; from up in the air, the ground looked at from there. */
   const pose = (): Pose => {
@@ -94,18 +98,34 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   else if (was) opened = "kept";
   if (was?.stand) engine.walk_start(was.x, was.y, was.az, was.el, 0);
   else if (was) engine.fly(was.x, was.y, was.az, was.el, was.range, 0);
+  // a first visit arrives from the east, as the gate's own scene looks: the mine and its impoundment, Clear Lake, Mount Konocti
+  const first = o.url === "arrive" || (!named && !was && o.stands);
+  const over = (from: Pose): Pose => {
+    const panel = document.getElementById("layers"), [, , , , , now = 1, ftPx = 1] = engine.camera(), a = (from.az * Math.PI) / 180;
+    const aside = (!panel || panel.hidden || innerWidth <= 700 ? 0 : panel.offsetWidth / 2) * (ftPx / now) * from.range;
+    return { ...from, x: from.x - Math.cos(a) * aside, y: from.y + Math.sin(a) * aside };
+  };
+  const arrive = (seconds: number) => {
+    const p = over(ARRIVAL);
+    engine.fly(p.x, p.y, p.az, p.el, p.range, seconds);
+    kick();
+  };
+  let above = first;
+  // (the panel is no part of it: the gate's own scene comes down to exactly here — login.scene.ts LANDING, which a check
+  // holds it to — so what fades in under the last of its points is the same hills in the same place)
+  if (first) engine.fly(CLOSE.x, CLOSE.y, CLOSE.az, CLOSE.el, CLOSE.range, 0);
   /** The view as the store was last brought up to date with (as it is written: a record's own rounding is all that counts as the same view). */
   let last = JSON.stringify(record(seen()));
   let timer = 0;
   const keep = () => {
     timer = 0;
     // (a place stood on is a visit and not where the view is: what is remembered is the view it was gone to from; nor is a tour)
-    if (engine.walk().length || tours.active() || tours.recording()) return;
+    if (above || engine.walk().length || tours.active() || tours.recording()) return;
     const now = seen(), text = JSON.stringify(record(now));
     if (text === last) return;
     last = text;
-    // the whole site is what a visit opens on anyway: it is kept as no record at all
-    if (same(now, home)) store.del(VIEW);
+    // what a visit opens on anyway is kept as no record at all
+    if (same(now, o.stands ? over(ARRIVAL) : home)) store.del(VIEW);
     else store.set(VIEW, text);
   };
   const frame = () => { if (!timer) timer = window.setTimeout(keep, WRITE_MS); };
@@ -146,7 +166,6 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     // any hand on the view ends it: a pointer, the wheel, a key
     for (const t of ["pointerdown", "wheel", "keydown"]) addEventListener(t, halt, { capture: true, passive: true });
     roundBtn.setAttribute("aria-pressed", "true");
-    show(false);
     turn.raf = requestAnimationFrame(step);
     return true;
   };
@@ -207,18 +226,9 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     }, "image/png");
   };
 
-  // ---- the button beside the view's own, and what it opens
-  const btn = document.createElement("button");
-  btn.id = "viewsBtn";
-  btn.title = "Views: the standard ones, the ones saved by name, a turn about the target, the view as a picture";
-  btn.setAttribute("aria-label", "Views");
-  btn.setAttribute("aria-expanded", "false");
-  btn.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8V5.500A1.500 1.500 0 0 1 5.500 4H8M16 4h2.500A1.500 1.500 0 0 1 20 5.500V8M20 16v2.500a1.500 1.500 0 0 1-1.500 1.500H16M8 20H5.500A1.500 1.500 0 0 1 4 18.500V16" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><circle cx="12" cy="12" r="2.600" fill="none" stroke="currentColor" stroke-width="1.700"/></svg>`;
-  document.getElementById("nav")!.append(btn);
-  const el = document.createElement("aside");
+  // ---- the views' part of the panel that begins things (Start)
+  const el = document.createElement("section");
   el.id = "views";
-  el.className = "glass";
-  el.hidden = true;
   el.setAttribute("aria-label", "Views");
   const head = (text: string) => { const h = document.createElement("h3"); h.textContent = text; return h; };
   const std = document.createElement("div");
@@ -276,9 +286,9 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
   }
   const made = document.createElement("div");
   made.className = "tours";
-  el.append(head("Standard views"), std, head("Saved views"), saved, form, head("Tours"), made, acts);
-  document.body.append(el);
-  const tours = attachTours(canvas, engine, o.stream, kick, { site, home, say: o.say, views: () => list(), pose, nextName: () => nextName(list()), sign, hold: o.hold, into: made, shut: () => show(false), busy: () => o.busy() || !el.hidden });
+  el.append(head("Tours"), made, head("Saved views"), saved, form, head("This view"), acts, std);
+  o.lead(el);
+  const tours = attachTours(canvas, engine, o.stream, kick, { site, home, say: o.say, views: () => list(), pose, nextName: () => nextName(list()), sign, hold: o.hold, into: made, shut: () => {}, busy: o.busy });
   // the views go with the work in a session file, and come back out of one beside those that are here
   carry("views", {
     out: () => { const l = list(); return l.length ? JSON.parse(writeViews(l)) as unknown : undefined; },
@@ -312,18 +322,10 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     nameIn.placeholder = nextName(l);
     tours.paint();
   }
-  function show(on: boolean): void {
-    if (on) paint();
-    el.hidden = !on;
-    btn.setAttribute("aria-expanded", String(on));
-  }
-  btn.onclick = () => show(el.hidden);
-  // a press anywhere else puts it away; so does Esc
-  addEventListener("pointerdown", e => { if (!el.hidden && !el.contains(e.target as Node) && !btn.contains(e.target as Node)) show(false); }, true);
+  paint();
 
   // (on the document, where the gate's own listener is ahead of this one: a key behind the gate is never heard)
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && !el.hidden) { show(false); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches?.("input, textarea, select, [contenteditable]")) return;
     const id = e.code === "Digit3" ? (e.shiftKey ? "s" : "") : e.shiftKey ? "" : KEYS[e.code] ?? "";
     if (!id) return;
@@ -333,5 +335,5 @@ export function attachViews(canvas: HTMLCanvasElement, engine: Engine, kick: () 
     e.stopPropagation();
   }, true);
 
-  return { frame: () => { frame(); tours.frame(); }, pose, tours, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
+  return { frame: () => { frame(); tours.frame(); }, pose, tours, arrive: () => { if (above) { above = false; arrive(calm.matches ? 0 : 3.6); } }, get opened() { return opened; }, list, save, go, remove, standard, round, turning: () => turn !== null, picture };
 }

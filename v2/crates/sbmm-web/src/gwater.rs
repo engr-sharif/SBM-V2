@@ -106,7 +106,7 @@ fn pair_of(device: &wgpu::Device, label: &str, source: &str, layouts: [&wgpu::Bi
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layouts[ghost as usize])], immediate_size: 0 });
         let one = |blend| Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL });
         let solid = [one(None), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-        let laid = [one(Some(wgpu::BlendState { color: over, alpha: over }))];
+        let laid = [one(Some(wgpu::BlendState { color: over, alpha: crate::post::APART }))];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
@@ -136,7 +136,7 @@ impl Water {
         let frag = wgpu::ShaderStages::FRAGMENT;
         let (wells_layout, wells_ghost_layout) = (layout(&[uniform_at(0)]), layout(&[uniform_at(0), texture_at(1, frag)]));
         // (a pipe is as thin as a hole's column may be, and its screen a third wider)
-        let source = format!("{}\nconst MIN_FT: f32 = {:?};\nconst MIN_PX: f32 = {:?};\n{}", include_str!("common.wgsl"), columns::MIN_FT as f32, columns::MIN_PX as f32 + 1.0, include_str!("wells.wgsl"));
+        let source = format!("{}\n{}\nconst MIN_FT: f32 = {:?};\nconst MIN_PX: f32 = {:?};\n{}", include_str!("common.wgsl"), include_str!("round.wgsl"), columns::MIN_FT as f32, columns::MIN_PX as f32 + 1.0, include_str!("wells.wgsl"));
         let buffers = [
             Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3] }),
             Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x3, 4 => Unorm8x4] }),

@@ -8,3 +8,5 @@ app/src/pkg-compute/
 app/test/shots/
 app/test/run*.log
 !app/package-lock.json
+
+app/test/_part_*.mjs

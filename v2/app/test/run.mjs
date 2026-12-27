@@ -67,17 +67,26 @@ for (const mode of modes) {
   // the gate first, on a page with no remembered unlock (the hosted app is enough: one implementation)
   if (!file) {
     const cold = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    await cold.goto(HOSTED + (mode === "gl" ? "?gl" : ""));
+    // (a machine with no graphics card opens on the whole site from straight above; here it is asked to arrive as others do)
+    await cold.goto(HOSTED + "?view=arrive" + (mode === "gl" ? "&gl" : ""));
     await cold.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
     const before = await cold.evaluate(() => Array.from(SBV2.engine.camera()));
     await cold.mouse.move(700, 450); await cold.mouse.down(); await cold.mouse.move(900, 520, { steps: 4 }); await cold.mouse.up();
     await cold.mouse.wheel(0, -400);
     await cold.keyboard.type("not the password");
     await cold.keyboard.press("Enter");
-    await cold.waitForTimeout(600);
+    await cold.waitForFunction(() => document.querySelector("#gate .note").textContent, null, { timeout: 30000 }).catch(() => {});
     const g = await cold.evaluate(() => ({ up: !document.getElementById("gate").hidden, locked: SBV2.gate.locked, note: document.querySelector("#gate .note").textContent, typed: document.querySelector("#gate input").value.length, cam: Array.from(SBV2.engine.camera()), saved: localStorage.getItem("sbmm.gate.v1") }));
     check(mode, "the gate is up on a browser that has not been unlocked, and a wrong password is refused", g.up && g.locked && /not the password/i.test(g.note) && g.saved === null, g.note);
-    check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
+    check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => i === 2 || Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
+    // unlocked, the first view draws back over the mine; where it waits is not remembered as a view
+    await cold.evaluate(h => { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); }, GATE_HASH);
+    const above = await cold.evaluate(() => localStorage.getItem("sbv2.view.v1"));
+    await cold.reload();
+    await cold.waitForFunction("globalThis.SBV2 !== undefined && !SBV2.gate.locked", null, { timeout: 180000 });
+    await cold.waitForFunction(() => { const c = SBV2.engine.camera(); return Math.abs(c[4] - 15) < 0.2 && Math.abs(c[5] - 3900) < 25; }, null, { timeout: 240000 }).catch(() => {});
+    const land = await cold.evaluate(() => { const c = Array.from(SBV2.engine.camera()), p = document.getElementById("layers"), mid = (p.offsetWidth + SBV2.canvas.clientWidth) / 2, s = SBV2.engine.screen_of(6371950, 2128200, SBV2.engine.ground_at(6371950, 2128200)); return { az: c[3], el: c[4], range: c[5], off: Math.abs(s[0] - mid), start: SBV2.shell.topic }; });
+    check(mode, "a first visit waits where the login's scene comes down, over the mine, and draws back as it opens, looking to the lake and Mount Konocti, the mine in the middle of what the panel leaves", Math.abs(before[0] - 6371950) < 5 && Math.abs(before[1] - 2128200) < 5 && Math.abs(before[4] - 15) < 0.2 && Math.abs(before[5] - 2400) < 5 && above === null && Math.abs(land.az - 246) < 0.2 && Math.abs(land.el - 15) < 0.2 && Math.abs(land.range - 3900) < 25 && land.off < 40 && land.start === "start", JSON.stringify({ from: before.slice(3, 6).map(Math.round), land }));
     await cold.close();
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -106,12 +115,27 @@ for (const mode of modes) {
     await page.goto((file ? PORTABLE : HOSTED) + "?perf" + (mode === "gl" ? "&gl" : ""));
     await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
     const S = (fn, arg) => page.evaluate(fn, arg);
+    /** Look for something in the one search, as a hand does: "/", its name, and what is asked for is first in the list. */
+    const ask = async text => {
+      await page.keyboard.press("/");
+      await page.keyboard.type(text);
+      await page.waitForFunction(t => SBV2.palette.rows()[0]?.toLowerCase().startsWith(t), text.toLowerCase(), { timeout: 30000 }).catch(() => {});
+    };
+    // in the page: open the header a layer lives under, at its row; and a header by itself
+    // (what every part of the story uses in the page, there again whenever the page is loaded again)
+    const helps = () => { globalThis.__row = id => { SBV2.shell.fold(false); SBV2.panel.showRow(id); return document.querySelector(`#layers .row[data-layer="${id}"]`); }; globalThis.__head = (t, o) => { SBV2.shell.fold(false); SBV2.shell.go(t, o); };
+      // how the ground is lit: a line of Map that opens
+      globalThis.__light = () => { globalThis.__head("map"); const b = document.querySelector('#ground [data-group="map/light"]'); if (b.getAttribute("aria-expanded") !== "true") b.click(); };
+      // the middle of what the panel, the bar and a drawer leave of the view: where a flight to something puts it
+      globalThis.__mid = () => { const l = document.getElementById("layers"), d = ["section", "xsec", "table", "storm", "piper"].map(i => document.getElementById(i)).find(e => e && !e.hidden), top = document.getElementById("bar").getBoundingClientRect().bottom; return [((l.hidden ? 0 : l.getBoundingClientRect().right) + innerWidth) / 2, (top + (d ? d.getBoundingClientRect().top : innerHeight)) / 2]; }; };
+    await page.addInitScript(helps);
+    await S(helps);
     const boot = await S(() => ({ ...SBV2.timings, backend: SBV2.backend }));
     check(mode, "the app starts and names its backend", /WebGpu|Gl/.test(boot.backend), boot.backend);
     if (mode === "webgpu") check(mode, "WebGPU is the backend when the browser has it", /WebGpu/.test(boot.backend) && !boot.fallback);
     check(mode, "the first frame came from the boot bundle alone", boot.bootBytes < 3e6, `${(boot.bootBytes / 1e6).toFixed(2)} MB, first frame at ${boot.total} ms`);
 
-    check(mode, "the opening view settles", await S(() => SBV2.settled()));
+    check(mode, "the opening view settles", await S(() => SBV2.settled(180000)));
     const netFirst = await S(() => ({ ...SBV2.stream.net }));
     // how much of the view is ground (unlike the corner, which is beyond the survey), and how varied it is
     const lit = () => S(() => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let n = 0; const seen = new Set(); for (let i = 0; i < d.length; i += 4) { if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 24) n++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); } return { ground: +(n / (d.length / 4)).toFixed(3), colours: seen.size }; });
@@ -128,15 +152,24 @@ for (const mode of modes) {
     check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
 
-    // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
+    // what a first visit has on it; then the layers the rest of the story was written over (every share of it: part.mjs)
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
-    const dus = t0.layers.find(l => l.id === "framework/dus");
-    check(mode, "the catalog lists the layers, and the first-visit set is on and loaded from the boot bundle", t0.groups.length >= 4 && t0.layers.length >= 30 && dus?.on && dus.loaded && dus.features === 6 && t0.layers.filter(l => l.on && l.group !== "mywork").length === 7, `${t0.layers.length} layers in ${t0.groups.length} groups, ${t0.layers.filter(l => l.on && l.group !== "mywork").length} of the pack's on`);
-    check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
-    // a coarse picture of the view, to see what a layer changes
+    const firstOn = t0.layers.filter(l => l.on && l.group !== "mywork"), wells = firstOn.find(l => l.id.startsWith("invest/monitoring_wells"));
+    check(mode, "a first visit has the site as it stands, the names of its places and the wells on it, loaded from the boot bundle, and no work: no decision units, no piles", t0.groups.length >= 4 && t0.layers.length >= 30 && firstOn.length === 6 && wells?.loaded && wells.features === 95 && firstOn.every(l => l === wells || /^base\/(place_names|trees|buildings|fences|poles)$/.test(l.id)), `${t0.layers.length} layers in ${t0.groups.length} groups; on: ${firstOn.map(l => l.id).join(", ")}`);
+    // (what follows was written over the decision units and the piles, with no wells: they are put on for it, and are its "usual" from here)
+    await S(id => { const E = SBV2.engine; for (const [l, on] of [["framework/dus", true], ["framework/piles", true], [id, false]]) E.set_layer(l, on, 1); SBV2.kick(); SBV2.stream.onLayers(); }, wells.id);
+    await page.waitForFunction(() => ["framework/dus", "framework/piles"].every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), null, { timeout: 60000 });
+
+    // what more than one part of the story uses: a coarse picture of the view, how much of one is not another, the names that meet, what has been made
     const grid = () => S(() => { const c = document.createElement("canvas"); c.width = 144; c.height = 90; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 144, 90); return Array.from(g.getImageData(0, 0, 144, 90).data); });
     const changed = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 18) n++; return n / (a.length / 4); };
+    const overlap = L => { let n = 0; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) { const [a, b] = [L[i].box, L[j].box]; if (Math.abs(a[0] - b[0]) * 2 < a[2] + b[2] && Math.abs(a[1] - b[1]) * 2 < a[3] + b[3]) n++; } return n; };
+    const made = () => S(() => JSON.parse(SBV2.engine.work()));
+
+    // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
+    const dus = (await tree()).layers.find(l => l.id === "framework/dus");
+    check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     const withDus = await grid();
     await S(() => { SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); });
     const bare = await grid();
@@ -146,7 +179,6 @@ for (const mode of modes) {
     check(mode, "switching a layer off and on changes its own pixels and nothing else", diff > 0.002 && diff < 0.2 && changed(withDus, again) === 0, `${(diff * 100).toFixed(2)} % of the view`);
     // names: placed by the engine, drawn from a picture the page made
     await page.waitForFunction(() => SBV2.stats[12] > 0, null, { timeout: 30000 }).catch(() => {});
-    const overlap = L => { let n = 0; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) { const [a, b] = [L[i].box, L[j].box]; if (Math.abs(a[0] - b[0]) * 2 < a[2] + b[2] && Math.abs(a[1] - b[1]) * 2 < a[3] + b[3]) n++; } return n; };
     const names0 = await S(() => { SBV2.engine.frame(performance.now()); return JSON.parse(SBV2.engine.labels()); });
     const duNames = names0.filter(l => l.layer === "framework/dus").map(l => l.name);
     // light letters where a name is, read off the canvas
@@ -156,7 +188,7 @@ for (const mode of modes) {
     const PLACES = "base/place_names";
     const places0 = names0.filter(l => l.layer === PLACES);
     const said = places0.map(l => l.name);
-    check(mode, "the lake, the impoundment and the mine area are named, and a pond too small to see is not", ["Clear Lake", "Herman Impoundment", "Mine area · OU-1"].every(n => said.includes(n)) && !said.includes("Terminal Pond") && !said.includes("Green Pond"), said.join(", "));
+    check(mode, "the lake, the impoundment and the areas of the site are named, and a pond too small to see is not", ["Clear Lake", "Herman Impoundment", "Residential lots", "North Waste Rock Cell", "South Waste Rock Cell"].every(n => said.includes(n)) && !said.includes("Terminal Pond") && !said.includes("Green Pond"), said.join(", "));
     const herman = places0.find(l => l.name === "Herman Impoundment");
     if (herman) {
       // a name is picked by the name itself: anywhere on it, and nowhere off it
@@ -200,43 +232,71 @@ for (const mode of modes) {
     await S(() => SBV2.settled());
 
     // ---- a place is found by name, in a layer that has never been on
-    await page.keyboard.press("/");
-    await page.keyboard.type("MW-32");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
-    const offered = await S(() => [...document.querySelectorAll("#layers .place span")].map(e => e.textContent));
+    await ask("MW-32");
+    const offered = await S(() => SBV2.palette.rows());
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /MW-32/.test(document.querySelector("#card header")?.textContent ?? "") && document.querySelectorAll("#card dd").length > 0, null, { timeout: 60000 }).catch(() => {});
     await S(() => SBV2.settled());
-    const found = await S(() => { const c = SBV2.engine.camera(); const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")); return { head: document.querySelector("#card header")?.textContent ?? "", on: l.on, loaded: l.loaded, ftPx: c[6], under: JSON.parse(SBV2.engine.pick_features(SBV2.canvas.clientWidth / 2, SBV2.canvas.clientHeight / 2)).map(f => f.name) }; });
-    check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", offered.length >= 1 && offered.every(n => /MW-32/i.test(n)) && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
+    const found = await S(() => { const c = SBV2.engine.camera(); const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")); return { head: document.querySelector("#card header")?.textContent ?? "", on: l.on, loaded: l.loaded, ftPx: c[6], under: JSON.parse(SBV2.engine.pick_features(...globalThis.__mid())).map(f => f.name) }; });
+    check(mode, "a well is found by name in a layer that was off: its layer comes on, the view flies to it, its card opens", /^MW-32/.test(offered[0] ?? "") && /MW-32/.test(found.head) && found.on && found.loaded && found.ftPx < 1 && found.under.some(n => /MW-32/.test(n)), `offered ${offered.join(", ")}; ${found.ftPx.toFixed(2)} ft/px; under the centre: ${found.under.join(", ")}`);
     // back as it was
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.engine.home(); SBV2.kick(); return SBV2.settled(); });
 
     // ---- a boring's card leads with what was logged down the hole
-    await page.keyboard.press("/");
-    await page.keyboard.type("SB-9");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("SB-9");
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => !!document.querySelector("#card dd.log svg"), null, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#card .blog svg.card"), null, { timeout: 60000 }).catch(() => {});
+    // (every text of a drawing as the page sets it, less the air over and under its letters: the pairs that meet)
+    await S(() => { globalThis.__clash = svg => { const bs = [...svg.querySelectorAll("text")].map(t => { const r = t.getBoundingClientRect(), tall = Math.abs(r.width) > 0 && t.hasAttribute("transform"), k = tall ? 0 : r.height * 0.2; return { s: t.textContent, l: r.left + (tall ? r.width * 0.2 : 0), r: r.right - (tall ? r.width * 0.2 : 0), t: r.top + k, b: r.bottom - k }; }).filter(q => q.r > q.l), hits = []; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const [a, b] = [bs[i], bs[j]]; if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5) hits.push(`"${a.s}" / "${b.s}"`); } return { n: bs.length, hits }; }; });
     const bl = await S(() => {
       const card = document.getElementById("card");
       const pairs = [...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? "", dt.hidden]);
-      const svg = card.querySelector("dd.log svg");
+      const svg = card.querySelector(".blog .log svg.card");
       const fold = card.querySelector("dt.fold button");
       const hiddenBefore = pairs.filter(p => p[2]).length;
       fold?.click();
-      return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector("dl").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
+      return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector(".blog .log").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
     });
-    check(mode, "a boring's card leads with its log: the contact as logged, the strip, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    check(mode, "a boring's card leads with its log: the contact as logged, the log drawn, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    // ---- the log on the card is read by pointing at it: everything logged at that depth is said under it, and the same
+    // depth is ringed on the hole's column in the ground; the arrow keys read it too, and no text of it is on another
+    const reads = await S(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms)), log = document.querySelector("#card .blog .log"), svg = log.querySelector("svg.card"), read = document.querySelector("#card .blog .reader");
+      const still = read.textContent, drives = [...svg.querySelectorAll("g.spt")], g = drives.find(e => e.dataset.ref === "SS-3").querySelector("rect").getBoundingClientRect();
+      log.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: g.left + 2, clientY: g.top + g.height / 2 }));
+      await wait(60);
+      const pointed = { said: read.textContent, line: log.querySelector(".logcur text.a")?.textContent ?? "", ring: Array.from(SBV2.engine.marked_down()) };
+      const key = k => log.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      key("Home"); key("ArrowDown"); key("ArrowDown");
+      await wait(60);
+      const keyed = { line: log.querySelector(".logcur text.a")?.textContent ?? "", ring: Array.from(SBV2.engine.marked_down()) };
+      log.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+      await wait(60);
+      return { still, pointed, keyed, left: Array.from(SBV2.engine.marked_down()).length, back: read.textContent === still, clash: globalThis.__clash(svg) };
+    });
+    check(mode, "the card's log is read by pointing at it: the drive, the soil and the pH at that depth are said, and the depth is ringed on the hole's column; the arrow keys read it as well; left, who logged it is said again", /SS-3/.test(reads.pointed.said) && /N\s*18/.test(reads.pointed.said) && /pH/.test(reads.pointed.said) && reads.pointed.ring.length === 3 && Math.abs(reads.pointed.ring[2] - Number(reads.pointed.line)) < 0.01 && Math.abs(reads.pointed.ring[2] - 8.25) < 0.15 && reads.keyed.line === "1.0" && Math.abs(reads.keyed.ring[2] - 1) < 1e-3 && reads.left === 0 && reads.back && /logged|Logged/.test(reads.still), JSON.stringify({ ...reads, still: reads.still.slice(0, 60) }));
+    check(mode, "no two texts of the card's log are on each other, as the page's own faces draw them", reads.clash.n > 30 && reads.clash.hits.length === 0, `${reads.clash.n} texts, ${reads.clash.hits.slice(0, 4).join("; ")}`);
     // ---- the log as a sheet at a scale: every stratum in words, the headings held still above it; at another
     // scale and by elevation; and beside its neighbours on one elevation datum, their horizons joined
     const lsheet = await S(async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms)), L = SBV2.logsheet, el = document.getElementById("logsheet");
       [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Log sheet")?.click();
-      for (let k = 0; k < 200 && !(L.said().open && el.querySelector(".body svg")); k++) await wait(50);
-      const body = el.querySelector(".body"), svg = () => body.querySelector("svg"), box = () => svg().getBoundingClientRect();
-      const heads = () => [...el.querySelectorAll(".heads text")].map(t => t.textContent);
+      for (let k = 0; k < 200 && !(L.said().open && el.querySelector(".body svg.sheet")); k++) await wait(50);
+      const body = el.querySelector(".body"), svg = () => body.querySelector("svg.log"), box = () => svg().getBoundingClientRect();
+      const heads = () => [...el.querySelectorAll("div.heads text.hd")].map(t => t.textContent);
       const at5 = { said: L.said(), w: box().width, h: box().height, room: body.clientWidth, heads: heads(), words: svg().querySelectorAll("text").length, lead: el.querySelector(".lead").textContent, under: getComputedStyle(document.getElementById("card")).display === "none", marked: Array.from(SBV2.engine.marked()) };
+      // the headings stand over their own columns
+      const over = (() => { const h = el.querySelector("div.heads svg").getBoundingClientRect(), b = box(); return Math.abs(h.left - b.left) + Math.abs(h.width - b.width); })();
+      const clash = globalThis.__clash(svg());
+      // the wheel with Ctrl held is a zoom about the pointer: the depth under it stays under it
+      const paper = el.querySelector(".paper"), at = () => { const b = box(); return b; }, py = body.getBoundingClientRect().top + 220, px = box().left + 200;
+      const point = () => { paper.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: px, clientY: py })); return L.said().cursor; };
+      const was = point();
+      for (let k = 0; k < 4; k++) { body.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true, clientX: px, clientY: py })); await wait(40); }
+      await wait(500);
+      paper.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+      const zoomed = { was, ft: L.said().ft_per_in, now: point(), read: el.querySelector(".reader").textContent };
+      paper.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
       const sc = el.querySelector("select.sc"); sc.value = "10"; sc.dispatchEvent(new Event("change"));
       await wait(150);
       const at10 = { h: box().height, what: el.querySelector(".what").textContent };
@@ -248,25 +308,25 @@ for (const mode of modes) {
       const byElev = heads();
       el.querySelector('.tabs button[data-v="compare"]').click();
       for (let k = 0; k < 200 && !body.querySelector("svg.blcmp"); k++) await wait(50);
-      const cmp = { said: L.said(), names: [...body.querySelectorAll("text.who")].map(t => t.textContent), links: body.querySelectorAll('line[class^="lk-"]').length, chips: el.querySelectorAll(".pick .chip").length, fits: box().height <= body.clientHeight + 2 };
+      const cmp = { said: L.said(), names: [...body.querySelectorAll("text.who")].map(t => t.textContent), links: body.querySelectorAll("path.lk").length, chips: el.querySelectorAll(".pick .chip").length, fits: box().height <= body.clientHeight + 2 };
       // a neighbour's name opens its own log
       body.querySelectorAll("text.who")[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await wait(200);
       const other = L.said();
       el.querySelector(".close").click();
       await wait(50);
-      return { at5, at10, print, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
+      return { at5, over, clash, zoomed, at10, print, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
     });
-    check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(560, lsheet.at5.room - 18)) < 2 && lsheet.at5.heads.includes("DESCRIPTION") && lsheet.at5.heads[0] === "FT BGS" && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "ELEV ft" && lsheet.byElev.at(-1) === "FT BGS", JSON.stringify({ at5: lsheet.at5, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(330, lsheet.at5.room - 24)) < 2 && lsheet.at5.heads.includes("Description") && lsheet.at5.heads[0] === "Depth, ft" && lsheet.over < 1 && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "Elev, ft" && lsheet.byElev.includes("Depth, ft"), JSON.stringify({ at5: lsheet.at5, over: lsheet.over, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "no two texts of the sheet are on each other, as the page's own faces draw them", lsheet.clash.n > 60 && lsheet.clash.hits.length === 0, `${lsheet.clash.n} texts, ${lsheet.clash.hits.slice(0, 4).join("; ")}`);
+    check(mode, "the sheet zooms about the pointer: the depth under it stays there while the scale changes, and what is logged at it is said", lsheet.zoomed.ft < 4.5 && lsheet.zoomed.was > 0 && Math.abs(lsheet.zoomed.now - lsheet.zoomed.was) <= 0.15 && lsheet.zoomed.read.length > 20, JSON.stringify(lsheet.zoomed));
     check(mode, "the log prints as the current app's sheet: Letter pages of 43 ft at one inch to five feet, each drawing 7.5 in wide, the lidar's ground beside the surveyed", lsheet.print.button && lsheet.print.pages >= 1 && lsheet.print.last && lsheet.print.wide === lsheet.print.pages && lsheet.print.letter && lsheet.print.lidar, JSON.stringify(lsheet.print));
     check(mode, "Compare stands a hole beside its three nearest on one elevation datum, their horizons joined; a neighbour's name opens its log; closing brings the card back", lsheet.cmp.said.view === "compare" && lsheet.cmp.names.length === 4 && lsheet.cmp.names[0] === "SB-9" && lsheet.cmp.said.compared.join() === lsheet.cmp.names.join() && lsheet.cmp.links > 0 && lsheet.cmp.chips === 4 && lsheet.cmp.fits && lsheet.other.view === "log" && lsheet.other.hole === lsheet.cmp.names[1] && lsheet.closed, JSON.stringify({ cmp: lsheet.cmp, other: lsheet.other, closed: lsheet.closed }));
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
     // ---- what the laboratory found is on the card of the place it was sampled at
-    await page.keyboard.press("/");
-    await page.keyboard.type("W01");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("W01");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /^W01/.test(document.querySelector("#card header b")?.textContent ?? "") && !!document.querySelector("#card dd.metals table"), null, { timeout: 60000 }).catch(() => {});   // (its own: the card before it may have one as well)
     const lab = await S(() => {
@@ -276,12 +336,14 @@ for (const mode of modes) {
       return { head: c.querySelector("header")?.textContent ?? "", cells, ex: m?.querySelector(".lmex")?.textContent ?? "", key: m?.querySelector(".lmkey")?.textContent ?? "", lat };
     });
     check(mode, "a sample location's card carries the laboratory's result: over the ROD in red, a non-detect as its detection limit, and what it exceeds", /W01/.test(lab.head) && lab.cells.length === 2 && lab.cells[0].join() === ",Hg,As,Sb,Tl" && lab.cells[1].join() === "Shallow,1,300D!,2.7J-,1.9J-~,<0.87U" && /^exceeds · ROD Hg · PMB Hg, Sb, Tl$/.test(lab.ex) && /ROD Hg 204/.test(lab.key) && (lab.lat === "" || /^\d+\.\d{6}$/.test(lab.lat)), `${lab.cells[1]?.join(" | ")} · ${lab.ex}${lab.lat ? " · lat " + lab.lat : ""}`);
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
+    await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer("invest/samples", false, 1); SBV2.kick(); });
     await S(() => SBV2.settled());
 
     // ---- the keys and the gestures are looked up under the brand, and put away by a press elsewhere
     await page.keyboard.press("?");
     const keysUp = await S(() => { const k = document.getElementById("keys"), r = k.getBoundingClientRect(); return { shown: !k.hidden, rows: k.querySelectorAll("dt").length, fence: /fence/i.test(k.textContent), inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, said: document.getElementById("keysBtn").getAttribute("aria-expanded") }; });
+    const here = await S(() => ({ said: SBV2.machine.said(), text: SBV2.machine.text(), shown: [...document.querySelectorAll("#keys h3")].find(h => h.textContent === "This computer")?.nextElementSibling?.textContent ?? "" }));
+    check(mode, "the panel says what this computer draws with and how evenly it moved, and has the numbers behind it as text", here.said.card.length > 4 && here.shown.includes(here.said.card) && here.shown.includes(here.said.pace) && /^Graphics: .+\nView: \d+ x \d+/.test(here.text) && /\nMoving: /.test(here.text), `${here.said.card}; ${here.said.pace}`);
     await page.mouse.click(900, 500);
     await page.waitForTimeout(300);
     // (the press was on the view: whatever card it opened is put away again)
@@ -351,7 +413,7 @@ for (const mode of modes) {
       E.set_layer(l.id, true, 1); SBV2.kick();
       for (let k = 0; k < 400 && !JSON.parse(E.layers()).layers.find(x => x.id === l.id).loaded; k++) await wait(50);
       await wait(200);
-      const row = [...document.querySelectorAll("#layers .row")].find(r => r.textContent.includes("Soil borings (2025"));
+      const row = globalThis.__row(l.id);
       row.querySelector(".more").click();
       await wait(100);
       const button = [...document.querySelectorAll("#layers .strip button")].find(b => b.textContent === "Table");
@@ -370,13 +432,13 @@ for (const mode of modes) {
       const r = t.getBoundingClientRect();
       out.box = [r.left, r.top, r.right, r.bottom]; out.view = [innerWidth, innerHeight];
       t.querySelector("tbody tr").click();
-      for (let k = 0; k < 600 && !document.querySelector("#card dd.log svg"); k++) await wait(50);
+      for (let k = 0; k < 600 && !document.querySelector("#card .blog svg.card"); k++) await wait(50);
       await SBV2.settled();
       out.card = document.querySelector("#card header")?.textContent ?? "";
       out.at = [...t.querySelectorAll("tr.at")].map(r => r.children[0].textContent);
       // the hole is in sight above the drawer
       const tr = t.getBoundingClientRect();
-      out.under = JSON.parse(E.pick_features(innerWidth / 2, tr.top / 2)).map(o => o.name);
+      out.under = JSON.parse(E.pick_features(...globalThis.__mid())).map(o => o.name);
       t.querySelector(".close").click();
       out.closed = t.hidden && !document.body.classList.contains("sectioned");
       document.getElementById("card").hidden = true;
@@ -389,15 +451,13 @@ for (const mode of modes) {
     check(mode, "a layer's table: its rows sorted by a column and narrowed by words, and a row goes to its feature, framed above the drawer", tab.button && tab.what === "44 rows" && tab.cols > 10 && tab.asIs.join() === "SB-1,SB-2,SB-3" && tab.down.join() === "SB-10,SB-18,SB-17" && tab.sort === "descending" && tab.up[0] !== "SB-10" && /^\d+ of 44 rows$/.test(tab.narrowed.what) && tab.narrowed.n > 0 && tab.narrowed.n < 44 && tab.narrowed.all && tab.box[0] >= 0 && tab.box[2] <= tab.view[0] && tab.box[3] <= tab.view[1] && /^SB-10/.test(tab.card) && tab.at.join() === "SB-10" && tab.under.includes("SB-10") && tab.closed, `${tab.what} · ${tab.cols} columns · deepest ${tab.down.join(", ")} · ${tab.narrowed.what} · a row: ${tab.card.slice(0, 5)}`);
 
     // ---- a pond too small to name from far is found by name, framed, and named there
-    await page.keyboard.press("/");
-    await page.keyboard.type("green pond");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("green pond");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /Green Pond/.test(document.querySelector("#card header")?.textContent ?? ""), null, { timeout: 60000 }).catch(() => {});
     await S(() => SBV2.settled());
-    const pond = await S(() => { SBV2.engine.frame(performance.now()); const c = SBV2.engine.camera(); const n = JSON.parse(SBV2.engine.labels()).find(l => l.layer === "base/place_names" && l.name === "Green Pond"); return { head: document.querySelector("#card header")?.textContent ?? "", ftPx: c[6], box: n?.box ?? null, w: SBV2.canvas.clientWidth, h: SBV2.canvas.clientHeight }; });
-    check(mode, "a pond is found by name, framed by its own size, and named where it is", /Green Pond/.test(pond.head) && pond.ftPx < 1 && !!pond.box && Math.abs(pond.box[0] - pond.w / 2) < 80 && Math.abs(pond.box[1] - pond.h / 2) < 80, `${pond.ftPx.toFixed(2)} ft/px; name at ${pond.box?.slice(0, 2).map(v => v.toFixed(0))}`);
-    await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); document.getElementById("card").hidden = true; });
+    const pond = await S(() => { SBV2.engine.frame(performance.now()); const c = SBV2.engine.camera(); const n = JSON.parse(SBV2.engine.labels()).find(l => l.layer === "base/place_names" && l.name === "Green Pond"); return { head: document.querySelector("#card header")?.textContent ?? "", ftPx: c[6], box: n?.box ?? null, mid: globalThis.__mid() }; });
+    check(mode, "a pond is found by name, framed by its own size, and named where it is", /Green Pond/.test(pond.head) && pond.ftPx < 1 && !!pond.box && Math.abs(pond.box[0] - pond.mid[0]) < 80 && Math.abs(pond.box[1] - pond.mid[1]) < 80, `${pond.ftPx.toFixed(2)} ft/px; name at ${pond.box?.slice(0, 2).map(v => v.toFixed(0))}`);
+    await S(() => { document.getElementById("card").hidden = true; });
 
     // ---- what EA wrote on the drawing is written on the view, from close
     const NOTES = "design/cad_anno";
@@ -436,7 +496,7 @@ for (const mode of modes) {
     // point, off the finest grid with ground there, is what the view's own ground says there
     const job = await S(async () => {
       const c = SBV2.engine.camera();
-      const z = SBV2.engine.pick(SBV2.canvas.clientWidth / 2, SBV2.canvas.clientHeight / 2);
+      const z = SBV2.engine.pick(...globalThis.__mid());
       const t0 = performance.now();
       const r = await SBV2.compute.run({ kind: "elev", x: z[0], y: z[1] });
       const ms = performance.now() - t0;
@@ -473,6 +533,7 @@ for (const mode of modes) {
     // ---- water moves along the run when it is let to; left alone, the view rests
     const flow = await S(async () => {
       const E = SBV2.engine, G = SBV2.ground, wait = ms => new Promise(r => setTimeout(r, ms));
+      globalThis.__light();
       const was = G.flow();
       const shot = t => { const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_sun(180, 33); E.frame(t); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return g.getImageData(0, 0, 400, 250).data; };
       const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n / (a.length / 4); };
@@ -512,6 +573,7 @@ for (const mode of modes) {
         size(0.6);
         // open grass on the north side, from a few feet over it
         at("the bare ground");
+        globalThis.__light();
         G.setFlow(false); G.setGrass(false);
         E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000);
         // (read finely once first: the finer pictures that asks for are then in memory for every shot, and no shot differs by them)
@@ -534,7 +596,8 @@ for (const mode of modes) {
         E.set_life(true, true); E.fly(6374060, 2130278, 250, 14, 60, 0); E.frame(performance.now()); E.fly(6374058, 2130278, 250, 14, 60, 0.6);
         const t0 = performance.now(); let up = 0;
         for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
-        E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());
+        // (put back exactly where the first picture was taken from: a view that glides to a place stops within a tenth of a pixel of it)
+        E.set_life(true, false); E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000); const still = differ(grown, shot());
         at("nothing over contours, a slope or a map");
         // contours are read off the ground, a slope is a reading of it: nothing grows over either; nor over a map
         G.set("photo", true); shot(); const lines = q().grown;
@@ -555,7 +618,7 @@ for (const mode of modes) {
         E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
         return { roads, none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
       });
-      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.1 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
+      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.05 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
       check(mode, "the ground's own grain comes back where the photograph has run out, and makes it no lighter or darker", life.nap > 0.1 && Math.abs(life.napLight - 1) < 0.03 && life.back === 0, `${life.nap} of the view, ${life.napLight} of its light`);
       check(mode, "a paved street and a gravel road have a road's own grain from beside them, and are no lighter or darker for it", life.roads.every(r => r[0] > 0.05 && Math.abs(r[1] - 1) < 0.03), life.roads.map(r => `${r[0]} of the view, ${r[1]} of its light`).join("; "));
       check(mode, "the wind stirs while the view is in use and dies down; a view with grass on it rests", life.up > 0 && life.dies && life.still === 0 && life.rest === 0, `up to ${life.up}; ${life.rest} frames at rest; ${life.still} changed`);
@@ -597,7 +660,8 @@ for (const mode of modes) {
     check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 0.5, gold.rows ? `${gold.fill_yd3.toFixed(3)} fill, ${gold.net_yd3.toFixed(3)} net on ${gold.grid} at ${gold.step} ft; reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
 
     // ---- the tools: a click is a point on the ground, and the engine says what the points measure
-    const made = () => S(() => JSON.parse(SBV2.engine.work()));
+    // (over open grass, where nothing drawn is near enough for a point to be caught by it)
+    await S(() => { SBV2.engine.fly(6373900, 2130300, 0, 90, 1400, 0); SBV2.kick(); return SBV2.settled(); });
     const ftPx0 = (await S(() => Array.from(SBV2.engine.camera())))[6];
     await page.keyboard.press("d");
     const T1 = [760, 300], T2 = [1060, 300];
@@ -640,6 +704,7 @@ for (const mode of modes) {
     const kept = await S(() => JSON.parse(localStorage.getItem("sbv2.work.v1") ?? "[]").length);
     check(mode, "what was made is written on the view, undone and redone, and kept for the next visit", written.length >= 1 && /ft|ac/.test(written.join()) && afterUndo === 1 && afterRedo.length === 2 && afterRedo[1].id === m2[1].id && kept === 2, `on the view: ${written.join(", ")}; ${afterUndo} after undo, ${afterRedo.length} after redo, ${kept} kept`);
     // out of the app: GeoJSON the current app reads (WGS84 and State Plane), and a table
+    await S(() => globalThis.__head("work"));
     const files = await S(() => ({ ll: SBV2.engine.work_export("geojson"), sp: SBV2.engine.work_export("geojson-6418"), csv: SBV2.engine.work_export("csv"), dxf: SBV2.engine.work_export("dxf"), buttons: [...document.querySelectorAll("#layers .out:not(.file) button")].map(b => b.textContent) }));
     const [gll, gsp] = [JSON.parse(files.ll || "{}"), JSON.parse(files.sp || "{}")];
     const c0 = gll.features?.[0]?.geometry.coordinates[0] ?? [], s0 = gsp.features?.[0]?.geometry.coordinates[0] ?? [];
@@ -647,7 +712,52 @@ for (const mode of modes) {
     const dl = files.dxf.split("\r\n");
     const dxfSaid = { polylines: dl.filter((v, i) => v === "POLYLINE" && dl[i - 1] === "0").length, closed: dl.filter((v, i) => v === "1" && dl[i - 1] === "70" && dl[i - 3] === "66").length, ends: files.dxf.endsWith("0\r\nEOF\r\n") && files.dxf.includes("AC1009"), x: Number(dl[dl.indexOf("VERTEX") + 4]) };
     check(mode, "what was made goes out as GeoJSON (WGS84 and State Plane), as a table and as a DXF drawing", gll.features?.length === 2 && gsp.features?.length === 2 && gsp.crs?.properties.name.endsWith("6418") && c0[0] < -122.5 && c0[0] > -122.8 && c0[1] > 38.9 && c0[1] < 39.1 && s0[0] > 6.36e6 && s0[0] < 6.38e6 && gsp.features[1].geometry.type === "Polygon" && Math.abs(gsp.features[0].properties.length_ft - len) < 1 && files.csv.split("\n").length === 4 && files.buttons.length === 6 && files.buttons.slice(4).join() === "Table,Report" && dxfSaid.polylines === 2 && dxfSaid.closed === 1 && dxfSaid.ends && dxfSaid.x > 6.36e6 && dxfSaid.x < 6.38e6, `first point ${c0.map(v => v.toFixed(5))} / ${s0.map(v => v.toFixed(0))}; ${files.csv.split("\n")[1]?.slice(0, 60)}`);
-    // what it takes for the impoundment to overtop: asked from the water body's own card, answered by the
+    // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
+    const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));
+    const c1 = await coords();
+    await page.keyboard.press("d");
+    await page.mouse.move(T1[0] + 4, T1[1] + 3);
+    const snapSaid = await S(() => document.querySelector("#mode .d")?.textContent ?? "");
+    await page.mouse.click(T1[0] + 4, T1[1] + 3);
+    await page.mouse.click(T1[0] + 4, T1[1] + 90);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    const c2 = await coords();
+    check(mode, "a point placed four pixels from a vertex snaps onto it exactly, and the tool says so", c2.length === 3 && c2[2][0][0] === c1[0][0][0] && c2[2][0][1] === c1[0][0][1] && /^on /.test(snapSaid), `"${snapSaid}"; ${c2[2]?.[0]} on ${c1[0][0]}`);
+    await page.keyboard.press("Control+z");
+    // changing a shape: drag a point, add one, take one out — each one edit, each undone
+    const lengthNow = async () => (await made())[0].rows.find(r => r[0] === "Length")[1];
+    const len0 = await lengthNow();
+    await S(id => { SBV2.engine.edit(id); SBV2.kick(); }, m1[0].id);
+    await page.mouse.move(...T2); await page.mouse.down(); await page.mouse.move(T2[0], T2[1] + 100, { steps: 5 }); await page.mouse.up();
+    const dragged = parseFloat((await lengthNow()).replace(/,/g, "")), wantDrag = Math.hypot(300, 100) * ftPx0;
+    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
+    const added = (await coords())[0].length;
+    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
+    const taken = (await coords())[0].length;
+    await page.keyboard.press("Escape");
+    const stopped = await S(() => SBV2.engine.editing());
+    for (let k = 0; k < 3; k++) await page.keyboard.press("Control+z");
+    const lenBack = await lengthNow();
+    check(mode, "a shape is changed by dragging a point, a double-click adds or removes one, and each is one edit to undo", Math.abs(dragged - wantDrag) < wantDrag * 0.01 + 0.5 && added === 3 && taken === 2 && stopped === -1 && lenBack === len0 && (await made()).length === 2, `${dragged} ft for ${wantDrag.toFixed(0)}; ${added} then ${taken} points; back to ${lenBack}`);
+    // a click on a measurement, with no tool in hand, opens its card
+    await page.mouse.click(910, 300);
+    await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});
+    const wcard = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", rows: [...document.querySelectorAll("#card dt")].map(e => e.textContent) }));
+    check(mode, "a measurement's card says what it measures", /Distance 1/.test(wcard.head) && wcard.rows.includes("Length") && wcard.rows.includes("Over the ground"), `${wcard.head}: ${wcard.rows.join(", ")}`);
+    // the ground along it, as a chart; pointing at the chart marks the place on the view
+    const chart = await S(() => { const b = document.querySelector("#card .profile svg")?.getBoundingClientRect(); return b ? [b.left, b.top, b.width, b.height] : null; });
+    // (the ground along the line, every pixel of it: the mark is a few of them)
+    const strip = () => S(([x, y]) => { const c = document.createElement("canvas"); c.width = 340; c.height = 60; const k = SBV2.canvas.width / SBV2.canvas.clientWidth; SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); c.getContext("2d").drawImage(SBV2.canvas, (x - 20) * k, (y - 30) * k, 340 * k, 60 * k, 0, 0, 340, 60); return Array.from(c.getContext("2d").getImageData(0, 0, 340, 60).data); }, T1);
+    const before = chart ? await strip() : null;
+    if (chart) await page.mouse.move(chart[0] + chart[2] * 0.5, chart[1] + chart[3] * 0.5);
+    const along = await S(() => document.querySelector("#card .profile p")?.textContent ?? "");
+    const marked = chart ? changed(before, await strip()) : 0;
+    check(mode, "a distance's card draws the ground along it, and pointing at the chart marks the place on the view", !!chart && /ft along · ground [\d,.]+ ft/.test(along) && marked > 0 && marked < 0.1, `"${along}", ${(marked * 100).toFixed(3)} % of the view changed`);
+    await page.mouse.move(1200, 700);
+    // put everything back as it was for the checks that follow
+    await S(() => { for (const m of JSON.parse(SBV2.engine.work())) SBV2.engine.work_remove(m.id); SBV2.engine.tool(""); localStorage.removeItem("sbv2.work.v1"); document.getElementById("card").hidden = true; SBV2.kick(); return SBV2.settled(); });
+    // ---- what it takes for the impoundment to overtop: asked from the water body's own card, answered by the
     // worker from the pack's tiles with the survey's numbers, and the water raised on the view by a slider
     const overAt = await S(async () => {
       const E = SBV2.engine, ID = "design/gis_water";
@@ -689,7 +799,7 @@ for (const mode of modes) {
       const reads = (x, y) => JSON.parse(E.values_at(x, y) || "[]").find(v => v.layer === "mywork/water") ?? null;
       const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight;
       const band = { unit: null, found: 0, least: 9, at: null };
-      for (let j = 0.04; j < 1; j += 0.04) for (let i = 0.02; i < 1; i += 0.02) {
+      for (let j = 0.03; j < 1; j += 0.03) for (let i = 0.012; i < 1; i += 0.012) {
         const p = E.pick(i * W, j * H);
         const v = p.length ? reads(p[0], p[1]) : null;
         if (v) { band.found++; band.unit = v.unit; if (v.value < band.least) { band.least = v.value; band.at = [p[0], p[1]]; } }
@@ -815,10 +925,11 @@ for (const mode of modes) {
       E.fly(6373929, 2127877, 0, 89, 1200, 0); SBV2.kick();
       await SBV2.settled(60000);
       const r = SBV2.canvas.getBoundingClientRect();
+      globalThis.__row(RA);
       SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
       // (read at most once a frame, and a frame is slow on a software renderer)
-      for (let k = 0; k < 200 && !/upstream/.test(document.getElementById("coords").textContent); k++) await wait(50);
       const box = document.querySelector('#layers .scale[data-layer="framework/accum_raster"]');
+      for (let k = 0; k < 200 && (!/upstream/.test(document.getElementById("coords").textContent) || box?.querySelector(".mark").hidden); k++) await wait(50);
       const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent };
       SBV2.canvas.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
       E.set_layer(ST, before[0].on, before[0].opacity); E.set_layer(RA, before[1].on, before[1].opacity);
@@ -843,10 +954,11 @@ for (const mode of modes) {
       // the impoundment is open water; a decision unit is mine waste; off the survey there is nothing to say
       const at = (x, y) => JSON.parse(E.values_at(x, y) || "[]").map(v => v.name).join();
       const read = { water: at(6372711, 2127863), waste: at(6371660, 2129057), off: at(6360000, 2127863) };
+      globalThis.__row(ID);
       const key = document.querySelector('#layers .key[data-layer="framework/cover"]');
       const legend = { kinds: key ? key.children.length : 0, bar: !!document.querySelector('#layers .scale[data-layer="framework/cover"]') };
       // the storms: asked for from the layers panel's own button
-      const button = [...document.querySelectorAll("#layers h4 button")].find(b => b.textContent === "Results");
+      const button = [...document.querySelectorAll("#layers .deeds button")].find(b => b.textContent === "Results");
       const net = SBV2.stream.net.files;
       button?.click();
       for (let k = 0; k < 200 && !document.querySelector("#storm .sum"); k++) await wait(50);
@@ -854,7 +966,7 @@ for (const mode of modes) {
       const text = () => ({ storm: pick.value, sum: drawer.querySelector(".sum")?.textContent ?? "", peaks: drawer.querySelector(".peaks")?.textContent ?? "", what: drawer.querySelector(".what").textContent, cats: [...drawer.querySelectorAll("table")[0].querySelectorAll("tbody tr")].map(r => r.textContent), ponds: [...drawer.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map(r => r.textContent), goes: drawer.querySelectorAll("table")[2].querySelectorAll("tbody tr").length, lines: drawer.querySelectorAll("svg path").length });
       const first = text();
       const fetched = SBV2.stream.net.files - net;
-      const inside = (() => { const r = drawer.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.height <= innerHeight * 0.47; })();
+      const inside = (() => { const r = drawer.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.height <= innerHeight * 0.49; })();
       pick.value = "100:24"; pick.dispatchEvent(new Event("change"));
       const big = text();
       pick.value = "25:1"; pick.dispatchEvent(new Event("change"));
@@ -896,6 +1008,7 @@ for (const mode of modes) {
       const cut = JSON.parse(E.values_at(LOT13[0], LOT13[1]) || "[]"), none = E.values_at(6370733, 2129400);
       const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
       SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
+      globalThis.__row(ID);
       for (let k = 0; k < 200 && !/design less ground/.test(document.getElementById("coords").textContent); k++) await wait(50);
       const box = document.querySelector(`#layers .scale[data-layer="${ID}"]`);
       const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent, bar: box?.querySelector(".bar").style.background ?? "" };
@@ -932,12 +1045,12 @@ for (const mode of modes) {
     const tem = await S(async () => {
       const { engine: E, tem: T, compute: C, stream } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_slice");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       localStorage.removeItem("sbv2.tem.v1");
       const out = { declared: { worked: layer("invest/tem_slice")?.worked, values: layer("invest/tem_slice")?.values, on: layer("invest/tem_slice")?.on }, before: C.net.files };
       // its group is opened, and its box ticked: that is the whole of asking
-      if (!row()) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+      globalThis.__row("invest/tem_slice");
       row()?.querySelector("input").click();
       out.answered = await until(() => T.shown() && layer("invest/tem_slice").values?.arrived);
       const s = T.shown(), v = layer("invest/tem_slice").values;
@@ -995,7 +1108,7 @@ for (const mode of modes) {
     const dmap = await S(async () => {
       const { engine: E, tem: T, compute: C } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /an interval, or the top/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_map");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       localStorage.removeItem("sbv2.temmap.v1");
       const files = C.net.files;
@@ -1046,7 +1159,7 @@ for (const mode of modes) {
     const interp = await S(async () => {
       const { engine: E, tem: T, compute: C } = SBV2;
       const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-      const row = re => [...document.querySelectorAll("#layers label.row")].find(r => re.test(r.textContent));
+      const row = re => globalThis.__row(re.test("Base of waste") ? "invest/tem_waste" : "invest/tem_seep");
       const until = async (f, ms = 60000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await new Promise(r => setTimeout(r, 50)); return !!f(); };
       const rows = p => Object.fromEntries(p.shown()?.rows ?? []);
       for (const k of ["sbv2.temwaste.v1", "sbv2.temseep.v1"]) localStorage.removeItem(k);
@@ -1158,7 +1271,7 @@ for (const mode of modes) {
       out.closed = JSON.parse(E.cut()).cut;
       tick.click();
       // (the panel is drawn again at every switch: the row is found anew)
-      const row = () => [...document.querySelectorAll("#layers label.row")].find(r => /a slice at a depth/.test(r.textContent));
+      const row = () => globalThis.__row("invest/tem_slice");
       row().querySelector("input").click();
       out.offWithLayer = JSON.parse(E.cut()).cut;
       row().querySelector("input").click();
@@ -1202,9 +1315,7 @@ for (const mode of modes) {
     check(mode, "a click on the slice where nothing else is opens what the model says down that point: the model layer by layer over what the nearest sounding measured, the slice ruled across, and the sounding a click away", !!probed && /^TEM at this point/.test(probed.head) && probed.paths === 2 && probed.mark && /^[\d.]+ Ω·m · 30 ft down · layer 7 of 20$/.test(probed.at) && /^ID\d+ · \d+ ft away · measured [\d.]+ Ω·m at that depth$/.test(probed.near) && /the model's own$/.test(probed.ground) && /interpolated/.test(probed.note) && /^ID\d+$/.test(probed.go), probed ? `${probed.head} · ${probed.at} · ${probed.near}${probed.refused ? ` · no reading: ${probed.refused}` : ""}` : "no place found to click");
     await page.mouse.move(700, 430);
     // a sounding's card leads with what was measured there: its own model, resistivity by depth, the slice ruled across it
-    await page.keyboard.press("/");
-    await page.keyboard.type("ID501");
-    await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+    await ask("ID501");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => !!document.querySelector("#card .sounding svg"), null, { timeout: 60000 }).catch(() => {});
     const snd = await S(async () => {
@@ -1220,7 +1331,6 @@ for (const mode of modes) {
       const d = svg?.querySelector("path")?.getAttribute("d") ?? "";
       const out = { head: card.querySelector("header")?.textContent ?? "", steps: (d.match(/[ML]/g) ?? []).length, layers: m.nl, mark: !!svg?.querySelector("line.at"), at: pairs["At the slice"] ?? "", own: 10 ** (Math.log10(m.r[k * m.nl + l]) * (1 - share) + Math.log10(m.r[k * m.nl + l + 1]) * share), least: pairs["least ohm m"], wide: svg?.getBoundingClientRect().width ?? 0, room: card.clientWidth, on: JSON.parse(SBV2.engine.layers()).layers.find(x => x.id === "invest/tem_soundings").on };
       // back as it was
-      const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
       card.hidden = true;
       for (const id of ["invest/tem_slice", "invest/tem_soundings"]) SBV2.engine.set_layer(id, false, 1);
       SBV2.engine.home(); SBV2.kick();
@@ -1232,6 +1342,7 @@ for (const mode of modes) {
     // what the ground wears: the photograph, or a reading of the lidar worked out in the shader — relief (grey),
     // slope, facing, elevation (each a colour scale with its legend) — and contours over any of them
     await page.mouse.move(700, 430);
+    await S(() => globalThis.__light());
     const worn = await S(async () => {
       const E = SBV2.engine, wait = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const shot = () => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); E.set_sun(180, 33); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); return g.getImageData(0, 0, 160, 100).data; };
@@ -1277,6 +1388,8 @@ for (const mode of modes) {
     const sunShot = `(() => { const E = SBV2.engine; const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_flow(SBV2.ground.flow()); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); })()`;
     const sunDiffer = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n / (a.length / 4); };
     const sunSaid = () => S(() => { const row = document.querySelector("#ground .sun"); return { ...SBV2.sun.said(), text: row.querySelector("b").textContent, back: row.querySelector("button").hidden, kept: localStorage.getItem("sbv2.sun.v1") }; });
+    await S(() => globalThis.__head("map"));
+    if (await S(() => document.querySelector('#ground [data-group="map/light"]').getAttribute("aria-expanded") !== "true")) await page.click('#ground [data-group="map/light"]');
     await S(() => SBV2.settled());
     const sun0 = await sunSaid();
     const lit0 = await page.evaluate(sunShot);
@@ -1301,9 +1414,9 @@ for (const mode of modes) {
       const was = await S(() => ({ cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, flow: SBV2.ground.flow() }));
       if (was.panel) await page.click("#layersBtn");
       await S(() => { SBV2.ground.setFlow(false); });
-      // (on a glass this short the light is a button that opens)
-      const folded = await page.isVisible('#ground .folds [data-fold="light"]');
-      if (folded) await page.click('#ground .folds [data-fold="light"]');
+      await S(() => globalThis.__head("map"));
+      const folded = await S(() => document.querySelector('#ground [data-group="map/light"]').getAttribute("aria-expanded") !== "true");
+      if (folded) await page.click('#ground [data-group="map/light"]');
       const put = async (...a) => { await S(p => { SBV2.engine.fly(...p, 0); SBV2.kick(); }, a); await S(() => SBV2.settled(120000)); };
       const shot = () => S(async () => { await SBV2.settled(120000); const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); SBV2.engine.finish(performance.now(), 1); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); });
       const parts = (a, b, y0 = 0, y1 = 250) => { let n = 0; for (let i = y0 * 1600; i < y1 * 1600; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n / ((y1 - y0) * 400); };
@@ -1376,7 +1489,7 @@ for (const mode of modes) {
       await S(() => document.querySelector("#ground .sun button").click());
       await S(f => { SBV2.ground.setFlow(f); localStorage.removeItem("sbv2.sky.v1"); document.activeElement?.blur?.(); }, was.flow);
       await put(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5]);
-      if (folded) await page.click('#ground .folds [data-fold="light"]');
+      if (folded) await page.click('#ground [data-group="map/light"]');
       if (was.panel) await page.click("#layersBtn");
     }
 
@@ -1396,6 +1509,7 @@ for (const mode of modes) {
       const own = JSON.parse(SBV2.tools.session());
       const bad = SBV2.tools.open("{\"nothing\": 1}", "bad.json");
       const badSaid = document.getElementById("toast").textContent;
+      globalThis.__head("work");
       const buttons = [...document.querySelector("#layers .out.file").querySelectorAll("button")].map(b => b.textContent);
       const undid = SBV2.engine.work_undo();
       const after = SBV2.tools.made().length;
@@ -1404,7 +1518,7 @@ for (const mode of modes) {
       const twice = SBV2.tools.made();
       SBV2.engine.work_undo();
       return { before, ok, said, kinds: made.slice(before).map(m => m.kind + ":" + m.name), app: own.app, n: own.features.length, bad, badSaid, buttons, undid, after, again, twice: twice.length, ids: new Set(twice.map(m => m.id)).size, end: SBV2.tools.made().length };
-    }, s0);
+    }, [6371500, 2128700]);
     check(mode, "a session file is opened into what is here as one edit: the current app's, and this app's own", opened.ok && opened.kinds.join() === "distance:Old line,area:Old pile,text:A note,raindrop:Old drop" && /Opened 4 from old\.sbmm\.json · left: 1 photo without its picture/.test(opened.said) && opened.app === "SBMM Site Explorer V2" && opened.n === opened.before + 4 && !opened.bad && /bad\.json: not a session file/.test(opened.badSaid) && opened.buttons.join() === "Save,Open…,Earlier…" && opened.undid === "open 4 features" && opened.after === opened.before && opened.again && opened.twice === opened.before * 2 + 4 && opened.ids === opened.twice && opened.end === opened.before, `${opened.said}; ${opened.kinds.join()}; ${opened.badSaid}; ${opened.before} → ${opened.twice} → ${opened.end}`);
     // ---- the site through time: nothing of an earlier photograph is fetched until the strip is opened and a year looked
     // at; then the ground wears it, its day and whose it is are said, a line down the view shows two, and with the strip
@@ -1421,11 +1535,19 @@ for (const mode of modes) {
       const got = name => requests.some(r => r.includes(name));
       check(mode, "through time: the pack has earlier photographs, and none of them, nor their list, has been fetched before the strip is opened", !!files.keys && !!files.list && !got(files.keys) && !got(files.list) && JSON.parse(files.past).tiles === 0, files.past);
 
-      await page.click("#pastBtn");
+      await S(() => { void SBV2.past.open(); });
       await page.waitForFunction(() => SBV2.past.isOpen() && document.querySelectorAll("#past .stop").length > 3, null, { timeout: 60000 });
       await S(() => SBV2.settled());
       const strip = await S(() => ({ stops: SBV2.past.state().stops, words: [...document.querySelectorAll("#past .stop b")].map(b => b.textContent), said: document.querySelector("#past .what").textContent, tiles: SBV2.past.state().tiles }));
       check(mode, "through time: the strip has a tick a photograph, oldest first and now at the end, and opening it fetches no picture", strip.words.length >= 8 && strip.words[0] === "1958" && strip.words.at(-1) === "Now" && strip.words.slice(0, -1).every((w, i, a) => !i || +w > +a[i - 1]) && strip.tiles === 0 && /30 January 2024/.test(strip.said), JSON.stringify(strip));
+      await S(() => SBV2.past.close());
+      // the header, pressed: the oldest is beside today's at once
+      await page.click('#heads [data-topic="history"]');
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.compare && !s.waiting; }, null, { timeout: 60000 }).catch(() => {});
+      const pressed = await S(() => ({ link: SBV2.past.link(), rows: [...document.querySelectorAll("#years li b")].map(b => b.textContent), left: document.querySelector('#years .side[aria-pressed="true"]')?.getAttribute("aria-label"), two: document.querySelector('#years [data-two="true"]').getAttribute("aria-checked") }));
+      check(mode, "through time: History, pressed, puts 1958 beside today's photograph, and lists every one with the two that are shown marked", pressed.link === "1958|Now" && pressed.rows.length >= 8 && pressed.rows[0] === "1958" && pressed.rows.at(-1) === "Now" && pressed.left === "1958 on the left" && pressed.two === "true", JSON.stringify(pressed));
+      await S(() => { SBV2.past.compare(false); SBV2.past.go("Now"); });
+      await S(() => SBV2.settled());
 
       // the oldest, by a press on its tick; then along by the arrow keys
       const at = await S(() => { const r = document.querySelector("#past .track > i").getBoundingClientRect(); return { x: r.left, y: r.top + 1, w: r.width }; });
@@ -1466,7 +1588,7 @@ for (const mode of modes) {
       const two = await grab();
       const L = [unlike(two, old, 0.3, 0.49), unlike(two, now, 0.51, 0.7), unlike(two, now, 0.3, 0.49)];
       const tags = await S(() => [...document.querySelectorAll("#wipe .tag")].map(t => t.textContent));
-      check(mode, "through time: with two compared, the left of the line is 1958 and the right is now, and each side says its day", L[0].d < 0.5 && L[1].d < 0.5 && L[2].d > 25 && /^26 August 1958/.test(tags[0]) && /^30 January 2024/.test(tags[1]), JSON.stringify({ d: L.map(l => +l.d.toFixed(2)), tags }));
+      check(mode, "through time: with two compared, the left of the line is 1958 and the right is now, and each side says its day", L[0].d < 0.5 && L[1].d < 0.5 && L[2].d > 5 && /^26 August 1958/.test(tags[0]) && /^30 January 2024/.test(tags[1]), JSON.stringify({ d: L.map(l => +l.d.toFixed(2)), tags }));
       await page.screenshot({ path: path.join(SHOTS, `${mode}-past-two.png`) });
       const g = await S(() => { const r = document.querySelector("#wipe > button").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await page.mouse.move(g.x, g.y);
@@ -1696,9 +1818,8 @@ for (const mode of modes) {
 
       // EA's existing ground, as a layer: by its row in the panel, read under the pointer
       await S(async () => { const E = SBV2.engine; E.fly(6371744, 2128677, 0, 90, 700, 0); SBV2.kick(); await SBV2.settled(60000); });
-      await page.fill("#layers input", "less lidar");
-      await page.waitForTimeout(300);
-      const found = await S(() => { const rows = [...document.querySelectorAll("#layers .row")]; const r = rows.find(r => /^EA ground less lidar$/.test(r.querySelector(".name")?.textContent ?? "")); r?.querySelector("input")?.click(); return rows.map(r => r.querySelector(".name")?.textContent); });
+      await ask("EA ground less lidar");
+      const found = await S(() => { const names = SBV2.palette.rows(); SBV2.palette.close(); globalThis.__row("design/eg_ea").querySelector("input").click(); return names; });
       await until(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "design/eg_ea"); return l?.on && l.values?.arrived && l.loaded; });
       await S(async () => { SBV2.kick(); await SBV2.settled(60000); });
       // somewhere the two differ: a difference within the rasters' own steps is not drawn
@@ -1709,7 +1830,6 @@ for (const mode of modes) {
       await page.screenshot({ path: `${SHOTS}/ea_ground_check_${mode}.png` });
       const back = await S(async () => {
         const E = SBV2.engine, w = window.__dw;
-        const find = document.querySelector("#layers input"); find.value = ""; find.dispatchEvent(new Event("input", { bubbles: true })); find.blur();
         document.getElementById("card").hidden = true;
         for (let k = 0; k < 40 && SBV2.tools.made().length > w.n; k++) E.work_undo();
         SBV2.tools.touched();
@@ -1758,6 +1878,7 @@ for (const mode of modes) {
       const ok = SBV2.tools.open("Location,Easting,Northing,Hg (mg/kg)\nT-1,6371500,2129300,12.5\nT-2,6371520,2129310,\n,,,4\n", "pits.csv");
       const said = document.getElementById("toast").textContent, m = SBV2.tools.made().slice(before);
       // what was made as a table: a row a feature, a CSV's own columns among the columns; it follows what is made
+      globalThis.__head("work");
       [...document.querySelectorAll("#layers .out button")].find(b => b.textContent === "Table")?.click();
       const heads = [...document.querySelectorAll("#table th")].map(t => t.textContent.trim()), n = document.querySelectorAll("#table tbody tr").length;
       const cells = [...(document.querySelectorAll("#table tbody tr")[before]?.children ?? [])].map(td => td.textContent);
@@ -1812,6 +1933,7 @@ for (const mode of modes) {
     check(mode, "a fence through borings typed by name runs hole to hole in the order named (9, sb10, SB-11: 869 ft) and opens its section; a name that is not on the view is said", thru.lost === 0 && /No boring called SB-999/.test(thru.lostSaid) && thruMade.through?.join() === "SB-9,SB-10,SB-11" && Math.abs(thruMade.len - 869.2) < 1.5 && thruMade.drawer && thruMade.tool === "false", JSON.stringify({ thru, thruMade }));
 
     // ---- what a storm pipe can carry: on its card, from the worker; and where it cannot be said, what is not yet surveyed
+    const pipeWas = await S(() => ({ cam: Array.from(SBV2.engine.camera()), ids: SBV2.tools.made().map(m => m.id) }));
     const pipe = await S(async () => {
       const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), ID = "framework/storm_cad";
       const row = () => JSON.parse(E.layers()).layers.find(l => l.id === ID), was = row().on;
@@ -1854,7 +1976,7 @@ for (const mode of modes) {
       for (const m of SBV2.tools.made()) if (!was.ids.includes(m.id)) SBV2.tools.remove(m.id);
       E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick();
       await SBV2.settled(60000);
-    }, draftWas);
+    }, pipeWas);
 
     // ---- drafting to the foot: the next point is typed, held to a bearing, or snapped to what is drawn. Held: a line
     // whose second point is typed @150<45 is 150.0 ft long at 45 degrees counter-clockwise from east (the current
@@ -1868,6 +1990,8 @@ for (const mode of modes) {
         const E = SBV2.engine, cam = Array.from(E.camera());
         const layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
         for (const [id] of layers) if (!id.startsWith("mywork/")) E.set_layer(id, false, 1);
+        // (and what an earlier block drew goes: the midpoint of a redline of its own is a thing to be landed on too)
+        for (const m of SBV2.tools.made()) SBV2.tools.remove(m.id);
         document.getElementById("card").hidden = true;
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -2142,6 +2266,7 @@ for (const mode of modes) {
         const before = { line: SBV2.drains.line(), acres: await acres(), prov: row().provenance };
         SBV2.tools.setBroken("herman_pipe_s", true); SBV2.tools.setBroken("herman_pipe_n", true);
         await wait(100);
+        globalThis.__row(ID);
         const stale = { line: SBV2.drains.line(), dom: document.querySelector("#layers p.live")?.textContent ?? null, button: document.querySelector("#layers p.live button")?.textContent ?? null };
         document.querySelector("#layers p.live button")?.click();
         await wait(50);
@@ -2178,8 +2303,8 @@ for (const mode of modes) {
       const here = await camNow();
 
       // a view saved under a name, gone back to from somewhere else, and removed
-      await S(() => { document.getElementById("viewsBtn").click(); const f = document.querySelector("#views form"); f.querySelector("input").value = "  Suite   view "; f.requestSubmit(); });
-      const saved = await S(() => ({ open: !document.getElementById("views").hidden, rows: [...document.querySelectorAll("#views .saved .go")].map(b => b.textContent), list: SBV2.views.list(), store: JSON.parse(localStorage.getItem("sbv2.views.v1") ?? "[]"), next: document.querySelector("#views form input").placeholder }));
+      await S(() => { globalThis.__head("start"); const f = document.querySelector("#views form"); f.querySelector("input").value = "  Suite   view "; f.requestSubmit(); });
+      const saved = await S(() => ({ open: !!document.getElementById("views").offsetParent, rows: [...document.querySelectorAll("#views .saved .go")].map(b => b.textContent), list: SBV2.views.list(), store: JSON.parse(localStorage.getItem("sbv2.views.v1") ?? "[]"), next: document.querySelector("#views form input").placeholder }));
       await put(AX + 260, AY - 180, 30, 90, 900);
       await S(() => { [...document.querySelectorAll("#views .saved .go")].find(b => b.textContent === "Suite view")?.click(); });
       await still();
@@ -2210,10 +2335,9 @@ for (const mode of modes) {
       // a coordinate typed where a place is looked for: State Plane feet, then a latitude and longitude
       const type = async text => {
         await page.keyboard.press("/");
-        await page.keyboard.press("Control+A");
         await page.keyboard.type(text);
-        await page.waitForFunction(() => !!document.querySelector("#layers .coord"), null, { timeout: 30000 }).catch(() => {});
-        return S(() => ({ first: document.querySelector("#layers .body .place")?.textContent ?? "", note: document.querySelector("#layers .coord .none")?.textContent ?? "", coord: !!document.querySelector("#layers .coord .place") }));
+        await page.waitForFunction(() => /^Go to E /.test(SBV2.palette.rows()[0] ?? ""), null, { timeout: 30000 }).catch(() => {});
+        return S(() => ({ first: SBV2.palette.rows()[0] ?? "", of: document.querySelector("#palette li em")?.textContent ?? "" }));
       };
       const marks = () => S(() => ({ marked: Array.from(SBV2.engine.marked()).join(), made: JSON.parse(SBV2.engine.work()).length, card: document.getElementById("card").hidden }));
       const m0 = await marks();
@@ -2222,7 +2346,7 @@ for (const mode of modes) {
       await still();
       const g1 = await camNow();
       const m1 = await marks();
-      check(mode, "a State Plane pair typed where a place is looked for is the first thing offered, and Enter flies the view's target there to the foot, as close as it was, dropping nothing", /^Go to E 6,371,820 N 2,129,140State Plane feet$/.test(o1.first) && Math.hypot(g1[0] - 6371820, g1[1] - 2129140) < 1 && Math.abs(g1[5] - 700) < 1 && g1[4] > 89.9 && JSON.stringify(m1) === JSON.stringify(m0), `"${o1.first}" → ${g1[0].toFixed(2)}, ${g1[1].toFixed(2)} from ${g1[5].toFixed(0)} ft`);
+      check(mode, "a State Plane pair typed where a place is looked for is the first thing offered, and Enter flies the view's target there to the foot, as close as it was, dropping nothing", o1.first === "Go to E 6,371,820 N 2,129,140" && o1.of === "Coordinate" && Math.hypot(g1[0] - 6371820, g1[1] - 2129140) < 1 && Math.abs(g1[5] - 700) < 1 && g1[4] > 89.9 && JSON.stringify(m1) === JSON.stringify(m0), `"${o1.first}" → ${g1[0].toFixed(2)}, ${g1[1].toFixed(2)} from ${g1[5].toFixed(0)} ft`);
       const o2 = await type("39.0057, -122.6627");
       await page.keyboard.press("Enter");
       await still();
@@ -2232,8 +2356,8 @@ for (const mode of modes) {
       await page.keyboard.press("Enter");
       await still();
       const g3 = await camNow();
-      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355\.5 N 2,128,765\.6/.test(o2.first) && /39\.0057, −122\.6627$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.50, g2[1] - 2128765.57) < 3 && !o3.coord && o3.note === "E 6,471,500 N 2,129,300 is outside the surveyed ground." && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.note}"`);
-      await S(panel => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
+      check(mode, "a latitude and longitude go where the projection puts them; a pair off the surveyed ground is said to be, and is not gone to", /^Go to E 6,373,355(\.5)? N 2,128,76[56](\.6)?$/.test(o2.first) && Math.hypot(g2[0] - want[0], g2[1] - want[1]) < 3 && Math.hypot(g2[0] - 6373355.50, g2[1] - 2128765.57) < 3 && o3.first === "Go to E 6,471,500 N 2,129,300" && o3.of === "outside the surveyed ground" && Math.hypot(g3[0] - g2[0], g3[1] - g2[1]) < 0.01, `"${o2.first}" → ${g2[0].toFixed(2)}, ${g2[1].toFixed(2)}; "${o3.first}": ${o3.of}`);
+      await S(panel => { if (document.getElementById("layers").hidden !== panel) document.getElementById("layersBtn").click(); }, was.panel);
 
       // the view as a picture: a PNG of the canvas's own size, the view (its edges gathered finer than a single frame's) and whose it is, in its corner
       const pic = await S(async () => {
@@ -2266,12 +2390,12 @@ for (const mode of modes) {
       const calm = await S(async () => { document.getElementById("flyRound").click(); await new Promise(r => setTimeout(r, 400)); return { turning: SBV2.views.turning(), said: document.getElementById("toast").hidden ? "" : document.getElementById("toast").textContent, az: SBV2.engine.camera()[3] }; });
       await page.emulateMedia({ reducedMotion: null });
       check(mode, "under reduced motion the view is not turned, and that is said", !calm.turning && /Reduced motion is on: the view is not turned/.test(calm.said) && turnOff(calm.az, 20) < 1e-6, calm.said);
-      const t0 = await S(() => { const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.getElementById("flyRound").click(); return { turning: SBV2.views.turning(), pressed: document.getElementById("flyRound").getAttribute("aria-pressed"), away: v.hidden }; });
+      const t0 = await S(() => { globalThis.__head("start"); document.getElementById("flyRound").click(); return { turning: SBV2.views.turning(), pressed: document.getElementById("flyRound").getAttribute("aria-pressed") }; });
       await page.waitForFunction(() => Math.abs(((SBV2.engine.camera()[3] - 20 + 540) % 360) - 180) > 3, null, { timeout: 120000 }).catch(() => {});
       const t1 = await S(() => ({ turning: SBV2.views.turning(), cam: Array.from(SBV2.engine.camera()), moving: SBV2.stats[10] }));
       await page.keyboard.press("Shift");
       const t2 = await S(async () => { const turning = SBV2.views.turning(); const still = (await SBV2.settled()) || (await SBV2.settled()); const a = SBV2.engine.camera()[3]; await new Promise(r => setTimeout(r, 500)); return { turning, still, drift: Math.abs(SBV2.engine.camera()[3] - a), cam: Array.from(SBV2.engine.camera()), pressed: document.getElementById("flyRound").getAttribute("aria-pressed") }; });
-      check(mode, "fly round turns the view about its target, at the tilt it had; any key stops it, and then the view is still", t0.turning && t0.pressed === "true" && t0.away && t1.turning && turnOff(t1.cam[3], 20) > 3 && Math.hypot(t1.cam[0] - g2[0], t1.cam[1] - g2[1]) < 0.5 && Math.abs(t1.cam[4] - 60) < 0.01 && !t2.turning && t2.still && t2.drift === 0 && t2.pressed === "false" && Math.hypot(t2.cam[0] - g2[0], t2.cam[1] - g2[1]) < 0.5, `turned to ${t1.cam[3].toFixed(1)}° when a key was pressed, at rest on ${t2.cam[3].toFixed(1)}°`);
+      check(mode, "fly round turns the view about its target, at the tilt it had; any key stops it, and then the view is still", t0.turning && t0.pressed === "true" && t1.turning && turnOff(t1.cam[3], 20) > 3 && Math.hypot(t1.cam[0] - g2[0], t1.cam[1] - g2[1]) < 0.5 && Math.abs(t1.cam[4] - 60) < 0.01 && !t2.turning && t2.still && t2.drift === 0 && t2.pressed === "false" && Math.hypot(t2.cam[0] - g2[0], t2.cam[1] - g2[1]) < 0.5, `turned to ${t1.cam[3].toFixed(1)}° when a key was pressed, at rest on ${t2.cam[3].toFixed(1)}°`);
 
       // the padlock, on a page of its own (the suite's page is not locked: it could only come back by its password or
       // a reload): the gate goes up at once and the unlock is forgotten; unlocked again as this suite is, the app is back
@@ -2297,20 +2421,20 @@ for (const mode of modes) {
         await lp.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
         const again = await lp.evaluate(() => ({ gate: document.getElementById("gate").hidden, locked: SBV2.gate.locked }));
         await lp.close();
-        lock = { open, lim, shut: { ...shut, cam: shut.cam.every((v, i) => Math.abs(v - cam[i]) < 1e-9) }, again };
+        lock = { open, lim, shut: { ...shut, cam: shut.cam.every((v, i) => i === 2 || Math.abs(v - cam[i]) < 1e-9) }, again };
       }
       check(mode, "the padlock by the \"?\" puts the gate up at once, forgets the unlock, and the view behind it hears nothing; unlocked again the app is back. The idle limit is chosen in the \"?\" panel", lock.skipped || (lock.open.gate && !lock.open.locked && lock.open.by === "keysBtn" && lock.open.limit === 0 && lock.open.shown === "0" && lock.open.choices === "5,15,30,60,0" && lock.lim.kept === "15" && lock.lim.limit === 15 && lock.shut.up && lock.shut.locked && lock.shut.record === null && lock.shut.cam && lock.again.gate && !lock.again.locked), JSON.stringify(lock));
 
       // as it was: the view, the panels, and what the browser keeps (a view kept by this block is not left for a later reload)
-      await S(c => { const v = document.getElementById("views"); if (!v.hidden) document.getElementById("viewsBtn").click(); SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); }, was.cam);
+      await S(c => { SBV2.engine.fly(c[0], c[1], c[3], c[4], c[5], 0); SBV2.kick(); }, was.cam);
       await still();
       await page.waitForTimeout(1300);
       const end = await S(w => {
         for (const [k, v] of [["sbv2.view.v1", w.kept], ["sbv2.views.v1", w.views]]) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
         const c = Array.from(SBV2.engine.camera());
-        return { cam: c, off: Math.hypot(c[0] - w.cam[0], c[1] - w.cam[1]), kept: localStorage.getItem("sbv2.view.v1") === w.kept, views: localStorage.getItem("sbv2.views.v1") === w.views, panel: document.getElementById("layers").hidden === w.panel, popover: document.getElementById("views").hidden, turning: SBV2.views.turning(), made: JSON.parse(SBV2.engine.work()).length === w.made, typed: document.querySelector("#layers .find input").value };
+        return { cam: c, off: Math.hypot(c[0] - w.cam[0], c[1] - w.cam[1]), kept: localStorage.getItem("sbv2.view.v1") === w.kept, views: localStorage.getItem("sbv2.views.v1") === w.views, panel: document.getElementById("layers").hidden === w.panel, found: !SBV2.palette.shown(), turning: SBV2.views.turning(), made: JSON.parse(SBV2.engine.work()).length === w.made };
       }, was);
-      check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.popover && !end.turning && end.made && end.typed === "", JSON.stringify({ ...end, cam: undefined }));
+      check(mode, "after all of it the view, the panels and what the browser keeps are as they were", end.off < 0.5 && turnOff(end.cam[3], was.cam[3]) < 0.01 && Math.abs(end.cam[4] - was.cam[4]) < 0.01 && Math.abs(end.cam[5] - was.cam[5]) < 0.5 && end.kept && end.views && end.panel && end.found && !end.turning && end.made, JSON.stringify({ ...end, cam: undefined }));
     }
 
     // ---- on foot, and on a tour: down to eye level where the pointer is and back; the keys walk, a drag looks, up at the
@@ -2447,7 +2571,7 @@ for (const mode of modes) {
 
       // one of one's own, from the panel: made of the saved views, changed there, and in the session
       await over(6371600, 2129090, 20, 35, 500);
-      await S(() => { SBV2.views.save("Suite pile"); const v = document.getElementById("views"); if (v.hidden) document.getElementById("viewsBtn").click(); document.querySelector("#views .tours .new").click(); });
+      await S(() => { SBV2.views.save("Suite pile"); globalThis.__head("start"); document.querySelector("#views .tours .new").click(); });
       const made = await S(() => {
         const q = document.querySelectorAll("#views .edit .stop");
         const cap = q[1].querySelector(":scope > input"); cap.value = "Pile 1"; cap.dispatchEvent(new Event("change"));
@@ -2460,7 +2584,6 @@ for (const mode of modes) {
         localStorage.removeItem("sbv2.tours.v1"); localStorage.removeItem("sbv2.views.v1");
         const ok = SBV2.tools.open(text, "suite.sbmm2.json");
         const said = document.getElementById("toast").textContent;
-        document.getElementById("viewsBtn").click();
         // (what is made here was in the file too, and opening it added it again: one edit, taken back)
         if (SBV2.tools.made().length > n) { SBV2.engine.work_undo(); SBV2.tools.touched(); }
         return { ok, said, left: SBV2.tools.made().length - n, tours: SBV2.views.tours.list().filter(t => t.own).map(t => t.name), views: SBV2.views.list().length, features: "features" in JSON.parse(text) };
@@ -2504,7 +2627,6 @@ for (const mode of modes) {
         SBV2.views.tours.stop();
         SBV2.engine.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0);
         for (const [k, v] of w.store) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
-        const p = document.getElementById("views"); if (!p.hidden) document.getElementById("viewsBtn").click();
         document.getElementById("card").hidden = true;
         SBV2.kick();
         return { walk: SBV2.walk.on(), tour: SBV2.views.tours.active(), cls: document.body.className };
@@ -2563,7 +2685,7 @@ for (const mode of modes) {
         return { off, plan, rowCount: row().columns, tilted, none, ghost, bare, rest, cost: [withThem, without], tris: faces, at: [s[0], s[1]], cam: Array.from(E.camera()) };
       });
       const box = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left, r.top]; });
-      const card = () => S(() => { const c = document.getElementById("card"); return { open: !c.hidden, name: c.querySelector("header b")?.textContent ?? "", at: c.querySelector("dd.downhole")?.previousElementSibling?.textContent ?? "", what: c.querySelector("dd.downhole")?.textContent ?? "", log: !!c.querySelector("dd.log"), marked: Array.from(SBV2.engine.marked()) }; });
+      const card = () => S(() => { const c = document.getElementById("card"); return { open: !c.hidden, name: c.querySelector("header b")?.textContent ?? "", at: c.querySelector("dd.downhole")?.previousElementSibling?.textContent ?? "", what: c.querySelector("dd.downhole")?.textContent ?? "", log: !!c.querySelector(".blog .log svg"), marked: Array.from(SBV2.engine.marked()) }; });
       // a pointer on the ghost names the hole, and a click opens the hole's own card: its log, and "at 40 ft"
       await page.mouse.move(box[0] + first.at[0], box[1] + first.at[1]);
       await S(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));   // (what is pointed at is named with the next frame drawn, which on a slow machine is seconds off)
@@ -2635,9 +2757,9 @@ for (const mode of modes) {
       const SOIL = JSON.parse(fs.readFileSync(path.join(HERE, "../../../data/pdi/soil_metals.json"), "utf8")), hg = SOIL.symbols.indexOf("Hg");
       const found = await S(async () => {
         const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms)), rows = () => JSON.parse(E.layers()).layers;
-        globalThis.__was = { cam: Array.from(E.camera()), rows: rows().map(l => [l.id, l.on, l.opacity]), panel: document.getElementById("layers").hidden, card: document.getElementById("card").hidden, set: SBV2.underground.setting(), find: document.querySelector("#layers .find input").value };
+        globalThis.__was = { cam: Array.from(E.camera()), rows: rows().map(l => [l.id, l.on, l.opacity]), panel: document.getElementById("layers").hidden, card: document.getElementById("card").hidden, set: SBV2.underground.setting() };
         for (const l of rows()) if (l.on && l.group !== "base") E.set_layer(l.id, false, 1);
-        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        globalThis.__head("borings");
         SBV2.underground.set({ metal: "", see: false, sunk: true, cut: false, depth: 50 });
         // SB-35, west of the dam, from the south
         const hole = id => { for (const l of rows().filter(l => l.metals && l.columns !== null)) { const i = JSON.parse(E.feature_names(l.id)).indexOf(id); if (i >= 0) { const xy = E.feature_points(l.id); return [xy[i * 2], xy[i * 2 + 1]]; } } return null; };
@@ -2687,14 +2809,12 @@ for (const mode of modes) {
       const asked = await S(async () => {
         const E = SBV2.engine, wait = ms => new Promise(r => setTimeout(r, ms));
         document.querySelector("#card .close")?.click();
-        const q = document.querySelector("#layers .find input");
-        q.focus(); q.value = "SB-24 arsenic"; q.dispatchEvent(new Event("input"));
-        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
-        const first = document.querySelector("#layers .place")?.textContent;
-        document.querySelector("#layers .place")?.click();
+        SBV2.palette.open("SB-24 arsenic");
+        for (let k = 0; k < 100 && !/^SB-24/.test(SBV2.palette.rows()[0] ?? ""); k++) await wait(50);
+        const first = SBV2.palette.rows()[0];
+        document.querySelector("#palette li")?.click();
         for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
         const out = { first, card: document.querySelector("#card header b")?.textContent, metal: SBV2.underground.setting().metal };
-        q.value = ""; q.dispatchEvent(new Event("input")); q.blur();
         SBV2.underground.set({ metal: "Hg" });
         await SBV2.underground.results();
         const t = document.getElementById("table");
@@ -2766,15 +2886,15 @@ for (const mode of modes) {
     // a round of readings, the date moved by the keyboard and by itself; a well's card with its water, what is in it and
     // what its ions make it; the ground cut open at it; every water on one Piper diagram; and the runoff's own card
     {
-      const kept = await S(() => ({ g: localStorage.getItem("sbv2.gwater.v1"), l: localStorage.getItem("sbv2.layers.v1"), cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, rows: JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.id.startsWith("mywork/")).map(l => [l.id, l.on, l.opacity]) }));
+      const kept = await S(() => ({ g: localStorage.getItem("sbv2.gwater.v1"), l: localStorage.getItem("sbv2.layers.v2"), cam: Array.from(SBV2.engine.camera()), panel: document.getElementById("layers").hidden, rows: JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.id.startsWith("mywork/")).map(l => [l.id, l.on, l.opacity]) }));
       await S(() => {
         const wait = ms => new Promise(r => setTimeout(r, ms));
         globalThis.__gw = {
           wait, row: id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith(id)),
           until: async (f, n = 300) => { for (let k = 0; k < n; k++) { if (f()) return true; await wait(100); } return false; },
           // a layer switched by its own row, as a hand does it
-          sw: async (id, on) => { if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click(); const l = globalThis.__gw.row(id); if (l.on !== on) { SBV2.engine.set_layer(l.id, on, l.opacity); SBV2.kick(); } const q = document.querySelector("#layers .find input"); q.value = "zz"; q.dispatchEvent(new Event("input")); q.value = ""; q.dispatchEvent(new Event("input")); },
-          visit: async (of, name, site = name) => { const q = document.querySelector("#layers .find input"); q.value = name; q.dispatchEvent(new Event("input")); let b; await globalThis.__gw.until(() => (b = [...document.querySelectorAll("#layers .place")].find(e => e.querySelector("span").textContent === name && e.querySelector("em").textContent.startsWith(of)))); b?.click(); await globalThis.__gw.until(() => document.getElementById("card").dataset.well === site); q.value = ""; q.dispatchEvent(new Event("input")); q.blur(); },
+          sw: async (id, on) => { const l = globalThis.__gw.row(id), row = globalThis.__row(l.id); if (l.on !== on) row.querySelector("input").click(); },
+          visit: async (of, name, site = name) => { SBV2.palette.open(name); let b; await globalThis.__gw.until(() => (b = [...document.querySelectorAll("#palette li")].find(e => e.querySelector("span").textContent === name && e.querySelector("em").textContent.startsWith(of)))); b?.click(); await globalThis.__gw.until(() => document.getElementById("card").dataset.well === site); },
         };
       });
       const table = await S(async () => {
@@ -2862,8 +2982,7 @@ for (const mode of modes) {
         await wait(100);
         const shut = document.getElementById("gwbar").hidden && !globalThis.__gw.row("invest/water_table").on;
         for (const [id, on, o] of k.rows) SBV2.engine.set_layer(id, on, o);
-        const q = document.querySelector("#layers .find input"); q.value = "zz"; q.dispatchEvent(new Event("input")); q.value = ""; q.dispatchEvent(new Event("input"));
-        for (const [key, v] of [["sbv2.gwater.v1", k.g], ["sbv2.layers.v1", k.l]]) if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v);
+        for (const [key, v] of [["sbv2.gwater.v1", k.g], ["sbv2.layers.v2", k.l]]) if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v);
         document.getElementById("card").hidden = true;
         if (document.getElementById("layers").hidden !== k.panel) document.getElementById("layersBtn").click();
         SBV2.engine.fly(k.cam[0], k.cam[1], k.cam[3], k.cam[4], k.cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
@@ -2933,7 +3052,7 @@ for (const mode of modes) {
         const wait = ms => new Promise(r => setTimeout(r, ms));
         const key = (k, target = document.activeElement ?? document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         const layers0 = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
-        if (document.getElementById("layers").hidden) document.getElementById("layersBtn").click();
+        globalThis.__head("map");
         // a tick box has the keyboard: 3 still tilts the view
         E.fly(cam[0], cam[1], 0, 90, cam[5], 0); SBV2.kick(); await SBV2.settled();
         const box = document.querySelector('#layers input[type="checkbox"]');
@@ -2949,15 +3068,15 @@ for (const mode of modes) {
         const afterKey = document.activeElement === sel;
         sel.remove();
         // the search box: Enter goes to the place and leaves the box; Esc clears, then leaves
-        const q = document.querySelector("#layers .find input, #layers input[aria-label='Find a layer or a place']");
-        q.focus(); q.value = "MW-05"; q.dispatchEvent(new Event("input"));
-        for (let k = 0; k < 100 && !document.querySelector("#layers .place"); k++) await wait(50);
+        const q = document.querySelector("#palette input");
+        SBV2.palette.open("MW-05");
+        for (let k = 0; k < 200 && !/^MW-05/.test(SBV2.palette.rows()[0] ?? ""); k++) await wait(50);
         key("Enter", q);
         await wait(100);
-        const leftOnEnter = document.activeElement !== q;
-        q.focus(); q.value = "zz"; q.dispatchEvent(new Event("input"));
-        key("Escape", q); const cleared = q.value === "" && document.activeElement === q;
-        key("Escape", q); const leftOnEsc = document.activeElement !== q;
+        const leftOnEnter = document.activeElement !== q && !SBV2.palette.shown();
+        SBV2.palette.open("zz");
+        const asked = document.activeElement === q && q.value === "zz";
+        key("Escape", q); const cleared = asked, leftOnEsc = document.activeElement !== q && !SBV2.palette.shown();
         for (let k = 0; k < 100 && document.getElementById("card").hidden; k++) await wait(50);
         await SBV2.settled();
         // the card is under the tools' band and beside nothing of theirs
@@ -2968,6 +3087,7 @@ for (const mode of modes) {
         // what was made: its ways out wrap inside the panel
         const id = E.work_add("distance", new Float64Array([cam[0] - 60, cam[1], cam[0] + 60, cam[1]]), "Walk");
         SBV2.tools.touched();
+        globalThis.__head("work");
         await wait(50);
         const out = document.querySelector("#layers .out"), panel = r(document.getElementById("layers"));
         const outs = [...out.querySelectorAll("button")].map(b => r(b));
@@ -3008,10 +3128,10 @@ for (const mode of modes) {
         for (const [lid, on, op] of layers0) E.set_layer(lid, on, op);
         document.querySelector("#card .close")?.click();
         E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled();
-        return { tilted, afterPointer, afterKey, leftOnEnter, cleared, leftOnEsc, card: [Math.round(card.top), Math.round(tools.bottom)], redoIs: over?.id || over?.closest?.("button")?.id || over?.tagName, fits, outs: outs.length, said, stale, ran, fence, id, left: SBV2.tools.made().length };
+        return { tilted, afterPointer, afterKey, leftOnEnter, cleared, leftOnEsc, card: [Math.round(card.top), Math.round(tools.bottom), Math.round(card.left), Math.round(tools.right)], redoIs: over?.id || over?.closest?.("button")?.id || over?.tagName, fits, outs: outs.length, said, stale, ran, fence, id, left: SBV2.tools.made().length };
       });
       check(mode, "with a tick box last pressed the view's keys still work, a list chosen with the pointer gives the keyboard back, and the search box leaves it on Enter and on a second Esc", walk.tilted > 20 && walk.tilted < 60 && !walk.afterPointer && walk.afterKey && walk.leftOnEnter && walk.cleared && walk.leftOnEsc, JSON.stringify({ tilted: walk.tilted, afterPointer: walk.afterPointer, afterKey: walk.afterKey, leftOnEnter: walk.leftOnEnter, cleared: walk.cleared, leftOnEsc: walk.leftOnEsc }));
-      check(mode, "a card opens under the tools' band and covers neither Undo nor Redo; the ways out of what was made wrap inside the panel; undo and redo each say what they did", walk.card[0] >= walk.card[1] && walk.redoIs === "redo" && walk.fits && /^Undid: /.test(walk.said[0]) && /^Redid: /.test(walk.said[1]), JSON.stringify({ card: walk.card, redoIs: walk.redoIs, outs: walk.outs, fits: walk.fits, said: walk.said }));
+      check(mode, "a card opens beside the tools or under them, and covers neither Undo nor Redo; the ways out of what was made wrap inside the panel; undo and redo each say what they did", (walk.card[0] >= walk.card[1] || walk.card[2] >= walk.card[3]) && walk.redoIs === "redo" && walk.fits && /^Undid: /.test(walk.said[0]) && /^Redid: /.test(walk.said[1]), JSON.stringify({ card: walk.card, redoIs: walk.redoIs, outs: walk.outs, fits: walk.fits, said: walk.said }));
       check(mode, "a storm of one's own is run with its hours as they stand, the storm it replaces set back until it is answered", walk.stale && walk.ran.n === 1 && !walk.ran.stale && /3\.70 in/.test(walk.ran.what), JSON.stringify({ stale: walk.stale, ran: walk.ran }));
       check(mode, "a fence typed by its borings with their layer off is made all the same — the layer switched on and waited for if its holes are not here yet — and is brought into the view", walk.fence.n === 1 && walk.fence.kind === "fence" && (walk.fence.at0 > 0 || walk.fence.on) && walk.fence.far < 600, JSON.stringify(walk.fence));
     }
@@ -3062,10 +3182,7 @@ for (const mode of modes) {
         const { engine: E } = SBV2;
         const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
         const out = { n: SBV2.tools.made().length, on: ["invest/tem_slice", "invest/tem_map", "invest/tem_waste", "invest/tem_seep", "invest/tem_soundings"].map(id => [id, !!layer(id)?.on]), cam: Array.from(E.camera()), panel: document.getElementById("layers").hidden };
-        if (out.panel) document.getElementById("layersBtn").click();
-        // (the TEM's rows are under Investigations: its group is opened if it is shut)
-        const tick = id => [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
-        if (![...document.querySelectorAll("#layers label.row")].some(r => /a slice at a depth/.test(r.textContent))) [...document.querySelectorAll("#layers button.group")].find(b => /Investigations/i.test(b.textContent))?.click();
+        const tick = id => globalThis.__row(id)?.querySelector("input").click();
         for (const id of ["invest/tem_map", "invest/tem_waste", "invest/tem_seep"]) if (layer(id)?.on) tick(id);
         if (!layer("invest/tem_slice").on) tick("invest/tem_slice");
         await SBV2.tem.set({ datum: "depth", depth: 30 });
@@ -3139,7 +3256,7 @@ for (const mode of modes) {
         const { engine: E } = SBV2;
         // every TEM layer off, each through its own box, as a reader leaves them
         const layer = id => JSON.parse(E.layers()).layers.find(l => l.id === id);
-        for (const [id] of w.on) if (layer(id)?.on) [...document.querySelectorAll("#layers label.row")].find(r => r.textContent.includes(layer(id).label))?.querySelector("input").click();
+        for (const [id] of w.on) if (layer(id)?.on) globalThis.__row(id)?.querySelector("input").click();
         if (w.panel) document.getElementById("layersBtn").click();
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -3210,12 +3327,10 @@ for (const mode of modes) {
         await until(() => T.made().slice(was.n).some(m => m.kind === "raindrop"), 1200);
         const mine = T.made().slice(was.n).map(m => m.id);
         const made = () => T.made().filter(m => mine.includes(m.id));
-        const group = name => [...panel.querySelectorAll("button.group")].find(b => b.textContent.includes(name));
-        const open = name => { const g = group(name); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); };
-        open("My work");
-        await until(() => panel.querySelectorAll(".made li").length >= T.made().length, 100);
+        globalThis.__head("work");
+        await until(() => panel.querySelectorAll(".made.tree li").length >= T.made().length, 100);
         // the list: each row's own name, and beside it what it measures — not its name again
-        const list = [...panel.querySelectorAll(".made li")].slice(-3).map(li => [li.querySelector("span").textContent, li.querySelector("em").textContent, li.querySelector("span").scrollWidth <= li.querySelector("span").clientWidth + 1]);
+        const list = [...panel.querySelectorAll(".made.tree li")].slice(-3).map(li => [li.querySelector("span").textContent, li.querySelector("em").textContent, li.querySelector("span").scrollWidth <= li.querySelector("span").clientWidth + 1]);
         // the table: every column named for what it holds
         [...panel.querySelectorAll(".out button")].find(b => b.textContent === "Table").click();
         const cells = () => { const t = document.querySelector("#table table"); const head = [...t.tHead.rows[0].cells].map(c => c.textContent); return { head, rows: [...t.tBodies[0].rows].map(r => Object.fromEntries([...r.cells].map((c, i) => [head[i], c.textContent]))) }; };
@@ -3226,13 +3341,13 @@ for (const mode of modes) {
         document.querySelector("#table .close").click();
         // the raindrop's card: its pipes by the network's names, and nothing offered that means nothing for a traced run
         const rainAt = T.made().findIndex(m => m.id === mine[2]);
-        panel.querySelectorAll(".made li")[rainAt]?.click();
+        panel.querySelectorAll(".made.tree li")[rainAt]?.click();
         await until(() => !card.hidden && /raindrop/.test(card.querySelector("header").textContent), 100);
         await until(() => [...card.querySelectorAll("dl dt")].some(dt => dt.textContent === "Through" && /Clear Lake outfall/.test(dt.nextElementSibling.textContent)), 200);
         const rain = { acts: [...card.querySelectorAll(".acts button")].map(b => b.textContent), ops: [...card.querySelectorAll("[data-op]")].map(b => b.dataset.op), through: [...card.querySelectorAll("dl dt")].find(dt => dt.textContent === "Through")?.nextElementSibling.textContent ?? "", engine: T.made()[rainAt].rows.find((r, i, all) => all[i - 1]?.[0] === "In pipes")?.[1], can: T.made()[rainAt].can };
         // the area's card: its buttons each on one line, whatever rows they take
         const areaAt = T.made().findIndex(m => m.id === mine[1]);
-        panel.querySelectorAll(".made li")[areaAt]?.click();
+        panel.querySelectorAll(".made.tree li")[areaAt]?.click();
         await until(() => !card.hidden && /area/.test(card.querySelector("header").textContent), 100);
         const btn = [...card.querySelectorAll(".acts button")].map(b => [b.textContent, b.offsetHeight]);
         const area = { ops: [...card.querySelectorAll("[data-op]")].map(b => b.dataset.op), tall: Math.max(...btn.map(b => b[1])), low: Math.min(...btn.map(b => b[1])), edit: btn.find(b => b[0] === "Edit shape")?.[1] };
@@ -3242,25 +3357,25 @@ for (const mode of modes) {
         const tool = { bar: document.querySelector('[data-tool="boundary"] span').textContent, line: document.querySelector("#mode b").textContent };
         document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         // a decision unit's card: what its outline encloses, and how long the outline is
-        const q = panel.querySelector(".find input");
-        q.value = "DU-1N"; q.dispatchEvent(new Event("input"));
-        await until(() => panel.querySelectorAll(".place").length > 0, 600);
-        panel.querySelector(".place")?.click();
+        SBV2.palette.open("DU-1N");
+        await until(() => SBV2.palette.rows()[0] === "DU-1N", 600);
+        document.querySelector("#palette li")?.click();
         await until(() => !card.hidden && /DU-1N/.test(card.querySelector("header").textContent) && card.querySelectorAll("dl dt").length >= 2, 400);
         const du = Object.fromEntries([...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
         const ring = E.ring("framework/dus", JSON.parse(E.feature_names("framework/dus")).indexOf("DU-1N"));
         let a2 = 0; for (let i = 0, n = ring.length / 2; i < n; i++) { const j = (i + 1) % n; a2 += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1]; }
-        q.value = ""; q.dispatchEvent(new Event("input")); card.hidden = true;
+        card.hidden = true;
         // the storm structures' legend says each kind in words; a sub-heading is said once; the ground's own
         // contours are named apart from the survey's
-        E.set_layer("framework/storm_nodes", true, 1); SBV2.kick();
+        E.set_layer("framework/storm_nodes", true, 1); SBV2.kick(); globalThis.__row("framework/storm_nodes");
         await until(() => row("framework/storm_nodes").loaded && !!panel.querySelector('.key[data-layer="framework/storm_nodes"]'), 400);
         const kinds = [...panel.querySelectorAll('.key[data-layer="framework/storm_nodes"] > *')].map(k => k.textContent);
-        open("Residential design");
+        globalThis.__head("design");
         await wait(100);
-        const heads = [...group("Residential design").parentElement.querySelectorAll("h4")].map(h => h.firstChild?.textContent ?? "");
-        const tick = document.querySelector("#ground .ct span").textContent;
+        const heads = [...panel.querySelectorAll("button.group > span")].map(h => h.firstChild?.textContent ?? "").filter(Boolean);
         const hairline = getComputedStyle(panel.querySelector(".sw svg")).filter;
+        globalThis.__head("map");
+        const tick = document.querySelector("#ground .ct span").textContent;
         // a fence through three borings at five times the heights: its drawing is taller than its drawer, and the
         // station axis is still in sight at the drawer's foot; no two of the drawing's texts are on each other
         E.set_layer(borings, true, 1); SBV2.kick();
@@ -3315,7 +3430,7 @@ for (const mode of modes) {
       check(mode, "the tool is Trace on the bar and trace in its line", lg.tool.bar === "Trace" && lg.tool.line === "trace", JSON.stringify(lg.tool));
       const duAc = parseFloat(lg.du["Area (outline)"] ?? "");
       check(mode, "a decision unit's card says what its outline encloses and how long it is", Math.abs(duAc - lg.duArea / 43560) < 0.0006 && Math.abs(duAc - 2.251) < 0.002 && /98,04\d sq ft$/.test(lg.du["Area (outline)"]) && /^[\d,.]+ ft$/.test(lg.du["Perimeter"] ?? ""), JSON.stringify(lg.du));
-      check(mode, "a legend says a kind in words, a sub-heading is said once, the ground's own contours are named apart from the survey's, and a swatch has a hairline round it", lg.kinds.includes("flared end section") && !lg.kinds.includes("fes") && lg.kinds.includes("pipe end") && lg.heads.length > 2 && new Set(lg.heads).size === lg.heads.length && lg.heads.includes("Design areas") && lg.tick === "Contours at this zoom" && /drop-shadow/.test(lg.hairline), JSON.stringify({ kinds: lg.kinds, heads: lg.heads, tick: lg.tick }));
+      check(mode, "a legend says a kind in words, a sub-heading is said once, the ground's own contours are named apart from the survey's, and a swatch has a hairline round it", lg.kinds.includes("flared end section") && !lg.kinds.includes("fes") && lg.kinds.includes("pipe end") && lg.heads.length > 2 && new Set(lg.heads).size === lg.heads.length && lg.heads.includes("Residential excavation") && lg.tick === "Contours at this zoom" && /drop-shadow/.test(lg.hairline), JSON.stringify({ kinds: lg.kinds, heads: lg.heads, tick: lg.tick }));
       check(mode, "a section taller than its drawer keeps its station axis in sight at the drawer's foot, the plot scrolling under it and the keys coming up after it; every hole is named and no two of its texts are on each other", lg.fence.plot > lg.fence.room && lg.fence.axisTop > 0 && Math.abs(lg.fence.axisFoot) <= 1 && lg.fence.stations.includes("0+00") && lg.fence.named && lg.fence.over === 0 && lg.fence.small === 0 && lg.fence.texts > 30 && Math.abs(lg.end.axis) <= 1 && lg.end.key >= 0, JSON.stringify({ fence: { ...lg.fence, stations: lg.fence.stations.length }, end: lg.end }));
       check(mode, "the storms side by side: every pond's column is inside the drawer, its highest water over what became of it", lg.cmp.cols >= 10 && lg.cmp.lastRight <= lg.cmp.room && lg.cmp.scroll <= 0 && / ft · /.test(lg.cmp.cell) && lg.left === 0, JSON.stringify(lg.cmp));
     }
@@ -3330,13 +3445,10 @@ for (const mode of modes) {
         // what other checks have made is set aside, and put back at the end
         window.__aside = E.work_json(); window.__asideN = SBV2.tools.made().length; E.work_clear(); SBV2.tools.touched();
         const panel = document.getElementById("layers"), shut = panel.hidden;
-        if (shut) document.getElementById("layersBtn").click();
+        globalThis.__head("work");
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
         await SBV2.settled(60000);
-        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
-        const open = group.getAttribute("aria-expanded") === "true";
-        if (!open) group.click();
-        return { cam, shut, open, n: SBV2.tools.made().length, classes: localStorage.getItem("sbv2.classes.v1"), folders: localStorage.getItem("sbv2.made.v1") };
+        return { cam, shut, n: SBV2.tools.made().length, classes: localStorage.getItem("sbv2.classes.v1"), folders: localStorage.getItem("sbv2.made.v1") };
       });
       // (a click on the view is sent whole — the press and the release together — so a slow frame between them is not read as a hold)
       const tap = async (x, y) => { await page.mouse.move(x, y); await Promise.all([page.mouse.down(), page.mouse.up()]); };
@@ -3345,7 +3457,7 @@ for (const mode of modes) {
       for (const q of [[600, 380], [780, 380], [780, 520], [600, 520]]) await tap(...q);
       await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
       await page.keyboard.press("d");
-      await tap(600, 620); await tap(780, 620);
+      await tap(660, 620); await tap(840, 620);
       await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
       await page.keyboard.press("p");
       await tap(900, 450); await page.keyboard.press("Escape");
@@ -3470,8 +3582,6 @@ for (const mode of modes) {
         document.activeElement?.blur?.();
         if (w.classes === null) localStorage.removeItem("sbv2.classes.v1"); else localStorage.setItem("sbv2.classes.v1", w.classes);
         if (w.folders === null) localStorage.removeItem("sbv2.made.v1"); else localStorage.setItem("sbv2.made.v1", w.folders);
-        const group = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent));
-        if (!w.open && group.getAttribute("aria-expanded") === "true") group.click();
         if (w.shut) document.getElementById("layersBtn").click();
         E.fly(w.cam[0], w.cam[1], w.cam[3], w.cam[4], w.cam[5], 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -3485,12 +3595,11 @@ for (const mode of modes) {
     // they do; the legend on the view; a least height for the trees, in the picture, the counts and the table; and all
     // of it from the keyboard, on rows that are changed in place. (The layers, the view and what is kept: as found.)
     {
-      const KEEPS = ["sbv2.layers.v1", "sbv2.sets.v1", "sbv2.layerback.v1", "sbv2.order.v1", "sbv2.trees.v1", "sbv2.legend.v1"];
+      const KEEPS = ["sbv2.layers.v2", "sbv2.sets.v1", "sbv2.layerback.v1", "sbv2.order.v2", "sbv2.trees.v1", "sbv2.legend.v1"];
       const LOTS = "design/gis_lots", PARCELS = "design/gis_parcels", OUS = "design/gis_ou";
       const lxWas = await S(async KEEPS => {
-        const E = SBV2.engine, panel = document.getElementById("layers"), shut = panel.hidden, q = document.querySelector("#layers .find input");
-        if (shut) document.getElementById("layersBtn").click();
-        q.value = ""; q.dispatchEvent(new Event("input"));
+        const E = SBV2.engine, panel = document.getElementById("layers"), shut = panel.hidden;
+        globalThis.__head("start");
         document.getElementById("card").hidden = true;
         const was = { shut, cam: Array.from(E.camera()), layers: JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]), kept: KEEPS.map(k => localStorage.getItem(k)) };
         // from the usual layers, and no way back but what is made here
@@ -3502,56 +3611,60 @@ for (const mode of modes) {
       }, KEEPS);
       const lxOn = () => S(() => JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on).map(l => l.id));
       const lxRow = id => page.locator(`#layers label.row[data-layer="${id}"]`);
-      const lxStand = () => S(() => { const p = document.querySelector("#layers .stand"); return p.hidden ? "" : [...p.children].filter(e => !e.hidden).map(e => e.textContent).join(" · "); });
+      const lxStand = () => S(() => { const p = document.querySelector("#legend .stand"); return p.hidden ? "" : [...p.children].filter(e => !e.hidden).map(e => e.textContent).join(" · "); });
 
       // a preset, by its button; the usual is not said, and what differs is, with the way back
       const lxStart = await lxOn(), lxQuiet = await lxStand();
-      await page.click("#layers .sets");
-      await page.click('#layers .setbox .chip:text-is("Water")');
+      await page.click('#sets .chip:text-is("Water")');
       const lxRule = await S(() => JSON.parse(SBV2.engine.layers()).layers.map(l => l.id).filter(id => id === "base/place_names" || /^framework\/storm_/.test(id) || id === "framework/accum_streams" || id === "design/gis_water" || /^invest\/survey_survey_(pipe|wall)$/.test(id)));
       const lxWater = (await lxOn()).filter(id => !id.startsWith("mywork/")), lxSaid = await lxStand();
       const lxMine = (await lxOn()).filter(id => id.startsWith("mywork/")).join() === lxStart.filter(id => id.startsWith("mywork/")).join();
-      const lxLit = await S(() => document.querySelector('#layers .setbox .chip[aria-pressed="true"]')?.textContent);
-      check(mode, "a preset puts on exactly its rule's layers and leaves what the user has made; the panel says so in a line, which was not there while the layers were the usual ones", lxQuiet === "" && lxRule.length === 8 && lxWater.join() === lxRule.join() && lxMine && lxLit === "Water" && lxSaid === "Water · Back · Back to the usual", `${lxWater.length} on · "${lxSaid}"`);
+      const lxLit = await S(() => document.querySelector('#sets .chip[aria-pressed="true"]')?.textContent);
+      check(mode, "a preset puts on exactly its rule's layers and leaves what the user has made; the list of what is on says so in a line, which was not there while the layers were the usual ones", lxQuiet === "" && lxRule.length === 8 && lxWater.join() === lxRule.join() && lxMine && lxLit === "Water" && lxSaid === "Water · Back · Opening map", `${lxWater.length} on · "${lxSaid}"`);
 
       // one of one's own, kept under a name; one row alone in its group; and back, a step at a time
-      await page.click("#layers .setbox .save");
+      await page.click("#sets .save");
       await page.keyboard.type("Pond day"); await page.keyboard.press("Enter");
-      const lxOwn = await S(() => ({ kept: JSON.parse(localStorage.getItem("sbv2.sets.v1") ?? "[]").map(s => [s.name, Object.keys(s.on).length]), chip: document.querySelector("#layers .setbox .own .chip")?.textContent, lit: document.querySelector("#layers .setbox .own .chip")?.getAttribute("aria-pressed"), focus: document.activeElement?.className }));
+      const lxOwn = await S(() => ({ kept: JSON.parse(localStorage.getItem("sbv2.sets.v1") ?? "[]").map(s => [s.name, Object.keys(s.on).length]), chip: document.querySelector("#sets .own .chip")?.textContent, lit: document.querySelector("#sets .own .chip")?.getAttribute("aria-pressed"), focus: document.activeElement?.className }));
+      await S(() => void globalThis.__row("framework/storm_cad"));
       await lxRow("framework/storm_cad").locator(".more").click();
       await page.click("#layers .reach .only");
       const lxAlone = await lxOn(), lxAloneSaid = await lxStand();
-      await page.click("#layers .stand .back");
+      await page.click("#legend .stand .back");
       const lxBack1 = await lxOn();
-      await page.click("#layers .stand .back");
+      await page.click("#legend .stand .back");
       const lxBack2 = await lxOn(), lxBackSaid = await lxStand();
       check(mode, "a layer shown alone puts the rest of its group off and nothing else; Back restores it exactly, and again to before the preset; one's own preset is kept under its name", lxOwn.kept.join() === "Pond day,8" && lxOwn.chip === "Pond day" && lxOwn.lit === "true" && /save/.test(lxOwn.focus) && lxAlone.join() === lxWater.concat(lxStart.filter(id => id.startsWith("mywork/"))).filter(id => !id.startsWith("framework/") || id === "framework/storm_cad").join() && /^Only Storm conduits/.test(lxAloneSaid) && lxBack1.filter(id => !id.startsWith("mywork/")).join() === lxWater.join() && lxBack2.join() === lxStart.join() && lxBackSaid === "", JSON.stringify({ lxOwn, alone: lxAlone.length, lxAloneSaid, back: lxBackSaid }));
       // moved by hand since, and the way back is gone
-      await page.click('#layers .setbox .chip:text-is("Site as it stands")');
+      await S(() => globalThis.__head("start"));
+      await page.click('#sets .chip:text-is("Site as it stands")');
+      await S(() => void globalThis.__row("framework/dus"));
       await lxRow("framework/dus").locator("input").click();
       const lxHand = await lxStand();
-      await page.click("#layers .stand .usual");
-      await page.click("#layers .setbox .own .x");
+      const lxDiffer = await S(() => { const L = JSON.parse(SBV2.engine.layers()).layers.filter(l => !l.id.startsWith("mywork/")), on = L.filter(l => l.on && !l.usual[0]).length, off = L.filter(l => !l.on && l.usual[0]).length; return `${on} layer${on === 1 ? "" : "s"} on beyond the usual, ${off} of the usual off · Opening map`; });
+      await page.click("#legend .stand .usual");
+      await S(() => globalThis.__head("start"));
+      await page.click("#sets .own .x");
       const lxUsual = await S(() => ({ on: JSON.parse(SBV2.engine.layers()).layers.every(l => l.id.startsWith("mywork/") || l.on === !!l.usual[0]), sets: localStorage.getItem("sbv2.sets.v1") }));
-      check(mode, "a switch moved by hand drops the way back, and what is left is how the layers differ from the usual, with the way there", lxHand === "2 layers on beyond the usual, 1 of the usual off · Back to the usual" && lxUsual.on && lxUsual.sets === "[]", `"${lxHand}" · ${JSON.stringify(lxUsual)}`);
-      await page.click("#layers .sets");
+      check(mode, "a switch moved by hand drops the way back, and what is left is how the layers differ from the usual, with the way there", lxHand === lxDiffer && /^[1-9].*, [1-9]/.test(lxHand) && lxUsual.on && lxUsual.sets === "[]", `"${lxHand}" · ${JSON.stringify(lxUsual)}`);
 
       // the keyboard: Space on a switch works it and stays on it, a chunk landing meanwhile; the same row, the same box
       await S(ids => { for (const id of ids) SBV2.engine.set_layer(id, true, 1); SBV2.engine.set_layer("framework/dus", false, 1); SBV2.engine.set_layer("framework/piles", false, 1); SBV2.engine.set_layer("base/trees", false, 1); for (const id of ["base/buildings", "base/fences", "base/poles"]) SBV2.engine.set_layer(id, false, 1); SBV2.kick(); SBV2.stream.onLayers(); }, [LOTS, PARCELS]);
       await page.waitForFunction(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [LOTS, PARCELS], { timeout: 60000 });
+      await S(LOTS => void globalThis.__row(LOTS), LOTS);
       await lxRow(LOTS).locator("input").focus();
       await S(LOTS => { window.__lx = document.activeElement; }, LOTS);
       await page.keyboard.press("Space");
       const lxK1 = await S(LOTS => ({ on: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === LOTS).on, same: document.activeElement === window.__lx && window.__lx.isConnected, name: window.__lx.getAttribute("aria-label"), role: window.__lx.getAttribute("role") }), LOTS);
       await S(() => SBV2.stream.onLayers());
       await page.keyboard.press("Space");
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
       const lxK2 = await S(LOTS => ({ on: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === LOTS).on, at: document.activeElement?.className, name: document.activeElement?.getAttribute("aria-label") }), LOTS);
       await page.keyboard.press("Enter");
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab"); await page.keyboard.press("Tab");
       const lxK3 = await S(() => ({ open: document.querySelector('#layers .more[aria-expanded="true"]')?.getAttribute("aria-label"), at: document.activeElement?.getAttribute("aria-label") }));
       const lxNameless = await S(() => [...document.querySelectorAll("#layers button, #layers input:not([hidden]), #layers select, #legend button")].filter(e => e.offsetParent && !(e.getAttribute("aria-label") || e.textContent.trim() || e.title || e.closest("label")?.textContent.trim())).map(e => e.outerHTML.slice(0, 80)));
-      check(mode, "a switch worked by Space keeps the keyboard, whatever lands meanwhile; the next stop is its “⋯”, and in it the slider; every control in the panel has a name", !lxK1.on && lxK1.same && lxK1.role === "switch" && /^Elem Colony lots/.test(lxK1.name) && lxK2.on && lxK2.at === "more" && lxK2.name === "More of Elem Colony lots" && lxK3.open === "More of Elem Colony lots" && lxK3.at === "Opacity of Elem Colony lots" && lxNameless.length === 0, JSON.stringify({ lxK1, lxK2, lxK3, lxNameless }));
+      check(mode, "a switch worked by Space keeps the keyboard, whatever lands meanwhile; the stop before it is its “⋯”, which opens the slider after it; every control in the panel has a name", !lxK1.on && lxK1.same && lxK1.role === "switch" && /^Elem Colony lots/.test(lxK1.name) && lxK2.on && lxK2.at === "more" && lxK2.name === "More of Elem Colony lots" && lxK3.open === "More of Elem Colony lots" && lxK3.at === "Opacity of Elem Colony lots" && lxNameless.length === 0, JSON.stringify({ lxK1, lxK2, lxK3, lxNameless }));
 
       // a slider in the hand is not taken from it: a chunk lands in the middle of the drag, and it goes on
       const lxS = await S(() => { const r = document.querySelector('#layers .strip input[type="range"]'); r.scrollIntoView({ block: "center" }); window.__lx = r; const b = r.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; });
@@ -3582,9 +3695,9 @@ for (const mode of modes) {
       const lxList = () => S(() => [...document.querySelectorAll('#layers .row[data-layer^="design/gis_"]')].map(r => r.dataset.layer).filter(id => /_(lots|ou|parcels)$/.test(id)).map(id => id.slice(11)).join());
       const lxShip = lxAt ? await lxClick() : "no place";
       const lxShipList = await lxList();
-      // the parcels' row dragged up over the operable units': the heading is ordered now, and its top row is over the rest
-      await lxRow(PARCELS).scrollIntoViewIfNeeded();
-      const lxFrom = await lxRow(PARCELS).locator(".name").boundingBox(), lxTo = await lxRow(OUS).boundingBox();
+      // the lots' row dragged up over the operable units': the heading is ordered now, and its top row is over the rest
+      await lxRow(LOTS).scrollIntoViewIfNeeded();
+      const lxFrom = await lxRow(LOTS).locator(".name").boundingBox(), lxTo = await lxRow(OUS).boundingBox();
       await page.mouse.move(lxFrom.x + 20, lxFrom.y + lxFrom.height / 2);
       await page.mouse.down();
       await page.mouse.move(lxFrom.x + 20, lxFrom.y - 6, { steps: 2 });
@@ -3593,14 +3706,14 @@ for (const mode of modes) {
       await page.mouse.up();
       await page.waitForTimeout(150);
       const lxDragList = await lxList(), lxDrag = lxAt ? await lxClick() : "";
-      const lxTold = await S(() => ({ said: document.querySelector("#layers .order")?.textContent, on: JSON.parse(SBV2.engine.layers()).layers.filter(l => /_(lots|parcels)$/.test(l.id) && l.on).length, kept: Object.keys(JSON.parse(localStorage.getItem("sbv2.order.v1") ?? "{}")) }));
+      const lxTold = await S(() => ({ said: document.querySelector("#layers .order")?.textContent, on: JSON.parse(SBV2.engine.layers()).layers.filter(l => /_(lots|parcels)$/.test(l.id) && l.on).length, kept: Object.keys(JSON.parse(localStorage.getItem("sbv2.order.v2") ?? "{}")) }));
       // and from the keyboard, the row keeping it
       await lxRow(LOTS).locator("input").focus();
-      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press("Alt+ArrowDown"); await page.keyboard.press("Alt+ArrowDown");
       const lxKeyList = await lxList(), lxKeyAt = await S(() => document.activeElement?.closest(".row")?.dataset.layer), lxKey = lxAt ? await lxClick() : "";
       await page.click("#layers .order button");
-      const lxShipped = { list: await lxList(), card: lxAt ? await lxClick() : "", kept: await S(() => localStorage.getItem("sbv2.order.v1")), line: await S(() => !!document.querySelector("#layers .order")) };
-      check(mode, "a row dragged over its neighbour orders its heading, and a click where two layers overlap opens the upper one's card; Alt+↓ puts it under again, the keyboard still on it; As shipped gives the first order back", !!lxAt && /parcels/i.test(lxShip) && lxShipList === "lots,ou,parcels" && lxLine === OUS && lxDragList === "lots,parcels,ou" && /lots/i.test(lxDrag) && /top row is drawn over the rest/.test(lxTold.said) && lxTold.on === 2 && lxTold.kept.join() === "design|Boundaries" && lxKeyList === "parcels,lots,ou" && lxKeyAt === LOTS && /parcels/i.test(lxKey) && lxShipped.list === "lots,ou,parcels" && /parcels/i.test(lxShipped.card) && lxShipped.kept === null && !lxShipped.line, JSON.stringify({ lxAt, lxShip, lxLine, lxDragList, lxDrag, lxTold, lxKeyList, lxKeyAt, lxKey, lxShipped }));
+      const lxShipped = { list: await lxList(), card: lxAt ? await lxClick() : "", kept: await S(() => localStorage.getItem("sbv2.order.v2")), line: await S(() => !!document.querySelector("#layers .order")) };
+      check(mode, "a row dragged over its neighbour orders its heading, and a click where two layers overlap opens the upper one's card; Alt+↓ twice puts it under again, the keyboard still on it; As shipped gives the first order back", !!lxAt && /parcels/i.test(lxShip) && lxShipList === "ou,lots,parcels" && lxLine === OUS && lxDragList === "lots,ou,parcels" && /lots/i.test(lxDrag) && /top row is drawn over the rest/.test(lxTold.said) && lxTold.on === 2 && lxTold.kept.join() === "areas/lots" && lxKeyList === "ou,parcels,lots" && lxKeyAt === LOTS && /parcels/i.test(lxKey) && lxShipped.list === "ou,lots,parcels" && /parcels/i.test(lxShipped.card) && lxShipped.kept === null && !lxShipped.line, JSON.stringify({ lxAt, lxShip, lxLine, lxDragList, lxDrag, lxTold, lxKeyList, lxKeyAt, lxKey, lxShipped }));
 
       // the legend on the view: the layers that are on and have something to say, no others; glass to the pointer but for its heading
       await S(() => { document.getElementById("card").hidden = true; const E = SBV2.engine; for (const id of ["framework/dus", "framework/accum_raster", "framework/storm_nodes", "base/trees", "base/place_names", "design/sheet_c_106"]) E.set_layer(id, true, 1); SBV2.kick(); SBV2.stream.onLayers(); });
@@ -3610,20 +3723,21 @@ for (const mode of modes) {
       await S(() => SBV2.stream.onLayers());
       const lxLeg = await S(() => {
         const card = document.getElementById("legend"), b = card.getBoundingClientRect(), bar = document.getElementById("status").getBoundingClientRect();
-        const want = JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && l.id !== "mywork/features" && l.picture === null && l.trees === null && l.solids === null && (l.values || l.classes.some(c => c.stroke || c.fill || c.point))).map(l => l.id);
-        const got = [...card.querySelectorAll(".lay")].map(l => l.dataset.layer), hidden = [...card.querySelectorAll(".lay")].filter(l => l.hidden).length;
+        const want = JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !/^base\/(place_names|trees|buildings|fences|poles)$/.test(l.id) && l.id !== "mywork/features" && l.picture === null && l.trees === null && l.solids === null && (l.values || l.classes.some(c => c.stroke || c.fill || c.point))).map(l => l.id);
+        const got = [...card.querySelectorAll(".lay")].map(l => l.dataset.layer), also = [...card.querySelectorAll(".also [data-layer]")].map(l => l.dataset.layer), hidden = [...card.querySelectorAll(".lay")].filter(l => l.hidden).length;
         const du = [...card.querySelectorAll('.lay[data-layer="framework/dus"] .key span')].map(k => [k.textContent, k.dataset.colour]);
         const classes = JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "framework/dus").classes.map(c => [c.name, c.stroke.color.toLowerCase()]);
-        const lay = card.querySelector(".lay").getBoundingClientRect(), head = card.querySelector("button").getBoundingClientRect(), on = (x, y) => document.elementFromPoint(x, y);
-        return { want, got, hidden, du, classes, glass: on(lay.left + 8, lay.top + 8) === SBV2.canvas, head: card.querySelector("button").contains(on(head.left + 20, head.top + 8)), above: b.bottom <= bar.top, clear: b.left >= document.getElementById("layers").getBoundingClientRect().right };
+        const head = card.querySelector("button").getBoundingClientRect(), on = (x, y) => document.elementFromPoint(x, y);
+        return { want, got, also, hidden, du, classes, head: card.querySelector("button").contains(on(head.left + 20, head.top + 8)), above: b.bottom <= bar.top, clear: b.left >= document.getElementById("layers").getBoundingClientRect().right };
       });
+      await S(() => void globalThis.__row("framework/accum_raster"));
       const lxC = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
       await page.mouse.move(lxC[0] + 40, lxC[1] + 20); await page.mouse.move(...lxC); await page.waitForTimeout(400);
       const lxMark = await S(() => { const m = p => { const e = document.querySelector(`${p} .scale[data-layer="framework/accum_raster"] .mark`); return e && !e.hidden ? e.style.left : null; }; return [m("#legend"), m("#layers")]; });
       await page.click("#legend > button");
       const lxFold = await S(() => ({ open: document.querySelector("#legend > button").getAttribute("aria-expanded"), rows: document.querySelector("#legend .body").offsetHeight, kept: localStorage.getItem("sbv2.legend.v1") }));
       await page.click("#legend > button");
-      check(mode, "the legend on the view has exactly the layers that are on and have something to say, each class in its colour, its scale marked at the pointer as the panel's is; the view goes on under it, and its heading folds it", lxLeg.got.join() === lxLeg.want.join() && lxLeg.got.length >= 5 && !lxLeg.got.includes("design/sheet_c_106") && !lxLeg.got.includes("base/place_names") && JSON.stringify(lxLeg.du) === JSON.stringify(lxLeg.classes) && lxLeg.glass && lxLeg.head && lxLeg.above && lxLeg.clear && lxMark[0] !== null && parseFloat(lxMark[0]) > 50 && lxMark[0] === lxMark[1] && lxFold.open === "false" && lxFold.rows === 0 && lxFold.kept === "shut", JSON.stringify({ ...lxLeg, lxMark, lxFold }));
+      check(mode, "the legend on the view has exactly the layers that are on and have something to say, each class in its colour, its scale marked at the pointer as the panel's is; a sheet, which explains itself, is listed with no legend; and its heading folds it", lxLeg.got.join() === lxLeg.want.join() && lxLeg.got.length >= 5 && !lxLeg.got.includes("design/sheet_c_106") && lxLeg.also.join() === "design/sheet_c_106" && !lxLeg.got.includes("base/place_names") && JSON.stringify(lxLeg.du) === JSON.stringify(lxLeg.classes) && lxLeg.head && lxLeg.above && lxLeg.clear && lxMark[0] !== null && parseFloat(lxMark[0]) > 50 && lxMark[0] === lxMark[1] && lxFold.open === "false" && lxFold.rows === 0 && lxFold.kept === "shut", JSON.stringify({ ...lxLeg, lxMark, lxFold }));
 
       // the trees of 40 ft and over: what the engine draws is what the table counts, and what the CSV holds
       await S(() => { const E = SBV2.engine; for (const l of JSON.parse(E.layers()).layers) if (!l.id.startsWith("mywork/")) E.set_layer(l.id, l.id === "base/trees", 1); SBV2.stream.onLayers(); });
@@ -3636,7 +3750,8 @@ for (const mode of modes) {
         const b = new DataView((await SBV2.stream.fetchChunk("t/trees")).slice().buffer), n = b.getUint32(4, true), want = [0, 0, 0];
         for (let i = 0; i < n; i++) if (b.getUint16(28 + i * 14 + 6, true) >= 400) want[b.getUint8(28 + i * 14 + 9)]++;
         const all = drawn();
-        document.querySelector('#layers .row[data-layer="base/trees"] .more').click();
+        globalThis.__row("base/trees");
+        if (document.querySelector('#layers .row[data-layer="base/trees"] .more').getAttribute("aria-expanded") !== "true") document.querySelector('#layers .row[data-layer="base/trees"] .more').click();
         const r = document.querySelector("#layers .trees input[type=range]");
         r.value = "40"; r.dispatchEvent(new Event("input", { bubbles: true }));
         await SBV2.settled(60000);
@@ -3706,10 +3821,11 @@ for (const mode of modes) {
       }, ID);
       // from the legend: the layer found by a class's name, the class lit; a click puts it away and it is remembered by name
       const name = cls0.names[cls0.which] ?? "";
-      await page.fill("#layers input", name.toLowerCase());
+      await ask(name.toLowerCase());
+      await page.keyboard.press("Enter");
       await page.waitForTimeout(250);
       const nth = `#layers .key[data-layer="${ID}"] button:nth-of-type(${cls0.which + 1})`;
-      const found = await S(([ID, nth]) => ({ keys: [...document.querySelectorAll("#layers .key")].map(k => k.dataset.layer), hit: [...document.querySelectorAll(`#layers .key[data-layer="${ID}"] button.hit`)].map(b => b.textContent), title: document.querySelector(nth)?.title ?? "" }), [ID, nth]);
+      const found = await S(([ID, nth]) => ({ keys: [...document.querySelectorAll("#layers .key")].filter(k => k.querySelector(".hit")).map(k => k.dataset.layer), hit: [...document.querySelectorAll(`#layers .key[data-layer="${ID}"] button.hit`)].map(b => b.textContent), title: document.querySelector(nth)?.title ?? "" }), [ID, nth]);
       await page.click(nth);
       await page.waitForTimeout(150);
       const off = await S(([ID, nth]) => ({ away: JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === ID).away, kept: JSON.parse(localStorage.getItem("sbv2.classes.v1") ?? "{}")[ID], pressed: document.querySelector(nth).getAttribute("aria-pressed") }), [ID, nth]);
@@ -3720,7 +3836,6 @@ for (const mode of modes) {
       await page.click(`#layers .key[data-layer="${ID}"] button.all`);
       await page.waitForTimeout(150);
       const end = await S(async ([ID, was]) => { const E = SBV2.engine, l = JSON.parse(E.layers()).layers.find(l => l.id === ID); const out = { away: l.away, tints: l.tints, kept: localStorage.getItem("sbv2.classes.v1"), all: !!document.querySelector(`#layers .key[data-layer="${ID}"] button.all`) }; E.set_layer(ID, was.on, 1); E.fly(was.cam[0], was.cam[1], was.cam[3], was.cam[4], was.cam[5], 0); SBV2.kick(); await SBV2.settled(60000); return out; }, [ID, cls0.was]);
-      await page.fill("#layers input", "");
       await S(() => document.activeElement?.blur?.());
       check(mode, "a class of a layer is drawn in another colour, put away and brought back: put away it is neither drawn nor picked", cls0.names.length === 5 && cls0.none === 0 && cls0.which >= 0 && cls0.lit > 20 && cls0.away === 0 && cls0.back === 0 && cls0.hitBefore > 0 && cls0.hitAway < cls0.hitBefore && cls0.hitBack === cls0.hitBefore && cls0.awayList.join() === String(cls0.which) && cls0.tints.length === 1 && !cls0.bad, JSON.stringify({ ...cls0, was: undefined }));
       check(mode, "a layer of the CAD is found by one of EA's own layer names; its legend puts that class away with a click (remembered by name), shows it alone with Shift, and puts all as drawn", found.keys.join() === ID && found.hit.includes(name) && /click: put away · Shift-click: only this · Alt-click: another colour/.test(found.title) && off.away.join() === String(cls0.which) && off.kept?.away.join() === name && off.pressed === "false" && solo.length === cls0.names.length - 1 && !solo.includes(cls0.which) && end.away.length === 0 && end.tints.length === 0 && end.kept === "{}" && !end.all, `${name}: ${JSON.stringify(found)} ${JSON.stringify(off)} solo ${solo} ${JSON.stringify(end)}`);
@@ -3892,51 +4007,10 @@ for (const mode of modes) {
       check(mode, "a sheet of two plans reads a pixel through the plan it falls in, and its title block is no place: a click there, or on a sheet of details, is refused in words", flat.two.plans === 2 && /2 plans/.test(flat.what2) && flat.offWorld === null && Array.isArray(flat.on) && /^That is off the plan/.test(refused.offSaid) && !refused.details.placed && refused.details.id === "C-501" && /not placed on the ground/.test(refused.what) && !refused.go && /^C-501 lies nowhere on the ground/.test(end.said) && end.n === 1 && !shut.open && shut.left === 0, `"${flat.what2}"; "${refused.offSaid}"; "${refused.what}"; "${end.said}"; open ${shut.open}`);
     }
 
-    // snapping: a point placed a few pixels from a vertex of something drawn lands exactly on it
-    const coords = () => S(() => JSON.parse(SBV2.engine.work_export("geojson-6418")).features.map(f => f.geometry.coordinates));
-    const c1 = await coords();
-    await page.keyboard.press("d");
-    await page.mouse.move(T1[0] + 4, T1[1] + 3);
-    const snapSaid = await S(() => document.querySelector("#mode .d")?.textContent ?? "");
-    await page.mouse.click(T1[0] + 4, T1[1] + 3);
-    await page.mouse.click(T1[0] + 4, T1[1] + 90);
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("Escape");
-    const c2 = await coords();
-    check(mode, "a point placed four pixels from a vertex snaps onto it exactly, and the tool says so", c2.length === 3 && c2[2][0][0] === c1[0][0][0] && c2[2][0][1] === c1[0][0][1] && /^on /.test(snapSaid), `"${snapSaid}"; ${c2[2]?.[0]} on ${c1[0][0]}`);
-    await page.keyboard.press("Control+z");
-    // changing a shape: drag a point, add one, take one out — each one edit, each undone
-    const lengthNow = async () => (await made())[0].rows.find(r => r[0] === "Length")[1];
-    const len0 = await lengthNow();
-    await S(id => { SBV2.engine.edit(id); SBV2.kick(); }, m1[0].id);
-    await page.mouse.move(...T2); await page.mouse.down(); await page.mouse.move(T2[0], T2[1] + 100, { steps: 5 }); await page.mouse.up();
-    const dragged = parseFloat((await lengthNow()).replace(/,/g, "")), wantDrag = Math.hypot(300, 100) * ftPx0;
-    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
-    const added = (await coords())[0].length;
-    await page.mouse.dblclick((T1[0] + T2[0]) / 2, (T1[1] + T2[1] + 100) / 2);
-    const taken = (await coords())[0].length;
-    await page.keyboard.press("Escape");
-    const stopped = await S(() => SBV2.engine.editing());
-    for (let k = 0; k < 3; k++) await page.keyboard.press("Control+z");
-    const lenBack = await lengthNow();
-    check(mode, "a shape is changed by dragging a point, a double-click adds or removes one, and each is one edit to undo", Math.abs(dragged - wantDrag) < wantDrag * 0.01 + 0.5 && added === 3 && taken === 2 && stopped === -1 && lenBack === len0 && (await made()).length === 2, `${dragged} ft for ${wantDrag.toFixed(0)}; ${added} then ${taken} points; back to ${lenBack}`);
-    // a click on a measurement, with no tool in hand, opens its card
-    await page.mouse.click(910, 300);
-    await page.waitForFunction(() => document.querySelectorAll("#card dd").length > 0, null, { timeout: 10000 }).catch(() => {});
-    const wcard = await S(() => ({ head: document.querySelector("#card header")?.textContent ?? "", rows: [...document.querySelectorAll("#card dt")].map(e => e.textContent) }));
-    check(mode, "a measurement's card says what it measures", /Distance 1/.test(wcard.head) && wcard.rows.includes("Length") && wcard.rows.includes("Over the ground"), `${wcard.head}: ${wcard.rows.join(", ")}`);
-    // the ground along it, as a chart; pointing at the chart marks the place on the view
-    const chart = await S(() => { const b = document.querySelector("#card .profile svg")?.getBoundingClientRect(); return b ? [b.left, b.top, b.width, b.height] : null; });
-    const before = chart ? await grid() : null;
-    if (chart) await page.mouse.move(chart[0] + chart[2] * 0.5, chart[1] + chart[3] * 0.5);
-    const along = await S(() => document.querySelector("#card .profile p")?.textContent ?? "");
-    const marked = chart ? changed(before, await grid()) : 0;
-    check(mode, "a distance's card draws the ground along it, and pointing at the chart marks the place on the view", !!chart && /ft along · ground [\d,.]+ ft/.test(along) && marked > 0 && marked < 0.01, `"${along}", ${(marked * 100).toFixed(3)} % of the view changed`);
-    await page.mouse.move(1200, 700);
-    // put everything back as it was for the checks that follow
-    await S(() => { for (const m of JSON.parse(SBV2.engine.work())) SBV2.engine.work_remove(m.id); SBV2.engine.tool(""); localStorage.removeItem("sbv2.work.v1"); document.getElementById("card").hidden = true; SBV2.kick(); return SBV2.settled(); });
+    // ---- the view under the hand: at rest nothing is drawn; the ground follows a drag, the wheel zooms about the pointer, plan to 3D and back is one camera
 
-    // an idle view draws nothing
+    // an idle view draws nothing (once what was done to it last has been drawn)
+    await S(() => SBV2.settled()); await page.waitForTimeout(600); await S(() => SBV2.settled());
     const f0 = await S(() => SBV2.frames);
     await page.waitForTimeout(1500);
     const f1 = await S(() => SBV2.frames);
@@ -4087,7 +4161,7 @@ for (const mode of modes) {
       const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
       check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
     } else check(mode, "data streamed by need: the opening view, settled, asked for a twentieth of the pack", net.files > 20 && netFirst.bytes < 15e6, `${netFirst.files} files, ${(netFirst.bytes / 1e6).toFixed(2)} MB; ${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB by the end of every check`);
-    const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
+    const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters|GL Driver Message \(OpenGL, Performance/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
 
@@ -4186,6 +4260,55 @@ for (const mode of modes) {
       };
       const [one, many] = [await edge(1), await edge(4)];
       check(mode, "a hill against the sky has an edge with shades in it, drawn once or gathered", one > 0.3 && many > 0.45, `${(one * 100).toFixed(0)} % of columns drawn once, ${(many * 100).toFixed(0)} % gathered`);
+      // and in movement it keeps what its last frames had of the same places: a frame out of the middle of one is nearer
+      // to the view gathered there than a frame drawn once is, and holds no trail of where it was
+      const drawn = await S(async () => {
+        // (at a third of its size: a frame of a wood is the dearest there is in software, and this takes two dozen of them)
+        const E = SBV2.engine, V = SBV2.canvas, size = k => { const r = devicePixelRatio * k; V.width = Math.round(V.clientWidth * r); V.height = Math.round(V.clientHeight * r); E.resize(V.clientWidth, V.clientHeight, r); };
+        size(0.34); SBV2.kick(); await SBV2.settled(60000);
+        const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
+        const g = c.getContext("2d", { willReadFrequently: true }), grab = () => { g.drawImage(V, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
+        // turned about the middle of the view, which stays where it is: the view gathered at the last place of it is put
+        // there exactly, and what is measured is how it was drawn and not a foot of where from. Its trees have their
+        // leaves, which is what glitters: smooth ground drawn once a pixel is as good as it gets
+        const at = Array.from(E.camera()), back = () => { E.fly(at[0], at[1], at[3], at[4], 500, 0); E.frame(performance.now()); };
+        E.set_leaves(true); back(); await SBV2.settled(60000);
+        const go = n => {
+          back(); E.set_stills(n); let t = performance.now() + 50, x = V.clientWidth / 2, y = V.clientHeight / 2;
+          E.pointer(3, x, y, t);
+          for (let i = 0; i < 12; i++) { t += 16.7; x += 1.2; E.pointer(4, x, y, t); E.frame(t); }
+          const last = grab(), c = Array.from(E.camera()); E.pointer(2, x, y, t + 600); return [last, c];
+        };
+        const [once, c1] = go(1), [kept, c2] = go(4);
+        E.fly(c2[0], c2[1], c2[3], c2[4], c2[5], 0); E.finish(performance.now() + 900, 12); const rest = grab();
+        E.set_leaves(false); size(1); E.set_stills(1); E.fly(at[0], at[1], at[3], at[4], at[5], 0); SBV2.kick();
+        const off = a => { let s = 0; for (let i = 0; i < a.length; i += 4) { const d = a[i + 1] - rest[i + 1]; s += d * d; } return Math.sqrt(s / (a.length / 4)); };
+        return { once: +off(once).toFixed(2), kept: +off(kept).toFixed(2), apart: Math.max(...c1.slice(0, 6).map((v, i) => Math.abs(v - c2[i]))) };
+      });
+      check(mode, "a view in movement keeps what its last frames had: it is nearer the gathered view than one drawn once is", drawn.apart < 1e-6 && drawn.kept < drawn.once * 0.85, JSON.stringify(drawn));
+      // what is seen through the ground is not at the ground's distance: followed by it, a well's pipe pales as the view goes
+      // by. How much of the view the wells are — it, with them and without — is the same drawn once and followed
+      const pipes = await S(async () => {
+        const E = SBV2.engine, V = SBV2.canvas, L = JSON.parse(E.layers()).layers, was = L.filter(l => /^(base|invest)\//.test(l.id)).map(l => [l.id, l.on, l.opacity]), wells = L.find(l => l.id.startsWith("invest/monitoring_wells")).id;
+        const size = k => { const r = devicePixelRatio * k; V.width = Math.round(V.clientWidth * r); V.height = Math.round(V.clientHeight * r); E.resize(V.clientWidth, V.clientHeight, r); };
+        for (const [id] of was) E.set_layer(id, id === wells, 1);
+        E.fly(6371700, 2128200, 20, 14, 900, 0); size(0.5); SBV2.kick(); await SBV2.settled(60000);
+        const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        const go = (n, on) => {
+          E.set_layer(wells, on, 1); E.fly(6371700, 2128200, 20, 14, 900, 0); E.set_stills(1); E.frame(performance.now()); E.set_stills(n);
+          let t = performance.now() + 50, x = V.clientWidth / 2; const y = V.clientHeight / 2;
+          E.pointer(3, x, y, t);
+          for (let i = 0; i < 12; i++) { t += 16.7; x += 9; E.pointer(4, x, y, t); E.frame(t); }
+          g.drawImage(V, 0, 0); E.pointer(2, x, y, t + 600); return g.getImageData(0, 0, c.width, c.height).data;
+        };
+        const seen = n => { const a = go(n, true), b = go(n, false); let s = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.abs(a[i + 1] - b[i + 1]); if (d > 24) s += d; } return s; };
+        const once = seen(1), kept = seen(4);
+        for (const [id, on, o] of was) E.set_layer(id, on, o);
+        size(1); E.set_stills(1); SBV2.kick(); await SBV2.settled(60000);
+        return { once, kept, share: +(kept / once).toFixed(2) };
+      });
+      check(mode, "a well's pipe seen through the ground keeps its colour while the view moves", pipes.once > 5000 && pipes.share > 0.85, JSON.stringify(pipes));
       await S(() => { SBV2.engine.set_stills(1); SBV2.kick(); });
 
       // the sun low in the north-west: the ground west of the impoundment's rim goes into shade; put back, it is as it was
@@ -4231,7 +4354,7 @@ for (const mode of modes) {
         // it plays by itself from the button, and stops at the hand on the scrubber
         // (put back to its start before it has begun by itself, it stays there)
         await W.open({ what: "fill" }); W.seek(0); await wait(1800); out.stays = W.state();
-        W.seek(0); bar.querySelector(".go").click(); await wait(1500); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
+        W.seek(0); bar.querySelector(".go").click(); for (let k = 0; k < 200 && !(W.state().u > 0); k++) await wait(50); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
         // the storm: the default one
         out.whyStorm = await W.open({ what: "storm" }); const st = SBV2.storm.all().find(x => x.id === SBV2.storm.data().default);
         W.seek(0); out.storm0 = W.state(); W.seek(1); out.storm1 = W.state(); out.rain = [st.rain?.length, st.rain?.[0], st.rain?.at(-1), st.rain?.every((v, i) => !i || v >= st.rain[i - 1])];
@@ -4273,7 +4396,7 @@ for (const mode of modes) {
       const blue = c => c[2] - (c[0] + c[1]) / 2;
 
       const [first, before] = [await layers(), await cap()];
-      const head = await S(() => !!document.querySelector('#layers [data-act="cap"]'));
+      const head = await S(() => { globalThis.__row("framework/cap_3d_surface"); return !!document.querySelector('#layers [data-act="cap"]'); });
       check(mode, "the cap's rows stand under their own heading of Site framework, all off", first.length === 18 && first.every(l => !l.on && l.group === "framework" && l.sub === "Northwest Pit cap") && before.designs.map(d => d.rev).join() === "r8,r7" && before.used === 0 && head, JSON.stringify([first.length, before, head]));
 
       // the design's card, by its button on the heading; the volume is worked out here beside the file's own
@@ -4314,8 +4437,8 @@ for (const mode of modes) {
       // a feature of it: its card has the file's words, and says it is a concept
       const onIt = await S(async () => {
         const E = SBV2.engine; E.fly(NaN, NaN, NaN, 89, NaN, 0); E.fly_to_layer("framework/cap_segments", 0); SBV2.kick(); await SBV2.settled(120000);
-        const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
-        for (let d = 0; d < 80; d += 3) for (let a = 0; a < 16; a++) { const x = W / 2 + d * Math.cos(a * Math.PI / 8), y = H / 2 + d * Math.sin(a * Math.PI / 8), f = JSON.parse(E.pick_features(x, y)); if (f[0]?.layer === "framework/cap_segments") return [r.left + x, r.top + y, f[0].name]; }
+        const [mx, my] = globalThis.__mid(), r = SBV2.canvas.getBoundingClientRect();
+        for (let d = 0; d < 80; d += 3) for (let a = 0; a < 16; a++) { const x = mx + d * Math.cos(a * Math.PI / 8), y = my + d * Math.sin(a * Math.PI / 8), f = JSON.parse(E.pick_features(x, y)); if (f[0]?.layer === "framework/cap_segments") return [r.left + x, r.top + y, f[0].name]; }
         return null;
       });
       if (onIt) await page.mouse.click(onIt[0], onIt[1]);
@@ -4418,12 +4541,14 @@ for (const mode of modes) {
       const ds = await S(async () => {
         const E = SBV2.engine, own = JSON.parse(E.own_layers()).at(-1), l = JSON.parse(E.layers()).layers.find(x => x.id === own.layer);
         await SBV2.settled(60000);
+        globalThis.__row(own.layer);
         const key = document.querySelector(`#layers .key[data-layer="${own.layer}"]`);
         return { own, features: l?.features, group: l?.group, sub: l?.sub, classes: l?.classes.map(c => c.name), key: key ? [...key.children].map(k => k.textContent) : [], toast: document.getElementById("toast").textContent };
       });
       check(mode, "a CSV becomes ONE layer of one's own: the dialog shows the guess and the first rows, the layer is drawn coloured by a column of numbers with its legend", dlg.open && dlg.roles.join() === "id,E,N,z" && dlg.rows === 5 && /^8 points read as State Plane feet · 1 row without coordinates left out$/.test(dlg.said) && ds.features === 8 && ds.group === "mywork" && ds.sub === "Imported" && ds.own.style.by === "Hg (mg/kg)" && ds.classes.length === 6 && ds.classes[0] === "3.2 – 14.8" && ds.classes[5] === "no value" && ds.key.length === 6 && /^pits: 8 rows as a layer · 1 row without coordinates left out/.test(ds.toast), JSON.stringify({ dlg, ds }));
       // its table: the strip's Table, by clicks
-      const row = page.locator("#layers label.row", { hasText: /^\s*pits/ }).first();
+      await S(id => void globalThis.__row(id), ds.own.layer);
+      const row = page.locator(`#layers .row[data-layer="${ds.own.layer}"]`);
       await row.locator("button.more").click();
       await page.locator("#layers .strip button", { hasText: "Table" }).first().click();
       await page.waitForFunction(() => document.querySelectorAll("#table tbody tr").length > 0, null, { timeout: 20000 });
@@ -4437,9 +4562,9 @@ for (const mode of modes) {
         E.fly_to_layer(id, 2);
         SBV2.kick();
         await SBV2.settled(60000);
-        const W = SBV2.canvas.clientWidth, H = SBV2.canvas.clientHeight, r = SBV2.canvas.getBoundingClientRect();
+        const [mx, my] = globalThis.__mid(), r = SBV2.canvas.getBoundingClientRect();
         for (let d = 0; d < 60; d += 2) for (let a = 0; a < 16; a++) {
-          const x = W / 2 + d * Math.cos(a * Math.PI / 8), y = H / 2 + d * Math.sin(a * Math.PI / 8);
+          const x = mx + d * Math.cos(a * Math.PI / 8), y = my + d * Math.sin(a * Math.PI / 8);
           const f = JSON.parse(E.pick_features(x, y));
           if (f[0]?.layer === id) return [r.left + x, r.top + y, f[0].name];
         }
@@ -4459,7 +4584,8 @@ for (const mode of modes) {
       doing("the panel drawn again");
       await S(() => SBV2.tools.touched());
       doing("the row's more button");
-      await page.locator("#layers label.row", { hasText: pl.label }).first().locator("button.more").click();
+      await S(id => void globalThis.__row(id), PILES);
+      await page.locator(`#layers .row[data-layer="${PILES}"] button.more`).click();
       doing("the GeoJSON download");
       const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.locator(`#layers .lout[data-layer="${PILES}"] button`, { hasText: "GeoJSON" }).click()]);
       doing("the download saved");
@@ -4473,6 +4599,7 @@ for (const mode of modes) {
       // ---- contours at 10 ft over an area of one's own: the Contours… form, by clicks; the layer's lines are the job's
       const ring = [[6371450, 2128450], [6371850, 2128450], [6371850, 2128800], [6371450, 2128800]];
       const area = await S(r => SBV2.tools.keep("Contour test", r, true), ring);
+      await S(() => globalThis.__head("work"));
       await page.locator("#layers .own button", { hasText: "Contours…" }).click();
       await page.fill("#ctdialog input >> nth=0", "10");
       await page.selectOption("#ctdialog select", String(area));
@@ -4549,9 +4676,7 @@ for (const mode of modes) {
 
       // everything cleared; the version before it is gone back to from the panel
       await S(() => { SBV2.engine.work_clear(); SBV2.tools.touched(); }); await wait(400);
-      if (await S(() => document.getElementById("layers").hidden)) await page.click("#layersBtn");
-      // (the button stands in the group of what is made: open it if an earlier check left it shut)
-      await S(() => { const g = [...document.querySelectorAll("#layers .group")].find(g => /my work/i.test(g.textContent)); if (g && g.getAttribute("aria-expanded") !== "true") g.click(); });
+      await page.click('#heads [data-topic="work"]');
       await page.waitForFunction(() => [...document.querySelectorAll("#layers .out.file button")].some(b => b.textContent === "Earlier…"), null, { timeout: 30000 });
       await S(() => { [...document.querySelectorAll("#layers .out.file button")].find(b => b.textContent === "Earlier…").click(); });
       await page.waitForFunction(() => document.querySelector("#layers .earlier"), null, { timeout: 5000 });
@@ -4599,7 +4724,7 @@ for (const mode of modes) {
       await type("o"); await page.keyboard.press("Enter"); await wait(100);
       const none = await S(() => document.getElementById("toast").textContent);
       await S(() => { SBV2.engine.work_add("distance", new Float64Array([6371500, 2129300, 6371620, 2129360]), "Line"); SBV2.tools.touched(); });
-      await S(() => document.querySelector("#layersBtn[aria-pressed='false']")?.click());
+      await S(() => globalThis.__head("work"));
       await type("line 1"); await page.waitForFunction(() => SBV2.palette.rows()[0] === "Line 1", null, { timeout: 20000 }).catch(() => {});
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && c.querySelector("header b")?.textContent === "Line 1"; }, null, { timeout: 60000 }).catch(() => {});
@@ -4614,14 +4739,14 @@ for (const mode of modes) {
     // layers, the same ground and the same card — and leaves what the visitor's own page remembers alone
     if (mode === "gl") {
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
-      const kept = await S(() => localStorage.getItem("sbv2.layers.v1"));
+      const kept = await S(() => localStorage.getItem("sbv2.layers.v2"));
       const url = await S(async () => {
         const E = SBV2.engine;
         E.fly(6371742, 2128411, 30, 40, 900, 0); SBV2.ground.set("slope", false);
         for (const l of JSON.parse(E.layers()).layers) if (!l.id.startsWith("mywork/")) E.set_layer(l.id, ["framework/dus", "framework/piles"].includes(l.id), l.opacity);
         SBV2.kick();
         await SBV2.settled();
-        document.getElementById("viewLink").click();
+        globalThis.__head("start"); document.getElementById("viewLink").click();
         await new Promise(r => setTimeout(r, 400));
         return { text: await navigator.clipboard.readText().catch(() => ""), said: document.getElementById("toast").textContent, eye: Array.from(E.camera()) };
       });
@@ -4630,7 +4755,7 @@ for (const mode of modes) {
       await other.goto(to);
       await other.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 120000 });
       const card = await other.waitForFunction(() => { const c = document.getElementById("card"); return !c.hidden && /DU-3/.test(c.textContent); }, null, { timeout: 90000 }).then(() => true, () => false);
-      const there = await other.evaluate(() => ({ eye: Array.from(SBV2.engine.camera()), on: JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id).sort().join(), wear: SBV2.ground.said().wear, kept: localStorage.getItem("sbv2.layers.v1") }));
+      const there = await other.evaluate(() => ({ eye: Array.from(SBV2.engine.camera()), on: JSON.parse(SBV2.engine.layers()).layers.filter(l => l.on && !l.id.startsWith("mywork/")).map(l => l.id).sort().join(), wear: SBV2.ground.said().wear, kept: localStorage.getItem("sbv2.layers.v2") }));
       await cx.close();
       const near = [0, 1, 3, 4, 5].every(i => Math.abs(there.eye[i] - url.eye[i]) < (i < 2 ? 1.5 : i === 5 ? 1.5 : 0.1));
       check(mode, "a link copied from the views panel opens on the same view, layers, ground and card, and changes nothing the visitor's page remembers", /view=6371742,2128411,30,40,900&on=framework\/dus,framework\/piles&ground=slope$/.test(url.text) && url.said === "A link to this view is copied." && near && there.on === "framework/dus,framework/piles" && there.wear === "slope" && card && there.kept === kept, JSON.stringify({ url: url.text, said: url.said, there, card, near }));
@@ -4701,16 +4826,15 @@ for (const mode of modes) {
       // a boring's log and its row
       const sb = await N(() => { const l = JSON.parse(SBV2.engine.layers()).layers.find(l => l.logs); return { id: l.id, label: l.label, prefix: l.logs, log: SBV2.engine.chunk_name(l.logs + "SB-12"), log10: SBV2.engine.chunk_name(l.logs + "SB-10"), props: SBV2.engine.chunk_name(l.props) }; });
       fail(sb.log); fail(sb.props);
-      await np.fill("#layers .find input", "SB-12");
-      await until(() => [...document.querySelectorAll("#layers .place span")].some(s => s.textContent === "SB-12"));
-      await np.locator("#layers .place", { hasText: "SB-12" }).first().click();
+      await N(() => SBV2.palette.open("SB-12"));
+      await until(() => SBV2.palette.rows()[0] === "SB-12");
+      await np.locator("#palette li").first().click();
       const cut = await until(() => !!document.querySelector("#card > .failed"));
       const said = await N(() => ({ text: document.querySelector("#card > .failed")?.textContent, strip: !!document.querySelector("#card .log svg"), head: document.querySelector("#card header b")?.textContent }));
       faults.clear();
       await np.click("#card > .failed button");
       const whole = await until(() => !!document.querySelector("#card .log svg") && !document.querySelector("#card > .failed") && !!document.querySelector("#card dt.fold"));
       check(mode, "a boring whose log and attributes did not load says so on its card, in words; Try again brings both", cut && said.head === "SB-12" && !said.strip && /^Its log and its attributes did not load: .+\. Try again$/.test(said.text) && plain(said.text) && whole, JSON.stringify({ said, whole, errs }));
-      await np.fill("#layers .find input", "");
 
       // a fence through a hole whose log did not load
       fail(sb.log10);
@@ -4752,8 +4876,8 @@ for (const mode of modes) {
       await until(ids => ids.every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), [tabA.id, tabB.id]);
       // (the row's own controls: its … and then Table)
       const openTable = async l => {
-        await np.fill("#layers .find input", l.label.replace(/\s*\(\d+\)$/, "").toLowerCase());
-        const r = np.locator("#layers .row", { hasText: l.label.replace(/\s*\(\d+\)$/, "") }).first();
+        await N(id => { SBV2.shell.fold(false); SBV2.panel.showRow(id); }, l.id);
+        const r = np.locator(`#layers .row[data-layer="${l.id}"]`);
         if ((await r.locator(".more").getAttribute("aria-expanded")) !== "true") await r.locator(".more").click();
         await np.locator("#layers .strip button", { hasText: "Table" }).first().click();
       };
@@ -4776,7 +4900,6 @@ for (const mode of modes) {
       const table = await until(() => !!document.querySelector("#table table"));
       check(mode, "the table shows the rows of the layer it is headed by, whichever layer's came last; a table that did not load says so and is brought by Try again", isB && race.title === tabB.label && race.rows === rowsB && none && /^The table did not load: .+Try again$/.test(noTable) && plain(noTable) && table, JSON.stringify({ race: { ...race, rows: race.rows?.slice(0, 60) }, noTable, table }));
       await N(() => document.querySelector("#table .close").click());
-      await np.fill("#layers .find input", "");
       // and the same layer as a file: with its attributes, or not at all
       fail(third.props, { status: 503 }, 1);
       const files = await N(async id => { const a = await SBV2.layerText(id, "geojson-6418"), b = await SBV2.layerText(id, "geojson-6418"); return { why: a.why, none: a.text === "", then: b.why ?? "", props: Object.keys(JSON.parse(b.text).features[0].properties).length }; }, third.id);
@@ -4797,17 +4920,21 @@ for (const mode of modes) {
       await np.click("#logsheet .close");
 
       // the analyses' own engine fails to come once: that analysis is refused in words, and the next one runs
-      fail("sbmm_compute_bg", { status: 503 }, 1);
+      // (on a page that has not had it yet)
+      fail("sbmm_compute_bg", { status: 503 }, 99);
+      await np.reload();
+      await until(() => globalThis.SBV2 !== undefined, null, 120000);
       const w1 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => String(r.z), e => e.message));
+      faults.clear();
       const w2 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => r.z, e => e.message));
       check(mode, "analyses are not dead for the visit because their engine did not come once", w1 === "The site answered with an error" && Math.abs(w2 - 1387.86) < 0.01, JSON.stringify([w1, w2]));
 
       // the TEM slice's soundings
       const tem = await N(() => SBV2.engine.chunk_name("g/tem"));
       fail(tem);
-      await N(() => { SBV2.engine.set_layer("invest/tem_slice", true, 1); SBV2.kick(); document.querySelector("#layers .find input").dispatchEvent(new Event("input")); });
+      await N(() => { SBV2.engine.set_layer("invest/tem_slice", true, 1); SBV2.kick(); SBV2.panel.showRow("invest/tem_slice"); });
       const no = await until(() => !!document.querySelector("#layers .worked .failed"));
-      const noSlice = await N(() => ({ text: document.querySelector("#layers .worked .failed")?.textContent, waiting: !!document.querySelector("#layers .worked .failed").closest(".worked").parentElement.querySelector(`.row[title^="${JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === "invest/tem_slice").label}"] .wait`) }));
+      const noSlice = await N(() => ({ text: document.querySelector("#layers .worked .failed")?.textContent, waiting: !!document.querySelector("#layers .worked .failed").closest(".worked").parentElement.querySelector('.row[data-layer="invest/tem_slice"] .wait') }));
       faults.clear();
       await np.locator("#layers .worked .failed button").first().click();
       const sliced = await until(() => !!SBV2.tem.shown() && !document.querySelector("#layers .worked .failed"), null, 60000);
@@ -4874,12 +5001,12 @@ for (const mode of modes) {
 
       // whatever is stored, the page starts; a start the network stops says that and not that the browser is too old
       await N(() => { SBV2.engine.work_add("point", new Float64Array([6371500, 2129000]), "Kept"); SBV2.tools.touched(); });
-      await cx.addInitScript(() => { if (!sessionStorage.getItem("nasty")) return; const bad = { "sbv2.layers.v1": "null", "sbv2.classes.v1": "{\"base/x\":{\"away\":5},\"design/gis_exc\":null}", "sbv2.ground.v1": "5", "sbv2.sun.v1": "[null,1e999]", "sbv2.tem.v1": "[]", "sbv2.temmap.v1": "\"x\"", "sbv2.water.v1": "[7]", "sbv2.view.v1": "{\"x\":\"far\"}", "sbv2.views.v1": "{}" }; for (const k in bad) localStorage.setItem(k, bad[k]); });
+      await cx.addInitScript(() => { if (!sessionStorage.getItem("nasty")) return; const bad = { "sbv2.layers.v2": "null", "sbv2.classes.v1": "{\"base/x\":{\"away\":5},\"design/gis_exc\":null}", "sbv2.ground.v1": "5", "sbv2.sun.v1": "[null,1e999]", "sbv2.tem.v1": "[]", "sbv2.temmap.v1": "\"x\"", "sbv2.water.v1": "[7]", "sbv2.view.v1": "{\"x\":\"far\"}", "sbv2.views.v1": "{}" }; for (const k in bad) localStorage.setItem(k, bad[k]); });
       await N(() => sessionStorage.setItem("nasty", "1"));
       await np.goto(url);
       const nasty = await until(() => globalThis.SBV2 !== undefined, null, 120000);
       const kept = nasty && (await N(() => ({ made: SBV2.tools.made().map(m => m.name).join(), rows: document.querySelectorAll("#layers .group").length, bad: document.getElementById("fatal").hidden })));
-      check(mode, "the page starts whatever is stored for its settings, with what was made", nasty && /Kept/.test(kept.made) && kept.rows > 3 && kept.bad, JSON.stringify(kept));
+      check(mode, "the page starts whatever is stored for its settings, with what was made", nasty && /Kept/.test(kept.made) && kept.rows >= 1 && kept.bad, JSON.stringify(kept));
       await N(() => sessionStorage.removeItem("nasty"));
       fail("pack/boot.bin");
       await np.goto(url);

@@ -8,14 +8,36 @@ Two builds, one app.
 
 - **Hosted** (https://engr-sharif.github.io/SBM-V2/): served over the web; the data streams in as the view needs it.
 - **Portable** (`v2/app/dist/portable`): double-click `index.html`. Nothing is fetched.
+- **How it runs on your computer**: **?** → *This computer* says the graphics card and how many pictures a second the view was drawn at while it last moved; **Copy the numbers** puts them on the clipboard to paste into a message.
 - **Offline copy** (hosted only): **?** → *Offline copy* → **Keep an offline copy**, about 170 MB. It then opens with no signal; **Update the copy** appears when the build has changed, **Remove** lets it go.
 - **Password**: the current app's. An unlock lasts 30 days; 5 minutes without input locks it.
 
 `?gl` in the address forces WebGL2; `` ` `` shows frame times.
 
+## The page
+
+Everything is under a header at the top; press one and its panel opens at the left. Press it again, or **L**, to put the panel away.
+
+| header | holds |
+|---|---|
+| *the mark* | **Start**: the four big investigations, tours, sets of layers, saved views |
+| **History** | the aerial photographs, 1958 to now, one at a time or two side by side |
+| **Water levels** | the groundwater map round by round, the wells and what is in their water |
+| **TEM** | the 2026 geophysics: slices, conductive zones, base of waste, soundings |
+| **Borings** | logs and test pits, metals down every hole, the bottom of the waste, soil results |
+| **Map** | what the ground wears, contours, names, trees and buildings, light and weather |
+| **Drainage** | ponds and when they spill, storm drains, where the water goes, the design storm |
+| **Areas** | decision units, waste piles, named areas, lots, what EA mapped, the 2026 survey |
+| **Design** | the Northwest Pit cap, the residential excavation, the drawing sheets, EA's CAD |
+| **My work** | what you have measured and drawn, files in and out |
+
+The first time, the view comes down to the site as it stands, looking over the lake to Mount Konocti, with the names of its areas and the monitoring wells on it (**3** for straight down, **H** for all of it). Everything else is a press away. **On the map**, over the scale bar, lists what is on with its legend: **×** takes one off, its name opens the header it lives under, **Opening map** goes back to how it began.
+
+The four big headers show their data as they are pressed, and take it away again when you go to another, unless you have changed something meanwhile.
+
 ## Find or do anything
 
-**Ctrl+K**, or the magnifier beside *Layers*. Type a command (its AutoCAD short name works: `DI`, `AA`, `O`, `ZE`), a layer to switch it, a boring, a well or a lot to go to it, or a coordinate. `fence 9 10 11` cuts the section through SB-9, SB-10 and SB-11. With a card open, what can be done to that thing is there too: `O` offsets the line it is of.
+**Ctrl+K**, **/**, or *Find anything* at the top. Type a command (its AutoCAD short name works: `DI`, `AA`, `O`, `ZE`), a layer to switch it, a boring, a well or a lot to go to it, or a coordinate. `fence 9 10 11` cuts the section through SB-9, SB-10 and SB-11. With a card open, what can be done to that thing is there too: `O` offsets the line it is of.
 
 ## Moving about
 
@@ -24,50 +46,42 @@ The view, and the buttons at its right edge. Plan and 3D are one camera.
 - Drag pans, the wheel or a double-click zooms about the pointer, right-drag or Shift-drag turns and tilts about where the drag began.
 - **3** (or the button under the compass) switches plan and 3D; **N** puts north up; **H** or **Home** shows the whole site; arrows move a third of the view.
 - On glass: one finger moves, two zoom and turn.
-- The view is where you left it at the next visit. The **views** button under the others has the standard views (**1** top · **2** north · **4** east · **Shift+3** south · **5** west · **6** isometric), up to twelve views saved by name, **Fly round** (once about the target; any key or press stops it) and **Picture** (the view as a PNG).
+- The view is where you left it at the next visit. **Start** has the standard views (**1** top · **2** north · **4** east · **Shift+3** south · **5** west · **6** isometric), up to twelve views saved by name, **Fly round** (once about the target; any key or press stops it) and **Picture** (the view as a PNG).
 - A pair of numbers in the find box is a place: State Plane feet, or latitude and longitude. Enter goes there.
 
 The status line gives E, N and ground elevation under the pointer, and says *USGS 3DEP* beyond the survey.
 
-**What the ground wears** is the row at the top of the Layers panel: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Wind and moving water** animates runs and flow paths, and stirs trees and grass while the view is in use. **Grass and stones close up** is what covers the ground a few hundred feet from the eye and nearer: drawn for the look of the place, none of it surveyed.
+**What the ground wears** heads **Map**: **Photo**, **Relief**, **Slope** (0–45°+), **Facing** (the bearing it falls towards) or **Elevation** (NAVD88). **G** steps through them. Slope and facing read at the pointer. **Contours** (**C**) go over any of them at an interval that follows the zoom, shown beside the box; they are for looking at. **Wind and moving water** animates runs and flow paths, and stirs trees and grass while the view is in use. **Grass and stones close up** is what covers the ground a few hundred feet from the eye and nearer: drawn for the look of the place, none of it surveyed.
 
-**The sun** (the dial in the layers panel; on a laptop, a tablet or a phone under **Light, contours**, as the metals are under **Underground**): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
+**The sun** (**Map** → *Light and weather*): as photographed until it is moved; moved, hills, trees and buildings cast their shadows for that hour. *As photographed* puts it back.
 
 **The hour** is under the dome: a date and a time put the sun where it stands over the site that day, with sunrise and sunset marked; ▶ plays the day in twenty seconds. **Clear / A few / Overcast / Rain** is the sky, for the look of it: none of it is in a plan view, and none of it changes a colour that means a value. A storm being watched rains by itself, as hard as it did at that hour.
 
 A view that has come to rest sharpens over a moment. On a slow machine a moving view is drawn coarser, and in full once it stops.
 
-*Link*, in the views panel, copies an address that opens on what you are looking at: the view, the layers on it, the ground and the open card. What you have made does not travel with it; send that as a session file.
+*Link*, under Start, copies an address that opens on what you are looking at: the view, the layers on it, the ground and the open card. What you have made does not travel with it; send that as a session file.
 
 ## On foot, tours and video
 
 - **On foot** (**V**, the figure by the view's buttons, or *Stand here* on a card): down to eye level, 5.6 ft over the lidar. **W A S D** or the arrows walk, **Shift** runs, a drag looks round, the wheel sets the pace, **Space** and **Q** / **E** rise and sink. The line at the foot gives the ground's elevation, the bearing and the pace, and says what stopped you: water, a steep face, a building, the survey's edge. Esc goes back to the view you came from. On a phone: a stick under the left thumb, another finger to look.
-- **Tours** (the views panel): *The site in a minute*, *Water, from the ponds to the lake* and *On foot* are built in. Make your own from your saved views, with how long each is held and what is said there. Space holds it, ← and → step, its line goes to any moment, a hand on the view takes over. Your tours go with the session file.
-- **Save video**, on a tour, or **Video** in the views panel for the view turning once: 1080p or 720p, 30 pictures a second, MP4 where the browser can. Each picture waits for its ground, so the film is smooth however slow the machine; a long one takes a while.
+- **Tours** (under Start): *The site in a minute*, *Water, from the ponds to the lake* and *On foot* are built in. Make your own from your saved views, with how long each is held and what is said there. Space holds it, ← and → step, its line goes to any moment, a hand on the view takes over. Your tours go with the session file.
+- **Save video**, on a tour, or **Video** under Start for the view turning once: 1080p or 720p, 30 pictures a second, MP4 where the browser can. Each picture waits for its ground, so the film is smooth however slow the machine; a long one takes a while.
 
 ## The site through time
 
-**Y**, or *The site through time* in the find box: a strip of years at the foot of the view. Twelve earlier aerial photographs, 1958 to 2022, lie on the same ground; drag along the strip and one passes into the next. **Compare** puts two side by side with a line to pull across. What is shown is always said, in saved pictures too. Close the strip and the ground wears the survey's photograph again. How closely each lies on the ground was measured and is said beside its name (within 3.5 to 15.5 ft): a smaller shift than that is the photograph's own and no change of the ground.
+**History** at the top, or **Y**: every photograph in the panel with its day and whose it is, and a strip of years at the foot of the view. Twelve earlier aerial photographs, 1958 to 2022, lie on the same ground; drag along the strip and one passes into the next. **Two side by side** puts two on the view with a line to pull across; **Left** and **Right** beside a year say which. What is shown is always said, in saved pictures too. Close the strip and the ground wears the survey's photograph again. How closely each lies on the ground was measured and is said beside its name (within 3.5 to 15.5 ft): a smaller shift than that is the photograph's own and no change of the ground.
 
 ## Layers
 
-**Layers** (**L**) opens the panel; the button counts what is on.
-
-| group | holds |
-|---|---|
-| Base | trees, buildings, place names, survey contours |
-| Site framework | decision units, waste piles, storm drainage, the drainage map, design storm |
-| Residential design (EA 2025) | EA's GIS, *EA CAD (native)*, *Sheets (draped)* |
-| Investigations | samples, Aug 2026 survey, site areas, *Geophysics — TEM 2026*, *Datasets* |
-| My work | what you have made |
+Every layer is a row under one of the headers, in a group that folds.
 
 - Tick a row to show it; its tooltip says where the data came from.
 - **⋯** on a row that is on: opacity, **Zoom to**, and **Table** where it has attributes.
-- **/** finds a layer, a place in any layer (on or off) or one of EA's CAD layer names (`V-STRM`). A place found turns its layer on, flies to it and opens its card.
-- **Presets**, beside the panel's name: seven sets of layers, and your own under a name. None touches *My work*. **Back** undoes one; when what is on is not the usual, a line says how and takes you back to it.
+- The find box finds a layer, a place in any layer (on or off) or one of EA's CAD layer names (`V-STRM`). A place found turns its layer on, flies to it and opens its card.
+- **Sets of layers**, under Start: seven of them, and your own under a name. None touches *My work*. **Back**, in *On the map*, undoes one.
 - **Only this** (in ⋯): the rest of its group off; Shift, the rest of the project.
 - Drag a row, or **Alt+↑ / Alt+↓** on it, to order the rows under a heading: the top row is then drawn over the rest. **As shipped** undoes that.
-- The **legend** over the scale bar is what is on, marked at the pointer; its heading folds it.
+- *On the map* marks each scale at the pointer; its heading folds it.
 - **Trees** (in ⋯): a least height, the count by form, and the table as CSV.
 - A CAD layer's legend is buttons, one a class: click hides or shows, Shift-click shows it alone, Alt-click recolours, **as drawn** resets. A hidden class is not drawn, named, picked or snapped to.
 - A grid of values shows its scale under the row, marked at the pointer's value.
@@ -116,7 +130,7 @@ From an area's card, or the Trace tool.
 - **Sections** (a distance's card): *Against* chooses what is drawn under the ground (the design there, a pad, an EA surface, the cap). A drawer, a drawing a station (0+00 on). *Every* 10–200 ft, *Wide* 50–400 ft. Over the excavation bottom each shows the design and the cut, with the average-end-area volume in the head beside the corridor's own, cell by cell. **CSV**, a row an offset.
 - **Excavation — cut against the lidar** (*Design areas*): 7,556.1 yd³ of cut; each of EA's fifteen limits gives its own beside EA's area × depth. The surface is the ground less the sheets' depth, not an EA TIN.
 - **EA's surveys against the lidar**: two layers that check one survey against the other (EA's site TIN stands 0.01 ± 0.16 ft from the lidar); no volume is given.
-- **Northwest Pit cap** (*Site framework*; a concept): the cap's surface, its contours, its limit, drainage and perimeter notes, and **Cap fill depth** read at the pointer. *Design* beside the heading (or `CAP` in the box) opens its numbers and words, switches between r8 and r7, and opens a newer design file in their place. Filled to the survey's ground it is 315,382 cu yd for r8 against the file's 315,389.
+- **Northwest Pit cap** (**Design**; a concept): the cap's surface, its contours, its limit, drainage and perimeter notes, and **Cap fill depth** read at the pointer. *Design* beside the heading (or `CAP` in the box) opens its numbers and words, switches between r8 and r7, and opens a newer design file in their place. Filled to the survey's ground it is 315,382 cu yd for r8 against the file's 315,389.
 
 ## Water
 
@@ -144,25 +158,27 @@ Through SB-9, SB-10, SB-11: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 un
 
 ## What is in the ground
 
-The **Underground** block at the top of the Layers panel.
+**Borings** at the top.
 
 - **Logged**, or a metal (**Hg**, **As**, **Sb**, **Tl**, more): every hole's column shows it by depth, on a scale about its ROD level. Over the level is broad and glows; a non-detect is thin and hollow. The pointer reads the sample; the card marks it among all its metals.
 - The 2025 borings and pits, EA's mine-area soil (2022–23), the NE Borrow Area and the northwest pile (EPA, 2009) are switched there.
 - **See through the ground**, or **Cut the ground open** under the view. **Results**: every sample as a table, with CSV. `SB-24 mercury` in the find box goes to it.
-- **Bottom of waste (interpolated)**, in Investigations: a surface under the ground, kriged from 111 places. About 3.5 million cu yd over 190 acres; a place left out is missed by ±8.8 ft. An area's **Volume** can be taken against it (*In the ground*). Planning-level.
+- **Bottom of waste**: a surface under the ground, kriged from 111 places. About 3.5 million cu yd over 190 acres; a place left out is missed by ±8.8 ft. An area's **Volume** can be taken against it (*In the ground*). Planning-level.
 
 ## The water under the site
 
+**Water levels** at the top.
+
 - **Monitoring wells**: each a pipe with its screen and the water in it. A well's card has its water through time, any analyte, its Stiff and Piper diagrams, tables and CSV. *Since 2021* shows recent rounds alone; the line joins one season, spring unless you change it. **Cut** opens the ground at the well.
-- **Water table through time**: a surface through the shallow wells, 62 rounds from 2000 to 2025, coloured by elevation or by depth, with contours and the way it falls. Play it, drag the date, or ← →. **Round** says which wells it is through, which are left out and why, and its error; CSV and GIS grid.
+- **Groundwater map**: a surface through the shallow wells, 62 rounds from 2000 to 2025, coloured by elevation or by depth, with contours and the way it falls. Play it, drag the date, or ← →. **Round** says which wells it is through, which are left out and why, and its error; CSV and GIS grid.
 - **Surface water samples**: runoff and the ponds, the same card. Every water of the site on one Piper diagram: *Piper* in the find box.
 
 ## TEM
 
-*Geophysics — TEM 2026*, in Investigations.
+**TEM** at the top.
 
-- **TEM soundings**: each card leads with its measured model.
-- **Resistivity — a slice at a depth**: on, it grids the 1,032 soundings (kriging, 20 ft). **Depth** or **Elevation** and a slider; *Blend between layers*; the gridding method; **Cut the ground open** (*under the view*, **Here**); **Grid**; **VTK**.
+- **Soundings**: each card leads with its measured model.
+- **Slice at a depth**: on, it grids the 1,032 soundings (kriging, 20 ft). **Depth** or **Elevation** and a slider; *Blend between layers*; the gridding method; **Cut the ground open** (*under the view*, **Here**); **Grid**; **VTK**.
 - **Resistivity — an interval, or the top of the conductor**: **An interval** (geometric mean, along or across the layers, conductance, anisotropy) or **Top of the conductor** (depth, elevation or thickness, first below or above a resistivity).
 - **Base of waste** and **Conductive zones**: each with its settings and the sentence saying what it found.
 - **Probe**: click a TEM map where nothing else is: *TEM at this point*, the model over the nearest sounding. **Pin** keeps it as a point of your own carrying its depth; two or more pins **Compare** on one chart.
@@ -190,7 +206,7 @@ What you make is kept in this browser as you make it, photographs too. *File*, *
 
 ## On a phone
 
-The panel starts closed, a card is a sheet across the bottom, and the view keeps the feature above it. The tools are one row that scrolls; undo and redo stay at its end. Two fingers zoom and turn; **3D** tilts.
+The headers are along the foot; one opens a sheet, and a card is a sheet too, with the view in sight above it. The tools are one row that scrolls; undo and redo stay at its end. Two fingers zoom and turn; **3D** tilts.
 
 - **Placing a point**: a tap. Held still, a finger raises a magnifier; slide to the place and lift. A second finger drops it.
 - **Cancel / Undo point / Done** stand under the thumb while something is being drawn.
@@ -214,7 +230,7 @@ The panel starts closed, a card is a sheet across the bottom, and the view keeps
 | + · − · arrows | zoom · a third of the view |
 | N · 3 · H, Home | north up · plan or 3D · whole site |
 | 1 · 2 · 4 · Shift+3 · 5 · 6 | top · north · east · south · west · isometric |
-| / · L | find · layers |
+| Ctrl+K, / · L | find · the panel in or out |
 | G · C | ground · contours |
 | D A P R F B M T | distance, area, point, raindrop, fence, trace, dimension, text |
 | S | drains in or out · next shape |

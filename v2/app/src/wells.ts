@@ -7,6 +7,8 @@
 // line that joins them; a dry well is a mark and not a level; a result under
 // its limit is hollow, at the limit, and never counted over a level.
 
+import { widthOf } from "./ink.ts";
+
 /** A reading: day since 1970, depth to water below the casing's top, the water's elevation, dry, source, and — where it was measured from another point — that point's elevation. */
 export type Reading = [number, number | null, number | null, 0 | 1, number, number?];
 export type Well = { id: string; x: number; y: number; ground: number; toc?: number; depth?: number; top?: number; bot?: number; casing_in?: number; unit?: string; installed?: string; up?: number; notes?: string[]; levels: Reading[] };
@@ -65,7 +67,16 @@ export function standing(wells: Well[], spans: [number, number][]): (number | nu
 
 // ------------------------------------------------------------ the hydrograph
 
-export const HYDRO = { w: 326, h: 196, l: 74, r: 8, t: 12, b: 20, pipe: 21 };
+// The well and its water are ONE drawing on ONE elevation axis: the pipe at the
+// left, from its cap to its foot, and the water that has stood in it through
+// the years beside it, so that a level on the chart is that height in the pipe.
+// A deep well whose water moves a few feet would be all pipe, so the axis is
+// drawn out where the water is and drawn in over and under it: each stretch
+// that is drawn in is marked on the pipe with a break, as a draughtsman marks
+// one, and no number is set in it but the depths that are in it.
+export const HYDRO = { w: 356, h: 288, l: 130, r: 8, t: 20, b: 26 };
+/** Where a tick's words are set: under it, and never off the drawing's own edge. */
+const mid = (x: number, words: string, w: number): string => { const half = widthOf(words, 11, "mono") / 2; return Math.max(half, Math.min(w - half, x)).toFixed(1); };
 /** A gap in the readings longer than this is a gap in the line, days. */
 const GAP = 500;
 
@@ -81,8 +92,9 @@ export function besides(gw: Groundwater, d0: number, d1: number): Beside[] {
   }).filter(b => b.pts.length > 0);
 }
 
-export type HydroGeom = { x(d: number): number; y(z: number): number; Y(z: number): number; d0: number; d1: number; z0: number; z1: number; Z0: number; Z1: number };
-/** Where the chart puts things: `x`, `y` in the plot, whose heights are the water's own range; `Y` on the pipe beside it, which is the whole well. */
+export type HydroGeom = { x(d: number): number; y(z: number): number; Y(z: number): number; d0: number; d1: number; z0: number; z1: number; Z0: number; Z1: number;
+  /** The plot's own top and foot, px; and whether the axis is drawn in over it, and under it. */ top: number; foot: number; over: boolean; under: boolean };
+/** Where the chart puts things. `x` and `y` are the plot's, whose heights are the water's own range; `Y` is the same axis, the whole of the well's height: over and under the plot, where that is much, drawn in. */
 export function hydroGeom(w: Well, about: number[] = [], span: [number, number] | null = null): HydroGeom | null {
   const got = w.levels.filter(l => l[2] !== null);
   const foot = w.ground - Math.max(w.depth ?? 0, w.bot ?? 0);
@@ -101,12 +113,18 @@ export function hydroGeom(w: Well, about: number[] = [], span: [number, number] 
   if (d1 - d0 < 60) { d0 -= 30; d1 += 30; }
   const { w: W, h: H, l, r, t, b } = HYDRO;
   const head = Math.max(w.toc ?? w.ground, w.ground);
-  const Z0 = Math.min(foot, z0), Z1 = Math.max(head, z1);
+  const Z0 = Math.min(foot, z0), Z1 = Math.max(head, z1), all = H - t - b;
+  // the most a stretch over or under the plot is given; one that needs less at the plot's own scale has what it needs, and no break
+  const most = 62;
+  let [a, c] = [0, 0];
+  for (let k = 0; k < 40; k++) { const px = (all - a - c) / (z1 - z0); a = Math.min(most, (Z1 - z1) * px); c = Math.min(most, (z0 - Z0) * px); }
+  const top = t + a, end = H - b - c, px = (end - top) / (z1 - z0);
+  const y = (z: number) => top + (z1 - z) * px;
   return {
-    d0, d1, z0, z1, Z0, Z1,
+    d0, d1, z0, z1, Z0, Z1, top, foot: end, over: (Z1 - z1) * px > a + 0.5, under: (z0 - Z0) * px > c + 0.5,
     x: d => l + ((d - d0) / (d1 - d0)) * (W - l - r),
-    y: z => t + (1 - (z - z0) / (z1 - z0)) * (H - t - b),
-    Y: z => t + (1 - (z - Z0) / (Z1 - Z0)) * (H - t - b),
+    y,
+    Y: z => (z > z1 ? t + ((Z1 - z) / (Z1 - z1)) * a : z < z0 ? end + ((z0 - z) / (z0 - Z0)) * c : y(z)),
   };
 }
 
@@ -127,34 +145,43 @@ export function yearTicks(d0: number, d1: number, n = 6): number[] {
   return out;
 }
 
-/** The well as a pipe at the chart's left, whole: ground, casing, screen, and where its water has stood. */
+/** The well at the chart's left, on the chart's own axis: the ground, the pipe with its cap, its screen, the water in it as last read, and how far that has moved. */
 function pipe(w: Well, g: HydroGeom): string {
-  const x = 36, half = 4.5, foot = w.ground - Math.max(w.depth ?? 0, w.bot ?? 0);
-  const head = Math.max(w.toc ?? w.ground, w.ground);
-  const Y = (z: number) => g.Y(z).toFixed(1);
-  let s = `<path class="soil" d="M4 ${Y(w.ground)}H${x - half}V${Y(g.Z0)}H4ZM${x + half} ${Y(w.ground)}H60V${Y(g.Z0)}H${x + half}Z"/><path class="grd" d="M4 ${Y(w.ground)}H60"><title>ground ${ft(w.ground)} ft</title></path>`;
-  s += `<rect class="case" x="${x - half}" y="${Y(head)}" width="${half * 2}" height="${(g.Y(foot) - g.Y(head)).toFixed(1)}"/>`;
-  const zs = w.levels.flatMap(l => (l[2] === null ? [] : [l[2]]));
-  if (zs.length) {
-    const [lo, hi] = [Math.min(...zs), Math.max(...zs)];
-    if (lo > foot) s += `<rect class="wat" x="${x - half + 1}" y="${Y(lo)}" width="${half * 2 - 2}" height="${Math.max(0, g.Y(foot) - g.Y(lo)).toFixed(1)}"/>`;
-    s += `<rect class="wrng" x="${x - half + 1}" y="${Y(hi)}" width="${half * 2 - 2}" height="${Math.max(1, g.Y(lo) - g.Y(hi)).toFixed(1)}"/>`;
-  }
+  const x = 64, R = 8, foot = w.ground - Math.max(w.depth ?? 0, w.bot ?? 0), head = Math.max(w.toc ?? w.ground, w.ground);
+  const n = (v: number) => v.toFixed(1), Y = (z: number) => n(g.Y(z)), W = x + R, base = HYDRO.h - HYDRO.b;
+  const [yg, yh, yf] = [g.Y(w.ground), g.Y(head), g.Y(foot)];
+  // the ground it is in, darker down, and its surface
+  let s = `<defs><linearGradient id="wsoil" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6E5C46"/><stop offset="1" stop-color="#2B2620"/></linearGradient></defs>`;
+  s += `<path class="soil" fill="url(#wsoil)" d="M36 ${n(yg)}H${W + 20}V${n(base)}H36Z"/><path class="grd" d="M36 ${n(yg)}H${W + 20}"><title>ground ${ft(w.ground)} ft</title></path>`;
+  // the pipe: a dark bore, its two walls, a cap over it
+  s += `<path class="bore" d="M${x - R} ${n(yh)}V${n(yf)}H${W}V${n(yh)}Z"/>`;
+  const zs = w.levels.flatMap(l => (l[2] === null ? [] : [l[2]])), last = zs[zs.length - 1];
+  if (last !== undefined && last > foot) s += `<rect class="wat" x="${x - R + 1.5}" y="${Y(last)}" width="${R * 2 - 3}" height="${n(yf - g.Y(last))}"/><path class="top" d="M${x - R + 1.5} ${Y(last)}h${R * 2 - 3}"/>`;
+  s += `<path class="case" d="M${x - R} ${n(yh)}V${n(yf)}M${W} ${n(yh)}V${n(yf)}"/><path class="cap" d="M${x - R - 2.5} ${n(yh)}h${R * 2 + 5}"/><path class="case" d="M${x - R} ${n(yf)}h${R * 2}"/>`;
   if (w.top !== undefined && w.bot !== undefined) {
     const [a, b] = [g.Y(w.ground - w.top), g.Y(w.ground - w.bot)];
     let slots = "";
-    for (let y = a + 1.5; y < b - 0.5; y += 3) slots += `M${x - half} ${y.toFixed(1)}h${half * 2}`;
-    s += `<rect class="scr" x="${x - half - 1.5}" y="${a.toFixed(1)}" width="${half * 2 + 3}" height="${(b - a).toFixed(1)}"><title>screen ${ft(w.ground - w.top)} to ${ft(w.ground - w.bot)} ft</title></rect><path class="slot" d="${slots}"/>`;
+    for (let y = a + 2; y < b - 1; y += 3.4) slots += `M${x - R - 1.5} ${n(y)}h6M${W + 1.5} ${n(y)}h-6`;
+    s += `<g class="scr"><path d="M${x - R - 1.5} ${n(a)}V${n(b)}M${W + 1.5} ${n(a)}V${n(b)}"/><path class="slot" d="${slots}"/><title>screen ${ft(w.ground - w.top)} to ${ft(w.ground - w.bot)} ft</title></g>`;
   }
-  // the stretch of it the plot is of, drawn out to the plot's own height
-  const [a, b] = [g.Y(Math.min(g.z1, g.Z1)), g.Y(Math.max(g.z0, g.Z0))];
-  s += `<path class="lens" d="M${x + half + 2} ${a.toFixed(1)}L${HYDRO.l} ${HYDRO.t}V${HYDRO.h - HYDRO.b}L${x + half + 2} ${b.toFixed(1)}Z"/>`;
-  // its depths, feet below ground
-  const at = (z: number, t: string, c = "") => `<text class="d${c}" x="${x - half - 5}" y="${(g.Y(z) + 3.2).toFixed(1)}" text-anchor="end">${t}</text>`;
+  // how far its water has moved, beside it
+  if (zs.length > 1) { const [lo, hi] = [Math.min(...zs), Math.max(...zs)]; s += `<path class="wrng" d="M${W + 8} ${Y(hi)}V${Y(lo)}M${W + 5} ${Y(hi)}h6M${W + 5} ${Y(lo)}h6"><title>its water has stood from ${ft(lo)} to ${ft(hi)} ft</title></path>`; }
+  // where the axis is drawn in, the pipe and the ground are broken
+  const snap = (y: number) => `<g class="snap"><path class="gap" d="M32 ${n(y + 3)}l8-6 8 6 8-6 8 6 8-6 8 6 8-6 6 4.5"/><path d="M32 ${n(y + 0.5)}l8-6 8 6 8-6 8 6 8-6 8 6 8-6 6 4.5M32 ${n(y + 5.5)}l8-6 8 6 8-6 8 6 8-6 8 6 8-6 6 4.5"/></g>`;
+  const clear = (a: number, b: number) => { // the middle of a drawn-in stretch, kept off the ground's line and the screen's ends
+    const no = [yg, ...(w.top === undefined ? [] : [g.Y(w.ground - w.top)]), ...(w.bot === undefined ? [] : [g.Y(w.ground - w.bot)])];
+    let best = (a + b) / 2, room = -1;
+    for (let y = a + 9; y <= b - 9; y += 1) { const q = Math.min(...no.map(v => Math.abs(v - y)), 14) - Math.abs(y - (a + b) / 2) * 0.02; if (q > room) { room = q; best = y; } }
+    return best;
+  };
+  if (g.over) s += snap(clear(Math.max(yg, HYDRO.t), g.top));
+  if (g.under) s += snap(clear(g.foot, base));
+  // its depths, feet below ground, at its left
   const said: [number, string][] = [[w.ground, "0"]];
   if (w.top !== undefined && w.bot !== undefined) said.push([w.ground - w.top, ft(w.top, w.top % 1 ? 1 : 0)], [w.ground - w.bot, ft(w.bot, w.bot % 1 ? 1 : 0)]);
-  let last = -99;
-  for (const [z, t] of said) if (g.Y(z) - last > 9) { s += at(z, t); last = g.Y(z); }
+  else said.push([foot, ft(w.ground - foot, 0)]);
+  let at = -99;
+  for (const [z, t] of said) if (g.Y(z) - at > 11) { s += `<text class="d" x="34" y="${n(g.Y(z) + 4)}" text-anchor="end">${t}</text>`; at = g.Y(z); }
   return s;
 }
 
@@ -165,20 +192,25 @@ export const aboutOf = (beside: Beside[]): number[] => beside.flatMap(b => { con
 export function hydrograph(w: Well, beside: Beside[] = [], at: number | null = null, span: [number, number] | null = null): string {
   const g = hydroGeom(w, aboutOf(beside), span);
   if (!g) return "";
-  const { w: W, h: H, l, r, t, b } = HYDRO;
+  const { w: W, h: H, l, r } = HYDRO, [t, low] = [g.top, g.foot];
   const [x, y] = [(d: number) => g.x(d).toFixed(1), (z: number) => g.y(z).toFixed(1)];
   const inY = (z: number) => z > g.z0 && z < g.z1;
   let s = pipe(w, g);
+  // the springs, when the water is up: a band each, where a year has the width for one
+  if ((g.x(g.d0 + 365) - g.x(g.d0)) >= 7) for (let yr = new Date(g.d0 * DAY).getUTCFullYear(); dayOf(yr, 3) < g.d1; yr++) {
+    const [p, q] = [Math.max(g.d0, dayOf(yr, 3)), Math.min(g.d1, dayOf(yr, 7))];
+    if (q > p) s += `<rect class="spring" x="${x(p)}" y="${t.toFixed(1)}" width="${(g.x(q) - g.x(p)).toFixed(1)}" height="${(low - t).toFixed(1)}"/>`;
+  }
   // the screen, where the water has been in it: a band across the plot
   if (w.top !== undefined && w.bot !== undefined) {
     const [a, c] = [Math.min(g.z1, w.ground - w.top), Math.max(g.z0, w.ground - w.bot)];
-    if (a > c) s += `<rect class="band" x="${l}" y="${y(a)}" width="${W - l - r}" height="${(g.y(c) - g.y(a)).toFixed(1)}"/>` + (inY(w.ground - w.top) ? `<text class="bn" x="${l + 34}" y="${(g.y(w.ground - w.top) + 9).toFixed(1)}">screen</text>` : "");
+    if (a > c) s += `<rect class="band" x="${l}" y="${y(a)}" width="${W - l - r}" height="${(g.y(c) - g.y(a)).toFixed(1)}"/>`;
   }
-  for (const v of ticks(g.z0, g.z1, 5)) s += `<line class="g" x1="${l}" x2="${W - r}" y1="${y(v)}" y2="${y(v)}"/><text x="${l + 3}" y="${(g.y(v) - 2.5).toFixed(1)}">${ft(v, 0)}</text>`;
-  for (const yr of yearTicks(g.d0, g.d1)) s += `<line class="tk" x1="${x(dayOf(yr))}" x2="${x(dayOf(yr))}" y1="${H - b}" y2="${H - b + 3}"/><text x="${x(dayOf(yr))}" y="${H - 7}" text-anchor="middle">${yr}</text>`;
+  for (const v of ticks(g.z0, g.z1, 5)) s += `<line class="g" x1="${l}" x2="${W - r}" y1="${y(v)}" y2="${y(v)}"/><text class="z" x="${l - 5}" y="${(g.y(v) + 4).toFixed(1)}" text-anchor="end">${ft(v, 0)}</text>`;
+  for (const yr of yearTicks(g.d0, g.d1, 5)) s += `<line class="tk" x1="${x(dayOf(yr))}" x2="${x(dayOf(yr))}" y1="${low.toFixed(1)}" y2="${(low + 4).toFixed(1)}"/><text x="${mid(g.x(dayOf(yr)), `${yr}`, W)}" y="${(low + 17).toFixed(1)}" text-anchor="middle">${yr}</text>`;
   if (inY(w.ground)) s += `<line class="grd" x1="${l}" x2="${W - r}" y1="${y(w.ground)}" y2="${y(w.ground)}"/>`;
   // the waters beside it, each its own line, broken where it was not read for half a year; named where there is room
-  const names: { y: number; s: string; c: string }[] = inY(w.ground) ? [{ y: g.y(w.ground) - 3, s: "ground", c: "gn" }] : [];
+  const names: { y: number; s: string; c: string }[] = inY(w.ground) ? [{ y: g.y(w.ground) - 5, s: "ground", c: "gn" }] : [];
   for (const q of beside) {
     let d = "", last = -1e9, end: [number, number] | null = null;
     for (const p of q.pts) {
@@ -191,17 +223,19 @@ export function hydrograph(w: Well, beside: Beside[] = [], at: number | null = n
     }
     if (!end) continue;
     s += `<path class="ref ${q.key}" d="${d}"/>`;
-    names.push({ y: g.y(end[1]) - 5, s: q.name, c: `rf ${q.key}` });
+    // (its name stands clear of all of it at that end of the chart, not only of its last reading)
+    const near = q.pts.filter(p => p[0] <= g.d1 && p[0] > g.d1 - (g.d1 - g.d0) * 0.3 && inY(p[1])).map(p => g.y(p[1]));
+    names.push({ y: Math.min(g.y(end[1]), ...near) - 6, s: q.name, c: `rf ${q.key}` });
   }
   const placed: number[] = [];
   for (const n of names) {
     // over its line, else under it, else a line further up or down
-    const want = [n.y, n.y + 14, n.y - 11, n.y + 25, n.y - 22].find(v => v > t + 6 && v < H - b - 2 && placed.every(p => Math.abs(p - v) >= 10));
+    const want = [n.y, n.y + 20, n.y - 13, n.y + 33, n.y - 26].find(v => v > t + 9 && v < low - 3 && placed.every(p => Math.abs(p - v) >= 13));
     if (want === undefined) continue;
     placed.push(want);
-    s += `<text class="${n.c}" x="${W - r - 3}" y="${want.toFixed(1)}" text-anchor="end">${esc(n.s)}</text>`;
+    s += `<text class="${n.c}" x="${W - r - 2}" y="${want.toFixed(1)}" text-anchor="end">${esc(n.s)}</text>`;
   }
-  if (at !== null && at >= g.d0 && at <= g.d1) s += `<line class="now" x1="${x(at)}" x2="${x(at)}" y1="${t}" y2="${H - b}"/>`;
+  if (at !== null && at >= g.d0 && at <= g.d1) s += `<line class="now" x1="${x(at)}" x2="${x(at)}" y1="${t.toFixed(1)}" y2="${low.toFixed(1)}"/>`;
   // the line joins readings, and stops where there are none for a year or two
   let d = "", last = -1e9;
   for (const q of w.levels) {
@@ -210,25 +244,28 @@ export function hydrograph(w: Well, beside: Beside[] = [], at: number | null = n
     last = q[0];
   }
   s += `<path class="ln" d="${d}"/>`;
+  const got = w.levels.filter(q => q[2] !== null), newest = got[got.length - 1];
   for (const q of w.levels) {
-    if (q[2] !== null) s += `<circle class="pt" cx="${x(q[0])}" cy="${y(q[2])}" r="${w.levels.length > 60 ? 1.6 : 2.2}"/>`;
-    else if (q[3]) s += `<path class="dry" d="M${(g.x(q[0]) - 3).toFixed(1)} ${H - b - 6}h6l-3 5z"><title>${dayText(q[0])} · dry</title></path>`;
+    if (q[2] !== null) s += `<circle class="pt" cx="${x(q[0])}" cy="${y(q[2])}" r="${w.levels.length > 60 ? 1.4 : 2}"/>`;
+    else if (q[3]) s += `<path class="dry" d="M${(g.x(q[0]) - 3).toFixed(1)} ${(low - 7).toFixed(1)}h6l-3 5z"><title>${dayText(q[0])} · dry</title></path>`;
   }
-  const zs = w.levels.flatMap(q => (q[2] === null ? [] : [q[2]]));
+  // its last level, from the pipe over to its last reading: one height
+  if (newest) s += `<circle class="new" cx="${x(newest[0])}" cy="${y(newest[2]!)}" r="3.4"/><path class="same" d="M80 ${y(newest[2]!)}H${(g.x(newest[0]) - 5).toFixed(1)}"/>`;
+  const zs = got.map(q => q[2]!);
   const said = zs.length ? `${zs.length} levels, ${ft(Math.min(...zs))} to ${ft(Math.max(...zs))} ft` : "never read with water in it";
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="${esc(`Water in ${w.id}, ${dayText(g.d0)} to ${dayText(g.d1)}: ${said}`)}">${s}<line class="ax" x1="${l}" x2="${W - r}" y1="${H - b}" y2="${H - b}"/><line class="also" y1="${t}" y2="${H - b}" visibility="hidden"/><g class="c" visibility="hidden"><line y1="${t}" y2="${H - b}"/><circle r="3.4"/></g></svg>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="${esc(`Water in ${w.id}, ${dayText(g.d0)} to ${dayText(g.d1)}: ${said}`)}">${s}<line class="ax" x1="${l}" x2="${W - r}" y1="${low.toFixed(1)}" y2="${low.toFixed(1)}"/><line class="also" y1="${t.toFixed(1)}" y2="${low.toFixed(1)}" visibility="hidden"/><g class="c" visibility="hidden"><line y1="${t.toFixed(1)}" y2="${low.toFixed(1)}"/><circle r="3.6"/></g></svg>`;
 }
 
 /** An open water's level through time: its gauge's readings, and what else measured it, a ring each. */
 export function levelChart(name: string, gauge: [number, number][], measured: { day: number; z: number; by: string }[], at: number | null = null): { svg: string; x(d: number): number; y(z: number): number } | null {
   const all = [...gauge.map(p => ({ d: p[0], z: p[1] })), ...measured.map(m => ({ d: m.day, z: m.z }))].sort((a, b) => a.d - b.d);
   if (all.length < 2) return null;
-  const { w, h, r, t, b } = TREND, l = 44;
+  const { w, h, r, t, b } = TREND, l = 46;
   const zs = all.map(p => p.z), pad = Math.max(0.4, (Math.max(...zs) - Math.min(...zs)) * 0.08), [z0, z1] = [Math.min(...zs) - pad, Math.max(...zs) + pad], [d0, d1] = [all[0]!.d, all[all.length - 1]!.d];
   const x = (d: number) => l + ((d - d0) / (d1 - d0)) * (w - l - r), y = (z: number) => t + (1 - (z - z0) / (z1 - z0)) * (h - t - b);
   let s = "";
-  for (const v of ticks(z0, z1, 4)) s += `<line class="g" x1="${l}" x2="${w - r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text x="${l - 4}" y="${(y(v) + 3.2).toFixed(1)}" text-anchor="end">${ft(v, 0)}</text>`;
-  for (const yr of yearTicks(d0, d1)) s += `<line class="tk" x1="${x(dayOf(yr)).toFixed(1)}" x2="${x(dayOf(yr)).toFixed(1)}" y1="${h - b}" y2="${h - b + 3}"/><text x="${x(dayOf(yr)).toFixed(1)}" y="${h - b + 14}" text-anchor="middle">${yr}</text>`;
+  for (const v of ticks(z0, z1, 4)) s += `<line class="g" x1="${l}" x2="${w - r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"/><text x="${l - 6}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${ft(v, 0)}</text>`;
+  for (const yr of yearTicks(d0, d1)) s += `<line class="tk" x1="${x(dayOf(yr)).toFixed(1)}" x2="${x(dayOf(yr)).toFixed(1)}" y1="${h - b}" y2="${h - b + 4}"/><text x="${mid(x(dayOf(yr)), `${yr}`, w)}" y="${h - b + 17}" text-anchor="middle">${yr}</text>`;
   if (at !== null && at >= d0 && at <= d1) s += `<line class="now" x1="${x(at).toFixed(1)}" x2="${x(at).toFixed(1)}" y1="${t}" y2="${h - b}"/>`;
   // a gauge read daily has more readings than the chart has places: the lowest and the highest of each place are drawn
   let d = "", last = -1e9;
@@ -325,7 +362,7 @@ export function analytesOf(c: Chemistry, site: string): { i: number; n: number }
   return [...days].map(([i, d]) => ({ i, n: d.size })).sort((a, b) => a.i - b.i);
 }
 
-export const TREND = { w: 326, h: 158, l: 40, r: 10, t: 12, b: 28 };
+export const TREND = { w: 356, h: 176, l: 46, r: 10, t: 22, b: 30 };
 /** The left margin of a chart kept to the hydrograph over it. */
 export const LEFT = HYDRO.l;
 export type TrendGeom = { l: number; x(d: number): number; y(v: number): number; log: boolean; lo: number; hi: number; d0: number; d1: number };
@@ -384,27 +421,27 @@ export function trend(c: Chemistry, site: string, analyte: number, season: Seaso
   let s = "";
   const decades: number[] = [];
   if (g.log) for (let p = Math.ceil(Math.log10(g.lo)); p <= Math.log10(g.hi); p++) decades.push(10 ** p);
-  for (const v of g.log ? decades : ticks(g.lo, g.hi, 4)) s += `<line class="g" x1="${l}" x2="${w - r}" y1="${g.y(v).toFixed(1)}" y2="${g.y(v).toFixed(1)}"/><text x="${l - 4}" y="${(g.y(v) + 3.2).toFixed(1)}" text-anchor="end">${v >= 10000 ? `${conc(v / 1000)}k` : conc(+v.toPrecision(6))}</text>`;
-  for (const [d, name] of timeTicks(g.d0, g.d1)) s += `<line class="tk" x1="${g.x(d).toFixed(1)}" x2="${g.x(d).toFixed(1)}" y1="${h - b}" y2="${h - b + 3}"/><text x="${g.x(d).toFixed(1)}" y="${h - 7}" text-anchor="middle">${name}</text>`;
+  for (const v of g.log ? decades : ticks(g.lo, g.hi, 4)) s += `<line class="g" x1="${l}" x2="${w - r}" y1="${g.y(v).toFixed(1)}" y2="${g.y(v).toFixed(1)}"/><text x="${l - 6}" y="${(g.y(v) + 4).toFixed(1)}" text-anchor="end">${v >= 1e6 ? `${conc(v / 1e6)}M` : v >= 10000 ? `${conc(v / 1000)}k` : conc(+v.toPrecision(6))}</text>`;
+  for (const [d, name] of timeTicks(g.d0, g.d1)) s += `<line class="tk" x1="${g.x(d).toFixed(1)}" x2="${g.x(d).toFixed(1)}" y1="${h - b}" y2="${h - b + 4}"/><text x="${mid(g.x(d), name, w)}" y="${h - 9}" text-anchor="middle">${name}</text>`;
   // the part over the site's own level is tinted, down to it
   const own = lines[0];
   if (own && own.k === "site" && g.y(own.v) > t && own.v >= g.lo) s += `<rect class="over" x="${l}" y="${t}" width="${w - l - r}" height="${Math.min(h - b - t, g.y(own.v) - t).toFixed(1)}"/>`;
   // (of two near one another the lower is named at the other end of its line)
-  const low = lines.length === 2 && Math.abs(g.y(lines[0]!.v) - g.y(lines[1]!.v)) < 22 ? (lines[0]!.v < lines[1]!.v ? lines[0] : lines[1]) : null;
+  const low = lines.length === 2 && Math.abs(g.y(lines[0]!.v) - g.y(lines[1]!.v)) < 26 ? (lines[0]!.v < lines[1]!.v ? lines[0] : lines[1]) : null;
   for (const q of lines) {
     if (q.v < g.lo || q.v > g.hi) continue;
-    s += `<line class="lv ${q.k}" x1="${l}" x2="${w - r}" y1="${g.y(q.v).toFixed(1)}" y2="${g.y(q.v).toFixed(1)}"/><text class="ln ${q.k}" x="${q === low ? l + 3 : w - r - 2}" y="${(g.y(q.v) + (g.y(q.v) < t + 7 ? 10 : -3)).toFixed(1)}" text-anchor="${q === low ? "start" : "end"}">${q.name} ${conc(q.v)}</text>`;
+    s += `<line class="lv ${q.k}" x1="${l}" x2="${w - r}" y1="${g.y(q.v).toFixed(1)}" y2="${g.y(q.v).toFixed(1)}"/><text class="ln ${q.k}" x="${q === low ? l + 3 : w - r - 2}" y="${(g.y(q.v) + (g.y(q.v) < t + 9 ? 12 : -4)).toFixed(1)}" text-anchor="${q === low ? "start" : "end"}">${q.name} ${conc(q.v)}</text>`;
   }
   for (const f of [1, 0] as const) {
     const ln = daily(dots, f, season);
     if (ln.length > 1) s += `<path class="tl ${f ? "ds" : "tt"}" d="${ln.map((d, i) => `${i ? "L" : "M"}${g.x(d.day).toFixed(1)} ${g.y(d.v).toFixed(1)}`).join("")}"/>`;
   }
   // the season each was taken in, under the axis
-  if (season !== "all") for (const day of new Set(dots.map(d => d.day))) { const k = inSeason(day, "spring") ? "sp" : inSeason(day, "autumn") ? "au" : "ot"; s += `<line class="sn ${k}" x1="${g.x(day).toFixed(1)}" x2="${g.x(day).toFixed(1)}" y1="${h - b + 4}" y2="${h - b + 9}"/>`; }
+  if (season !== "all") for (const day of new Set(dots.map(d => d.day))) { const k = inSeason(day, "spring") ? "sp" : inSeason(day, "autumn") ? "au" : "ot"; s += `<line class="sn ${k}" x1="${g.x(day).toFixed(1)}" x2="${g.x(day).toFixed(1)}" y1="${h - b + 1}" y2="${h - b + 6}"/>`; }
   // duplicates under, the total over the dissolved
   dots.map((d, k) => ({ d, k })).sort((p, q) => Number(q.d.dup || !!q.d.split) - Number(p.d.dup || !!p.d.split) || q.d.diss - p.d.diss).forEach(({ d, k }) => { s += mark(d, g.x(d.day), g.y(d.v), k, season !== "all" && !inSeason(d.day, season)); });
   const n = Math.max(daily(dots, 0).length, daily(dots, 1).length);
-  return `<svg viewBox="0 0 ${w} ${h}" role="img" tabindex="0" aria-label="${esc(`${a.name} in ${site}, ${a.unit}: ${n} rounds`)}">${s}<line class="ax" x1="${l}" x2="${w - r}" y1="${h - b}" y2="${h - b}"/><text class="u" x="${l}" y="8">${esc(a.unit)}${g.log ? " · log" : ""}</text></svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" tabindex="0" aria-label="${esc(`${a.name} in ${site}, ${a.unit}: ${n} rounds`)}">${s}<line class="ax" x1="${l}" x2="${w - r}" y1="${h - b}" y2="${h - b}"/><text class="u" x="${l}" y="11">${esc(a.unit)}${g.log ? " · log" : ""}</text></svg>`;
 }
 
 /** What a trend says in a line. Of a well: its first and its last in ONE season, and the middle of each season — a rise from an autumn sample to a spring one is the season's, and is not said. */

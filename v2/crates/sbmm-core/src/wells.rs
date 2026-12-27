@@ -104,9 +104,9 @@ pub fn instances(wells: &[Well], level: &[Option<f64>], origin: [f64; 2], shown:
             let rgb = match (screen, wet) { (true, true) => WET_SCREEN, (true, false) => DRY_SCREEN, (false, true) => WET, (false, false) => DRY };
             out.push((at(c[0], c[0] - c[1]), [if screen { WIDE } else { 1.0 }, 0.0, if screen { SCREEN } else { CASING }], [rgb[0], rgb[1], rgb[2], 255]));
         }
-        out.push((at(head, 0.0), [1.5, 0.3, CAP], [LID[0], LID[1], LID[2], 255]));
+        out.push((at(head, 0.0), [1.3, 0.35, CAP], [LID[0], LID[1], LID[2], 255]));
         if let Some(l) = z.filter(|l| *l > foot && *l < head) {
-            marks.push((at(l, 0.0), [3.4, 0.0, MARK], [LEVEL[0], LEVEL[1], LEVEL[2], 255]));
+            marks.push((at(l, 0.0), [1.9, 0.0, MARK], [LEVEL[0], LEVEL[1], LEVEL[2], 255]));
         }
     }
     out.extend(marks);

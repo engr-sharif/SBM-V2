@@ -1,0 +1,24 @@
+/* The page's own colours, type and measures: docs/v2/DESIGN.md. Everything on it is drawn with these. */
+@font-face { font-family: "Archivo"; src: url("./fonts/Archivo-latin-var.woff2") format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("./fonts/Inter-latin-var.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("./fonts/JetBrainsMono-latin-var.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --void: #05080a;
+  --ink: #0a0f12;
+  --ink-2: #10171b;
+  --ink-3: #182227;
+  --line: rgb(173 216 224 / 0.11);
+  --line-2: rgb(173 216 224 / 0.22);
+  --text: #e6eff1;
+  --dim: #8fa3aa;
+  --faint: #647880;
+  --lidar: #5fe0d3;
+  --on-lidar: #04201d;
+  --cinnabar: #ff5436;
+  --sulphur: #f3d35b;
+  --display: "Archivo", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}

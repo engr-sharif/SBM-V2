@@ -7,17 +7,19 @@
 import { STAND, type StandAt } from "./walk.ts";
 import { asked as linkAsks } from "./link.ts";
 import { OUTS, sendOut } from "./sendout.ts";
-import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
+import { logCsv, type Hole } from "./borelog.ts";
+import { logCard } from "./logcard.ts";
+import { assaysOf } from "./logassay.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
 import { askOf, boxOf, byName as isByName, choices, fillChoices, capNow, padsNow, type Listed } from "./against.ts";
 import type { Sheets } from "./sheets.ts";
-import { DRAIN_LAYERS, type DrainLive } from "./drainlive.ts";
+import { type DrainLive } from "./drainlive.ts";
 import { reportHtml, printDoc } from "./report.ts";
 import { pastSaid, signPast } from "./past.ts";
 import { attachTable, type Table } from "./table.ts";
-import { holeHtml, metalAsked, METAL_NAMES, readWord, sampleHtml, soilHtml, wordSaid, type HoleMetals, type MetalsTable, type SampleMetals, type SoilTable } from "./metals.ts";
+import { holeHtml, readWord, sampleHtml, soilHtml, wordSaid, type HoleMetals, type MetalsTable, type SampleMetals, type SoilTable } from "./metals.ts";
 import { attachUnderground, BODY, metalSaid, type MetalAt, type Underground } from "./underground.ts";
 import type { Engine } from "./pkg/sbmm_web.js";
 import type { Stream } from "./stream.ts";
@@ -28,13 +30,11 @@ import { READ, exactly, sig2, type Reading } from "./hud.ts";
 import { PRESS, TAP_MS, pointerOf, slop } from "./gesture.ts";
 import { STORM } from "./storm.ts";
 import { cursorAt, stageChart, stageCsv, type StageMark } from "./stagechart.ts";
-import { coordRow } from "./goto.ts";
 import type { Compute } from "./compute.ts";
 import { attachTem, MAP, probeChart, SEEP, SLICE, soundingAt, soundingChart, WASTE, type Models, type Probe, type Tem } from "./tem.ts";
 import { calCsv, calTable, compareChart, compareCsv, nextPinName, pinOf, pinSession, PIN_INKS, type Cal, type PinProfile } from "./temcal.ts";
 
-import { type Class, tinted, colourOf, matches, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
-import { typingIn } from "./typing.ts";
+import { type Class, tinted, colourOf, remember as keepClasses, restore as classesAsLeft } from "./classes.ts";
 import type { Version } from "./keep.ts";
 import { attachMade, keptWords } from "./made.ts";
 import { attachDatasets, type Datasets } from "./dataset.ts";
@@ -46,6 +46,8 @@ import { attachCap, CAP_DEPTH, CAP_LAYER, type Cap } from "./cap.ts";
 import { Kept, settle } from "./settle.ts";
 import { attachPresets, type Presets } from "./presets.ts";
 import { attachOrder, heading } from "./roworder.ts";
+import type { Shell } from "./shell.ts";
+import { groupsOf, seatOf, type Group } from "./topics.ts";
 import { LayerRow, type RowDeps } from "./layerrow.ts";
 import { attachLegend } from "./legendcard.ts";
 import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
@@ -162,20 +164,18 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; underground: Underground; /** The wells' water, the water table and what the water is (gwater.ts). */ gwater: Gwater; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive, shell: Shell): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; underground: Underground; /** The wells' water, the water table and what the water is (gwater.ts). */ gwater: Gwater; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void; whyNoPlaces(): string; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; deeds: { overtop?: () => void } } {
   const panel = document.getElementById("layers")!;
-  const phone = matchMedia("(max-width: 600px)");
+  const phone = matchMedia("(max-width: 700px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
-  const toggle = document.getElementById("layersBtn")!;
-  const open: Record<string, boolean> = {};
-  /** The layer whose strip of controls is open, and the text being searched for. */
-  let detail: string | null = null;
+  /** The layer whose strip of controls is open, and the words a class of a layer was found by. */
+  let detail: string | null = null, lit: string[] = [];
   /** The versions of the work that can be gone back to, while they are listed. */
   let earlier: Version[] | null = null;
-  let query = "";
 
   // what was on, and how strongly, is remembered between visits
-  const STORE = "sbv2.layers.v1";
+  // (v2: the opening layers are others than they were, and a record of the old ones is let go)
+  const STORE = "sbv2.layers.v2";
   let restored = false;
   const remember = () => {
     const tree = JSON.parse(engine.layers()) as Tree;
@@ -217,21 +217,6 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     render: () => render(), named, off: id => layer(id, false),
   });
 
-  const find = el("div", "find");
-  const q = el("input");
-  q.type = "search";
-  q.placeholder = "Find a layer or a place";
-  q.setAttribute("aria-label", "Find a layer or a place");
-  q.spellcheck = false;
-  q.oninput = () => { query = q.value.trim().toLowerCase(); noPlaces = ""; render(); };
-  q.onkeydown = e => {
-    // Esc clears what is typed, and with nothing typed gives the keyboard back to the view; so does going to a place
-    if (e.key === "Escape") { if (q.value) { q.value = ""; query = ""; render(); } else q.blur(); e.stopPropagation(); }
-    else if (e.key === "Enter") { const to = body.querySelector<HTMLButtonElement>(".place"); if (to) { to.click(); q.blur(); } }
-  };
-  find.append(q);
-  panel.insertBefore(find, body);
-
   // the places that can be found: every named feature of every layer, from one small chunk
   // fetched the first time something is searched for — so a well can be found in a layer that
   // has never been switched on
@@ -243,9 +228,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (places || noPlaces) return Promise.resolve();
     return (asking ??= tried(stream.json<Record<string, string[]>>("names")).then(got => {
       asking = null;
-      if (!got.v) { noPlaces = got.why; if (noPlaces) render(); return; }
+      if (!got.v) { noPlaces = got.why; return; }
       places = Object.entries(got.v).flatMap(([layer, names]) => names.map((name, i) => ({ layer, i, name, low: name.toLowerCase() })).filter(p => p.name));
-      render();
     }));
   };
   /** The storm network's own names for its conduits, by what a run calls them (a conduit's id, spaced): each one's
@@ -287,7 +271,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   });
   const goTo = (p: { layer: string; i: number; name: string }, l: Layer, stay = false) => {
     // on a phone the panel is over the place being gone to: it steps aside
-    if (phone.matches && !panel.hidden) toggle.click();
+    if (phone.matches) shell.fold(true);
     engine.set_layer(p.layer, true, l.opacity);
     kick();
     if (!stay) remember();
@@ -311,12 +295,13 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   // heading (roworder.ts), a row (layerrow.ts), the trees as an inventory (treeinv.ts), and the legend on the view
   const layersNow = () => (JSON.parse(engine.layers()) as Tree).layers;
   const setLayer = (id: string, on: boolean, opacity: number) => { engine.set_layer(id, on, opacity); kick(); };
-  const presets = attachPresets(panel, { rows: layersNow, set: setLayer, done: () => { remember(); render(); }, say: tools.say });
+  const presets = attachPresets({ rows: layersNow, set: setLayer, done: () => { remember(); render(); }, say: tools.say });
+  shell.lead("start", presets.block);
   const order = attachOrder(engine, kick);
   const trees = attachTrees(engine, kick, () => render(), tools.say);
   // what is in the ground: what the holes' columns show, the ground seen through or cut open, the bottom of the waste (underground.ts)
-  const underground = attachUnderground({ engine, stream, canvas, table, kick, say: tools.say, rows: () => layersNow(), setLayer, remember, render: () => render(), temCut: () => tem.setting().cut && !!layersNow().find(l => l.id === SLICE)?.on });
-  const legend = attachLegend({ lead: () => underground.legend(), swatch, scale: (id, v) => scaleOf(id, v as Scale), word: classSaid });
+  const underground = attachUnderground({ lead: e => shell.lead("borings", e), engine, stream, canvas, table, kick, say: tools.say, rows: () => layersNow(), setLayer, remember, render: () => render(), temCut: () => tem.setting().cut && !!layersNow().find(l => l.id === SLICE)?.on });
+  const legend = attachLegend({ lead: () => underground.legend(), swatch, scale: (id, v) => scaleOf(id, v as Scale), word: classSaid, off: id => layer(id, false), open: id => showRow(id), foot: presets.line });
   const said = el("p", "sr");
   said.setAttribute("role", "status");
   panel.append(said);
@@ -331,17 +316,41 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** What is on the page of the panel, by name, so that it is changed and not built again (settle.ts). */
   const rows = new Map<string, LayerRow>(), kept = new Kept();
   const sections = new Map<string, { sec: HTMLElement; head: HTMLButtonElement; name: HTMLElement; count: HTMLElement }>();
-  const sectionOf = (g: { id: string; label: string }) => {
+  const sectionOf = (g: Group) => {
     let s = sections.get(g.id);
     if (!s) {
-      const head = el("button", "group"), name = el("span"), count = el("em");
-      head.append(el("span", "chev"), name, count);
-      head.onclick = () => { open[g.id] = head.getAttribute("aria-expanded") !== "true"; render(); };
-      s = { sec: el("section"), head, name, count };
+      const head = el("button", "group"), name = el("span", "", g.label), count = el("em");
+      head.dataset["group"] = g.id;
+      head.type = "button";
+      if (g.says) name.append(el("small", "", g.says));
+      head.append(name, count, el("span", "chev"));
+      head.onclick = () => { shell.setOpen(g.id, head.getAttribute("aria-expanded") !== "true"); render(); };
+      s = { sec: el("section", "grp"), head, name, count };
       sections.set(g.id, s);
     }
     return s;
   };
+  /** What can be done with a group's layers beside switching them: a line of buttons under its name. */
+  const deedsOf = (g: Group, some: boolean): [string, string, () => void, string?][] => {
+    if (g.id === "drainage/ponds") return [
+      ["How full before it spills", "The Herman Impoundment's levels in order: its pipes, the sandbag wall, its rim, with the water raised by hand", () => deeds.overtop?.()],
+      ["Watch it fill", "The impoundment raised from its surveyed level past its pipes to its rim", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "fill" } }))],
+    ];
+    if (g.id === "drainage/storm") return [
+      ["Results", "Runoff, peaks, hydrographs and the ponds, for each storm", () => document.dispatchEvent(new CustomEvent(STORM))],
+      ["Watch a storm", "The storm by the clock: the rain, the streams and each pond", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "storm" } }))],
+    ];
+    if (g.id === "design/cap") return [
+      some ? ["Hide it", "Every layer of the cap off", () => { for (const l of layersOf()) if (l.on && l.id.startsWith("framework/cap_")) layer(l.id, false); }]
+        : ["Show it", "The cap on the pit, its limit, its contours and how deep the fill is", () => { for (const id of g.few ?? []) layer(id, true); }],
+      ["Design", "The cap design in use: its numbers, its parameters, the notes round its edge, and the other designs · a concept", () => showCap(), "cap"],
+      ["Watch it built", "The pit filled in level lifts, then the cap's own layers", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "cap" } }))],
+    ];
+    if (g.id === "borings/holes") return [["Section through borings", "Click along the borings: the ground between them, drawn as a section (F)", () => { const b = document.querySelector<HTMLButtonElement>('#tools [data-tool="fence"]'); if (b?.getAttribute("aria-pressed") !== "true") b?.click(); }]];
+    return [];
+  };
+  /** Filled by the page once everything is in place (main.ts). */
+  const deeds: { overtop?: () => void } = {};
 
   /** Whether the classes have been put as they were left (once, when the layers are first known). */
   let classesBack = false;
@@ -355,9 +364,6 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       if (classesAsLeft(engine, tree.layers)) { tree = JSON.parse(engine.layers()) as Tree; kick(); }
     }
     if (!restored && tree.layers.length) { restore(tree); tree = JSON.parse(engine.layers()) as Tree; }
-    toggle.hidden = tree.layers.length === 0;
-    const onCount = tree.layers.filter(l => l.on).length;
-    toggle.querySelector("b")!.textContent = String(onCount);
     const slice = tree.layers.find(l => l.id === SLICE);
     const isOn = (id: string) => !!tree.layers.find(l => l.id === id)?.on;
     cap.sync(isOn, id => !!tree.layers.find(l => l.id === id)?.values);
@@ -368,114 +374,62 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     legend.render(tree.layers);
     /** What the panel shows, in order: put in place at the end, touching only what has changed. */
     const parts: Element[] = [];
-    const words = query.split(/\s+/).filter(Boolean);
-    let shown = 0;
-    if (words.length) {
-      // a coordinate typed here is a place too, and the first one offered (goto.ts)
-      const at = coordRow(q.value, engine, kick);
-      if (at) { parts.push(kept.keep("at", at.textContent ?? "", at)); shown++; }
-      void learnPlaces();
-      // names that begin with what was typed first, then names that hold it; a dozen at most
-      const called = (ws: string[]) => { const whole = ws.join(" "); return (places ?? []).filter(p => ws.every(w => p.low.includes(w))).sort((a, b) => Number(b.low.startsWith(whole)) - Number(a.low.startsWith(whole)) || a.name.length - b.name.length || a.name.localeCompare(b.name, "en", { numeric: true })); };
-      const hits = called(words).slice(0, 12);
-      // a hole and a metal ("SB-24 mercury"): the hole, its column showing that metal
-      const ask = metalAsked(words), tested = new Set(tree.layers.filter(l => l.metals && l.columns !== null).map(l => l.id));
-      const holes = ask ? called(ask.rest).filter(p => tested.has(p.layer)).slice(0, 6) : [];
-      if (ask && holes.length) {
-        const sec = el("section", "places");
-        sec.append(el("h4", "", `${METAL_NAMES[ask.metal]![0]!.toUpperCase()}${METAL_NAMES[ask.metal]!.slice(1)} by depth`));
-        for (const p of holes) {
-          const l = tree.layers.find(x => x.id === p.layer)!;
-          const b = el("button", "place");
-          b.append(el("span", "", `${p.name} · ${METAL_NAMES[ask.metal]}`), el("em", "", l.label.replace(/\s*\(\d+\)$/, "")));
-          b.onclick = () => { engine.set_layer(p.layer, true, l.opacity); underground.set({ metal: ask.metal }); goTo(p, l); };
-          sec.append(b);
-        }
-        parts.push(kept.keep("metal", JSON.stringify([ask.metal, holes.map(p => [p.layer, p.i])]), sec));
-        shown += holes.length;
-      }
-      if (hits.length) {
-        const sec = el("section", "places");
-        sec.append(el("h4", "", "Places"));
-        for (const p of hits) {
-          const l = tree.layers.find(x => x.id === p.layer);
-          if (!l) continue;
-          const b = el("button", "place");
-          b.append(el("span", "", p.name), el("em", "", l.label.replace(/\s*\(\d+\)$/, "")));
-          b.onclick = () => goTo(p, l);
-          sec.append(b);
-        }
-        parts.push(kept.keep("places", JSON.stringify(hits.map(p => [p.layer, p.i, tree.layers.find(l => l.id === p.layer)?.opacity])), sec));
-        shown += hits.length;
-      }
-      if (noPlaces && !places) { body.append(tryAgain("The places did not load", noPlaces, () => { noPlaces = ""; return learnPlaces(); })); shown++; }
-    }
+    const words = lit;
+    parts.push(...shell.leads(shell.topic));
     // under each heading, the rows as they have been ordered (roworder.ts), the engine told whether or not its group is
     // open; what the user has made stays where it is, over everything
-    const heads = new Map<string, { shipped: string[]; listed: string[] }>();
-    for (const l of tree.layers) if (l.id !== WORK) { const h = heading(l), u = heads.get(h) ?? { shipped: [], listed: [] }; u.shipped.push(l.id); heads.set(h, u); }
+    const heads = new Map<string, { shipped: string[]; listed: string[]; declared: string[] }>();
+    const seats = new Map(tree.layers.map(l => [l.id, seatOf(l)]));
+    for (const l of tree.layers) if (l.id !== WORK) { const h = heading(l), u = heads.get(h) ?? { shipped: [], listed: [], declared: [] }; u.declared.push(l.id); heads.set(h, u); }
     const place = new Map<string, number>();
-    for (const [h, u] of heads) { u.listed = order.list(h, u.shipped); u.listed.forEach((id, i) => place.set(id, i)); }
+    for (const [h, u] of heads) {
+      u.shipped = u.declared.map((id, i) => ({ id, i })).sort((a, b) => seats.get(a.id)!.order - seats.get(b.id)!.order || a.i - b.i).map(x => x.id);
+      u.listed = order.list(h, u.shipped, u.declared);
+      u.listed.forEach((id, i) => place.set(id, i));
+    }
     const seat = (l: Layer) => place.get(l.id) ?? 1e6;
-    for (const g of tree.groups) {
-      const all = tree.layers.filter(l => l.group === g.id);
-      const mine = words.length ? all.filter(l => matches(l, g.label, words)) : all;
+    const groups = groupsOf(shell.topic);
+    for (const g of groups) {
+      const mine = tree.layers.filter(l => seats.get(l.id)!.group === g.id);
       if (!mine.length) continue;
-      shown += mine.length;
-      const S = sectionOf(g), inside: Element[] = [S.head];
+      const S = sectionOf(g), inside: Element[] = groups.length > 1 ? [S.head] : [];
       const sec = { append: (...e: Element[]) => { inside.push(...e); } };
+      const some = mine.filter(l => l.on).length;
       // (a group something of which is on stands open, and stays so: the last switch in it put off does not shut it under the hand)
-      if (open[g.id] === undefined && all.some(l => l.on)) open[g.id] = true;
-      const isOpen = words.length > 0 || !!open[g.id];
-      const count = `${all.filter(l => l.on).length}/${all.length}`;
+      if (some && !shell.open(g, false)) shell.setOpen(g.id, true);
+      const isOpen = groups.length === 1 || shell.open(g, some > 0);
+      const count = some ? `${some} on` : isOpen ? "" : String(mine.length);
       S.head.setAttribute("aria-expanded", String(isOpen));
-      if (S.name.textContent !== g.label) S.name.textContent = g.label;
-      if (S.count.textContent !== count) { S.count.textContent = count; S.head.setAttribute("aria-label", `${g.label}, ${count.replace("/", " of ")} on`); }
+      if (S.count.textContent !== count) S.count.textContent = count;
+      S.count.classList.toggle("some", some > 0);
+      S.head.setAttribute("aria-label", `${g.label}, ${some} of ${mine.length} on`);
       if (isOpen) {
-        let sub: string | null = null;
-        // a sub-heading is said once: the layers under one stand together, where the heading first comes (the catalog
-        // lists a layer worked out later — the cut to the excavation — after the group's other headings)
-        const first = new Map<string | null, number>();
-        for (const l of mine) if (!first.has(l.sub)) first.set(l.sub, first.size);
-        const toldOrder = new Set<string>();
-        for (const l of [...mine].sort((a, b) => first.get(a.sub)! - first.get(b.sub)! || seat(a) - seat(b))) {
-          if (l.sub !== sub) {
-            sub = l.sub;
-            if (sub) {
-              const h = el("h4", "", sub);
-              // the design storm's numbers are not a layer: they open across the foot of the view
-              if (l.id === "framework/cover") {
-                const open = el("button", "", "Results");
-                open.title = "Runoff, peaks, hydrographs and the ponds, for each storm";
-                open.onclick = () => document.dispatchEvent(new CustomEvent(STORM));
-                h.append(open);
-              }
-              // the cap's own numbers and words, and which design it is
-              if (l.id.startsWith(CAP_LAYER)) {
-                const open = el("button", "", "Design");
-                open.dataset["act"] = "cap";
-                open.title = "The cap design in use: its numbers, its parameters, the notes round its edge, and the other designs · a concept";
-                open.onclick = () => showCap();
-                h.append(open);
-              }
-              sec.append(kept.keep(`h:${g.id}|${sub}`, "", h));
-              // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
-              // so, and is worked out again for them when asked
-              if ((DRAIN_LAYERS as readonly string[]).includes(l.id)) {
-                const line = drains.line();
-                if (line.text) {
-                  const p = el("p", "live", line.text);
-                  if (line.ask) {
-                    const go = el("button", "", line.ask);
-                    go.title = "The drainage map, where the water goes and the flow paths, for the storm drains as raindrops now take them (about ten seconds)";
-                    go.onclick = async () => { const why = await drains.run(); if (why) tools.say(why, 6000); };
-                    p.append(" ", go);
-                  }
-                  sec.append(kept.keep(`live:${sub}`, `${line.text}|${line.ask ?? ""}`, p));
-                }
-              }
+        const can = deedsOf(g, some > 0);
+        if (can.length) {
+          const row = el("div", "deeds");
+          for (const [label, tip, run, act] of can) { const b = el("button", "", label); b.type = "button"; b.title = tip; if (act) b.dataset["act"] = act; b.onclick = run; row.append(b); }
+          sec.append(kept.keep(`deeds:${g.id}`, can.map(c => c[0]).join(), row));
+        }
+        // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
+        // so, and is worked out again for them when asked
+        if (g.id === "drainage/runs") {
+          const line = drains.line();
+          if (line.text) {
+            const p = el("p", "live", line.text);
+            if (line.ask) {
+              const go = el("button", "", line.ask);
+              go.title = "The drainage map, where the water goes and the flow paths, for the storm drains as raindrops now take them (about ten seconds)";
+              go.onclick = async () => { const why = await drains.run(); if (why) tools.say(why, 6000); };
+              p.append(" ", go);
             }
+            sec.append(kept.keep(`live:${g.id}`, `${line.text}|${line.ask ?? ""}`, p));
           }
+        }
+        const toldOrder = new Set<string>();
+        // a group of many is its leading rows and whatever is on, with the rest a press away
+        const more: Group | null = g.few && mine.length > g.few.length + 2 ? { id: `${g.id}+`, topic: g.topic, label: "", says: "" } : null, all = !more || shell.open(more, false);
+        for (const l of mine.sort((a, b) => seat(a) - seat(b))) {
+          if (!all && !l.on && !g.few!.includes(l.id)) continue;
           // a heading whose rows have been ordered says that the list is what is on top, and gives the shipped order back
           const H = heading(l), among = heads.get(H);
           if (order.set(H) && among && !toldOrder.has(H)) {
@@ -493,7 +447,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           const stand = l.trees !== null && l.trees >= 0 ? trees.stand() : null;
           // (worked out: not counted; a mesh, a picture, a grid: no count worth a number)
           const counted = l.worked ? "" : l.trees !== null ? (stand ? rowSaid(stand) : "") : l.solids === null && l.sheet === null && l.features !== null && l.picture === null && l.values === null ? String(l.features) : "";
-          row.update(l, { waiting, count: counted, open: l.on && detail === l.id, among: !words.length && among && l.id !== WORK && l.trees === null && l.solids === null && l.sheet === null ? among.shipped : null }, among?.listed ?? []);
+          row.update(l, { waiting, count: counted, open: l.on && detail === l.id, among: among && l.id !== WORK && l.trees === null && l.solids === null && l.sheet === null ? among.shipped : null }, among?.listed ?? []);
           sec.append(row.el);
           if (l.on && detail === l.id) {
             sec.append(row.strip, row.reach);
@@ -633,24 +587,23 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           if (l.on && l.id === WATER_TABLE) { const c = gwater.controls(); sec.append(kept.keep("gw:table", c.textContent ?? "", c)); }
           if (l.on && l.id.startsWith(WELLS)) { const c = gwater.wellsLine(); sec.append(kept.keep("gw:wells", c.textContent ?? "", c)); }
         }
+        if (more) {
+          const left = mine.filter(l => !l.on && !g.few!.includes(l.id)).length;
+          const b = el("button", "more-of", all ? "Fewer" : `${left} more`);
+          b.type = "button";
+          b.setAttribute("aria-expanded", String(all));
+          b.onclick = () => { shell.setOpen(more.id, !all); render(); };
+          sec.append(kept.keep(`more:${g.id}`, `${all}|${left}`, b));
+        }
       }
       settle(S.sec, inside);
       parts.push(S.sec);
     }
-    if (!shown && words.length) parts.push(kept.keep("none", "", el("p", "none", "No layer matches.")));
     settle(body, parts);
     kept.sweep();
   };
   stream.onLayers = render;
-  toggle.onclick = () => { panel.hidden = !panel.hidden; toggle.setAttribute("aria-pressed", String(!panel.hidden)); };
-  // on a phone the panel would cover the view it is about: it starts closed, one tap away
-  if (phone.matches) { panel.hidden = true; toggle.setAttribute("aria-pressed", "false"); }
-  panel.querySelector<HTMLElement>(".close")!.onclick = () => toggle.click();
-  addEventListener("keydown", e => {
-    if (e.ctrlKey || e.metaKey || typingIn(e)) return;
-    if (e.key === "l" || e.key === "L") toggle.click();
-    else if (e.key === "/") { if (panel.hidden) toggle.click(); q.focus(); q.select(); e.preventDefault(); }
-  });
+  shell.on(() => { lit = []; render(); });
   render();
 
   // ---- what a layer of values says under the pointer, marked on its scale ------
@@ -682,9 +635,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const local = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   /** Where something that stands on the ground is — a tree, a building, a fence, a pole, a wire; undefined for what lies on it. */
   const standing = (f: Found) => f.tree ?? f.building ?? f.fence ?? f.pole ?? f.wire;
-  const under = (x: number, y: number) => JSON.parse(engine.pick_features(x, y)) as Found[];
+  /** (each under the name its layer has in the panel) */
+  const under = (x: number, y: number) => (JSON.parse(engine.pick_features(x, y)) as Found[]).map(f => ({ ...f, label: seatOf({ id: f.layer, label: f.label }).name }));
   // the mark goes when the card does, however the card went
-  new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => { if (!card.hidden) return; engine.unmark_down(); if (engine.marked().some(n => n > 0)) engine.unmark(); kick(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   const hover = () => {
     asked = false;
     const f = at && !down ? under(at[0], at[1])[0] : undefined;
@@ -702,6 +656,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (down) down.far = Math.max(down.far, Math.hypot(at[0] - down.x, at[1] - down.y));
     // with a tool in hand the pointer is the tool's: the sketch follows it, and nothing is named under it
     if (tools.active()) { if (!down) tools.move(at[0], at[1]); tip.hidden = true; canvas.classList.remove("over"); return; }
+    // (nor while the view is being turned: what goes by under the pointer then is not being pointed at, and finding it costs a part of the frame)
+    if (e.buttons && !down) { tip.hidden = true; return; }
     if (!asked) { asked = true; requestAnimationFrame(hover); }
   });
   canvas.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });
@@ -1189,10 +1145,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
   const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement, f: Found) => {
-    for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
-    const strip = el("dd", "log");
-    strip.innerHTML = stripLog(h);
-    table.append(strip);
+    const mine = showing, on = logCard(h, ft => { if (ft === null || mine !== showing) engine.unmark_down(); else engine.mark_down(h.x, h.y, ft); kick(); });
+    table.before(on.box);
+    on.box.append(table);
+    if (!acts.parentNode) on.box.after(acts);
+    // the laboratory's columns come when its table does; the log does not wait for them
+    const lab = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.metals;
+    if (lab) void stream.json<SoilTable | MetalsTable<HoleMetals>>(lab).then(t => { if (mine === showing) { const a = assaysOf(t, h.id); if (a.length) on.put(a); } }, () => { /* the card says so where its results would be */ });
+    // opened from a place down the hole's column, it is read there
+    if (f.column) on.cursor.go(f.column.at_ft);
     // the strip is the quick look; the sheet is the log at a scale, with every stratum in words
     const prefix = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.logs;
     if (prefix) {
@@ -1778,7 +1739,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       // the report's own table says another native contact at four holes: the logger's remark is the one used, and that is said
       const other = p?.["Native contact, Table 4-1 (ft)"];
       if (typeof other === "number") {
-        const dd = [...table.querySelectorAll("dt")].find(t => /^native contact/i.test(t.textContent ?? ""))?.nextElementSibling as HTMLElement | null;
+        const dd = [...card.querySelectorAll("dt")].find(t => /^native contact/i.test(t.textContent ?? ""))?.nextElementSibling as HTMLElement | null;
         if (dd) { dd.title = `The logger's own remark on the log. Table 4-1 of the investigation's report says ${other} ft.`; dd.append(el("small", "", ` · Table 4-1 says ${other} ft`)); }
       }
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);
@@ -1883,6 +1844,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ...(places ?? []).flatMap(p => { const l = by.get(p.layer); return l ? [{ name: p.name, of: l.label.replace(/\s*\(\d+\)$/, ""), layer: p.layer, i: p.i }] : []; }),
     ];
   };
+  /** A hole gone to with its column showing a metal. */
+  const visitFor = (k: Known, metal: string) => { layer(k.layer, true); underground.set({ metal }); visit(k); };
+  /** A layer brought into sight in its panel, the class it was found by lit in its legend. */
+  const showRow = (id: string, words: string[] = []) => { const l = layersOf().find(x => x.id === id); if (!l) return; const at = seatOf(l), few = groupsOf(at.topic).find(g => g.id === at.group)?.few; if (few && !few.includes(id)) shell.setOpen(`${at.group}+`, true); shell.go(at.topic, { group: at.group }); lit = words; render(); shell.go(at.topic, { row: id }); lit = words; render(); };
   /** The project's own thing whose card is open, for a link to it. */
   const opened = (): { layer: string; name: string } | null => (!card.hidden && subject && subject.f.id === undefined && subject.f.name && !subject.f.layer.startsWith("mywork/") ? { layer: subject.f.layer, name: subject.f.name } : null);
   /** Open the card a link asks for, leaving the view where the link has it. */
@@ -1893,5 +1858,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, gwater, report: reportDoc, datasets, contours, presets, trees, underground, cap, showCap, known, visit, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, gwater, report: reportDoc, datasets, contours, presets, trees, underground, cap, showCap, known, whyNoPlaces: () => noPlaces, visit, visitFor, showRow, deeds, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

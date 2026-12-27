@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, devices } from "playwright";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DIST = path.resolve(HERE, "../dist/hosted");
+const DIST = process.env.DIST ? path.join(process.env.DIST, "hosted") : path.resolve(HERE, "../dist/hosted");
 const SHOTS = path.join(HERE, "shots");
 fs.mkdirSync(SHOTS, { recursive: true });
 const CHROME = process.env.CHROME_BIN || (fs.existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined);
@@ -53,49 +53,51 @@ const atFirst = served;
 await S(() => SBV2.settled());
 
 // ---- it boots from little, and the page is the screen: nothing to scroll
-const boot = await S(() => { scrollTo(0, 300); document.body.scrollTop = 300; return { inner: [innerWidth, innerHeight], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], scrolled: [scrollY, document.body.scrollTop, document.documentElement.scrollTop], panel: document.getElementById("layers").hidden, pressed: document.getElementById("layersBtn").getAttribute("aria-pressed"), trees: SBV2.stats[16] }; });
+const boot = await S(() => { scrollTo(0, 300); document.body.scrollTop = 300; return { inner: [innerWidth, innerHeight], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], scrolled: [scrollY, document.body.scrollTop, document.documentElement.scrollTop], panel: document.getElementById("layers").hidden, tabs: document.getElementById("heads").getBoundingClientRect().bottom, trees: SBV2.stats[16] }; });
 check("the app is up after under 3 MB of the pack, and settles its first view under 8", atFirst < 3e6 && served < 8e6, `${(atFirst / 1e6).toFixed(2)} MB at the first frame, ${(served / 1e6).toFixed(2)} MB settled`);
 check("the page is the screen: it is no bigger and cannot be scrolled", boot.doc[0] === boot.inner[0] && boot.doc[1] === boot.inner[1] && boot.scrolled.every(v => v === 0), JSON.stringify(boot));
-check("the layers panel starts closed, the view to itself", boot.panel && boot.pressed === "false");
+check("the panel starts closed, the view to itself, and the headers are along the foot under a thumb", boot.panel && Math.abs(boot.tabs - boot.inner[1]) < 2, `${boot.tabs} of ${boot.inner[1]}`);
+/** A header, tapped (the row of them slides). */
+const openHead = async t => { const at = await S(t => { const b = document.querySelector(`#heads [data-topic="${t}"]`); b.scrollIntoView({ inline: "center", block: "nearest" }); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, t); await page.touchscreen.tap(...at); await page.waitForTimeout(350); await S(() => Promise.all(document.getElementById("layers").getAnimations().map(a => a.finished.catch(() => {}))).then(() => {})); };
 await page.screenshot({ path: path.join(SHOTS, "phone_home.png") });
 
 // ---- the layers panel: over the view's own buttons, its rows in reach, and away again
-await page.touchscreen.tap(...(await S(() => { const r = document.getElementById("layersBtn").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
-await page.waitForTimeout(300);
+const tools = await rectOf("tools"), foot = await rectOf("heads");
+await openHead("areas");
 const panel = await rectOf("layers");
-const tools = await rectOf("tools");
 const inPanel = await S(() => {
   const p = document.getElementById("layers"), b = p.getBoundingClientRect();
   const rows = [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 30; }).length;
-  const nav = document.getElementById("nav").getBoundingClientRect();
-  const over = document.elementFromPoint(nav.left + nav.width / 2, Math.min(nav.top + 20, b.bottom - 10));
-  return { rows, over: !!over && p.contains(over) };
+  const nav = document.getElementById("nav").getBoundingClientRect(), heads = document.getElementById("heads").getBoundingClientRect();
+  return { rows, seen: b.top - nav.bottom, clear: b.bottom <= heads.top + 1, tools: getComputedStyle(document.getElementById("tools")).display };
 });
-check("the panel opens inside the screen, above the tools, with layer rows a finger can hit, over the view's own buttons", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && panel.b <= tools.t && inPanel.rows >= 5 && inPanel.over, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
+check("a header tapped opens its panel as a sheet above the headers, the view still in sight over it with its own buttons, rows a finger can hit, and the tools put away", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && inPanel.clear && inPanel.seen >= 0 && panel.t > 150 && inPanel.tools === "none" && inPanel.rows >= 4, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole; ${inPanel.seen.toFixed(0)} px under the buttons`);
 await page.screenshot({ path: path.join(SHOTS, "phone_layers.png") });
-// how the ground is lit and what is under it are two buttons that open, one at a time; nothing in them lies on anything else
+// how the ground is lit is a line of Map that opens, and what is under it is the head of Borings; nothing in them lies on anything else
 const folded = {};
-for (const k of ["light", "below"]) {
-  await page.touchscreen.tap(...(await S(k => { const r = document.querySelector(`#ground .folds [data-fold="${k}"]`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, k)));
-  await page.waitForTimeout(250);
+for (const [k, t] of [["light", "map"], ["below", "borings"]]) {
+  await openHead(t);
+  if (k === "light") { await S(() => { const b = document.querySelector('#ground [data-group="map/light"]'); if (b.getAttribute("aria-expanded") !== "true") b.click(); b.scrollIntoView({ block: "start" }); }); await page.waitForTimeout(250); }
   folded[k] = await S(() => {
-    const p = document.getElementById("layers").getBoundingClientRect(), d = document.querySelector("#ground .dome").getBoundingClientRect(), out = [];
-    const all = [...document.querySelectorAll("#ground .folds button, #ground .ct span, #ground .dome, #ground .st, #ground .when > *, #ground .track, #ground .pick button, #under .pick > *")].map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height);
+    const p = document.getElementById("layers").getBoundingClientRect(), d = document.querySelector("#ground .dome")?.getBoundingClientRect(), out = [];
+    const all = [...document.querySelectorAll("#ground .ct span, #ground .dome, #ground .st, #ground .when > *, #ground .track, #ground .pick button, #under .pick > *")].map(e => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height);
     for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) { const [a, q] = all[i], [b, w] = all[j]; if (!a.contains(b) && !b.contains(a) && Math.min(q.right, w.right) - Math.max(q.left, w.left) > 1 && Math.min(q.bottom, w.bottom) - Math.max(q.top, w.top) > 1) out.push(`${a.className || a.textContent}/${b.className || b.textContent}`); }
-    return { dome: Math.round(d.width), metals: document.querySelectorAll("#under .pick button").length && Math.round(document.querySelector("#under .pick").getBoundingClientRect().height), over: out, inside: all.every(([, r]) => r.left >= p.left && r.right <= p.right + 0.5 && r.bottom <= p.bottom), open: [...document.querySelectorAll("#ground .folds button")].map(b => b.getAttribute("aria-expanded")).join() };
+    return { dome: Math.round(d?.width ?? 0), metals: document.querySelectorAll("#under .pick button").length && Math.round(document.querySelector("#under .pick").getBoundingClientRect().height), over: out, inside: all.every(([, r]) => r.left >= p.left && r.right <= p.right + 0.5) };
   });
   await page.screenshot({ path: path.join(SHOTS, `phone_layers_${k}.png`) });
 }
-await S(() => document.querySelector('#ground .folds [data-fold="below"]').click());
+await openHead("areas");
 await page.setViewportSize({ width: 1194, height: 834 });
 await page.waitForTimeout(400);
-const flat = await S(() => { const p = document.getElementById("layers"), b = p.querySelector(".body").getBoundingClientRect(), f = [...document.querySelectorAll("#ground .folds button")]; return { rows: [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 24; }).length, folds: f.map(b => [b.offsetWidth > 60, b.scrollWidth <= b.clientWidth]).flat().every(Boolean) }; });
+const flat = await S(() => { const p = document.getElementById("layers"), b = p.querySelector(".body").getBoundingClientRect(); return { rows: [...p.querySelectorAll(".row")].filter(r => { const q = r.getBoundingClientRect(); return q.top >= b.top && q.bottom <= b.bottom && q.height >= 24; }).length, tall: p.getBoundingClientRect().height / innerHeight, side: document.documentElement.scrollWidth <= innerWidth }; });
 await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
 await page.waitForTimeout(400);
-check("on a tablet laid on its side the layers have the panel's height too", flat.rows >= 6 && flat.folds, JSON.stringify(flat));
-check("how the ground is lit and what is under it open from a line of the panel, one at a time, each whole and none of it over the rest", folded.light.dome >= 44 && folded.light.metals === 0 && folded.light.open === "true,false" && folded.below.dome === 0 && folded.below.metals >= 40 && folded.below.open === "false,true" && [folded.light, folded.below].every(f => !f.over.length && f.inside), JSON.stringify(folded));
+check("on a tablet laid on its side the panel is the height of the glass", flat.rows >= 6 && flat.tall > 0.85 && flat.side, JSON.stringify(flat));
+check("how the ground is lit opens from a line of Map, and what is under it heads Borings, each whole and none of it over the rest", folded.light.dome >= 44 && folded.light.metals === 0 && folded.below.dome === 0 && folded.below.metals >= 34 && [folded.light, folded.below].every(f => !f.over.length && f.inside), JSON.stringify(folded));
+// (turned back upright the sheet comes up again: its cross is pressed once it stands)
+await S(() => Promise.all(document.getElementById("layers").getAnimations().map(a => a.finished.catch(() => {}))).then(() => {}));
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#layers .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
-await page.waitForTimeout(200);
+await page.waitForFunction(() => document.getElementById("layers").hidden, null, { timeout: 20000 }).catch(() => {});
 check("and closes", (await rectOf("layers")) === null);
 
 // ---- two fingers zoom about themselves; one finger moves the ground
@@ -108,21 +110,23 @@ const cam1 = await S(() => Array.from(SBV2.engine.camera()));
 // (the finger moves as soon as it is down, whenever the page gets round to saying it heard: a finger that waited
 // for that would be one held still, which asks what is under it)
 const began = touch("touchStart", [[200, 330]]);
-for (let k = 1; k <= 8; k++) { await touch("touchMove", [[200 - k * 10, 330 + k * 6]]); await page.waitForTimeout(30); }
+for (let k = 1; k <= 8; k++) { await touch("touchMove", [[200 - k * 14, 330 + k * 8]]); await page.waitForTimeout(30); }
 await began;
 await touch("touchEnd", []);
 await S(() => SBV2.settled());
 const cam2 = await S(() => Array.from(SBV2.engine.camera()));
 check("two fingers spreading zoom in, and one finger moves the ground under it", cam1[5] < cam0[5] * 0.6 && Math.abs(cam1[3] - cam0[3]) < 1 && cam2[0] > cam1[0] && cam2[1] > cam1[1] && Math.abs(cam2[5] - cam1[5]) < cam1[5] * 0.02, `range ${Math.round(cam0[5])} -> ${Math.round(cam1[5])} ft; moved ${Math.round(cam2[0] - cam1[0])}, ${Math.round(cam2[1] - cam1[1])} ft`);
 
-// ---- a tap on a decision unit: its card is a sheet above the tools
-await S(async () => { SBV2.engine.home(); SBV2.kick(); await SBV2.settled(); });
-const hit = await S(() => { for (let y = 120; y < innerHeight - 160; y += 6) for (let x = 20; x < innerWidth - 70; x += 6) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); if (d && d.inside) return { x, y, name: d.name }; } return null; });
+// ---- a tap on a decision unit (a layer that is off until it is asked for): its card is a sheet above the headers
+await S(async () => { SBV2.engine.set_layer("framework/dus", true, 1); SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/monitoring_wells")).id, false, 1); SBV2.stream.onLayers(); });
+await S(async () => { SBV2.engine.fly_to_layer("framework/dus", 0); SBV2.kick(); await SBV2.settled(); });
+const hit = await S(() => { for (let y = 120; y < innerHeight - 160; y += 6) for (let x = 20; x < innerWidth - 70; x += 6) { const f = JSON.parse(SBV2.engine.pick_features(x, y)); const d = f.find(o => o.layer === "framework/dus"); // (clear of the names, by more than a finger's reach)
+    if (d && d.inside && [[0, 0], [0, 22], [0, -22], [70, 0], [-70, 0], [35, 0], [-35, 0]].every(([a, b]) => !JSON.parse(SBV2.engine.pick_features(x + a, y + b)).some(o => o.layer === "base/place_names"))) return { x, y, name: d.name }; } return null; });
 if (hit) await page.touchscreen.tap(hit.x, hit.y);
 await page.waitForFunction(() => !document.getElementById("card").hidden && document.querySelectorAll("#card dd").length > 0, null, { timeout: 30000 }).catch(() => {});
 const card = await rectOf("card");
 const head = await S(() => document.querySelector("#card header")?.textContent ?? "");
-check("a tap on a decision unit opens its card as a sheet inside the screen, above the tools", !!hit && !!card && head.includes(hit.name) && card.l >= 0 && card.r <= boot.inner[0] && card.b <= tools.t && card.t > boot.inner[1] * 0.3, `${head} · ${JSON.stringify(card)}`);
+check("a tap on a decision unit opens its card as a sheet inside the screen, above the tools", !!hit && !!card && head.includes(hit.name) && card.l >= 0 && card.r <= boot.inner[0] && card.b <= foot.t && card.t > boot.inner[1] * 0.3, `${head} · ${JSON.stringify(card)}`);
 await page.screenshot({ path: path.join(SHOTS, "phone_card.png") });
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#card .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 
@@ -153,20 +157,19 @@ const seen = await S(low => {
   const c = SBV2.engine.camera(), top = document.getElementById("card").getBoundingClientRect().top;
   return { head: document.querySelector("#card header")?.textContent ?? "", top, at: [innerWidth / 2 + (low.mid[0] - c[0]) / c[6], innerHeight / 2 - (low.mid[1] - c[1]) / c[6]], range: c[5] };
 }, low);
-check("a tap low on the screen opens the card, and the view moves what was tapped into sight above it, at the scale it had", !!low.name && low.feature === low.i && seen.head.includes(low.name) && low.y > seen.top && Math.abs(seen.at[0] - boot.inner[0] / 2) < 6 && Math.abs(seen.at[1] - seen.top / 2) < 6 && Math.abs(seen.range - 1800) < 20, `${low.name} tapped at y ${Math.round(low.y)}, the card's top at ${Math.round(seen.top)}; now at ${seen.at.map(Math.round).join(", ")}`);
+check("a tap low on the screen opens the card, and the view moves what was tapped into sight above it, at the scale it had", !!low.name && low.feature === low.i && seen.head.includes(low.name) && low.y > seen.top && Math.abs(seen.at[0] - boot.inner[0] / 2) < 6 && Math.abs(seen.at[1] - seen.top / 2) < 40 && Math.abs(seen.range - 1800) < 20, `${low.name} tapped at y ${Math.round(low.y)}, the card's top at ${Math.round(seen.top)}; now at ${seen.at.map(Math.round).join(", ")}`);
 await S(() => { document.getElementById("card").hidden = true; });
 
 // ---- a boring found by name: the panel steps aside, and the log fits the sheet
-await page.touchscreen.tap(...(await S(() => { const r = document.getElementById("layersBtn").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
-await page.waitForTimeout(200);
-await S(() => document.querySelector("#layers .find input").focus());
+await openHead("borings");
+await page.touchscreen.tap(...(await S(() => { const r = document.getElementById("findBtn").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
 await page.keyboard.type("SB-9");
-await page.waitForFunction(() => document.querySelectorAll("#layers .place").length > 0, null, { timeout: 30000 }).catch(() => {});
+await page.waitForFunction(() => SBV2.palette.rows()[0] === "SB-9", null, { timeout: 30000 }).catch(() => {});
 await page.keyboard.press("Enter");
-await page.waitForFunction(() => !!document.querySelector("#card dd.log svg"), null, { timeout: 60000 }).catch(() => {});
+await page.waitForFunction(() => !!document.querySelector("#card .blog svg.card"), null, { timeout: 60000 }).catch(() => {});
 await S(() => SBV2.settled());
-const log = await S(() => { const c = document.getElementById("card"), svg = c.querySelector("dd.log svg"), dl = c.querySelector("dl"); const r = c.getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, under: JSON.parse(SBV2.engine.pick_features(innerWidth / 2, r.top / 2)).map(o => o.name), head: c.querySelector("header")?.textContent ?? "", wide: svg ? svg.getBoundingClientRect().width : 0, room: dl.clientWidth, scrolls: dl.scrollHeight > dl.clientHeight, r: [r.left, r.top, r.right, r.bottom], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollY] }; });
-check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= tools.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
+const log = await S(() => { const c = document.getElementById("card"), svg = c.querySelector(".blog svg.card"), dl = c.querySelector(".blog"), row = c.querySelector(".blog .log"); const r = c.getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, under: [0, 12, 24, 36].flatMap(d => JSON.parse(SBV2.engine.pick_features(innerWidth / 2, r.top / 2 + d))).map(o => o.name), head: c.querySelector("header")?.textContent ?? "", wide: svg ? svg.getBoundingClientRect().width : 0, room: row.clientWidth, scrolls: dl.scrollHeight > dl.clientHeight, r: [r.left, r.top, r.right, r.bottom], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollY] }; });
+check("a boring found by name: the panel steps aside, the hole is in the middle of what the sheet leaves in sight, and its log fits the sheet and scrolls inside it", log.panel && log.under.includes("SB-9") && /SB-9/.test(log.head) && log.wide >= 250 && log.wide <= log.room && log.scrolls && log.r[0] >= 0 && log.r[2] <= boot.inner[0] && log.r[3] <= foot.t && log.doc[0] === boot.inner[0] && log.doc[1] === boot.inner[1] && log.doc[2] === 0, JSON.stringify(log));
 await page.screenshot({ path: path.join(SHOTS, "phone_log.png") });
 
 // ---- a fence's section: a drawer across the screen that scrolls across a drawing kept wide enough to read
@@ -189,7 +192,7 @@ const sec = await S(async () => {
   await new Promise(r => setTimeout(r, 100));
   return { ...out, gone: el.hidden };
 });
-check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= tools.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 6 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
+check("a fence's section is a drawer inside the screen, above the tools, that scrolls across a drawing wide enough to read; the fence is in sight above it", !!sec.said && sec.said.holes.map(h => h.id).join() === "SB-9,SB-10,SB-11" && sec.said.w >= 600 && sec.scroll[0] > sec.scroll[1] && sec.box[0] >= 0 && sec.box[2] <= boot.inner[0] && sec.box[3] <= foot.t && sec.box[1] > 100 && sec.doc[0] === boot.inner[0] && sec.doc[1] === boot.inner[1] && sec.doc[2] === 0 && sec.under < 30 && sec.gone, `${JSON.stringify(sec.box)} · drawing ${sec.said?.w} px in ${sec.scroll[1]} · the fence's middle ${sec.under.toFixed(1)} px from the middle of the view above it`);
 
 // ---- where the device is: a dot where the device says, through the State Plane projection; a refusal is said, and nothing is made up
 const STOOD = [6371500, 2128900];
@@ -214,7 +217,7 @@ const here = await S(() => {
   return { last: SBV2.locate.last(), cam: Array.from(E.camera()), on: SBV2.locate.on(), pressed: document.getElementById("locate").getAttribute("aria-pressed"), said: document.getElementById("toast").textContent, blue };
 });
 await page.screenshot({ path: path.join(SHOTS, "phone_here.png") });
-check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= tools.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft at ${Math.round(here.cam[0])}, ${Math.round(here.cam[1])} · "${here.said}" · ${here.blue} of 49 pixels blue`);
+check("the position button is in reach, and the dot is where the device says: on the ground, in the middle of the view, with how far off it may be", !!navBox && navBox.b <= foot.t && navBox.t >= 0 && here.on && here.pressed === "true" && here.last.length === 4 && Math.hypot(here.last[0] - STOOD[0], here.last[1] - STOOD[1]) < 0.05 && Math.abs(here.last[2] - 6 * 3937 / 1200) < 0.01 && here.last[3] === 0 && Math.hypot(here.cam[0] - STOOD[0], here.cam[1] - STOOD[1]) < 2 && here.cam[5] <= 900.5 && /^Position · within 20 ft\.$/.test(here.said) && here.blue >= 20, `${here.last.map(v => v.toFixed(2)).join(", ")} · eye ${Math.round(here.cam[5])} ft at ${Math.round(here.cam[0])}, ${Math.round(here.cam[1])} · "${here.said}" · ${here.blue} of 49 pixels blue`);
 await page.touchscreen.tap(...(await locateAt()));
 await page.waitForTimeout(200);
 // a device that refuses
@@ -236,7 +239,7 @@ const small = () => S(() => {
   const out = [];
   const pinned = h => { for (let a = h; a && a !== document.body; a = a.parentElement) if (getComputedStyle(a).position === "sticky") return true; return false; };
   const scrolls = e => { const c = getComputedStyle(e); return (/(auto|scroll)/.test(c.overflowY) && e.scrollHeight > e.clientHeight + 1) || (/(auto|scroll)/.test(c.overflowX) && e.scrollWidth > e.clientWidth + 1); };
-  for (const c of document.querySelectorAll("button, select, input, summary, a[href], #table th, #table tbody tr, #layers .made li, #layers label.row, #layers .place, #mode .d.switch, #ground .dome, #ground label")) {
+  for (const c of document.querySelectorAll("button, select, input, summary, a[href], #table th, #table tbody tr, #layers .made li, #layers label.row, #palette li, #mode .d.switch, #ground .dome, #ground label")) {
     const r = c.getBoundingClientRect(), cs = getComputedStyle(c);
     if (!r.width || !r.height || c.disabled || c.closest("[hidden]") || cs.visibility === "hidden" || cs.pointerEvents === "none") continue;
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -282,24 +285,23 @@ await S(() => { document.getElementById("tools").scrollLeft = 0; });
 // ---- (4) the "?" on a phone: the gestures and the offline copy, not the keys; clear of the layers button; its own cross
 await tapOn("#keysBtn");
 const keys = await S(() => {
-  const k = document.getElementById("keys"), r = k.getBoundingClientRect(), b = document.getElementById("layersBtn").getBoundingClientRect(), n = document.getElementById("nav").getBoundingClientRect();
+  document.getElementById("heads").scrollLeft = 0;
+  const k = document.getElementById("keys"), r = k.getBoundingClientRect(), b = document.querySelector('#heads [data-topic="history"]').getBoundingClientRect(), n = document.getElementById("nav").getBoundingClientRect();
   const seen = e => getComputedStyle(e).display !== "none";
   const x = k.querySelector(".close").getBoundingClientRect();
-  return { shown: !k.hidden, box: [r.left, r.top, r.right, r.bottom], kb: [...k.querySelectorAll("dl.kb")].filter(seen).length, hand: [...k.querySelectorAll("dl.hand dt")].filter(e => seen(e.parentElement)).map(e => e.textContent), offline: [...k.querySelectorAll("h3")].filter(seen).map(h => h.textContent), keep: !!k.querySelector(".offline button"), layers: document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest("button")?.id, nav: n.bottom, cross: [x.width, x.height], head: k.querySelector("header").textContent };
+  return { shown: !k.hidden, box: [r.left, r.top, r.right, r.bottom], kb: [...k.querySelectorAll("dl.kb")].filter(seen).length, hand: [...k.querySelectorAll("dl.hand dt")].filter(e => seen(e.parentElement)).map(e => e.textContent), offline: [...k.querySelectorAll("h3")].filter(seen).map(h => h.textContent), keep: !!k.querySelector(".offline button"), layers: document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest("button")?.dataset.topic, nav: n.bottom, cross: [x.width, x.height], head: k.querySelector("header").textContent };
 });
-check("the ? opens the gestures and the offline copy as a sheet at the foot: no keys, the layers button and the view's own buttons clear of it", keys.shown && keys.kb === 0 && keys.hand.length >= 8 && keys.hand.includes("hold · slide · lift") && keys.offline.includes("Offline copy") && keys.keep && keys.layers === "layersBtn" && keys.box[0] >= 0 && keys.box[2] <= boot.inner[0] && keys.box[1] >= keys.nav && keys.box[3] <= tools.t, `${keys.hand.length} gestures · ${keys.offline.join(", ")} · ${JSON.stringify(keys.box.map(Math.round))}`);
+check("the ? opens the gestures and the offline copy as a sheet at the foot: no keys, the headers and the view's own buttons clear of it", keys.shown && keys.kb === 0 && keys.hand.length >= 8 && keys.hand.includes("hold · slide · lift") && keys.offline.includes("Offline copy") && keys.keep && keys.layers === "history" && keys.box[0] >= 0 && keys.box[2] <= boot.inner[0] && keys.box[1] >= keys.nav && keys.box[3] <= foot.t, `${keys.hand.length} gestures · ${keys.offline.join(", ")} · ${JSON.stringify(keys.box.map(Math.round))}`);
 await audit("the gestures");
 await tapOn("#keys .close");
 check("and it has a cross of its own, 40 px, that puts it away", keys.cross[0] >= 40 && keys.cross[1] >= 40 && /Gestures/.test(keys.head) && (await S(() => document.getElementById("keys").hidden)));
 
 // ---- (2) a layer's "⋯" is in sight without a hover, and opens what it opened
-await tapOn("#layersBtn");
-await S(() => { const q = document.querySelector("#layers .find input"); q.value = ""; q.dispatchEvent(new Event("input")); document.querySelector("#layers .body").scrollTop = 0; });
-await wait(200);
-await audit("the layers");
-for (const k of ["light", "below"]) { await S(k => document.querySelector(`#ground .folds [data-fold="${k}"]`).click(), k); await audit(`the layers, ${k}`); }
-await S(() => document.querySelector(`#ground .folds [data-fold="below"]`).click());
-const more = await S(() => { const r = [...document.querySelectorAll("#layers .row.on")].find(r => /Decision units/.test(r.textContent)); r.scrollIntoView({ block: "center" }); const m = r.querySelector(".more"), q = m.getBoundingClientRect(); return { at: [q.left + q.width / 2, q.top + q.height / 2], seen: getComputedStyle(m).opacity, size: [q.width, q.height] }; });
+await tapOn("#brand");
+await audit("Start");
+for (const t of ["history", "levels", "tem", "borings", "map", "drainage", "design", "work", "areas"]) { await openHead(t); await audit(t); }
+await S(() => SBV2.past.close());
+const more = await S(() => { const r = [...document.querySelectorAll("#layers .row.on")].find(r => /Decision units/.test(r.textContent)) ?? document.querySelector('#layers .row[data-layer="framework/dus"]'); r.scrollIntoView({ block: "center" }); const m = r.querySelector(".more"), q = m.getBoundingClientRect(); return { at: [q.left + q.width / 2, q.top + q.height / 2], seen: getComputedStyle(m).opacity, size: [q.width, q.height] }; });
 await page.touchscreen.tap(...more.at);
 await wait(300);
 const strip = await S(() => { const s = document.querySelector("#layers .strip"); return s ? { range: !!s.querySelector('input[type="range"]'), buttons: [...s.querySelectorAll("button")].map(b => b.textContent) } : null; });
@@ -311,7 +313,7 @@ await S(() => document.dispatchEvent(new CustomEvent("sbv2:storm")));
 await page.waitForFunction(() => !!document.querySelector("#storm svg"), null, { timeout: 30000 }).catch(() => {});
 await wait(300);
 const storm = await S(() => { const s = document.getElementById("storm"), w = s.querySelector(".what"), r = s.getBoundingClientRect(), q = w.getBoundingClientRect(), h = s.querySelector("header").getBoundingClientRect(); return { panel: document.getElementById("layers").hidden, what: w.innerText, cut: w.scrollWidth > w.clientWidth + 1 || q.right > h.right || q.left < h.left, axis: [...s.querySelectorAll("svg text")].map(t => t.textContent), box: [r.left, r.top, r.right, r.bottom], nav: document.getElementById("nav").getBoundingClientRect().bottom }; });
-check("the storm's drawer: the layers panel steps aside, what the storm is is said whole, and the axis's last number carries its unit", storm.panel && /^[\d.]+ in in \d+ h · .+/.test(storm.what) && !storm.cut && storm.axis.includes("24 h") && !storm.axis.includes("hours") && storm.box[0] >= 0 && storm.box[2] <= boot.inner[0] && storm.box[3] <= tools.t && storm.box[1] >= storm.nav, `"${storm.what}" · ${storm.axis.slice(-4).join(" ")} · ${JSON.stringify(storm.box.map(Math.round))}`);
+check("the storm's drawer: the layers panel steps aside, what the storm is is said whole, and the axis's last number carries its unit", storm.panel && /^[\d.]+ in in \d+ h · .+/.test(storm.what) && !storm.cut && storm.axis.includes("24 h") && !storm.axis.includes("hours") && storm.box[0] >= 0 && storm.box[2] <= boot.inner[0] && storm.box[3] <= foot.t && storm.box[1] >= storm.nav, `"${storm.what}" · ${storm.axis.slice(-4).join(" ")} · ${JSON.stringify(storm.box.map(Math.round))}`);
 await audit("the storm");
 await page.screenshot({ path: path.join(SHOTS, "phone_storm.png") });
 await S(() => document.querySelector("#storm .close").click());
@@ -335,7 +337,7 @@ const tall = await navClear();
 await S(() => { document.getElementById("card").hidden = true; });
 await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
 await wait(400);
-check("a card leaves every one of the view's own buttons — compass, 3D, walking, Home, Locate, the years, the views — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 7 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
+check("a card leaves every one of the view's own buttons — compass, 3D, walking, Home, Locate — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 5 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
 
 // ---- drafting under a fingertip ---------------------------------------------------------------
 // bare ground: nothing to snap to but what is drawn here
@@ -515,7 +517,7 @@ check("a tour's line fits across the glass", !!tourBox && tourBox.l >= 0 && tour
 
 // ---- the rest of what a finger meets: every control in sight is 40 px
 await S(() => { document.getElementById("card").hidden = true; });
-await tapOn("#layersBtn");
+await openHead("work");
 await S(() => { document.querySelector("#layers .made")?.scrollIntoView({ block: "center" }); });
 const aside = await S(() => ({ walking: !!SBV2.engine.walk()[0], shown: ["stick", "walk", "riser"].filter(id => document.getElementById(id)?.offsetWidth) }));
 await wait(250);

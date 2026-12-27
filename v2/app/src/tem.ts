@@ -115,6 +115,8 @@ export type Tem = {
   setting(): Setting;
   /** Cut somewhere else, or grid another way. Answers once the view shows it. */
   set(change: Partial<Setting>): Promise<void>;
+  /** Cut the ground open to the slice, under the middle of the view, once there is one. */
+  open(): Promise<void>;
   /** The slice on the view, as the worker answered it. */
   shown(): Slice | null;
   /** Why there is no slice, when one was asked for and refused. */
@@ -563,6 +565,12 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     if ("method" in c || "blend" in c) { paintMap(); void M.work(); void W.R.work(); void Z.R.work(); }
     return done;
   };
+  /** The ground cut open under the view as soon as there is a slice to cut it to. */
+  const openCut = async (): Promise<void> => {
+    for (let k = 0; k < 240 && !place(); k++) await new Promise(r => setTimeout(r, 125));
+    const rect = place();
+    if (rect && S.on) await change({ cut: true, rect, follow: true });
+  };
   cut.onchange = () => {
     if (!cut.checked) { void change({ cut: false }); return; }
     const rect = S.set.rect ?? place();
@@ -747,6 +755,7 @@ export function attachTem(canvas: HTMLCanvasElement, engine: Engine, compute: Co
     controls: () => box,
     setting: () => ({ ...S.set }),
     set: change,
+    open: openCut,
     shown: () => S.current(),
     why: () => S.why,
     depthUnder(ground) {

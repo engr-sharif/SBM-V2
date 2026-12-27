@@ -20,6 +20,7 @@ pub mod csvin;
 pub mod draft;
 pub mod dxfin;
 pub mod drape;
+pub mod fabric;
 pub mod labels;
 pub mod layer;
 pub mod layerout;

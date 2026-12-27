@@ -13,11 +13,11 @@ fn every_shader_the_engine_makes_is_one_both_graphics_take() {
     let of = |ext: &str| files.iter().filter(|p| p.extension().is_some_and(|e| e == ext)).cloned().collect::<Vec<_>>();
     let (mut used, mut bad) = (BTreeSet::new(), Vec::new());
     let read = |n: &str| fs::read_to_string(dir.join(n)).unwrap();
-    // those that are not one `concat!`: a file alone, and two with the holes' own numbers put before it
+    // those that are not one `concat!`: a file alone, and two with the round pipes' own file and the holes' numbers put before them
     let numbers = format!("\nconst MIN_FT: f32 = {:?};\nconst MIN_PX: f32 = {:?};\n", sbmm_core::columns::MIN_FT as f32, sbmm_core::columns::MIN_PX as f32);
     let mut modules = vec![(vec!["post.wgsl".to_string()], read("post.wgsl"))];
     for own in ["columns.wgsl", "wells.wgsl"] {
-        modules.push((vec!["common.wgsl".into(), own.into()], format!("{}{numbers}{}", read("common.wgsl"), read(own))));
+        modules.push((vec!["common.wgsl".into(), "round.wgsl".into(), own.into()], format!("{}\n{}{numbers}{}", read("common.wgsl"), read("round.wgsl"), read(own))));
     }
     for rs in of("rs") {
         let text = fs::read_to_string(&rs).unwrap();

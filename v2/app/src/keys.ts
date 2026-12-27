@@ -38,7 +38,7 @@ const ROWS: [string, [string, string][]][] = [
     ["Ctrl+K", "find or do anything: a command, a layer, a boring, a coordinate"],
     ["/", "a layer or a place by name"],
     ["E, N · lat, long", "typed there: go to a coordinate"],
-    ["L", "the layers"],
+    ["L", "the panel, in or out"],
     ["Alt+↑ · Alt+↓", "there: a row over or under its neighbour"],
     ["G · C", "what the ground wears · contours"],
     ["Y", "earlier photographs of the site"],
@@ -84,7 +84,7 @@ const HAND: [string, [string, string][]][] = [
 ];
 
 export function attachKeys(): { toggle(): void; panel: HTMLElement } {
-  const brand = document.getElementById("brand")!;
+  const brand = document.getElementById("sys")!;
   const b = document.createElement("button");
   b.id = "keysBtn";
   b.textContent = "?";
