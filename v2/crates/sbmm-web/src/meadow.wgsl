@@ -144,7 +144,7 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     // and gone in the next. It sinks into the ground before it is that small, and loses its lights and darks on the way.
     let px = R.a.w * d;
     let stands_px = tall / px;
-    full *= smoothstep(1.6, 4.5, stands_px * (1.0 + 0.16 * R.a.x));
+    full *= smoothstep(2.5, 7.0, stands_px * (1.0 + 0.16 * R.a.x));
     if (full <= 0.01) { return nothing(); }
     let h = tall * (0.50 + 0.80 * blade.y * blade.y + 0.15 * blade.y) * full * (1.0 + 0.16 * R.a.x);
     let from_eye = normalize(root - G.eye.xy);
@@ -163,7 +163,7 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let n = normalize(vec3<f32>(-g.xy * G.hq.w, 1.0));
     // the colour: the photograph's, about its own mean from foot to tip; some of it dry
     let dry = blade.w * blade.w * (1.0 - 0.6 * max(green, 0.0));
-    let deep = mix(0.93, mix(0.60, 0.86, smoothstep(20.0, 160.0, d)), smoothstep(2.5, 12.0, stands_px));
+    let deep = mix(0.93, mix(0.60, 0.86, smoothstep(20.0, 160.0, d)), smoothstep(4.0, 18.0, stands_px));
     var col = photo.rgb * mix(deep, 1.96 - deep, up) * (0.86 + 0.28 * blade.z);
     col *= mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.05, 0.80), dry);
     col *= mix(vec3<f32>(1.0), vec3<f32>(0.92, 1.07, 0.86), max(green, 0.0) * 0.7);

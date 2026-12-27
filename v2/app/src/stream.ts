@@ -11,7 +11,7 @@ import type { Transport } from "./pack.ts";
 import { LoadError, once, type Kind, type Trouble } from "./load.ts";
 
 const MAX_IN_FLIGHT = 8;
-/** Asking for a file takes the page most of a millisecond: so many are begun in one frame, and the rest in the next. */
+/** Asking for a file takes the page most of a millisecond: so many are begun in one frame of a movement, and the rest in the next. */
 const PER_FRAME = 3;
 /** How long something that failed waits before it is asked for again: longer each time, and never for ever. */
 const WAITS_MS = [1500, 4000, 10_000, 20_000, 40_000];
@@ -121,10 +121,11 @@ export class Stream {
     }
     if (this.hold > now) { this.wake(); return; }
     let begun = 0;
+    const most = this.engine.calm() ? MAX_IN_FLIGHT : PER_FRAME;
     for (const w of wanted) {
       if (this.fetching >= MAX_IN_FLIGHT) break;
       // (something more is due at the next frame, which this asks for: a view at rest may have none of its own)
-      if (begun >= PER_FRAME) { this.owes = true; this.kick(); break; }
+      if (begun >= most) { this.owes = true; this.kick(); break; }
       const cut = w.indexOf(" ");
       const key = w.slice(0, cut);
       if (this.flying.has(key) || (this.failed.get(key)?.until ?? 0) > now) continue;

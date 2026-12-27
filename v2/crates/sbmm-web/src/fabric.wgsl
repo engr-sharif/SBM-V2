@@ -62,7 +62,7 @@ fn made_of(fine: i32, wide: i32, xy: vec2<f32>, px: f32, texel: f32, rough: f32,
     let whole = vec4<f32>(l.x * by - l.y * vec2<f32>(by.y, -by.x), 0.0, over.w * 2.0 - 1.0);
     var s = (raked(b.xy - whole.xy) * rough + (b.w - whole.w) * toned) * broad;
     // (the fine one only where there are pixels to spare for it)
-    let near = smoothstep(1.0, 3.0, texel / px) * (1.0 - smoothstep(0.10, 0.30, px));
+    let near = smoothstep(1.0, 3.0, texel / px) * (1.0 - smoothstep(0.16, 0.45, px));
     if (near > 0.0) {
         let one = cloth(fine, xy, vec2<f32>(1.0, 0.0), FINE_FT);
         let two = cloth(fine, xy + 11.7, vec2<f32>(-0.4161, 0.9093), FINE_FT * 1.31);
