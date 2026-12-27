@@ -25,7 +25,7 @@ let fails = 0;
 const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${got !== "" ? `  ${got}` : ""}`); };
 
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "login-"));
-const main = `import { gate } from "${ROOT}/src/gate.ts"; import "${ROOT}/src/style.css";
+const main = `import { gate } from "${ROOT}/src/gate.ts"; import "${ROOT}/src/tokens.css"; import "${ROOT}/src/style.css"; import "${ROOT}/src/shell.css"; import "${ROOT}/src/login.css";
 const t = performance.now(), g = gate(); globalThis.G = g; g.unlocked.then(() => { globalThis.shown = performance.now(); }); globalThis.took = performance.now() - t;
 globalThis.keys = 0; document.addEventListener("keydown", () => { globalThis.keys++; });
 if (!/wait/.test(location.search)) g.status("Ready");`;

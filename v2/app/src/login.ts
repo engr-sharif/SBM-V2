@@ -6,8 +6,6 @@
 // down through the points, which let go of the ground as the app shows through it. It is started only when the gate
 // goes up, and everything it took (the thread, the graphics, the canvas) is given back when the gate comes down.
 
-import "./tokens.css";
-import "./login.css";
 import Drawer from "./login.worker.ts?worker&inline";
 import type { FromScene, ToScene } from "./login.worker.ts";
 import { DIVE, HANDOVER } from "./login.scene.ts";

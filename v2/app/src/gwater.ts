@@ -23,8 +23,6 @@ import { READ, type Reading as Read } from "./hud.ts";
 import { tried, tryAgain, whyOf } from "./load.ts";
 import * as W from "./wells.ts";
 import * as P from "./piper.ts";
-import "./tokens.css";
-import "./wells.css";
 
 export const TABLE = "invest/water_table";
 export const WELLS = "invest/monitoring_wells";

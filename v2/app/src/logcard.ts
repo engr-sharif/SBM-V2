@@ -6,8 +6,6 @@
 // drilled and logged it, or, while the drawing is pointed at, everything found
 // at that depth.
 
-import "./tokens.css";
-import "./log.css";
 import { summary, type Hole } from "./borelog.ts";
 import { cardScale, drawLog, type Assay, type Drawn } from "./logdraw.ts";
 import { attachCursor, sayAt, type Cursor } from "./logview.ts";
