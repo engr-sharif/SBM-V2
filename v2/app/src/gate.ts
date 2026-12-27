@@ -11,7 +11,7 @@
 // and an idle lock (5 minutes unless changed) that a reload cannot step round.
 // The app starts underneath while the password is typed.
 
-import { login } from "./login.ts";
+import type { Login } from "./login.ts";
 
 declare const __GATE_HASH__: string;
 
@@ -85,7 +85,8 @@ const lastAnywhere = (own: number): number => { const v = parseFloat(store.get(A
 
 export type Gate = { readonly locked: boolean; lock(): void; status(text: string): void; unlocked: Promise<void>; /** Milliseconds since anyone last touched the app, in this tab or another. */ idle(): number };
 
-export function gate(): Gate {
+/** `look`: what is seen while it is up (login.ts), handed in so that the check itself runs anywhere. */
+export function gate(look: (cover: HTMLElement) => Login): Gate {
   const cover = document.getElementById("gate")!;
   const form = cover.querySelector("form")!;
   const input = cover.querySelector("input")!;
@@ -96,7 +97,7 @@ export function gate(): Gate {
   const unlocked = new Promise<void>(r => { open = r; });
 
   // what is seen while it is up, and how it goes (login.ts): a picture, which has no say in any of this
-  const scene = login(cover);
+  const scene = look(cover);
   const show = (again: boolean) => { cover.hidden = false; input.value = ""; note.textContent = ""; scene.arrive(again); requestAnimationFrame(() => input.focus()); };
   // (whoever waits for `unlocked` is told as the app begins to show, so that it is moving by the time it is seen)
   const hide = () => scene.leave(open, () => { if (!locked) cover.hidden = true; });

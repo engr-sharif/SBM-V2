@@ -12,6 +12,7 @@ import wasmUrl from "./pkg/sbmm_web_bg.wasm?url";
 import { causeOf, fetchInto, insist, LoadError, NoGraphics, settingsOf, sumOf, thisIs } from "./load.ts";
 import { attachNetLine } from "./netline.ts";
 import { gate } from "./gate.ts";
+import { login } from "./login.ts";
 import { attachHud, type Hud } from "./hud.ts";
 import { attachInput } from "./input.ts";
 import { nameLayers } from "./labels.ts";
@@ -166,7 +167,7 @@ async function bringUp(canvas: HTMLCanvasElement, transport: Transport, boot: Ui
 
 async function start(): Promise<void> {
   // the gate goes up first; the app starts underneath it while the password is typed
-  const g = gate();
+  const g = gate(login);
   tell = g.status;
   let canvas = document.getElementById("view") as HTMLCanvasElement;
   const dpr = Math.min(Number(q.get("dpr")) || devicePixelRatio || 1, 2);
