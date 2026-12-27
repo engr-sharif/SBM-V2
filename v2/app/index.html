@@ -83,14 +83,20 @@
 <aside id="perf" hidden></aside>
 <div id="fatal" hidden></div>
 <div id="gate" hidden>
-  <form class="glass" autocomplete="off">
-    <header><b>SBMM</b><span>Site Explorer</span></header>
-    <p>Sulphur Bank Mercury Mine · OU1</p>
+  <div class="mark" aria-hidden="true"><i></i>SBMM</div>
+  <form aria-label="Unlock the Site Explorer">
+    <h1>Site <span>Explorer</span></h1>
+    <p class="where">Sulphur Bank Mercury Mine <b>OU1</b></p>
     <label for="gatePw">Password</label>
-    <div class="field"><input id="gatePw" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="gateNote"><button type="submit" aria-label="Unlock">→</button></div>
+    <div class="field">
+      <input id="gatePw" name="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-describedby="gateNote">
+      <button type="submit" aria-label="Unlock"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <i class="load" aria-hidden="true"></i>
+    </div>
     <div id="gateNote" class="note" role="alert"></div>
-    <div class="state">Loading the site…</div>
+    <div class="state" role="status">Loading the site…</div>
   </form>
+  <p class="view">West over the impoundment and Clear Lake to Mount Konocti<br>Site lidar, January 2024. Hills beyond, USGS.</p>
 </div>
 <script type="module" src="./src/main.ts"></script>
 </body>

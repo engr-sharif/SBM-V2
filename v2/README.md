@@ -38,6 +38,7 @@ npm run build       # dist/hosted and dist/portable
 
 xvfb-run -a -s "-screen 0 1600x1000x24" node test/run.mjs gl,file   # the built app, driven (WebGL2, and from disk)
 xvfb-run -a -s "-screen 0 1600x1000x24" node test/phone.mjs         # on a phone's screen, with fingers
+xvfb-run -a -s "-screen 0 1600x1000x24" node test/login.mjs         # the login by itself, with a password of the test's own (`shots`: pictures of its moments)
 xvfb-run -a -s "-screen 0 1600x1000x24" node test/webgpu.mjs        # the shaders as a WebGPU browser reads them
 ```
 

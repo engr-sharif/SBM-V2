@@ -11,6 +11,8 @@
 // and an idle lock (5 minutes unless changed) that a reload cannot step round.
 // The app starts underneath while the password is typed.
 
+import { login } from "./login.ts";
+
 declare const __GATE_HASH__: string;
 
 const SALT = "SBMM/OU1/gate/v1|";
@@ -93,11 +95,13 @@ export function gate(): Gate {
   let open: () => void = () => {};
   const unlocked = new Promise<void>(r => { open = r; });
 
-  const show = () => { cover.hidden = false; cover.classList.remove("leaving"); input.value = ""; note.textContent = ""; requestAnimationFrame(() => input.focus()); };
-  const hide = () => { cover.classList.add("leaving"); setTimeout(() => { if (!locked) cover.hidden = true; }, 420); };
+  // what is seen while it is up, and how it goes (login.ts): a picture, which has no say in any of this
+  const scene = login(cover);
+  const show = (again: boolean) => { cover.hidden = false; input.value = ""; note.textContent = ""; scene.arrive(again); requestAnimationFrame(() => input.focus()); };
+  const hide = () => scene.leave(() => { if (!locked) cover.hidden = true; });
   const stamp = () => store.set(ACTIVE_KEY, String(Date.now()));
 
-  if (locked) show();
+  if (locked) show(false);
   else { cover.hidden = true; stamp(); open(); }
 
   form.addEventListener("submit", e => {
@@ -107,9 +111,7 @@ export function gate(): Gate {
     void sha256(SALT + pw).then(h => {
       if (h !== __GATE_HASH__) {
         note.textContent = "That is not the password.";
-        cover.classList.remove("wrong");
-        void cover.offsetWidth;   // restart the shake
-        cover.classList.add("wrong");
+        scene.wrong();
         input.select();
         return;
       }
@@ -130,10 +132,10 @@ export function gate(): Gate {
   let last = Date.now(), stamped = 0;
   const active = () => { last = Date.now(); if (!locked && last - stamped > 15000) { stamped = last; stamp(); } };
   for (const t of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) addEventListener(t, active, { capture: true, passive: true });
-  const lock = () => { if (locked) return; locked = true; store.del(KEY); show(); };
+  const lock = () => { if (locked) return; locked = true; store.del(KEY); show(true); };
   // (counted over every tab: the one in use keeps the others open, and is not locked by one left behind it)
   const idle = () => Date.now() - lastAnywhere(last);
   setInterval(() => { const lim = idleMinutes(); if (!locked && lim > 0 && idle() > lim * 60000) lock(); }, 5000);
 
-  return { idle, get locked() { return locked; }, lock, status: text => { state.textContent = text; }, unlocked };
+  return { idle, get locked() { return locked; }, lock, status: text => { state.textContent = text; scene.status(text); }, unlocked };
 }
