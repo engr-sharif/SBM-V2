@@ -165,7 +165,7 @@ const landed = (): Pose => {
 const COMMON = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform mat4 VP; uniform vec3 eye; uniform vec2 px; uniform float dpr;
-uniform float T, still, veil, dive, up;   // (up: how much of the heights' standing up is left)
+uniform float T, still, veil, dive, up, wide;   // (up: how much of the heights' standing up is left; wide: how much farther to the sides the rows run, on the way down)
 uniform vec4 fan;      // the middle of the rows: x, y, heading, half its width
 uniform vec4 siteAt, worldAt;   // a grid's south-west corner, its cell, 1 / its size (square cells: x and y differ below)
 uniform vec4 inv;      // 1 / (w, h) of the site grid, of the world grid
@@ -208,7 +208,7 @@ void main() { vec4 h = back * vec4(ndc, 1., 1.); vec3 d = normalize(h.xyz / h.w 
 const GROUND = [COMMON + `uniform vec2 net; out vec3 p; out vec2 ra;
 void main() {
   float row = float(gl_InstanceID + (gl_VertexID & 1)) / net.y, col = float(gl_VertexID >> 1) / net.x;
-  float r = 90. * pow(R1 / 90., row), a = (col * 2. - 1.) * fan.w * (1.15 + 1.1 * exp(-r / 1200.));
+  float r = 90. * pow(R1 / 90., row), a = (col * 2. - 1.) * fan.w * (1.15 * wide + 1.1 * exp(-r / 1200.));
   vec2 q = fan.xy + r * vec2(sin(fan.z + a), cos(fan.z + a));
   p = vec3(q, ground(q)); ra = vec2(r, a); gl_Position = VP * vec4(p, 1.);
 }`,
@@ -255,7 +255,7 @@ void main() {
   float j = hash(id), k = hash(id + 7e6), m = hash(id + 13e6);
   // nearer together the farther off, so that on the screen the rows stand about as far apart everywhere
   float t = (row + .5 + (j - .5) * .55) / rows.y, y = pow(max(1. - t / .74, 0.), 1.4), r = t < .74 ? R0 / mix(R0 / 14000., 1., y) : 14000. * pow(R1 / 14000., (t - .74) / .26);
-  float a = ((nth + .5 + (k - .5) * .9) / rows.x * 2. - 1.) * fan.w * (1.1 + .8 * exp(-r / 1000.));
+  float a = ((nth + .5 + (k - .5) * .9) / rows.x * 2. - 1.) * fan.w * (1.1 * wide + .8 * exp(-r / 1000.));
   vec2 q = fan.xy + r * vec2(sin(fan.z + a), cos(fan.z + a));
   vec4 w = what(q); float z = ground(q);
   float lift = 0., bright = 1., hot = 0., cool = 0.;
@@ -304,7 +304,7 @@ void main() {
   vec3 col = mix(mix(LIDAR * .8, ICE, clamp(lum * .85, 0., 1.)), vec3(1.), clamp((lum - 1.1) * .6, 0., .5));
   col = col * lum * (1. - .45 * smoothstep(0., .4, dive)) + LIDAR * cool * keep * bright * (.35 + lum) * 1.1 * mix(1., .3, soft);
   col = mix(col, (CINNABAR * 1.15 + vec3(.0, .10, .06) * m) * (.34 + .75 * min(lum, 1.1)) * keep * bright * mix(1., .3, soft), clamp(hot, 0., 1.));
-  col *= smoothstep(60., mix(420., 1500., dive), d) * (1. - smoothstep(.74, 1., dive));
+  col *= smoothstep(60., mix(420., 700., dive), d) * (1. - smoothstep(.74, 1., dive));
   // going down through them, each is the line it draws across the eye
   if (streak > 0.) {
     vec4 now = VP * vec4(p, 1.), was = VPwas * vec4(p, 1.); float far = length((now.xy / now.w - was.xy / was.w) * px) * .5;   // (the longer, the fainter: it is the same light)
@@ -432,7 +432,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
       // down until the ground goes by under it, and up to where the app is waiting
       x = mix(x, L.eye[0], run); y = mix(y, L.eye[1], run);
       z = Math.max(mix(z, L.eye[2], run) - 340 * low * low, height(x, y) * up + 80);
-      yaw = mix(yaw, L.yaw, run); pitch = mix(pitch, L.pitch, run) - 9 * low; fov = mix(fov, L.fov, run) + 24 * low;
+      yaw = mix(yaw, L.yaw, run); pitch = mix(pitch, L.pitch, run) - 9 * low; fov = mix(fov, L.fov, run) + 14 * low;
     }
     // a wrong password shakes the ground it is all standing on
     for (let i = 0; i < 6; i++) { const q = t - pulses[i * 4 + 2]!; if (pulses[i * 4 + 3]! < 0 && q > 0 && q < 0.9) { const s = Math.exp(-q * 6) * -pulses[i * 4 + 3]!; yaw += Math.sin(q * 58) * 0.42 * s; pitch += Math.sin(q * 71 + 1) * 0.3 * s; } }
@@ -509,7 +509,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
         gl.uniform3fv(u("eye"), pose.eye);
         gl.uniform2f(u("px"), W, H);
         const f = (n: string, ...v: number[]) => { const l = u(n); if (l) (v.length === 1 ? gl.uniform1f(l, v[0]!) : gl.uniform4fv(l, v)); };
-        f("dpr", dpr); f("T", t); f("still", m.still ? 1 : 0); f("veil", veil); f("dive", dive); f("up", up);
+        f("dpr", dpr); f("T", t); f("still", m.still ? 1 : 0); f("veil", veil); f("dive", dive); f("up", up); f("wide", 1 + (H > W ? 0.9 : 0.75) * smooth(0, 0.55, dive));
         f("fan", b.eye[0], b.eye[1], heading, half);
         f("siteAt", site.head.x0 - OX, site.head.y0 - OY, site.head.cell, 0);
         f("worldAt", world.head.x0 - OX, world.head.y0 - OY, world.head.cell, 0);
