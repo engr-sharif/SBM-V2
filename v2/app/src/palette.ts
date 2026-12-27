@@ -58,8 +58,9 @@ export function attachPalette(engine: Engine, o: { commands(): Command[]; places
     // "fence 9 10 11": a command that takes words, with its words
     const cut = /^(\S+)\s+(.+)$/.exec(typed);
     if (cut) for (const c of all) if (c.takes && (c.short ?? []).concat(c.name).some(s => s.toLowerCase() === cut[1]!.toLowerCase())) out.push({ ...c, name: `${c.name} ${cut[2]}`, run: () => c.run(cut[2]!) });
-    out.push(...(o.more?.(typed) ?? []));
-    return [...out, ...best(typed, [...all, ...places], MOST)].slice(0, MOST);
+    // what begins with what was typed is what was meant; then the rows only a rule finds; then the rest that matches
+    const by = best(typed, [...all, ...places], MOST), begins = by.filter(c => c.name.toLowerCase().startsWith(typed.toLowerCase()));
+    return [...out, ...begins, ...(o.more?.(typed) ?? []), ...by.filter(c => !begins.includes(c))].slice(0, MOST);
   };
   const paint = () => {
     rows = find(q.value);

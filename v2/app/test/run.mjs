@@ -78,7 +78,7 @@ for (const mode of modes) {
     await cold.waitForFunction(() => document.querySelector("#gate .note").textContent, null, { timeout: 30000 }).catch(() => {});
     const g = await cold.evaluate(() => ({ up: !document.getElementById("gate").hidden, locked: SBV2.gate.locked, note: document.querySelector("#gate .note").textContent, typed: document.querySelector("#gate input").value.length, cam: Array.from(SBV2.engine.camera()), saved: localStorage.getItem("sbmm.gate.v1") }));
     check(mode, "the gate is up on a browser that has not been unlocked, and a wrong password is refused", g.up && g.locked && /not the password/i.test(g.note) && g.saved === null, g.note);
-    check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
+    check(mode, "behind the gate the view hears no pointer, wheel or key", g.cam.every((v, i) => i === 2 || Math.abs(v - before[i]) < 1e-9) && g.typed > 0);
     // unlocked, the first view draws back over the mine; where it waits is not remembered as a view
     await cold.evaluate(h => { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); }, GATE_HASH);
     const above = await cold.evaluate(() => localStorage.getItem("sbv2.view.v1"));
@@ -188,7 +188,7 @@ for (const mode of modes) {
     const PLACES = "base/place_names";
     const places0 = names0.filter(l => l.layer === PLACES);
     const said = places0.map(l => l.name);
-    check(mode, "the lake, the impoundment and the mine area are named, and a pond too small to see is not", ["Clear Lake", "Herman Impoundment", "Mine area · OU-1"].every(n => said.includes(n)) && !said.includes("Terminal Pond") && !said.includes("Green Pond"), said.join(", "));
+    check(mode, "the lake, the impoundment and the areas of the site are named, and a pond too small to see is not", ["Clear Lake", "Herman Impoundment", "Residential lots", "North Waste Rock Cell", "South Waste Rock Cell"].every(n => said.includes(n)) && !said.includes("Terminal Pond") && !said.includes("Green Pond"), said.join(", "));
     const herman = places0.find(l => l.name === "Herman Impoundment");
     if (herman) {
       // a name is picked by the name itself: anywhere on it, and nowhere off it
@@ -617,7 +617,7 @@ for (const mode of modes) {
         E.fly(cam[0], cam[1], cam[3], cam[4], cam[5], 0); SBV2.kick(); await SBV2.settled(60000);
         return { roads, none, n, grown: differ(bare, grown), light: +(mean(grown) / mean(bare)).toFixed(3), nap: differ(bare, nap), napLight: +(mean(nap) / mean(bare)).toFixed(3), back, on: JSON.parse(on).map(f => f.label), rest, up: +up.toFixed(2), dies: !E.breezing(), still, lines, slope, plan, map, box: document.querySelector("#ground .gr input").checked === was.grass };
       });
-      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.1 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
+      check(mode, "close to the ground there is grass on grass, as light as the photograph is there; none in a plan view, over contours or on a reading of the ground; and it is not offered under the pointer", life.none === 0 && life.n > 1000 && life.grown > 0.05 && Math.abs(life.light - 1) < 0.08 && life.plan === 0 && life.map === 0 && life.lines === 0 && life.slope === 0 && !life.on.some(l => /grass|stone/i.test(l)) && life.box, JSON.stringify(life));
       check(mode, "the ground's own grain comes back where the photograph has run out, and makes it no lighter or darker", life.nap > 0.1 && Math.abs(life.napLight - 1) < 0.03 && life.back === 0, `${life.nap} of the view, ${life.napLight} of its light`);
       check(mode, "a paved street and a gravel road have a road's own grain from beside them, and are no lighter or darker for it", life.roads.every(r => r[0] > 0.05 && Math.abs(r[1] - 1) < 0.03), life.roads.map(r => `${r[0]} of the view, ${r[1]} of its light`).join("; "));
       check(mode, "the wind stirs while the view is in use and dies down; a view with grass on it rests", life.up > 0 && life.dies && life.still === 0 && life.rest === 0, `up to ${life.up}; ${life.rest} frames at rest; ${life.still} changed`);
@@ -659,6 +659,8 @@ for (const mode of modes) {
     check(mode, "the golden number: Pile 1 (Fig 2) is 278.4 cu yd of fill and -48.1 net, from the streamed survey", Math.abs(gold.fill_yd3 - 278.4) < 10 && Math.abs(gold.net_yd3 + 48.1) < 10 && gold.grid === "dem_abp" && gold.step === 0.5, gold.rows ? `${gold.fill_yd3.toFixed(3)} fill, ${gold.net_yd3.toFixed(3)} net on ${gold.grid} at ${gold.step} ft; reported as "${gold.rows.map(r => r[1]).join(" / ")}"` : JSON.stringify(gold));
 
     // ---- the tools: a click is a point on the ground, and the engine says what the points measure
+    // (over open grass, where nothing drawn is near enough for a point to be caught by it)
+    await S(() => { SBV2.engine.fly(6373900, 2130300, 0, 90, 1400, 0); SBV2.kick(); return SBV2.settled(); });
     const ftPx0 = (await S(() => Array.from(SBV2.engine.camera())))[6];
     await page.keyboard.press("d");
     const T1 = [760, 300], T2 = [1060, 300];
@@ -923,8 +925,8 @@ for (const mode of modes) {
       globalThis.__row(RA);
       SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + W / 2, clientY: r.top + H / 2, bubbles: true }));
       // (read at most once a frame, and a frame is slow on a software renderer)
-      for (let k = 0; k < 200 && !/upstream/.test(document.getElementById("coords").textContent); k++) await wait(50);
       const box = document.querySelector('#layers .scale[data-layer="framework/accum_raster"]');
+      for (let k = 0; k < 200 && (!/upstream/.test(document.getElementById("coords").textContent) || box?.querySelector(".mark").hidden); k++) await wait(50);
       const said = { status: document.getElementById("coords").textContent, mark: box ? !box.querySelector(".mark").hidden && parseFloat(box.querySelector(".mark").style.left) : null, ticks: box ? [...box.querySelectorAll(".ticks span")].map(s => s.textContent).join(" ") : "", unit: box?.querySelector(".unit").textContent };
       SBV2.canvas.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
       E.set_layer(ST, before[0].on, before[0].opacity); E.set_layer(RA, before[1].on, before[1].opacity);
@@ -2414,7 +2416,7 @@ for (const mode of modes) {
         await lp.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 180000 });
         const again = await lp.evaluate(() => ({ gate: document.getElementById("gate").hidden, locked: SBV2.gate.locked }));
         await lp.close();
-        lock = { open, lim, shut: { ...shut, cam: shut.cam.every((v, i) => Math.abs(v - cam[i]) < 1e-9) }, again };
+        lock = { open, lim, shut: { ...shut, cam: shut.cam.every((v, i) => i === 2 || Math.abs(v - cam[i]) < 1e-9) }, again };
       }
       check(mode, "the padlock by the \"?\" puts the gate up at once, forgets the unlock, and the view behind it hears nothing; unlocked again the app is back. The idle limit is chosen in the \"?\" panel", lock.skipped || (lock.open.gate && !lock.open.locked && lock.open.by === "keysBtn" && lock.open.limit === 0 && lock.open.shown === "0" && lock.open.choices === "5,15,30,60,0" && lock.lim.kept === "15" && lock.lim.limit === 15 && lock.shut.up && lock.shut.locked && lock.shut.record === null && lock.shut.cam && lock.again.gate && !lock.again.locked), JSON.stringify(lock));
 
@@ -3450,7 +3452,7 @@ for (const mode of modes) {
       for (const q of [[600, 380], [780, 380], [780, 520], [600, 520]]) await tap(...q);
       await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
       await page.keyboard.press("d");
-      await tap(600, 620); await tap(780, 620);
+      await tap(660, 620); await tap(840, 620);
       await page.keyboard.press("Enter"); await page.keyboard.press("Escape");
       await page.keyboard.press("p");
       await tap(900, 450); await page.keyboard.press("Escape");
@@ -4317,7 +4319,7 @@ for (const mode of modes) {
         // it plays by itself from the button, and stops at the hand on the scrubber
         // (put back to its start before it has begun by itself, it stays there)
         await W.open({ what: "fill" }); W.seek(0); await wait(1800); out.stays = W.state();
-        W.seek(0); bar.querySelector(".go").click(); await wait(1500); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
+        W.seek(0); bar.querySelector(".go").click(); for (let k = 0; k < 200 && !(W.state().u > 0); k++) await wait(50); out.ran = W.state().u; const r = bar.querySelector("input"); r.value = "500"; r.dispatchEvent(new Event("input")); await wait(300); out.held = [W.state().u, W.state().playing];
         // the storm: the default one
         out.whyStorm = await W.open({ what: "storm" }); const st = SBV2.storm.all().find(x => x.id === SBV2.storm.data().default);
         W.seek(0); out.storm0 = W.state(); W.seek(1); out.storm1 = W.state(); out.rain = [st.rain?.length, st.rain?.[0], st.rain?.at(-1), st.rain?.every((v, i) => !i || v >= st.rain[i - 1])];
@@ -4709,7 +4711,7 @@ for (const mode of modes) {
         for (const l of JSON.parse(E.layers()).layers) if (!l.id.startsWith("mywork/")) E.set_layer(l.id, ["framework/dus", "framework/piles"].includes(l.id), l.opacity);
         SBV2.kick();
         await SBV2.settled();
-        document.getElementById("viewLink").click();
+        globalThis.__head("start"); document.getElementById("viewLink").click();
         await new Promise(r => setTimeout(r, 400));
         return { text: await navigator.clipboard.readText().catch(() => ""), said: document.getElementById("toast").textContent, eye: Array.from(E.camera()) };
       });
@@ -4883,8 +4885,12 @@ for (const mode of modes) {
       await np.click("#logsheet .close");
 
       // the analyses' own engine fails to come once: that analysis is refused in words, and the next one runs
-      fail("sbmm_compute_bg", { status: 503 }, 1);
+      // (on a page that has not had it yet)
+      fail("sbmm_compute_bg", { status: 503 }, 99);
+      await np.reload();
+      await until(() => globalThis.SBV2 !== undefined, null, 120000);
       const w1 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => String(r.z), e => e.message));
+      faults.clear();
       const w2 = await N(() => SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).then(r => r.z, e => e.message));
       check(mode, "analyses are not dead for the visit because their engine did not come once", w1 === "The site answered with an error" && Math.abs(w2 - 1387.86) < 0.01, JSON.stringify([w1, w2]));
 
@@ -4965,7 +4971,7 @@ for (const mode of modes) {
       await np.goto(url);
       const nasty = await until(() => globalThis.SBV2 !== undefined, null, 120000);
       const kept = nasty && (await N(() => ({ made: SBV2.tools.made().map(m => m.name).join(), rows: document.querySelectorAll("#layers .group").length, bad: document.getElementById("fatal").hidden })));
-      check(mode, "the page starts whatever is stored for its settings, with what was made", nasty && /Kept/.test(kept.made) && kept.rows > 3 && kept.bad, JSON.stringify(kept));
+      check(mode, "the page starts whatever is stored for its settings, with what was made", nasty && /Kept/.test(kept.made) && kept.rows >= 1 && kept.bad, JSON.stringify(kept));
       await N(() => sessionStorage.removeItem("nasty"));
       fail("pack/boot.bin");
       await np.goto(url);

@@ -565,7 +565,7 @@ body.touch #mode em { display: none; }
   body:has(#foot > :not([hidden])) #tools { display: none; }
   body.panelled :is(#tools, #foot, #mode, #legend), body:has(#card:not([hidden])) :is(#tools, #foot, #legend) { display: none; }
   #card, #card:is(.haslog, .hasgw) { left: 0; right: 0; top: auto; bottom: var(--tabs); width: auto; max-height: min(58%, 560px); border-width: 1px 0 0; border-radius: 16px 16px 0 0; z-index: 6; }
-  :is(#section, #xsec, #table, #storm, #piper) { left: 0; bottom: var(--tabs); max-height: 58%; z-index: 7; border-radius: 16px 16px 0 0; }
+  :is(#section, #xsec, #table, #storm, #piper) { left: 0; bottom: var(--tabs); max-height: min(58%, 100% - var(--tabs) - 236px); z-index: 7; border-radius: 16px 16px 0 0; }
   :is(#logsheet, #sheet), #sheet.wide { left: 0; right: 0; top: 0; bottom: 0; width: auto; z-index: 8; border: 0; border-radius: 0; }
   #keys { left: 0; right: 0; top: auto; bottom: var(--tabs); width: auto; max-height: min(70%, 100% - var(--tabs) - 236px); border-radius: 16px 16px 0 0; }
   #done { left: var(--g); right: var(--g); bottom: calc(var(--tabs) + 8px); transform: none; }
@@ -587,3 +587,9 @@ body.touch #tools[data-scroll] #undo { right: 43px; box-shadow: -1px 0 0 var(--l
 body.touch #tools[data-scroll] #undo::before { content: ""; position: absolute; right: calc(100% + 1px); top: 0; bottom: 0; width: 18px; background: linear-gradient(to right, transparent, var(--ink)); pointer-events: none; }
 body.touch #tools[data-scroll]::before { content: ""; position: sticky; left: -4px; z-index: 1; flex: none; align-self: stretch; width: 18px; margin: -4px -20px -4px -4px; background: linear-gradient(to right, var(--ink), transparent); pointer-events: none; opacity: 0; transition: opacity 0.12s; }
 body.touch #tools[data-scroll][data-more]::before { opacity: 1; }
+
+/* what a finger presses is a finger's width, in the drawers and the sheets too */
+body.touch :is(#xsec, #table, #storm, #sheet) > header :is(button, select, input):not(.seg button, .tabs button, .close) { min-height: 42px; }
+body.touch :is(#xsec, #table, #storm, #sheet, #logsheet) > header .close { width: 42px; height: 42px; }
+body.touch #logsheet > header :is(button, select) { min-width: 42px; min-height: 42px; }
+body.touch #ground input[type="date"] { min-height: 42px; }
