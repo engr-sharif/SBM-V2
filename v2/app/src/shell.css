@@ -405,6 +405,8 @@ body.tight #tools button { padding: 0 9px; }
 #foot { position: absolute; left: calc(var(--L) + 280px); right: calc(var(--R) + 74px); bottom: calc(var(--D) + var(--g)); z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 #foot > * { pointer-events: auto; position: static; transform: none; width: min(100%, 860px); min-width: 0; margin: 0; padding: 11px 15px 10px; }
 #foot > [hidden] { display: none; }
+/* (the water types take the height of the view: the bar that plays the rounds waits) */
+body:has(#piper:not([hidden])) #gwbar { display: none; }
 #foot > #walk { width: max-content; max-width: 100%; padding: 6px 8px 6px 14px; }
 body.short #foot { left: calc(var(--L) + var(--g)); bottom: calc(var(--D) + 50px); }
 body.short:has(#foot > :not([hidden])) #legend { display: none; }

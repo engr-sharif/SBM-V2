@@ -302,7 +302,7 @@ async function start(): Promise<void> {
   let named: Known[] = [];
   const palette = attachPalette(engine, {
     commands: () => commandsOf(hooks), places: async () => { named = await lists.known(); return placesOf(named, hooks); }, more: moreOf(hooks, () => named), start: START, site: extent && extent.length === 4 ? (extent as Box) : null,
-    fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 600, 600), NaN); kick(); },
+    fly: (x, y) => { engine.fly(x, y, NaN, NaN, Math.min(engine.camera()[5] ?? 700, 700), NaN); kick(); },
     say: tools.say,
   });
   findBtn(palette);
