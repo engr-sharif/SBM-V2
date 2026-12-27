@@ -41,7 +41,9 @@ Written before the second interface was built, and kept in step with it. Anythin
 | **Design** | what will be built | pit cap, excavation, drawing sheets, EA's CAD |
 | **My work** | what have I made | measurements, files, exports |
 
-**On arrival**: the photograph, trees, buildings, fences and poles; the names of places; the monitoring wells. No decision units, no piles, no lines: those are work, and a press away.
+**The first view** is not a map: as the gate opens the camera comes down over Clear Lake to the shore, the mine and the hills behind it, trees standing. (On a machine with no graphics card it opens straight down on the whole site, which it can draw.) After that a visit opens where the last one ended.
+
+**On arrival**: the photograph, trees, buildings, fences and poles; the names of places and of the site's areas; the monitoring wells. No decision units, no piles, no lines: those are work, and a press away.
 
 Rules that keep it simple:
 

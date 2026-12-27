@@ -387,10 +387,6 @@ body.tooled #sheet .pane { cursor: crosshair; }
 #idleWarn { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); padding: 7px 13px; font-size: 12.5px; pointer-events: none; z-index: 8000; white-space: nowrap; max-width: calc(100% - 28px); overflow: hidden; text-overflow: ellipsis; }
 #idleWarn[hidden] { display: none; }
 /* a coordinate in the find box says its own whole length: what kind it is goes beside it, or under it where there is no room */
-#layers .coord .place { flex-wrap: wrap; row-gap: 1px; }
-#layers .coord .place span { max-width: none; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#layers .coord .place em { flex: 1 0 auto; }
-#layers .coord .none { margin: 4px 12px; }
 
 /* a table brought in as a layer, contours worked out: the dialog each opens; a layer of one's own's controls; any layer's export */
 #dsdialog, #ctdialog { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(620px, calc(100vw - 28px)); max-height: calc(100vh - 60px); display: flex; flex-direction: column; z-index: 6; user-select: text; }

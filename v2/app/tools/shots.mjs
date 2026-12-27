@@ -18,7 +18,7 @@ const MINE = [6371900, 2128700];
 const fly = (...at) => `SBV2.engine.fly(${at.join(",")}, 0)`;
 const only = (...ids) => `for (const l of JSON.parse(SBV2.engine.layers()).layers) SBV2.engine.set_layer(l.id, ${JSON.stringify(ids)}.some(i => l.id.startsWith(i)), l.opacity); SBV2.stream.onLayers();`;
 const STANDS = ["base/trees", "base/buildings", "base/fences", "base/poles"];
-const press = id => `document.querySelector('#start [data-go="${id}"]').click()`;
+const press = id => `SBV2.shell.fold(false); SBV2.shell.go("start"); await new Promise(r => setTimeout(r, 100)); document.querySelector('#start [data-go="${id}"]').click()`;
 const SHOTS = {
   history: [only(), `SBV2.past.open().then(() => SBV2.past.compare(true, "1958", "Now"))`, fly(6371750, 2128750, 0, 90, 2700)],
   levels: [press("levels"), fly(6371700, 2128750, 15, 52, 3300)],
@@ -29,7 +29,7 @@ const SHOTS = {
   fill: [only(...STANDS), fly(6372500, 2128500, 70, 22, 1700)],
   drains: [press("drains"), fly(MINE[0], MINE[1], 0, 90, 5200)],
   cap: [only("framework/cap_", ...STANDS), fly(6371800, 2129000, 20, 34, 1300)],
-  homes: [only("design/gis_exc", "design/isopach", ...STANDS), fly(6370650, 2128700, 0, 48, 1500)],
+  homes: [only("design/gis_exc", "design/isopach", ...STANDS), fly(6370800, 2129650, 0, 44, 1050)],
 };
 const YEARS = [fly(6371800, 2128700, 0, 90, 3300)];
 

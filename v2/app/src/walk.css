@@ -62,20 +62,20 @@ body.ontour:not(.sectioned) #walk { bottom: 68px; }
 body.ontour.sectioned #walk { bottom: calc(46% + 68px); }
 
 /* while it plays and the pointer is still, the view is all there is */
-:is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #keysBtn) { transition: opacity 0.45s; }
-body.quiet :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tip) { opacity: 0; pointer-events: none; }
+:is(#bar, #layersBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #keysBtn) { transition: opacity 0.45s; }
+body.quiet :is(#bar, #layersBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tip) { opacity: 0; pointer-events: none; }
 body.quiet #view { cursor: none; }
 
 /* a film being made: the picture as it is filmed, whole, and how it is going */
 body.filming #view { object-fit: contain; background: #000; }
-body.filming :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tourSays, #walk, #stick, #riser, #reticle, #tip, #mode, #done, #section, #sheet, #keys, #views) { visibility: hidden; }
+body.filming :is(#bar, #layersBtn, #layers, #legend, #card, #nav, #status, #tools, #tour, #tourSays, #walk, #stick, #riser, #reticle, #tip, #mode, #done, #section, #sheet, #keys, #views) { visibility: hidden; }
 #filming { position: absolute; inset: 0; z-index: 7000; }
 #filming > div { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 6px 0 16px; overflow: hidden; white-space: nowrap; font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; }
 #filming em { font: 600 12px/1 var(--sans); font-style: normal; }
 #filming span { color: var(--dim); min-width: 24ch; }
 #filming button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: rgba(255, 255, 255, 0.09); color: var(--text); font: 500 12px/1 var(--sans); cursor: pointer; }
 #filming i { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--accent); transition: width 0.2s linear; }
-@media (prefers-reduced-motion: reduce) { :is(#brand, #layersBtn, #findBtn, #layers, #legend, #card, #nav, #status, #tools, #tour) { transition: none; } #filming i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { :is(#bar, #layersBtn, #layers, #legend, #card, #nav, #status, #tools, #tour) { transition: none; } #filming i { transition: none; } }
 
 /* ---- the tours in the Views panel */
 #views.wide { width: 340px; }

@@ -46,7 +46,7 @@ export function placeRunner(d: PlaceDeps): (id: string) => void {
     fill: () => { shell.go("drainage"); document.dispatchEvent(new CustomEvent(WATCH, { detail: { what: "fill" } })); },
     drains: () => { shell.go("drainage", { group: "drainage/runs" }); show("Where the rain goes", id => /^base\/place_names$|^framework\/(water_goes|accum_streams|storm_cad|storm_nodes)$|^design\/gis_water$/.test(id)); look(MINE[0], MINE[1], 0, 90, 7000); },
     cap: () => { shell.go("design"); d.cap(); document.dispatchEvent(new CustomEvent(WATCH, { detail: { what: "cap" } })); },
-    homes: () => { shell.go("design", { group: "design/res" }); d.presets.apply("Residential design"); look(6370650, 2128700, 0, 60, 2600); },
+    homes: () => { shell.go("design", { group: "design/res" }); d.presets.apply("Residential design"); look(6370800, 2129650, 0, 52, 2300); },
   };
   return id => at[id]?.();
 }
