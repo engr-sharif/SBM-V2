@@ -1,0 +1,91 @@
+/* The login (login.ts): the site as points of light, and one block of type standing at its lower left. */
+#gate { position: absolute; inset: 0; z-index: 9000; overflow: hidden; background: var(--void); color: var(--text); font: 14px/1.4 var(--sans); --edge: clamp(24px, 5vw, 96px); --foot: 0px; --load: 0.12; }
+#gate[hidden] { display: none; }
+#gate canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* (over the still picture a slow machine starts with) */
+#gate canvas + canvas { animation: gate-in 700ms ease-out backwards; animation-play-state: paused; }
+#gate.drawn canvas + canvas { animation-play-state: running; }
+/* the ground is kept darker where there are words on it */
+#gate::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background: radial-gradient(ellipse 74% 92% at 0% 100%, rgb(5 8 10 / 0.9) 0%, rgb(5 8 10 / 0.74) 34%, rgb(5 8 10 / 0.36) 62%, transparent 100%), radial-gradient(ellipse 46% 30% at 100% 100%, rgb(5 8 10 / 0.88) 0%, rgb(5 8 10 / 0.6) 45%, transparent 100%); }
+#gate > :not(canvas) { z-index: 2; }
+
+#gate .mark { position: absolute; left: var(--edge); top: clamp(22px, 4.4vh, 48px); display: flex; align-items: center; gap: 11px; }
+/* (the app's own mark, as it stands at the head of its page) */
+#gate .mark b { font: 760 19px/1 var(--display); font-stretch: 116%; letter-spacing: 0.02em; }
+#gate .mark path { fill: none; stroke-width: 2; stroke-linecap: round; }
+#gate .mark .r1 { stroke: var(--lidar); }
+#gate .mark .r2 { stroke: var(--sulphur); opacity: 0.85; }
+#gate .mark .r3 { stroke: var(--cinnabar); opacity: 0.85; }
+
+#gate form { position: absolute; left: var(--edge); bottom: calc(clamp(28px, 6.4vh, 72px) + var(--foot)); width: min(400px, calc(100% - 2 * var(--edge))); }
+#gate h1 { margin: 0 0 0 -0.055em; width: max-content; font: 560 clamp(60px, min(8.4vw, 15.5vh), 190px)/0.88 var(--display); font-stretch: 125%; letter-spacing: -0.05em; }
+#gate h1 span { display: block; }
+#gate .where { margin: 22px 0 34px; font-size: 14px; color: var(--text); white-space: nowrap; }
+#gate .where b { margin-left: 10px; padding-left: 12px; border-left: 1px solid var(--line-2); font: 500 12.5px var(--mono); color: var(--dim); }
+#gate label { display: block; margin-bottom: 8px; font-size: 12.5px; color: var(--dim); }
+#gate .field { position: relative; display: flex; height: 54px; background: rgb(8 12 15 / 0.82); border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line-2); transition: box-shadow 140ms; }
+#gate .field:focus-within { box-shadow: inset 0 0 0 1.5px var(--lidar); }
+#gate input { flex: 1; min-width: 0; padding: 0 4px 0 18px; border: 0; border-radius: 6px; background: none; color: var(--text); caret-color: var(--cinnabar); font: 500 18px var(--mono); letter-spacing: 0.12em; outline: none; user-select: text; -webkit-user-select: text; }
+/* (what a password manager fills in is not turned pale) */
+#gate input:-webkit-autofill { -webkit-text-fill-color: var(--text); transition: background-color 1e6s; }
+#gate .field button { flex: none; width: 54px; margin: 0; border: 0; border-radius: 0 6px 6px 0; background: none; color: var(--dim); cursor: pointer; display: grid; place-items: center; transition: color 140ms, background-color 140ms; }
+#gate .field button:hover { color: var(--text); }
+#gate.typed .field button { background: var(--lidar); color: var(--on-lidar); }
+#gate .field button:focus-visible { outline: 2px solid var(--lidar); outline-offset: 3px; }
+#gate .note { min-height: 20px; margin-top: 10px; font-size: 14px; line-height: 20px; color: #ff7a61; }
+#gate .state { margin-top: 2px; font: 12px/18px var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
+#gate .view { position: absolute; right: var(--edge); bottom: calc(clamp(28px, 6.4vh, 72px)); margin: 0; text-align: right; font-size: 12.5px; line-height: 1.6; color: #a9bbc1; }
+
+/* how far the start has got: a hairline along the foot of the window, with the scanner's light at its end */
+#gate .load { position: fixed; left: 0; right: 0; bottom: 0; height: 2px; transition: opacity 600ms 500ms; }
+#gate .load::before, #gate .load::after { content: ""; position: absolute; inset: 0; transition: transform 900ms var(--ease); }
+#gate .load::before { background: rgb(95 224 211 / 0.4); transform-origin: 0 50%; transform: scaleX(var(--load)); }
+#gate .load::after { background: linear-gradient(to left, var(--cinnabar), transparent) right / 72px 100% no-repeat; transform: translateX(calc((var(--load) - 1) * 100%)); }
+#gate.ready .load { opacity: 0; }
+
+/* coming in: the title rises from behind its own edge, and the rest after it */
+@keyframes gate-rise { from { transform: translateY(26px); opacity: 0; } }
+@keyframes gate-in { from { opacity: 0; } }
+#gate h1 { animation: gate-rise 1100ms var(--ease) 180ms backwards; }
+#gate .where { animation: gate-in 700ms ease-out 620ms backwards; }
+#gate label, #gate .field { animation: gate-in 420ms ease-out 260ms backwards; }
+#gate .mark, #gate .state, #gate .view { animation: gate-in 900ms ease-out 900ms backwards; }
+#gate.again h1, #gate.again .where, #gate.again label, #gate.again .field, #gate.again .mark, #gate.again .state, #gate.again .view { animation: gate-in 260ms ease-out backwards; }
+#gate.again { animation: gate-in 200ms ease-out; }
+
+@keyframes gate-no { 18% { transform: translateX(-9px); } 40% { transform: translateX(7px); } 62% { transform: translateX(-4px); } 82% { transform: translateX(2px); } }
+#gate.wrong .field { animation: gate-no 360ms ease-out; }
+#gate.wrong .field:not(:focus-within) { box-shadow: inset 0 0 0 1px var(--cinnabar); }
+
+/* let in, and the site not here yet */
+#gate form > *, #gate .mark, #gate .view, #gate::before { transition: opacity 260ms ease-out; }
+#gate.holding label, #gate.holding .field, #gate.holding .note { opacity: 0; pointer-events: none; }
+#gate.holding .state { color: var(--text); }
+/* going: the words first; then, on the way down, the ground, by itself (its canvas lets the app through); otherwise the whole of it */
+#gate.leaving { pointer-events: none; opacity: 0; transition: opacity 400ms ease-out; }
+#gate.leaving form > *, #gate.leaving .mark, #gate.leaving .view, #gate.leaving::before { opacity: 0; }
+#gate.leaving.down { background: none; transition: opacity 260ms ease-in 1120ms; }
+#gate.leaving.cut { opacity: 0; transition: opacity 120ms; }
+
+/* a window with little height, and a hand-held one */
+@media (max-height: 620px) { #gate h1 span { display: inline; } #gate h1 { font-size: clamp(38px, 11vh, 76px); } #gate .where { margin: 12px 0 18px; } }
+@media (max-width: 900px) { #gate .view { display: none; } }
+@media (max-width: 600px) {
+  #gate { --edge: 24px; }
+  #gate form { bottom: calc(max(28px, env(safe-area-inset-bottom) + 18px) + var(--foot)); }
+  #gate h1 { font-size: clamp(52px, 17.6vw, 84px); }
+  #gate .where { margin: 16px 0 26px; }
+  #gate .mark { top: max(24px, env(safe-area-inset-top) + 14px); }
+  #gate::before { background: linear-gradient(to top, rgb(5 8 10 / 0.94) 0%, rgb(5 8 10 / 0.72) 34%, transparent 66%); }
+}
+#gate.keyed::before { bottom: var(--foot); }
+#gate.keyed form { bottom: calc(14px + var(--foot)); }
+#gate.keyed .load { display: none; }
+#gate.keyed.low h1 { display: none; }
+#gate.keyed.low .where { margin: 0 0 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  #gate, #gate *, #gate::before { animation: none !important; transition-duration: 0ms !important; transition-delay: 0ms !important; }
+  #gate.leaving { transition-duration: 180ms !important; }
+}
