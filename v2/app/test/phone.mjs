@@ -283,6 +283,7 @@ await S(() => { document.getElementById("tools").scrollLeft = 0; });
 // ---- (4) the "?" on a phone: the gestures and the offline copy, not the keys; clear of the layers button; its own cross
 await tapOn("#keysBtn");
 const keys = await S(() => {
+  document.getElementById("heads").scrollLeft = 0;
   const k = document.getElementById("keys"), r = k.getBoundingClientRect(), b = document.querySelector('#heads [data-topic="history"]').getBoundingClientRect(), n = document.getElementById("nav").getBoundingClientRect();
   const seen = e => getComputedStyle(e).display !== "none";
   const x = k.querySelector(".close").getBoundingClientRect();

@@ -620,7 +620,14 @@ export function attachTools(canvas: HTMLCanvasElement, engine: Engine, compute: 
   // point — so a Shift-DRAG is still the hand that turns the view (input.ts), and nothing is held then.
   // These listen first: the tool is aimed after them, by the listeners that move and click it.
   const hold = (on: boolean) => { if (on !== shift) { shift = on; engine.set_ortho(on); } };
-  const seen = (e: PointerEvent) => { const r = canvas.getBoundingClientRect(); ptr = [e.clientX - r.left, e.clientY - r.top]; pressed = e.type === "pointerup" ? false : e.buttons !== 0; hold(e.shiftKey); };
+  let stood: [number, number] | null = null;
+  const seen = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    // a browser says the pointer moved when it is the page that did (a line opening under it to be typed in): the hand is
+    // still, and what the sketch was left on stays
+    if (tool && e.isTrusted && e.type === "pointermove" && e.pointerType === "mouse" && stood && stood[0] === x && stood[1] === y && !e.buttons && !pressed && !e.shiftKey) { ptr = [x, y]; e.stopImmediatePropagation(); return; }
+    ptr = stood = [x, y]; pressed = e.type === "pointerup" ? false : e.buttons !== 0; hold(e.shiftKey);
+  };
   for (const type of ["pointermove", "pointerdown", "pointerup"] as const) canvas.addEventListener(type, seen, true);
   canvas.addEventListener("pointerleave", () => { ptr = null; });
   // The key itself, with the pointer still: pressed, the sketch goes to the bearing at once. Let go, the

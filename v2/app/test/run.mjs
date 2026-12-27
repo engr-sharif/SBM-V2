@@ -746,11 +746,13 @@ for (const mode of modes) {
     check(mode, "a measurement's card says what it measures", /Distance 1/.test(wcard.head) && wcard.rows.includes("Length") && wcard.rows.includes("Over the ground"), `${wcard.head}: ${wcard.rows.join(", ")}`);
     // the ground along it, as a chart; pointing at the chart marks the place on the view
     const chart = await S(() => { const b = document.querySelector("#card .profile svg")?.getBoundingClientRect(); return b ? [b.left, b.top, b.width, b.height] : null; });
-    const before = chart ? await grid() : null;
+    // (the ground along the line, every pixel of it: the mark is a few of them)
+    const strip = () => S(([x, y]) => { const c = document.createElement("canvas"); c.width = 340; c.height = 60; const k = SBV2.canvas.width / SBV2.canvas.clientWidth; SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); c.getContext("2d").drawImage(SBV2.canvas, (x - 20) * k, (y - 30) * k, 340 * k, 60 * k, 0, 0, 340, 60); return Array.from(c.getContext("2d").getImageData(0, 0, 340, 60).data); }, T1);
+    const before = chart ? await strip() : null;
     if (chart) await page.mouse.move(chart[0] + chart[2] * 0.5, chart[1] + chart[3] * 0.5);
     const along = await S(() => document.querySelector("#card .profile p")?.textContent ?? "");
-    const marked = chart ? changed(before, await grid()) : 0;
-    check(mode, "a distance's card draws the ground along it, and pointing at the chart marks the place on the view", !!chart && /ft along · ground [\d,.]+ ft/.test(along) && marked > 0 && marked < 0.01, `"${along}", ${(marked * 100).toFixed(3)} % of the view changed`);
+    const marked = chart ? changed(before, await strip()) : 0;
+    check(mode, "a distance's card draws the ground along it, and pointing at the chart marks the place on the view", !!chart && /ft along · ground [\d,.]+ ft/.test(along) && marked > 0 && marked < 0.1, `"${along}", ${(marked * 100).toFixed(3)} % of the view changed`);
     await page.mouse.move(1200, 700);
     // put everything back as it was for the checks that follow
     await S(() => { for (const m of JSON.parse(SBV2.engine.work())) SBV2.engine.work_remove(m.id); SBV2.engine.tool(""); localStorage.removeItem("sbv2.work.v1"); document.getElementById("card").hidden = true; SBV2.kick(); return SBV2.settled(); });
