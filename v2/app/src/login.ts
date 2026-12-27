@@ -32,7 +32,8 @@ export function login(cover: HTMLElement): Login {
   let drawn = false, ready = false, going = false, waiting: (() => void) | null = null, shows: (() => void) | null = null, over: (() => void) | null = null, length = 0;
   let heard: (() => void) | null = null;
   const say = (m: ToScene, give: Transferable[] = []) => worker?.postMessage(m, give);
-  const box = () => { const { width, height } = cover.getBoundingClientRect(), w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height)); return { w, h, dpr: fineness(w, h) }; };
+  // (the gate is the window: asking the page for its size would have it laid out before it has to be)
+  const box = () => { const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight); return { w, h, dpr: fineness(w, h) }; };
 
   /** A canvas beneath the scene's own, for a picture to be going on with. */
   const under = () => { const c = document.createElement("canvas"); c.setAttribute("aria-hidden", "true"); cover.prepend(c); return c; };
@@ -74,7 +75,7 @@ export function login(cover: HTMLElement): Login {
 
   const place = () => {
     // a keyboard on the glass takes the lower half of it: the field stands above it, wherever the browser has put the page
-    const v = visualViewport, whole = cover.clientHeight, foot = v ? Math.min(whole, v.offsetTop + v.height) : whole;
+    const v = visualViewport, whole = innerHeight, foot = v ? Math.min(whole, v.offsetTop + v.height) : whole;
     cover.style.setProperty("--foot", `${Math.max(0, Math.round(whole - foot))}px`);
     cover.classList.toggle("keyed", whole - foot > 120);
     cover.classList.toggle("low", foot - (v?.offsetTop ?? 0) < 420);
