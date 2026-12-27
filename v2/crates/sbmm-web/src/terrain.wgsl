@@ -324,15 +324,16 @@ fn nap(xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f32 {
 fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
     if (k <= 1u || k == ROOF) { return 1.0; }
     var fine = EARTH;
+    var other = EARTH;
     var wide = HUMPS;
-    var rough = 0.42;
-    var toned = 0.95;
-    var broad = 0.80;
-    if (k == GRASS) { fine = LYING; wide = CLUMPS; rough = 0.24; toned = 1.05; broad = 0.95; }
-    else if (k == WOODS) { fine = LEAVES; wide = CLUMPS; rough = 0.24; toned = 1.0; broad = 0.75; }
-    else if (k == WASTE) { fine = ROCK; rough = 0.40; toned = 0.85; broad = 1.0; }
-    else if (k == PAVED) { fine = TARMAC; rough = 0.16; toned = 0.8; broad = 0.12; }
-    return shaded(made_of(fine, wide, xy, px, texel, rough, toned, broad));
+    var rough = 0.34;
+    var toned = 0.75;
+    var broad = 0.70;
+    if (k == GRASS) { fine = LYING; other = LYING; wide = CLUMPS; rough = 0.24; toned = 1.05; broad = 0.95; }
+    else if (k == WOODS) { fine = LEAVES; other = LEAVES; wide = CLUMPS; rough = 0.24; toned = 1.0; broad = 0.75; }
+    else if (k == WASTE) { other = ROCK; rough = 0.30; toned = 0.62; broad = 0.75; }
+    else if (k == PAVED) { fine = TARMAC; other = TARMAC; rough = 0.16; toned = 0.8; broad = 0.12; }
+    return shaded(made_of(fine, other, wide, xy, px, texel, rough, toned, broad));
 }
 
 // The photograph at a place, from one page of it. Read between its pixels evenly while it is being
