@@ -10,7 +10,7 @@ import { causeOf, fetchInto, fetchOk, footLine, insist, limitFor, listOf, LoadEr
 import { Stream } from "../src/stream.ts";
 import { httpTransport } from "../src/pack.ts";
 import { passing, WORKER_DIED } from "../src/died.ts";
-import { sha256Here } from "../src/gate.ts";
+import { sha256Here } from "../src/sha.ts";
 import { read as readClasses, restore as restoreClasses } from "../src/classes.ts";
 import { mapSettingFrom, seepSettingFrom, settingFrom, wasteSettingFrom } from "../src/tem.ts";
 import { readPose, readViews } from "../src/viewstore.ts";
