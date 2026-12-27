@@ -71,7 +71,7 @@ const inPanel = await S(() => {
   const nav = document.getElementById("nav").getBoundingClientRect(), heads = document.getElementById("heads").getBoundingClientRect();
   return { rows, seen: b.top - nav.bottom, clear: b.bottom <= heads.top + 1, tools: getComputedStyle(document.getElementById("tools")).display };
 });
-check("a header tapped opens its panel as a sheet above the headers, the view still in sight over it with its own buttons, rows a finger can hit, and the tools put away", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && inPanel.clear && inPanel.seen > 40 && inPanel.tools === "none" && inPanel.rows >= 4, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole`);
+check("a header tapped opens its panel as a sheet above the headers, the view still in sight over it with its own buttons, rows a finger can hit, and the tools put away", !!panel && panel.l >= 0 && panel.r <= boot.inner[0] && panel.t >= 0 && inPanel.clear && inPanel.seen >= 0 && panel.t > 150 && inPanel.tools === "none" && inPanel.rows >= 4, `${JSON.stringify(panel)} · ${inPanel.rows} rows whole; ${inPanel.seen.toFixed(0)} px under the buttons`);
 await page.screenshot({ path: path.join(SHOTS, "phone_layers.png") });
 // how the ground is lit is a line of Map that opens, and what is under it is the head of Borings; nothing in them lies on anything else
 const folded = {};

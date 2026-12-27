@@ -96,6 +96,9 @@ export function gate(look: (cover: HTMLElement) => Login): Gate {
   // while it is up, nothing behind it hears a key or a pointer
   const stop = (e: Event) => { if (locked && !cover.contains(e.target as Node)) { e.stopImmediatePropagation(); e.preventDefault(); } };
   for (const t of ["keydown", "keyup", "keypress", "pointerdown", "wheel", "contextmenu"]) document.addEventListener(t, stop, { capture: true, passive: false });
+  // (a press on the picture is no reason to stop typing: the field is the only thing there is to type in)
+  cover.addEventListener("mousedown", e => { if (!(e.target as Element).closest("input, button, a, label")) { e.preventDefault(); input.focus({ preventScroll: true }); } });
+  document.addEventListener("keydown", e => { if (locked && document.activeElement !== input && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input.focus({ preventScroll: true }); }, true);
   document.addEventListener("focusin", e => { if (locked && !cover.contains(e.target as Node)) input.focus(); }, true);
 
   // the idle lock
