@@ -469,6 +469,10 @@ kbd { font: 500 11px/1 var(--mono); }
 #keys dl { margin: 0; display: grid; grid-template-columns: 160px 1fr; gap: 8px 14px; font-size: 12.5px; align-items: baseline; }
 #keys dt { white-space: nowrap; color: var(--dim); }
 #keys dd { margin: 0; }
+#keys .machine { margin: 10px 0 0; }
+#keys .machine button { min-height: 28px; padding: 0 11px; border: 1px solid var(--line-2); border-radius: 6px; background: none; color: var(--text); font: 480 12px/1.2 var(--sans); cursor: pointer; }
+#keys .machine button:hover { background: var(--ink-3); border-color: rgb(95 224 211 / 0.45); }
+body.touch #keys .machine button { min-height: 42px; }
 #keys .other a { color: var(--lidar); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } #layers .wait { animation: none; } }

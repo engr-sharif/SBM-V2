@@ -1658,4 +1658,4 @@ Taken (say so if any is wrong):
 
 Yours, not blocking: **how it runs on your own machine.** Frame time on a real
 graphics card cannot be measured where this is built (it has none): `?` then
-*Copy diagnostics* gives the numbers.
+*Copy the numbers* gives them.

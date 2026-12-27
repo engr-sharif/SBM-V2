@@ -20,6 +20,7 @@ import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
 import { attachLocate } from "./locate.ts";
 import { attachKeys } from "./keys.ts";
+import { attachMachine } from "./machine.ts";
 import { attachViews } from "./views.ts";
 import { attachWalk } from "./walk.ts";
 import "./walk.css";
@@ -255,6 +256,7 @@ async function start(): Promise<void> {
   const storm = attachStorm(stream, compute);
   const locate = attachLocate(engine, kick, tools.say);
   const keys = attachKeys();
+  const machine = attachMachine(keys.panel, { backend, quality: () => engine.quality(), canvas, ready: T["total"], copy: copyText, say: tools.say });
   const offline = attachOffline(engine, keys.panel);
   const lock = attachLock(g, keys.panel);
   const logsheet = attachLogSheet(engine, stream, kick);
@@ -365,6 +367,7 @@ async function start(): Promise<void> {
       past.frame();
       walk.frame();
       touch.frame();
+      if (lastDrawn && stats[10] && moved) machine.frame(t - lastDrawn);
       lastDrawn = t;
       stream.request();
     } else {
@@ -393,6 +396,7 @@ async function start(): Promise<void> {
   // for the harness and the console
   (globalThis as Record<string, unknown>)["SBV2"] = {
     gate: g,
+    machine,
     engine, stream, compute, tools, palette, ground, sun, past, shell, locate, touch, section, logsheet, earth, photos, sheets, storm, watch: seen, offline, drains, views, walk, lock, timings: T, backend, canvas,
     kick,
     get panel() { return panel; },

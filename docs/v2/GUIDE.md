@@ -8,6 +8,7 @@ Two builds, one app.
 
 - **Hosted** (https://engr-sharif.github.io/SBM-V2/): served over the web; the data streams in as the view needs it.
 - **Portable** (`v2/app/dist/portable`): double-click `index.html`. Nothing is fetched.
+- **How it runs on your computer**: **?** → *This computer* says the graphics card and how many pictures a second the view was drawn at while it last moved; **Copy the numbers** puts them on the clipboard to paste into a message.
 - **Offline copy** (hosted only): **?** → *Offline copy* → **Keep an offline copy**, about 170 MB. It then opens with no signal; **Update the copy** appears when the build has changed, **Remove** lets it go.
 - **Password**: the current app's. An unlock lasts 30 days; 5 minutes without input locks it.
 

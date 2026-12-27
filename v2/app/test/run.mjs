@@ -333,6 +333,8 @@ for (const mode of modes) {
     // ---- the keys and the gestures are looked up under the brand, and put away by a press elsewhere
     await page.keyboard.press("?");
     const keysUp = await S(() => { const k = document.getElementById("keys"), r = k.getBoundingClientRect(); return { shown: !k.hidden, rows: k.querySelectorAll("dt").length, fence: /fence/i.test(k.textContent), inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, said: document.getElementById("keysBtn").getAttribute("aria-expanded") }; });
+    const here = await S(() => ({ said: SBV2.machine.said(), text: SBV2.machine.text(), shown: [...document.querySelectorAll("#keys h3")].find(h => h.textContent === "This computer")?.nextElementSibling?.textContent ?? "" }));
+    check(mode, "the panel says what this computer draws with and how evenly it moved, and has the numbers behind it as text", here.said.card.length > 4 && here.shown.includes(here.said.card) && here.shown.includes(here.said.pace) && /^Graphics: .+\nView: \d+ x \d+/.test(here.text) && /\nMoving: /.test(here.text), `${here.said.card}; ${here.said.pace}`);
     await page.mouse.click(900, 500);
     await page.waitForTimeout(300);
     // (the press was on the view: whatever card it opened is put away again)
