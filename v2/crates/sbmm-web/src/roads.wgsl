@@ -63,8 +63,9 @@ fn loose(xy: vec2<f32>, px: f32, texel: f32, worn: f32) -> f32 {
     if (near <= 0.0) { return 0.0; }
     let a = cloth(ROCK, xy, vec2<f32>(0.6216, 0.7833), 2.3);
     let b = cloth(EARTH, xy + 5.3, vec2<f32>(0.8253, -0.5646), 3.1);
-    let f = mix(a, b, clamp(0.35 + worn * 0.5 + (b.z - a.z) * 1.6, 0.0, 1.0));
-    return (raked(f.xy) * 0.36 + f.w * 0.80) * near * (1.0 - 0.45 * worn);
+    let f = mix(a, b, clamp(0.55 + worn * 0.5 + (b.z - a.z) * 1.2, 0.0, 1.0));
+    // (quietly: the photograph beside it is dust, and a road that stood out of it as cobbles would be no road here)
+    return (raked(f.xy) * 0.24 + f.w * 0.42) * near * (1.0 - 0.45 * worn);
 }
 
 // asphalt: its stones, small and set in it, most of them its own dark; `worn` = polished

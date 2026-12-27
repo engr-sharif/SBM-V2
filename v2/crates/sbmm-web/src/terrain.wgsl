@@ -329,8 +329,8 @@ fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
     var rough = 0.34;
     var toned = 0.75;
     var broad = 0.70;
-    if (k == GRASS) { fine = LYING; other = LYING; wide = CLUMPS; rough = 0.24; toned = 1.05; broad = 0.95; }
-    else if (k == WOODS) { fine = LEAVES; other = LEAVES; wide = CLUMPS; rough = 0.24; toned = 1.0; broad = 0.75; }
+    if (k == GRASS) { fine = LYING; other = LYING; wide = CLUMPS; rough = 0.24; toned = 0.95; broad = 0.38; }   // (clumps, and no more than that: any stronger and dry grass is a field of cobbles)
+    else if (k == WOODS) { fine = LEAVES; other = LEAVES; wide = CLUMPS; rough = 0.24; toned = 1.0; broad = 0.40; }
     else if (k == WASTE) { other = ROCK; rough = 0.30; toned = 0.62; broad = 0.75; }
     else if (k == PAVED) { fine = TARMAC; other = TARMAC; rough = 0.16; toned = 0.8; broad = 0.12; }
     return shaded(made_of(fine, other, wide, xy, px, texel, rough, toned, broad));

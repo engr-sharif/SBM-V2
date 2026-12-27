@@ -4189,16 +4189,19 @@ for (const mode of modes) {
       // and in movement it keeps what its last frames had of the same places: a frame out of the middle of one is nearer
       // to the view gathered there than a frame drawn once is, and holds no trail of where it was
       const drawn = await S(async () => {
-        const E = SBV2.engine, c = document.createElement("canvas"); c.width = SBV2.canvas.width; c.height = SBV2.canvas.height;
-        const g = c.getContext("2d", { willReadFrequently: true }), grab = () => { g.drawImage(SBV2.canvas, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
+        // (at a third of its size: a frame of a wood is the dearest there is in software, and this takes two dozen of them)
+        const E = SBV2.engine, V = SBV2.canvas, size = k => { const r = devicePixelRatio * k; V.width = Math.round(V.clientWidth * r); V.height = Math.round(V.clientHeight * r); E.resize(V.clientWidth, V.clientHeight, r); };
+        size(0.34); SBV2.kick(); await SBV2.settled(60000);
+        const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
+        const g = c.getContext("2d", { willReadFrequently: true }), grab = () => { g.drawImage(V, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
         const go = n => {
           E.set_stills(n); let t = performance.now() + 50, x = 500, y = 400;
           E.pointer(3, x, y, t);
-          for (let i = 0; i < 12; i++) { t += 16.7; x += (i < 6 ? 2.3 : -2.3); y += 0.4 * (i < 6 ? 1 : -1); E.pointer(4, x, y, t); E.frame(t); }
+          for (let i = 0; i < 8; i++) { t += 16.7; x += (i < 4 ? 2.3 : -2.3); y += 0.4 * (i < 4 ? 1 : -1); E.pointer(4, x, y, t); E.frame(t); }
           const last = grab(); E.pointer(2, x, y, t + 600); return last;
         };
         const at = Array.from(E.camera()), back = () => { E.fly(at[0], at[1], at[3], at[4], at[5], 0); E.frame(performance.now()); };
-        const once = go(1); back(); const kept = go(4); E.set_stills(9); E.finish(performance.now(), 9); const rest = grab(); back(); E.set_stills(1);
+        const once = go(1); back(); const kept = go(4); E.finish(performance.now(), 8); const rest = grab(); size(1); back(); E.set_stills(1);
         const off = a => { let s = 0; for (let i = 0; i < a.length; i += 4) { const d = a[i + 1] - rest[i + 1]; s += d * d; } return Math.sqrt(s / (a.length / 4)); };
         return { once: +off(once).toFixed(2), kept: +off(kept).toFixed(2) };
       });
