@@ -1066,7 +1066,7 @@ export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entitie
   const HL: Record<string, [string, string]> = {
     native: ["FENCE-CONTACT", hzColor("contact")],
     rock: ["FENCE-BEDROCK", classColor("bedrock")],
-    water: ["FENCE-WATER", "#55C1FF"],
+    water: ["FENCE-WATER", "#5CC1F2"],
   };
   for (const hz of HZ) {
     const [ln, lc] = HL[hz.key]!;

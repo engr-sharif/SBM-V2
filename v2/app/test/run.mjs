@@ -145,7 +145,7 @@ for (const mode of modes) {
     check(mode, "it opens in plan, north up", cam0[4] > 89.9 && Math.abs(cam0[3]) < 1e-6, `elevation ${cam0[4].toFixed(2)}`);
     await page.screenshot({ path: path.join(SHOTS, `${mode}_1_plan.png`) });
 
-    // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
+    // what a first visit has on it; then the layers the rest of the story was written over (every share of it: part.mjs)
     const tree = () => S(() => JSON.parse(SBV2.engine.layers()));
     const t0 = await tree();
     const firstOn = t0.layers.filter(l => l.on && l.group !== "mywork"), wells = firstOn.find(l => l.id.startsWith("invest/monitoring_wells"));
@@ -153,6 +153,8 @@ for (const mode of modes) {
     // (what follows was written over the decision units and the piles, with no wells: they are put on for it, and are its "usual" from here)
     await S(id => { const E = SBV2.engine; for (const [l, on] of [["framework/dus", true], ["framework/piles", true], [id, false]]) E.set_layer(l, on, 1); SBV2.kick(); SBV2.stream.onLayers(); }, wells.id);
     await page.waitForFunction(() => ["framework/dus", "framework/piles"].every(id => JSON.parse(SBV2.engine.layers()).layers.find(l => l.id === id).loaded), null, { timeout: 60000 });
+
+    // ---- the layers: declared once, drawn on the ground, the same in plan and in 3D
     const dus = (await tree()).layers.find(l => l.id === "framework/dus");
     check(mode, "nothing protected is in the catalog", !/cultural/i.test(JSON.stringify(t0)));
     // a coarse picture of the view, to see what a layer changes
@@ -1325,6 +1327,8 @@ for (const mode of modes) {
     const sunShot = `(() => { const E = SBV2.engine; const c = document.createElement("canvas"); c.width = 400; c.height = 250; const g = c.getContext("2d", { willReadFrequently: true }); E.set_flow(SBV2.ground.flow()); E.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 400, 250); return Array.from(g.getImageData(0, 0, 400, 250).data); })()`;
     const sunDiffer = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++; return n / (a.length / 4); };
     const sunSaid = () => S(() => { const row = document.querySelector("#ground .sun"); return { ...SBV2.sun.said(), text: row.querySelector("b").textContent, back: row.querySelector("button").hidden, kept: localStorage.getItem("sbv2.sun.v1") }; });
+    await S(() => globalThis.__head("map"));
+    if (await S(() => document.querySelector('#ground [data-group="map/light"]').getAttribute("aria-expanded") !== "true")) await page.click('#ground [data-group="map/light"]');
     await S(() => SBV2.settled());
     const sun0 = await sunSaid();
     const lit0 = await page.evaluate(sunShot);

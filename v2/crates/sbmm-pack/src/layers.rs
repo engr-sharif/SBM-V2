@@ -582,6 +582,8 @@ fn places(d: &J, areas: Option<&J>, dus: Option<&J>, stack: &[Grid], origin: [f6
         names("Areas", "area", PLACE_MIN_PX, 0.0, 0.0),
         // a name for all the lots goes once the view is among them (zoom 1: half a foot to the pixel)
         names("Residential lots", "area", 0.0, 0.5, 1.0),
+        // the mine area comes before the parts of it from across the site, and leaves them the view from close by
+        names("Mine area", "area", PLACE_MIN_PX, 1.5, 2.0),
     ];
     let prov = "Names from EA's geodatabase (data/design_gis.json: water bodies, operable units, repository and stockpiles) and from the site plan (SBMM.kmz: the waste rock cells, West Rock Dam, the borrow and staging areas), each placed inside the largest outline of that name.";
     let mut l = Layer::new("base/place_names", None, "Place names", true, classes, Some(prov.into()));
@@ -628,7 +630,7 @@ fn places(d: &J, areas: Option<&J>, dus: Option<&J>, stack: &[Grid], origin: [f6
         let Some(at) = at else { continue };
         let shown = if *kind == 1 && name == "OU-1" { "Mine area · OU-1".to_string() } else { name.clone() };
         let p = obj(vec![("name", st(name)), ("kind", st(PLACE_KINDS[*kind].1)), ("acres", num((area / 43560.0 * 100.0).round() / 100.0)), ("source", st("EA geodatabase"))]);
-        let class = if lake { 0 } else if *kind == 0 { 1 } else { 2 };
+        let class = if lake { 0 } else if *kind == 0 { 1 } else if name == "OU-1" { 4 } else { 2 };
         l.geom.push_place(class, &shown, at, if lake { 0.0 } else { area.sqrt() });
         l.props.push(p);
     }
@@ -2152,7 +2154,7 @@ fn reference(repo: &Path, stack: &[Grid], origin: [f64; 2], cat: &Catalog, cad: 
             let (class, label) = match (layer.as_str(), name.as_str()) {
                 (_, "Clear Lake") => (0, name.clone()),
                 ("water", _) => (1, name.clone()),
-                ("ou", "OU-1") => (2, "Mine area · OU-1".to_string()),
+                ("ou", "OU-1") => (4, "Mine area · OU-1".to_string()),
                 _ => (2, name.clone()),
             };
             // the lake's name is not at `name_point`: any point of the layer's is taken for it below

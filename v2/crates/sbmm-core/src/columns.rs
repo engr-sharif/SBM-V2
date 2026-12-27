@@ -34,7 +34,7 @@ pub const BEDROCK: u8 = 2;
 pub const NOT_LOGGED: u8 = 3;
 
 /// Each class: its key, what a card calls it, and its colour (sRGB): the
-/// boring logs' own palette (the page's `borelog.ts`), which a test of the
+/// boring logs' own palette (the page's `borelog.ts` and `ink.ts`), which a test of the
 /// pack holds this table to.
 pub const CLASSES: [(&str, &str, [u8; 3]); 4] = [
     ("waste", "mine waste", [0xE0, 0x73, 0x3F]),
@@ -44,7 +44,7 @@ pub const CLASSES: [(&str, &str, [u8; 3]); 4] = [
 ];
 /// The collar at the native contact, and at the water level.
 pub const CONTACT: [u8; 3] = [0xFF, 0xD3, 0x4D];
-pub const WATER: [u8; 3] = [0x55, 0xC1, 0xFF];
+pub const WATER: [u8; 3] = [0x5C, 0xC1, 0xF2];
 
 /// A column is never thinner than this across, feet: what a hole is drawn as
 /// from beside it (the current app's width for it; a real one is a few inches).
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(all[4].0, [10.0, 0.0, 92.5, 0.0]);
         assert!(all[4].1[0] > 1.0 && all[4].1[1] > 0.0 && all[4].2 == [0xFF, 0xD3, 0x4D, 255]);
         assert_eq!(all[5].0, [10.0, 0.0, 68.0, 0.0]);
-        assert_eq!(all[5].2, [0x55, 0xC1, 0xFF, 255]);
+        assert_eq!(all[5].2, [0x5C, 0xC1, 0xF2, 255]);
         // a hole that is not shown has neither
         assert_eq!(instances(&c, [1000.0, 0.0], |i, _| i == 1).len(), 1);
         assert!(instances(&c, [1000.0, 0.0], |_, _| false).is_empty());
