@@ -1515,6 +1515,25 @@ storm, pipes, the TEM and its interpretations, and tables and drawings as they a
 read. A change on either side that moves a number fails, naming it. CI runs it
 whenever V2, the current app's code or the data change.
 
+### The second interface
+
+The first page listed 117 layers in one column, by where the data came from,
+in a window 320 px high. What the site's team looks for first — the earlier
+photographs, the water levels, the TEM model — was the hardest to find. The
+page was laid out again from the question asked: headers across the top (the
+four big investigations first), one panel at the left the height of the
+window, one card that lists what is on, one search. The rules and the look are
+`DESIGN.md`; where every layer lives is one table, `app/src/topics.ts`, held
+by its own test: a layer has exactly one place, and one nobody has placed is
+listed under *Other*, never lost.
+
+A first visit has the site as it stands, the names of its areas and its wells,
+and no work on it: decision units, piles and the design are a press away. Where
+the machine has a graphics card it arrives over the lake, in 3D.
+
+The pictures in the panel are the app's own views, taken from it by
+`app/tools/shots.mjs`; take them again when what they show changes.
+
 ## 4. The scoreboard
 
 "10× faster" is these rows. Baselines are measured (`BASELINE.md`, software
