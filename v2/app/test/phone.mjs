@@ -94,8 +94,10 @@ await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
 await page.waitForTimeout(400);
 check("on a tablet laid on its side the panel is the height of the glass", flat.rows >= 6 && flat.tall > 0.85 && flat.side, JSON.stringify(flat));
 check("how the ground is lit opens from a line of Map, and what is under it heads Borings, each whole and none of it over the rest", folded.light.dome >= 44 && folded.light.metals === 0 && folded.below.dome === 0 && folded.below.metals >= 34 && [folded.light, folded.below].every(f => !f.over.length && f.inside), JSON.stringify(folded));
+// (turned back upright the sheet comes up again: its cross is pressed once it stands)
+await S(() => Promise.all(document.getElementById("layers").getAnimations().map(a => a.finished.catch(() => {}))).then(() => {}));
 await page.touchscreen.tap(...(await S(() => { const r = document.querySelector("#layers .close").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })));
-await page.waitForTimeout(200);
+await page.waitForFunction(() => document.getElementById("layers").hidden, null, { timeout: 20000 }).catch(() => {});
 check("and closes", (await rectOf("layers")) === null);
 
 // ---- two fingers zoom about themselves; one finger moves the ground
@@ -108,7 +110,7 @@ const cam1 = await S(() => Array.from(SBV2.engine.camera()));
 // (the finger moves as soon as it is down, whenever the page gets round to saying it heard: a finger that waited
 // for that would be one held still, which asks what is under it)
 const began = touch("touchStart", [[200, 330]]);
-for (let k = 1; k <= 8; k++) { await touch("touchMove", [[200 - k * 10, 330 + k * 6]]); await page.waitForTimeout(30); }
+for (let k = 1; k <= 8; k++) { await touch("touchMove", [[200 - k * 14, 330 + k * 8]]); await page.waitForTimeout(30); }
 await began;
 await touch("touchEnd", []);
 await S(() => SBV2.settled());

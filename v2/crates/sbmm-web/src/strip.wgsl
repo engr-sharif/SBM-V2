@@ -41,7 +41,7 @@ fn fs(i: WOut) -> WFrag {
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
     col = mix(col, haze_to(i.world), veil(i.world, far));
     var o: WFrag;
-    o.color = vec4<f32>(encode(col), 1.0);
+    o.color = vec4<f32>(encode(col), 0.0);   // (and so nothing to follow it by: post.wgsl)
     o.depth = vec4<f32>(0.0);
     return o;
 }

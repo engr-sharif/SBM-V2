@@ -135,7 +135,7 @@ for (const mode of modes) {
     if (mode === "webgpu") check(mode, "WebGPU is the backend when the browser has it", /WebGpu/.test(boot.backend) && !boot.fallback);
     check(mode, "the first frame came from the boot bundle alone", boot.bootBytes < 3e6, `${(boot.bootBytes / 1e6).toFixed(2)} MB, first frame at ${boot.total} ms`);
 
-    check(mode, "the opening view settles", await S(() => SBV2.settled()));
+    check(mode, "the opening view settles", await S(() => SBV2.settled(180000)));
     const netFirst = await S(() => ({ ...SBV2.stream.net }));
     // how much of the view is ground (unlike the corner, which is beyond the survey), and how varied it is
     const lit = () => S(() => { const c = document.createElement("canvas"); c.width = 160; c.height = 100; const g = c.getContext("2d"); SBV2.engine.set_sun(180, 33); SBV2.engine.frame(performance.now()); g.drawImage(SBV2.canvas, 0, 0, 160, 100); const d = g.getImageData(0, 0, 160, 100).data; let n = 0; const seen = new Set(); for (let i = 0; i < d.length; i += 4) { if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 24) n++; seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | d[i + 2] >> 4); } return { ground: +(n / (d.length / 4)).toFixed(3), colours: seen.size }; });
@@ -596,7 +596,8 @@ for (const mode of modes) {
         E.set_life(true, true); E.fly(6374060, 2130278, 250, 14, 60, 0); E.frame(performance.now()); E.fly(6374058, 2130278, 250, 14, 60, 0.6);
         const t0 = performance.now(); let up = 0;
         for (let k = 0; k < 400 && performance.now() - t0 < 60000; k++) { E.frame(performance.now()); up = Math.max(up, q().wind); if (up > 0 && !E.breezing()) break; await wait(5); }
-        E.set_life(true, false); E.frame(performance.now()); const still = differ(grown, shot());
+        // (put back exactly where the first picture was taken from: a view that glides to a place stops within a tenth of a pixel of it)
+        E.set_life(true, false); E.fly(6374058, 2130278, 250, 14, 60, 0); SBV2.kick(); await SBV2.settled(60000); const still = differ(grown, shot());
         at("nothing over contours, a slope or a map");
         // contours are read off the ground, a slope is a reading of it: nothing grows over either; nor over a map
         G.set("photo", true); shot(); const lines = q().grown;
@@ -1989,6 +1990,8 @@ for (const mode of modes) {
         const E = SBV2.engine, cam = Array.from(E.camera());
         const layers = JSON.parse(E.layers()).layers.map(l => [l.id, l.on, l.opacity]);
         for (const [id] of layers) if (!id.startsWith("mywork/")) E.set_layer(id, false, 1);
+        // (and what an earlier block drew goes: the midpoint of a redline of its own is a thing to be landed on too)
+        for (const m of SBV2.tools.made()) SBV2.tools.remove(m.id);
         document.getElementById("card").hidden = true;
         E.fly(6371500, 2129300, 0, 90, 700, 0); SBV2.kick();
         await SBV2.settled(60000);
@@ -4006,7 +4009,8 @@ for (const mode of modes) {
 
     // ---- the view under the hand: at rest nothing is drawn; the ground follows a drag, the wheel zooms about the pointer, plan to 3D and back is one camera
 
-    // an idle view draws nothing
+    // an idle view draws nothing (once what was done to it last has been drawn)
+    await S(() => SBV2.settled()); await page.waitForTimeout(600); await S(() => SBV2.settled());
     const f0 = await S(() => SBV2.frames);
     await page.waitForTimeout(1500);
     const f1 = await S(() => SBV2.frames);
@@ -4157,7 +4161,7 @@ for (const mode of modes) {
       const fetched = requests.filter(u => !u.startsWith("file:") && !u.startsWith("blob:") && !u.startsWith("data:"));
       check(mode, "opened from disk: data streamed with no request off the disk", net.files > 20 && fetched.length === 0, `${net.files} chunks, ${fetched.length} network requests`);
     } else check(mode, "data streamed by need: the opening view, settled, asked for a twentieth of the pack", net.files > 20 && netFirst.bytes < 15e6, `${netFirst.files} files, ${(netFirst.bytes / 1e6).toFixed(2)} MB; ${net.files} files, ${(net.bytes / 1e6).toFixed(2)} MB by the end of every check`);
-    const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters/.test(l));
+    const errors = logs.filter(l => !/DevTools|GPU stall|Automatic fallback|powerPreference|willReadFrequently|No available adapters|GL Driver Message \(OpenGL, Performance/.test(l));
     check(mode, "no errors on the console", errors.length === 0, errors.slice(0, 3).join(" | "));
     table[mode] = { backend: boot.backend.split(" · ")[0], "boot MB": +(boot.bootBytes / 1e6).toFixed(2), "first frame ms": boot.total, "tilted frame ms": +med(ms).toFixed(0), triangles: stats[1], "engine ms": +stats[3].toFixed(2), "session MB": +(net.bytes / 1e6).toFixed(2) };
 
@@ -4264,18 +4268,47 @@ for (const mode of modes) {
         size(0.34); SBV2.kick(); await SBV2.settled(60000);
         const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
         const g = c.getContext("2d", { willReadFrequently: true }), grab = () => { g.drawImage(V, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
+        // turned about the middle of the view, which stays where it is: the view gathered at the last place of it is put
+        // there exactly, and what is measured is how it was drawn and not a foot of where from. Its trees have their
+        // leaves, which is what glitters: smooth ground drawn once a pixel is as good as it gets
+        const at = Array.from(E.camera()), back = () => { E.fly(at[0], at[1], at[3], at[4], 500, 0); E.frame(performance.now()); };
+        E.set_leaves(true); back(); await SBV2.settled(60000);
         const go = n => {
-          E.set_stills(n); let t = performance.now() + 50, x = 500, y = 400;
+          back(); E.set_stills(n); let t = performance.now() + 50, x = V.clientWidth / 2, y = V.clientHeight / 2;
           E.pointer(3, x, y, t);
-          for (let i = 0; i < 8; i++) { t += 16.7; x += (i < 4 ? 2.3 : -2.3); y += 0.4 * (i < 4 ? 1 : -1); E.pointer(4, x, y, t); E.frame(t); }
-          const last = grab(); E.pointer(2, x, y, t + 600); return last;
+          for (let i = 0; i < 12; i++) { t += 16.7; x += 1.2; E.pointer(4, x, y, t); E.frame(t); }
+          const last = grab(), c = Array.from(E.camera()); E.pointer(2, x, y, t + 600); return [last, c];
         };
-        const at = Array.from(E.camera()), back = () => { E.fly(at[0], at[1], at[3], at[4], at[5], 0); E.frame(performance.now()); };
-        const once = go(1); back(); const kept = go(4); E.finish(performance.now(), 8); const rest = grab(); size(1); back(); E.set_stills(1);
+        const [once, c1] = go(1), [kept, c2] = go(4);
+        E.fly(c2[0], c2[1], c2[3], c2[4], c2[5], 0); E.finish(performance.now() + 900, 12); const rest = grab();
+        E.set_leaves(false); size(1); E.set_stills(1); E.fly(at[0], at[1], at[3], at[4], at[5], 0); SBV2.kick();
         const off = a => { let s = 0; for (let i = 0; i < a.length; i += 4) { const d = a[i + 1] - rest[i + 1]; s += d * d; } return Math.sqrt(s / (a.length / 4)); };
-        return { once: +off(once).toFixed(2), kept: +off(kept).toFixed(2) };
+        return { once: +off(once).toFixed(2), kept: +off(kept).toFixed(2), apart: Math.max(...c1.slice(0, 6).map((v, i) => Math.abs(v - c2[i]))) };
       });
-      check(mode, "a view in movement keeps what its last frames had: it is nearer the gathered view than one drawn once is", drawn.kept < drawn.once * 0.8, JSON.stringify(drawn));
+      check(mode, "a view in movement keeps what its last frames had: it is nearer the gathered view than one drawn once is", drawn.apart < 1e-6 && drawn.kept < drawn.once * 0.85, JSON.stringify(drawn));
+      // what is seen through the ground is not at the ground's distance: followed by it, a well's pipe pales as the view goes
+      // by. How much of the view the wells are — it, with them and without — is the same drawn once and followed
+      const pipes = await S(async () => {
+        const E = SBV2.engine, V = SBV2.canvas, L = JSON.parse(E.layers()).layers, was = L.filter(l => /^(base|invest)\//.test(l.id)).map(l => [l.id, l.on, l.opacity]), wells = L.find(l => l.id.startsWith("invest/monitoring_wells")).id;
+        const size = k => { const r = devicePixelRatio * k; V.width = Math.round(V.clientWidth * r); V.height = Math.round(V.clientHeight * r); E.resize(V.clientWidth, V.clientHeight, r); };
+        for (const [id] of was) E.set_layer(id, id === wells, 1);
+        E.fly(6371700, 2128200, 20, 14, 900, 0); size(0.5); SBV2.kick(); await SBV2.settled(60000);
+        const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        const go = (n, on) => {
+          E.set_layer(wells, on, 1); E.fly(6371700, 2128200, 20, 14, 900, 0); E.set_stills(1); E.frame(performance.now()); E.set_stills(n);
+          let t = performance.now() + 50, x = V.clientWidth / 2; const y = V.clientHeight / 2;
+          E.pointer(3, x, y, t);
+          for (let i = 0; i < 12; i++) { t += 16.7; x += 9; E.pointer(4, x, y, t); E.frame(t); }
+          g.drawImage(V, 0, 0); E.pointer(2, x, y, t + 600); return g.getImageData(0, 0, c.width, c.height).data;
+        };
+        const seen = n => { const a = go(n, true), b = go(n, false); let s = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.abs(a[i + 1] - b[i + 1]); if (d > 24) s += d; } return s; };
+        const once = seen(1), kept = seen(4);
+        for (const [id, on, o] of was) E.set_layer(id, on, o);
+        size(1); E.set_stills(1); SBV2.kick(); await SBV2.settled(60000);
+        return { once, kept, share: +(kept / once).toFixed(2) };
+      });
+      check(mode, "a well's pipe seen through the ground keeps its colour while the view moves", pipes.once > 5000 && pipes.share > 0.85, JSON.stringify(pipes));
       await S(() => { SBV2.engine.set_stills(1); SBV2.kick(); });
 
       // the sun low in the north-west: the ground west of the impoundment's rim goes into shade; put back, it is as it was

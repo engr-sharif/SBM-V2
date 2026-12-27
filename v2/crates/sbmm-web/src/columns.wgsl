@@ -179,7 +179,7 @@ fn fs(i: COut) -> CFrag {
     var o: CFrag;
     let c = shade(i);
     if (c.a < 0.5) { discard; }
-    o.color = vec4<f32>(encode(c.rgb), 1.0);
+    o.color = vec4<f32>(encode(c.rgb), 0.0);   // (and so nothing to follow it by: post.wgsl)
     o.depth = vec4<f32>(0.0);
     return o;
 }

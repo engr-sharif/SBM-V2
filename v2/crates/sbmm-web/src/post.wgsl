@@ -19,7 +19,8 @@
 // So stones, leaves and the photograph hold still while the view goes by, where one
 // sample a pixel has them glitter. What cannot be the same place any more — it came out
 // from behind something, or it moved by itself — is known by its colour being none that
-// is there now, and is brought to one that is.
+// is there now, and is brought to one that is. And what is not at the ground's distance at all — a well's pipe, seen
+// through it — leaves its share of the pixel out of the picture's alpha (`APART` in post.rs), and is taken as it now is.
 
 struct Post {
     size: vec4<f32>,  // xy = the scene picture's size in pixels; zw = the part of it that was drawn (1 unless a slow machine is moving)
@@ -217,9 +218,12 @@ fn follow(i: VOut) -> @location(0) vec4<f32> {
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     var near = 0.0;
+    var apart = 0.0;
     for (var k = 0; k < 9; k++) {
         let q = clamp(mid + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), top);
-        let c = weave(linear(textureLoad(scene, q, 0).rgb));
+        let s = textureLoad(scene, q, 0);
+        let c = weave(linear(s.rgb));
+        apart = max(apart, 1.0 - s.a);
         let d = vec2<f32>(q) + 0.5 - p;
         let w = exp(-3.6 * dot(d, d));
         sum += vec4<f32>(c * w, w);
@@ -231,9 +235,9 @@ fn follow(i: VOut) -> @location(0) vec4<f32> {
     let now = sum.rgb / sum.w;
     let g = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     var was = U.back * vec4<f32>(g, 1.0, near);
-    if (U.kept.w < 0.5 || was.w <= 1e-6) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0); }
+    if (U.kept.w < 0.5 || was.w <= 1e-6) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0 - apart); }
     let there = vec2<f32>(was.x / was.w * 0.5 + 0.5, 0.5 - was.y / was.w * 0.5);
-    if (there.x <= 0.0 || there.y <= 0.0 || there.x >= 1.0 || there.y >= 1.0) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0); }
+    if (there.x <= 0.0 || there.y <= 0.0 || there.x >= 1.0 || there.y >= 1.0) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0 - apart); }
     var old = weave(then_at(there));
     // no colour further from those that are here than they are from one another
     let mean = m1 / 9.0;
@@ -243,7 +247,9 @@ fn follow(i: VOut) -> @location(0) vec4<f32> {
     // a place read from between pixels again and again loses a little each time: the faster it goes, the more is new
     let far = length((there - uv) * U.size.xy);
     let share = mix(U.kept.z, max(U.kept.z, 0.20), smoothstep(2.0, 24.0, far)) * clamp(sum.w * 0.9, 0.35, 1.0);
-    return vec4<f32>(max(unweave(mix(old, now, share)), vec3<f32>(0.0)), 1.0);
+    // (nor is where such a thing was in the last picture anything of what is there now that it has gone by: its trail)
+    let trail = 1.0 - textureSampleLevel(before, smp, there, 0.0).a;
+    return vec4<f32>(max(unweave(mix(old, now, mix(share, 1.0, clamp(max(apart, trail), 0.0, 1.0)))), vec3<f32>(0.0)), 1.0 - apart);
 }
 
 // what is held, its edges given back what following took off them: no pixel past the ones about it

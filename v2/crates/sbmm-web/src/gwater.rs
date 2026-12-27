@@ -106,7 +106,7 @@ fn pair_of(device: &wgpu::Device, label: &str, source: &str, layouts: [&wgpu::Bi
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layouts[ghost as usize])], immediate_size: 0 });
         let one = |blend| Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL });
         let solid = [one(None), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-        let laid = [one(Some(wgpu::BlendState { color: over, alpha: over }))];
+        let laid = [one(Some(wgpu::BlendState { color: over, alpha: crate::post::APART }))];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),

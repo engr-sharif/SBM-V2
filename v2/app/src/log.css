@@ -130,9 +130,14 @@ body.logsheeted #card { display: none; }
 @media (max-width: 600px) {
   #logsheet > header { flex-wrap: wrap; gap: 8px; padding: 10px 8px 10px 14px; }
   #logsheet > header .what { display: none; }
-  #logsheet > header .close { order: 1; margin-left: auto; }
-  #logsheet > header > :is(.tabs, .zoom, .dm, .csv, .print) { order: 2; }
-  #logsheet > header > .tabs { margin-right: auto; }
+  /* two lines: the hole, its two ways of being read and the way out; then the sheet's own controls (the scale's list
+     is one press where − and + are two, and there is no room for both) */
+  #logsheet > header .tabs { margin-left: auto; }
+  #logsheet > header .close { order: 1; }
+  #logsheet > header::after { content: ""; order: 2; flex: 0 0 100%; height: 0; margin-top: -8px; }
+  #logsheet > header > :is(.zoom, .dm, .csv, .print) { order: 3; }
+  #logsheet > header .zoom button { display: none; }
+  #logsheet > header .zoom select { border-radius: 6px; }
   #logsheet .lead { gap: 2px 14px; padding: 0 14px 10px; }
   #logsheet div.heads, #logsheet .body { padding-left: 8px; padding-right: 4px; }
   #logsheet > .reader { grid-template-columns: 1fr; min-height: 118px; padding: 9px 14px calc(9px + env(safe-area-inset-bottom)); }

@@ -93,7 +93,7 @@ struct PFrag {
 @fragment
 fn fs(i: POut) -> PFrag {
     var o: PFrag;
-    o.color = vec4<f32>(encode(shade(i)), 1.0);
+    o.color = vec4<f32>(encode(shade(i)), 0.0);   // (and so nothing to follow it by: post.wgsl)
     o.depth = vec4<f32>(0.0);
     return o;
 }
