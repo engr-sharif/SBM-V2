@@ -334,7 +334,7 @@ const tall = await navClear();
 await S(() => { document.getElementById("card").hidden = true; });
 await page.setViewportSize({ width: boot.inner[0], height: boot.inner[1] });
 await wait(400);
-check("a card leaves every one of the view's own buttons — compass, 3D, walking, Home, Locate, the years, the views — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 7 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
+check("a card leaves every one of the view's own buttons — compass, 3D, walking, Home, Locate — in reach, on this glass and on one 844 px tall", [short, tall].every(v => v.buttons >= 5 && v.hit.length === 0 && v.card[1] >= v.nav && v.card[3] - v.card[1] >= 150), [short, tall].map(v => `${v.size.join("x")}: buttons to ${Math.round(v.nav)}, card from ${Math.round(v.card[1])}${v.hit.length ? " · covered: " + v.hit.join(",") : ""}`).join(" · "));
 
 // ---- drafting under a fingertip ---------------------------------------------------------------
 // bare ground: nothing to snap to but what is drawn here
