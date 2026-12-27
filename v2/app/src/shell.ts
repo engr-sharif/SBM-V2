@@ -132,6 +132,7 @@ export function attachShell(): Shell {
       void panel.offsetWidth;
       panel.classList.add("comes");
     }
+    if (at.group && !at.row) scroll.querySelector(`.group[data-group="${CSS.escape(at.group)}"]`)?.scrollIntoView({ block: "start" });
     if (at.row) {
       const row = scroll.querySelector<HTMLElement>(`.row[data-layer="${CSS.escape(at.row)}"]`);
       row?.scrollIntoView({ block: "center" });

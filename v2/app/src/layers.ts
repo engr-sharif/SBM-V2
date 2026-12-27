@@ -329,7 +329,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     return s;
   };
   /** What can be done with a group's layers beside switching them: a line of buttons under its name. */
-  const deedsOf = (g: Group): [string, string, () => void, string?][] => {
+  const deedsOf = (g: Group, some: boolean): [string, string, () => void, string?][] => {
     if (g.id === "drainage/ponds") return [
       ["How full before it spills", "The Herman Impoundment's levels in order: its pipes, the sandbag wall, its rim, with the water raised by hand", () => deeds.overtop?.()],
       ["Watch it fill", "The impoundment raised from its surveyed level past its pipes to its rim", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "fill" } }))],
@@ -339,6 +339,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       ["Watch a storm", "The storm by the clock: the rain, the streams and each pond", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "storm" } }))],
     ];
     if (g.id === "design/cap") return [
+      some ? ["Hide it", "Every layer of the cap off", () => { for (const l of layersOf()) if (l.on && l.id.startsWith("framework/cap_")) layer(l.id, false); }]
+        : ["Show it", "The cap on the pit, its limit, its contours and how deep the fill is", () => { for (const id of g.few ?? []) layer(id, true); }],
       ["Design", "The cap design in use: its numbers, its parameters, the notes round its edge, and the other designs · a concept", () => showCap(), "cap"],
       ["Watch it built", "The pit filled in level lifts, then the cap's own layers", () => document.dispatchEvent(new CustomEvent("sbv2:watch", { detail: { what: "cap" } }))],
     ];
@@ -400,11 +402,11 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       S.count.classList.toggle("some", some > 0);
       S.head.setAttribute("aria-label", `${g.label}, ${some} of ${mine.length} on`);
       if (isOpen) {
-        const can = deedsOf(g);
+        const can = deedsOf(g, some > 0);
         if (can.length) {
           const row = el("div", "deeds");
           for (const [label, tip, run, act] of can) { const b = el("button", "", label); b.type = "button"; b.title = tip; if (act) b.dataset["act"] = act; b.onclick = run; row.append(b); }
-          sec.append(kept.keep(`deeds:${g.id}`, "", row));
+          sec.append(kept.keep(`deeds:${g.id}`, can.map(c => c[0]).join(), row));
         }
         // the drainage map is the pack's, of every drain working: when the drains are taken to be otherwise it says
         // so, and is worked out again for them when asked
@@ -422,7 +424,10 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           }
         }
         const toldOrder = new Set<string>();
+        // a group of many is its leading rows and whatever is on, with the rest a press away
+        const more: Group | null = g.few && mine.length > g.few.length + 2 ? { id: `${g.id}+`, topic: g.topic, label: "", says: "" } : null, all = !more || shell.open(more, false);
         for (const l of mine.sort((a, b) => seat(a) - seat(b))) {
+          if (!all && !l.on && !g.few!.includes(l.id)) continue;
           // a heading whose rows have been ordered says that the list is what is on top, and gives the shipped order back
           const H = heading(l), among = heads.get(H);
           if (order.set(H) && among && !toldOrder.has(H)) {
@@ -579,6 +584,14 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
           if (l.on && l.id === BODY) sec.append(underground.body());
           if (l.on && l.id === WATER_TABLE) { const c = gwater.controls(); sec.append(kept.keep("gw:table", c.textContent ?? "", c)); }
           if (l.on && l.id.startsWith(WELLS)) { const c = gwater.wellsLine(); sec.append(kept.keep("gw:wells", c.textContent ?? "", c)); }
+        }
+        if (more) {
+          const left = mine.filter(l => !l.on && !g.few!.includes(l.id)).length;
+          const b = el("button", "more-of", all ? "Fewer" : `${left} more`);
+          b.type = "button";
+          b.setAttribute("aria-expanded", String(all));
+          b.onclick = () => { shell.setOpen(more.id, !all); render(); };
+          sec.append(kept.keep(`more:${g.id}`, `${all}|${left}`, b));
         }
       }
       settle(S.sec, inside);
@@ -1824,7 +1837,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** A hole gone to with its column showing a metal. */
   const visitFor = (k: Known, metal: string) => { layer(k.layer, true); underground.set({ metal }); visit(k); };
   /** A layer brought into sight in its panel, the class it was found by lit in its legend. */
-  const showRow = (id: string, words: string[] = []) => { const l = layersOf().find(x => x.id === id); if (!l) return; const at = seatOf(l); shell.go(at.topic, { group: at.group }); lit = words; render(); shell.go(at.topic, { row: id }); lit = words; render(); };
+  const showRow = (id: string, words: string[] = []) => { const l = layersOf().find(x => x.id === id); if (!l) return; const at = seatOf(l), few = groupsOf(at.topic).find(g => g.id === at.group)?.few; if (few && !few.includes(id)) shell.setOpen(`${at.group}+`, true); shell.go(at.topic, { group: at.group }); lit = words; render(); shell.go(at.topic, { row: id }); lit = words; render(); };
   /** The project's own thing whose card is open, for a link to it. */
   const opened = (): { layer: string; name: string } | null => (!card.hidden && subject && subject.f.id === undefined && subject.f.name && !subject.f.layer.startsWith("mywork/") ? { layer: subject.f.layer, name: subject.f.name } : null);
   /** Open the card a link asks for, leaving the view where the link has it. */

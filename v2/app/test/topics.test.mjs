@@ -21,4 +21,5 @@ const lost = ids.filter(id => at(id) === "areas/other");
 ok(`none of the pack's ${ids.length} layers is left without a place`, lost.length === 0, lost.join());
 const groups = new Set(ids.map(at));
 ok("no group is empty but Other", GROUPS.every(g => groups.has(g.id) || g.id === "areas/other"), GROUPS.filter(g => !groups.has(g.id)).map(g => g.id).join());
+ok("the rows a long group leads with are layers of the pack, and in it", GROUPS.filter(g => g.few).length > 0 && GROUPS.every(g => (g.few ?? []).every(id => ids.includes(id) && at(id) === g.id)));
 console.log(`${n} passed`);

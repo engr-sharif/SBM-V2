@@ -11,7 +11,7 @@
 export type TopicId = "start" | "history" | "levels" | "tem" | "borings" | "map" | "drainage" | "areas" | "design" | "work";
 export type Topic = { id: TopicId; label: string; /** Said under its name in the panel. */ says: string; /** Set apart as one of the big investigations, or the site, or one's own. */ set: "" | "data" | "site" | "mine" };
 export type GroupId = `${TopicId}/${string}`;
-export type Group = { id: GroupId; topic: TopicId; label: string; says: string; /** Open until it has been folded. */ open?: boolean };
+export type Group = { id: GroupId; topic: TopicId; label: string; says: string; /** Open until it has been folded. */ open?: boolean; /** The rows it is known by, where it has many: the rest are behind "more". */ few?: readonly string[] };
 
 export const TOPICS: readonly Topic[] = [
   { id: "start", label: "Start", says: "Sulphur Bank Mercury Mine · OU1", set: "" },
@@ -46,7 +46,7 @@ export const GROUPS: readonly Group[] = [
   { id: "areas/mapped", topic: "areas", label: "Mapped by EA", says: "Buildings, roads, fences, utilities" },
   { id: "areas/survey", topic: "areas", label: "August 2026 survey", says: "Pipes, sandbag wall and pit" },
   { id: "areas/other", topic: "areas", label: "Other", says: "" },
-  { id: "design/cap", topic: "design", label: "Northwest Pit cap", says: "A concept", open: true },
+  { id: "design/cap", topic: "design", label: "Northwest Pit cap", says: "A concept", open: true, few: ["framework/cap_3d_surface", "framework/cap_caplimit", "framework/cap_contours", "framework/cap_3d_depth"] },
   { id: "design/res", topic: "design", label: "Residential excavation", says: "EA, 2025", open: true },
   { id: "design/sheets", topic: "design", label: "Drawing sheets", says: "Laid on the ground, or flat to read" },
   { id: "design/check", topic: "design", label: "EA's ground against the lidar", says: "" },
