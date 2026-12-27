@@ -21,7 +21,7 @@
 //
 // Written to the subset both backends take (WebGPU, and WebGL2 through naga).
 // `common.wgsl` is prepended (the frame's globals and the sky), `light.wgsl` and
-// `source.wgsl` (this ground's own bindings, and its page table), `roads.wgsl`.
+// `source.wgsl` (this ground's own bindings, and its page table), `fabric.wgsl`, `roads.wgsl`.
 
 // THE GROUND CUT OPEN. A model of what is under the ground (the TEM's resistivity, gridded) is
 // kept as a block of colour: across it the plan, down it the depth below ground. Inside the cut's
@@ -310,37 +310,29 @@ fn speck(i: vec2<f32>) -> f32 {
 }
 
 // THE NAP OF THE GROUND, as what the photograph is multiplied by: about 1, whatever the kind and however near, so that
-// the ground is no lighter or darker for it. `texel` is the feet a pixel of the photograph is across: lumps from a few
-// of those down to a few of the view's own pixels (`px` feet) are put in, and each size comes in and goes out by itself.
-// Grass is tufts with dark between them; soil and waste are lumps lit from where the photograph's sun is.
-// A road has a look of its own (roads.wgsl).
+// the ground is no lighter or darker for it. `texel` is the feet a pixel of the photograph is across, `px` one of the
+// view's. What each kind is made of is in fabric.wgsl; a road has a look of its own (roads.wgsl).
 fn nap(xy: vec2<f32>, px: f32, texel: f32, photo: vec3<f32>) -> f32 {
-    return road_look(kind(xy), xy, px, texel, photo);
+    // (the land cover is two feet a cell: the edge between two kinds wanders across it, and is not a staircase)
+    let w = textureSampleLevel(X, X_s, xy / 17.0, HUMPS, 3.0).xy - 0.5;
+    var k = kind(xy + w * 9.0);
+    // (what was mapped as bare has grown over where the photograph is green)
+    if ((k == WASTE || k == BARE) && green(photo) + w.x * 1.6 > 0.5) { k = GRASS; }
+    return road_look(k, xy, px, texel, photo);
 }
 
 fn nap_of(k: u32, xy: vec2<f32>, px: f32, texel: f32) -> f32 {
     if (k <= 1u || k == ROOF) { return 1.0; }
-    var rough = 0.55;   // how much of it is light and shade on lumps
-    var tufts = 0.0;    // and how much is growth
-    if (k == GRASS) { rough = 0.18; tufts = 0.62; }
-    else if (k == WOODS) { rough = 0.30; tufts = 0.45; }
-    else if (k == WASTE) { rough = 0.80; }
-    var sum = 0.0;
-    var len = 5.3;
-    var turn = vec2<f32>(0.8, 0.6);
-    for (var o = 0; o < 7; o++) {
-        let fits = (1.0 - smoothstep(texel * 2.5, texel * 6.0, len)) * smoothstep(px * 1.6, px * 4.0, len);
-        if (fits > 0.0) {
-            let at = vec2<f32>(dot(xy, turn), dot(xy, vec2<f32>(-turn.y, turn.x))) / len + f32(o) * 17.3;
-            let n = grain(at);
-            // (the way it rises, turned back to the ground's own axes)
-            let rise = n.x * turn + n.y * vec2<f32>(-turn.y, turn.x);
-            sum += fits * (rough * (dot(rise, -G.sun0.xy) * 0.34 + n.z * 0.35) + tufts * (abs(n.z) * 2.0 - 0.36) * 0.62);
-        }
-        len *= 0.46;
-        turn = vec2<f32>(turn.x * 0.28 - turn.y * 0.96, turn.x * 0.96 + turn.y * 0.28);
-    }
-    return clamp(1.0 + sum * 0.62, 0.35, 1.75);
+    var fine = EARTH;
+    var wide = HUMPS;
+    var rough = 0.42;
+    var toned = 0.95;
+    var broad = 0.80;
+    if (k == GRASS) { fine = LYING; wide = CLUMPS; rough = 0.24; toned = 1.05; broad = 0.95; }
+    else if (k == WOODS) { fine = LEAVES; wide = CLUMPS; rough = 0.24; toned = 1.0; broad = 0.75; }
+    else if (k == WASTE) { fine = ROCK; rough = 0.40; toned = 0.85; broad = 1.0; }
+    else if (k == PAVED) { fine = TARMAC; rough = 0.16; toned = 0.8; broad = 0.12; }
+    return shaded(made_of(fine, wide, xy, px, texel, rough, toned, broad));
 }
 
 // The photograph at a place, from one page of it. Read between its pixels evenly while it is being
@@ -402,6 +394,7 @@ fn fs(i: VOut) -> FOut {
     // screen-space derivatives first: nothing below may sit between them and a discard
     let wdx = dpdx(i.world.xy);
     let wdy = dpdy(i.world.xy);
+    if (FINE) { SPAN_X = wdx; SPAN_Y = wdy; }
     // the level is chosen by the footprint's SHORT side; the sampler's anisotropic taps
     // cover the long side, up to 8 to 1, so a road seen at a low angle stays a road
     // (`img.w` is that ratio; 1 on a software renderer, where the extra taps cost a frame)
@@ -469,7 +462,8 @@ fn fs(i: VOut) -> FOut {
         // then that finer page is the better stand-in, unless it is so much finer it would sparkle.
         let want = max(log2(max(ft_per_px, 0.0001)) - S.img.x, 0.0);
         let li = min(floor(want), S.img.y - 1.0);
-        let ls = clamp(floor(log2(max(min(length(wdx), length(wdy)), 0.0001))) - S.img.x, 0.0, S.img.y - 1.0);
+        // (on ground that is sampled right at its own length the next one down is as good a stand-in: li - 1)
+        let ls = clamp(min(floor(log2(max(min(length(wdx), length(wdy)), 0.0001))) - S.img.x, li - 1.0), 0.0, S.img.y - 1.0);
         var e = page(at, li);
         if (ls < li && (e == 0u || f32(e >> 16u) > li)) {
             let finer = page(at, ls);
@@ -496,9 +490,12 @@ fn fs(i: VOut) -> FOut {
             // nearer than the photograph was taken from there is nothing more in it, and it reads as a blur: the grain
             // ground of that kind has is put back, in the sizes the photograph has no room for and no others
             if (FINE) {
-                if (ft_per_px < 0.5 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
+                let texel = exp2(S.img.x + f32(e >> 16u));
+                if (ft_per_px < texel * 0.8 && S.roads.w > 0.0 && G.solid.x > 0.0 && G.img.w > 1.5 && S.hq.w < 0.5) {
                     // (straight down it is a map, and the photograph is left as it is)
-                    photo *= mix(1.0, nap(i.world.xy, ft_per_px, exp2(S.img.x + f32(e >> 16u)), photo), G.solid.x * (1.0 - old_here(i.pos.x)));
+                    let n = mix(1.0, nap(i.world.xy, ft_per_px, texel, photo), G.solid.x * S.roads.w * (1.0 - old_here(i.pos.x)));
+                    // what is in the light is a little warmer than what is in the shade of it
+                    photo *= vec3<f32>(n + (n - 1.0) * 0.04, n, n - (n - 1.0) * 0.08);
                 }
             }
             col = photo * mix(1.0, clamp(now / then, 0.22, 1.7), G.sun0.w) * day * mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.68, 0.72), G.rain.z);   // (wet, it is darker)

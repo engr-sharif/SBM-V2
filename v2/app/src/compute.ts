@@ -33,6 +33,9 @@ onmessage = async e => {
       waiting.delete(m.file);
       // (what kind of failure it was goes with it: the page says it in its own words)
       for (const x of w) m.bytes ? x.res(m.bytes) : x.rej(Object.assign(new Error("a file did not come"), { load: m.load }));
+    } else if (m.t === "fabric") {
+      const b = C.fabric(m.which);
+      postMessage({ t: "done", id: m.id, result: b }, [b.buffer]);
     } else if (m.t === "run") run(m.id, m.job);
   } catch (err) { postMessage({ t: "broken", why: said(err) }); }
 };
@@ -101,15 +104,30 @@ export class Compute {
     return this.jobs.size;
   }
 
+  /** The worker, started if there is none. */
+  private at(): Promise<Worker> {
+    // (one that could not be started is not kept: the next job asked for starts another)
+    const starting = (this.worker ??= this.start());
+    return starting.catch((e: unknown) => { if (this.worker === starting) this.worker = null; throw e; });
+  }
+
   /** Run a job; answers its result. The worker starts the first time one is asked for. */
   async run<T>(job: Record<string, unknown>): Promise<T> {
-    // (a worker that could not be started is not kept: the next job asked for starts another)
-    const starting = (this.worker ??= this.start());
-    const w = await starting.catch((e: unknown) => { if (this.worker === starting) this.worker = null; throw e; });
+    const w = await this.at();
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
       this.jobs.set(id, { resolve: resolve as (v: unknown) => void, reject });
       w.postMessage({ t: "run", id, job: JSON.stringify(job) });
+    });
+  }
+
+  /** A picture of what the ground is made of, close to (`Engine.put_fabric`). */
+  async fabric(which: number): Promise<Uint8Array> {
+    const w = await this.at();
+    const id = this.next++;
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.jobs.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      w.postMessage({ t: "fabric", id, which });
     });
   }
 

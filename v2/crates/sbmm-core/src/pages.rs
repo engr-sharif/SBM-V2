@@ -12,7 +12,7 @@
 //! at distance `d` shows about `d / px_per_rad` feet per pixel, and the level
 //! whose pixels are that size is the one wanted.
 
-use crate::terrain::{Selection, TileId, TileIndex};
+use crate::terrain::{ByTile, Selection, TileId, TileIndex};
 use std::collections::HashMap;
 
 /// Table entry for "nothing resident covers this".
@@ -25,22 +25,36 @@ pub fn entry(layer: u32, level_index: u32) -> u32 {
     (layer + 1) | level_index << 16
 }
 
+/// A piece of the page table that is no longer what it was: of its level `k`, `w` x `h` entries from (`x`, `y`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub k: u32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
 pub struct ImagePager {
     pub index: TileIndex,
-    slots: HashMap<TileId, (u32, u64)>,
+    slots: HashMap<TileId, (u32, u64), ByTile>,
     free: Vec<u32>,
     frame: u64,
     /// Levels at or above this are never evicted.
     pub pin_z: i32,
-    /// Set when the resident set changed and the table must be re-uploaded.
-    pub dirty: bool,
+    /// The table as it stands (`table`), kept up to date a tile at a time, and the parts of it the GPU has not been given.
+    kept: Vec<Vec<u32>>,
+    changed: Vec<Part>,
     /// Feet-per-pixel bias: 1 asks for one image pixel per screen pixel.
     pub sharpness: f32,
 }
 
 impl ImagePager {
     pub fn new(index: TileIndex, layers: u32, pin_z: i32) -> ImagePager {
-        ImagePager { index, slots: HashMap::new(), free: (0..layers).rev().collect(), frame: 1, pin_z, dirty: true, sharpness: 1.0 }
+        let mut p = ImagePager { index, slots: HashMap::default(), free: (0..layers).rev().collect(), frame: 1, pin_z, kept: Vec::new(), changed: Vec::new(), sharpness: 1.0 };
+        p.kept = p.table();
+        p.changed = (0..p.kept.len() as u32).map(|k| Part { k, x: 0, y: 0, w: p.table_side() >> k, h: p.table_side() >> k }).collect();
+        p
     }
 
     pub fn resident(&self) -> usize {
@@ -59,12 +73,64 @@ impl ImagePager {
             Some(l) => l,
             None => {
                 let (&victim, _) = self.slots.iter().filter(|(k, s)| k.z < self.pin_z && s.1 + 1 < self.frame).min_by_key(|(_, s)| s.1)?;
-                self.slots.remove(&victim).unwrap().0
+                let layer = self.slots.remove(&victim).unwrap().0;
+                self.turn(victim, None);
+                layer
             }
         };
         self.slots.insert(id, (layer, self.frame));
-        self.dirty = true;
+        self.turn(id, Some(layer));
         Some(layer)
+    }
+
+    /// The table after a tile has come into layer `now`, or has gone. Only the entries under that tile can be others
+    /// than they were: working all of it out again for every tile that arrives took longer than the rest of a frame.
+    fn turn(&mut self, id: TileId, now: Option<u32>) {
+        let (levels, at) = (self.kept.len(), id.z - self.index.z_lo);
+        if at < 0 || at as usize >= levels || id.x >= self.table_side() >> at || id.y >= self.table_side() >> at {
+            return;
+        }
+        let k = at as usize;
+        let whole = self.table_side() as usize;
+        let side = |j: usize| whole >> j;
+        let up = if k + 1 < levels { self.kept[k + 1][(id.y as usize / 2) * side(k + 1) + id.x as usize / 2] } else { NO_PAGE };
+        let new = now.map_or(up, |l| entry(l, k as u32));
+        for j in (0..=k).rev() {
+            let (n, s) = (1usize << (k - j), side(j));
+            let (x0, y0) = (id.x as usize * n, id.y as usize * n);
+            for y in y0..y0 + n {
+                for e in &mut self.kept[j][y * s + x0..y * s + x0 + n] {
+                    // (a finer tile's own ground stays its own)
+                    if *e == NO_PAGE || (*e >> 16) as usize >= k {
+                        *e = new;
+                    }
+                }
+            }
+            self.changed.push(Part { k: j as u32, x: x0 as u32, y: y0 as u32, w: n as u32, h: n as u32 });
+        }
+    }
+
+    /// What the GPU's copy of the table lacks, and nothing more until something changes again: few pieces, each
+    /// of a level in `level()`. Pieces near one another go as one.
+    pub fn changes(&mut self) -> Vec<Part> {
+        let mut out: Vec<Part> = Vec::new();
+        for p in std::mem::take(&mut self.changed) {
+            let joined = |a: &Part| {
+                let (x, y) = (a.x.min(p.x), a.y.min(p.y));
+                Part { k: a.k, x, y, w: (a.x + a.w).max(p.x + p.w) - x, h: (a.y + a.h).max(p.y + p.h) - y }
+            };
+            let area = |a: &Part| a.w * a.h;
+            match out.iter_mut().find(|a| a.k == p.k && area(&joined(a)) <= (area(a) + area(&p)).max(1024)) {
+                Some(a) => *a = joined(a),
+                None => out.push(p),
+            }
+        }
+        out
+    }
+
+    /// A level of the table as it stands, row 0 = SOUTH (`table`).
+    pub fn level(&self, k: u32) -> &[u32] {
+        &self.kept[k as usize]
     }
 
     /// Tiles the frame would use if it had them, nearest first; marks what it
@@ -77,6 +143,13 @@ impl ImagePager {
     /// a coarser one, and so the coarser one is what is asked for here. Asking
     /// by distance alone fetched tiles the shader then would not use, and never
     /// the ones it wanted.
+    ///
+    /// AND THE TWO LEVELS OVER IT. A node is taken for level ground at its own nearest
+    /// distance; a slope in it that falls away from the eye, or its far side, has pixels
+    /// twice as long and more, and is sampled a level or two up. If the tile there has not
+    /// been asked for, what stands in for it is the coarsest there is, and a hillside with
+    /// sharp ground on either side of it is a smear. (They are a quarter and a sixteenth as
+    /// many, and asked for after what they are over.)
     pub fn want(&mut self, sel: &Selection, px_per_rad: f64, aniso: f32) -> Vec<TileId> {
         self.frame += 1;
         let frame = self.frame;
@@ -92,23 +165,25 @@ impl ImagePager {
             let t = 256.0 * (2.0f64).powi(z);
             let (x0, y0) = ((x as f64 / t).floor() as u32, (y as f64 / t).floor() as u32);
             let (x1, y1) = ((((x + size) as f64 - 1e-3) / t).floor() as u32, (((y + size) as f64 - 1e-3) / t).floor() as u32);
-            for ty in y0..=y1 {
-                for tx in x0..=x1 {
-                    let mut id = TileId { z, x: tx, y: ty };
-                    let mut target = None;
-                    while id.z <= self.index.z_hi {
-                        if self.index.has(id) && target.is_none() {
-                            target = Some(id);
+            for up in 0..=(self.index.z_hi - z).min(2) {
+                for ty in y0 >> up..=y1 >> up {
+                    for tx in x0 >> up..=x1 >> up {
+                        let mut id = TileId { z: z + up, x: tx, y: ty };
+                        let mut target = None;
+                        while id.z <= self.index.z_hi {
+                            if self.index.has(id) && target.is_none() {
+                                target = Some(id);
+                            }
+                            if let Some(s) = self.slots.get_mut(&id) {
+                                s.1 = frame; // in use: this, or the ancestor standing in for it
+                                break;
+                            }
+                            id = TileId { z: id.z + 1, x: id.x / 2, y: id.y / 2 };
                         }
-                        if let Some(s) = self.slots.get_mut(&id) {
-                            s.1 = frame; // in use: this, or the ancestor standing in for it
-                            break;
-                        }
-                        id = TileId { z: id.z + 1, x: id.x / 2, y: id.y / 2 };
-                    }
-                    if let Some(t) = target {
-                        if !self.slots.contains_key(&t) {
-                            out.push((d2, t));
+                        if let Some(t) = target {
+                            if !self.slots.contains_key(&t) {
+                                out.push((d2 * [1.0, 1.6, 2.5][up as usize], t));
+                            }
                         }
                     }
                 }
@@ -116,7 +191,7 @@ impl ImagePager {
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         out.dedup_by_key(|w| w.1);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::<TileId, ByTile>::default();
         let mut out: Vec<TileId> = out.into_iter().filter_map(|w| seen.insert(w.1).then_some(w.1)).collect();
         // ask for no more than there is room for: a tile that cannot be kept would be
         // fetched, dropped and asked for again, for ever. The nearest get the room.
@@ -131,7 +206,8 @@ impl ImagePager {
         1 << (self.index.z_hi - self.index.z_lo)
     }
 
-    /// The page table, finest level first: `table()[k]` is level `z_lo + k`,
+    /// The page table worked out from what is resident, finest level first (what `level`
+    /// has, which is kept a tile at a time): `table()[k]` is level `z_lo + k`,
     /// `table_side() >> k` texels a side, row 0 = SOUTH.
     pub fn table(&self) -> Vec<Vec<u32>> {
         let levels = (self.index.z_hi - self.index.z_lo + 1) as usize;
@@ -203,12 +279,15 @@ mod tests {
         p.insert(TileId { z: 2, x: 0, y: 0 }).unwrap();
         // 800 ft away: 1 ft across a pixel. From 800 ft up that is level 0;
         let node = |above: f32| Selection { drawn: vec![([0.0, 0.0, 256.0], (800.0f32).powi(2), above)], ..Default::default() };
-        assert!(p.want(&node(800.0), 800.0, 1.0).iter().all(|t| t.z == 0));
+        let first = |p: &mut ImagePager, above, taps| p.want(&node(above), 800.0, taps).first().map(|t| t.z);
+        assert_eq!(first(&mut p, 800.0, 1.0), Some(0));
+        // (and the level over it, which its slopes will want)
+        assert!(p.want(&node(800.0), 800.0, 1.0).iter().any(|t| t.z == 1));
         // from 100 ft up the pixel is 8 ft long: with one tap, level 3 -> the coarsest there is (2), which is resident;
         assert!(p.want(&node(100.0), 800.0, 1.0).is_empty());
         // with 8 taps the finer level serves again; with 4, one level coarser
-        assert!(p.want(&node(100.0), 800.0, 8.0).iter().all(|t| t.z == 0));
-        assert!(p.want(&node(100.0), 800.0, 4.0).iter().all(|t| t.z == 1));
+        assert_eq!(first(&mut p, 100.0, 8.0), Some(0));
+        assert_eq!(first(&mut p, 100.0, 4.0), Some(1));
         // an eye level with the ground (or under it) does not ask for nothing at all
         assert!(p.want(&node(0.0), 800.0, 8.0).iter().all(|t| t.z == 2) || p.want(&node(0.0), 800.0, 8.0).is_empty());
     }
@@ -220,7 +299,7 @@ mod tests {
         let px_per_rad = 800.0;
         let near = Selection { drawn: vec![([0.0, 0.0, 64.0], (300.0f32).powi(2), 300.0)], ..Default::default() }; // 0.375 ft/px -> level -2 -> clamps to -1
         let w = p.want(&near, px_per_rad, 1.0);
-        assert!(!w.is_empty() && w.iter().all(|t| t.z == -1), "{w:?}");
+        assert!(w[0].z == -1 && w.iter().filter(|t| t.z != -1).all(|t| t.z == 0 || t.z == 1), "{w:?}");
         let far = Selection { drawn: vec![([0.0, 0.0, 256.0], (2000.0f32).powi(2), 2000.0)], ..Default::default() }; // 2.5 ft/px -> level 1
         let w = p.want(&far, px_per_rad, 1.0);
         assert_eq!(w, vec![TileId { z: 1, x: 0, y: 0 }]);
@@ -236,7 +315,42 @@ mod tests {
         // north-east corner: level -1 has no tile there
         let s = Selection { drawn: vec![([900.0, 900.0, 64.0], 100.0, 10.0)], ..Default::default() };
         let w = p.want(&s, 800.0, 1.0);
-        assert_eq!(w, vec![TileId { z: 0, x: 3, y: 3 }]);
+        assert_eq!(w, vec![TileId { z: 0, x: 3, y: 3 }, TileId { z: 1, x: 1, y: 1 }]);
+    }
+
+    #[test]
+    fn the_table_kept_a_tile_at_a_time_is_the_table_and_what_is_sent_of_it_makes_the_same() {
+        let mut p = ImagePager::new(index(), 7, 2);
+        // the GPU's copy: made only of what `changes` hands over
+        let mut gpu: Vec<Vec<u32>> = (0..4).map(|k| vec![77; (8usize >> k).pow(2)]).collect();
+        let mut seed = 12345u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        let mut sent = 0;
+        for step in 0..400 {
+            let z = [2, 1, 1, 0, 0, 0, -1, -1][next(8) as usize];
+            let n = if z == -1 { 4 } else { 1u32 << (2 - z) };
+            let _ = p.insert(TileId { z, x: next(n), y: next(n) });
+            if next(3) == 0 {
+                p.want(&Selection::default(), 800.0, 1.0); // a frame that uses nothing: everything ages
+            }
+            assert_eq!(p.table(), p.kept, "step {step}");
+            for c in p.changes() {
+                let side = 8usize >> c.k;
+                for y in c.y..c.y + c.h {
+                    for x in c.x..c.x + c.w {
+                        let i = y as usize * side + x as usize;
+                        gpu[c.k as usize][i] = p.level(c.k)[i];
+                    }
+                }
+                sent += c.w * c.h;
+            }
+            assert_eq!(gpu, p.kept, "step {step}");
+            assert!(p.changes().is_empty());
+        }
+        assert!(sent < 400 * 85, "{sent} entries sent: no less than the whole of it each time");
     }
 
     #[test]

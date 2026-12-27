@@ -14,7 +14,7 @@ import { attachNetLine } from "./netline.ts";
 import { gate } from "./gate.ts";
 import { login } from "./login.ts";
 import { attachHud, type Hud } from "./hud.ts";
-import { attachInput } from "./input.ts";
+import { attachInput, holdPlace } from "./input.ts";
 import { nameLayers } from "./labels.ts";
 import { attachGround } from "./ground.ts";
 import { attachSun } from "./sun.ts";
@@ -199,8 +199,11 @@ async function start(): Promise<void> {
   // (`paced`: the frame on its way was asked for by nothing else)
   let paced = false;
   let beating = 0;
-  const beat = () => {
+  // (the wind, which dies down soon after the hand is taken away, has every one on a machine that can: grass at half the
+  // pace the view had a moment ago is seen to jerk)
+  const beat = (each = false) => {
     if (beating) return;
+    if (each) { if (!scheduled) { scheduled = true; paced = true; requestAnimationFrame(t => tick(t)); } return; }
     beating = window.setTimeout(() => {
       beating = 0;
       if (!scheduled) { scheduled = true; paced = true; requestAnimationFrame(t => tick(t)); }
@@ -227,6 +230,12 @@ async function start(): Promise<void> {
   T["bootBytes"] = boot.length;
 
   const backend = engine.backend();
+  holdPlace(canvas);
+  // how many of its pixels a movement needed on this machine the last time, for a view of about this size
+  const PACE = "sbv2.pace.v1", glass = () => canvas.width * canvas.height;
+  let pace = 0;
+  if (!software) try { const was = JSON.parse(localStorage.getItem(PACE) ?? "null") as { step?: number; of?: number } | null; if (was && was.step && was.of && Math.abs(Math.log(was.of / glass())) < 0.25) engine.set_pace(pace = was.step); } catch { /* found out again */ }
+  const keepPace = () => { const now = (JSON.parse(engine.quality()) as { step: number }).step; if (now === pace || software) return; pace = now; try { localStorage.setItem(PACE, JSON.stringify({ step: now, of: glass() })); } catch { /* not kept */ } };
   attachInput(canvas, engine, kick);
   const shell = attachShell();
   let start: (id: string) => void = () => {};
@@ -328,10 +337,21 @@ async function start(): Promise<void> {
   let lastDrawn = 0;
   let sure = true;
   let stats: number[] = Array.from(engine.frame(performance.now()));
+  let moved = false;
+  // what the ground is made of, close to: seven pictures, made off this thread one after another the first time they are wanted
+  let weaving = false, woven = true;
+  const weave = () => {
+    const which = weaving || !woven ? undefined : engine.fabric_wanted()[0];
+    if (which === undefined) return;
+    weaving = true;
+    // (without them the ground is the photograph and no more: nothing is said)
+    compute.fabric(which).then(b => { engine.put_fabric(which, b); }, () => { woven = false; }).finally(() => { weaving = false; kick(); });
+  };
   tick = t => {
     scheduled = false;
     paced = false;
     if (filming) return;
+    const began = performance.now();
     const fed = stream.feed(FEED_BUDGET_MS);
     if (fed) nameLayers(engine, dpr, kick);
     stats = Array.from(engine.frame(t));
@@ -350,9 +370,15 @@ async function start(): Promise<void> {
     } else {
       lastDrawn = 0;
       hud.idle();
+      if (stream.owes) stream.request();
     }
+    weave();
+    if (stats[10]) moved = true;
+    else if (moved) { moved = false; keepPace(); }
     if (stats[10] || stats[20] || fed || stream.waiting) kick();
-    else if (engine.flowing() || engine.breezing()) beat();
+    else if (engine.flowing() || engine.breezing()) beat(!software && !pace && engine.breezing());
+    // what of the frame was the page's own: a frame late for that is not helped by fewer pixels
+    engine.set_busy(performance.now() - began);
   };
 
   new ResizeObserver(() => { if (!filming) fit(); }).observe(canvas);
@@ -390,7 +416,7 @@ async function start(): Promise<void> {
       let calm = 0;
       while (performance.now() - t0 < maxMs) {
         await new Promise(r => setTimeout(r, 60));
-        const quiet = (!scheduled || paced) && !stats[10] && !stats[20] && !stats[8] && !stream.inFlight && !stream.waiting;
+        const quiet = (!scheduled || paced) && !stats[10] && !stats[20] && !stats[8] && !stream.inFlight && !stream.waiting && !weaving;
         calm = quiet ? calm + 1 : 0;
         if (calm >= 3) return true;
       }

@@ -12,10 +12,21 @@
 // pixel, and the pictures are averaged (`gather`). A view being read — which is
 // one at rest — is then as many samples a pixel as were drawn, at no cost to a
 // moving one, and nothing is drawn once they are in.
+//
+// THE VIEW IN MOVEMENT has the same help (`follow`): each frame too is shifted by a
+// part of a pixel, and what the last ones had of a place is found again from where the
+// place was on the glass then, which the ground's distance and the two cameras say.
+// So stones, leaves and the photograph hold still while the view goes by, where one
+// sample a pixel has them glitter. What cannot be the same place any more — it came out
+// from behind something, or it moved by itself — is known by its colour being none that
+// is there now, and is brought to one that is.
 
 struct Post {
     size: vec4<f32>,  // xy = the scene picture's size in pixels; zw = the part of it that was drawn (1 unless a slow machine is moving)
     how: vec4<f32>,   // x = 1 / samples gathered, this one included; y = 1 to smooth edges; z = 1 when the target takes display values as they are; w = dither, in display steps
+    kept: vec4<f32>,  // x = how much of `held` is shown over the average; y = how much `held` is sharpened; z = the least share a new picture has in what is followed, w = 1 when there is one before it
+    back: mat4x4<f32>, // from (x d, y d, d, 1) — a place on the glass, -1 to 1, and d feet along the view to it — to where it was on the last picture's glass
+    off: vec4<f32>,   // xy = how far this picture was shifted, as a share of the glass
 }
 
 @group(0) @binding(0) var<uniform> U: Post;
@@ -23,6 +34,7 @@ struct Post {
 @group(0) @binding(2) var smp: sampler;
 @group(0) @binding(3) var D: texture_2d<f32>;       // feet along the view to what each pixel shows; its size is what counts
 @group(0) @binding(4) var before: texture_2d<f32>;  // the average so far (or, for `show`, the average)
+@group(0) @binding(5) var held: texture_2d<f32>;    // what the view looked like as it came to rest, while the average is young; or the last picture of a movement
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -163,10 +175,97 @@ fn gather(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(was, now, U.how.x), 1.0);
 }
 
+fn weave(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(0.25 * (c.r + c.b) + 0.5 * c.g, 0.5 * (c.r - c.b), 0.5 * c.g - 0.25 * (c.r + c.b));
+}
+fn unweave(c: vec3<f32>) -> vec3<f32> {
+    let t = c.x - c.z;
+    return vec3<f32>(t + c.y, c.x + c.z, t - c.y);
+}
+
+// what was at a place of the last picture, through the curve that keeps it sharp however often it is read again
+fn then_at(uv: vec2<f32>) -> vec3<f32> {
+    let px = 1.0 / U.size.xy;
+    let p = uv * U.size.xy;
+    let c = floor(p - 0.5) + 0.5;
+    let f = p - c;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (c - 1.0) * px;
+    let t12 = (c + w2 / w12) * px;
+    let t3 = (c + 2.0) * px;
+    var sum = textureSampleLevel(before, smp, vec2<f32>(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
+    sum += textureSampleLevel(before, smp, vec2<f32>(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
+    sum += textureSampleLevel(before, smp, t12, 0.0).rgb * (w12.x * w12.y);
+    sum += textureSampleLevel(before, smp, vec2<f32>(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y);
+    sum += textureSampleLevel(before, smp, vec2<f32>(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+    return max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec3<f32>(0.0));
+}
+
+// a picture of a movement, with what the ones before it had of the same places
+@fragment
+fn follow(i: VOut) -> @location(0) vec4<f32> {
+    let uv = i.pos.xy / U.size.xy;
+    // where in this picture, shifted as it is, the place is; and the nine of its pixels round it
+    let p = (uv + U.off.xy) * U.size.zw * U.size.xy;
+    let mid = vec2<i32>(floor(p));
+    let top = vec2<i32>(U.size.xy * U.size.zw) - vec2<i32>(1);
+    var sum = vec4<f32>(0.0);
+    var m1 = vec3<f32>(0.0);
+    var m2 = vec3<f32>(0.0);
+    var near = 0.0;
+    for (var k = 0; k < 9; k++) {
+        let q = clamp(mid + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), top);
+        let c = weave(linear(textureLoad(scene, q, 0).rgb));
+        let d = vec2<f32>(q) + 0.5 - p;
+        let w = exp(-2.2 * dot(d, d));
+        sum += vec4<f32>(c * w, w);
+        m1 += c;
+        m2 += c * c;
+        // (the nearest thing about a pixel decides where it was: an edge goes with what it is the edge of)
+        near = max(near, inv(q, top));
+    }
+    let now = sum.rgb / sum.w;
+    let g = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    var was = U.back * vec4<f32>(g, 1.0, near);
+    if (U.kept.w < 0.5 || was.w <= 1e-6) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0); }
+    let there = vec2<f32>(was.x / was.w * 0.5 + 0.5, 0.5 - was.y / was.w * 0.5);
+    if (there.x <= 0.0 || there.y <= 0.0 || there.x >= 1.0 || there.y >= 1.0) { return vec4<f32>(max(unweave(now), vec3<f32>(0.0)), 1.0); }
+    var old = weave(then_at(there));
+    // no colour further from those that are here than they are from one another
+    let mean = m1 / 9.0;
+    let room = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0))) * 1.25 + vec3<f32>(0.0015);
+    let out = abs(old - mean) / room;
+    old = mean + (old - mean) / max(max(out.x, max(out.y, out.z)), 1.0);
+    // a place read from between pixels again and again loses a little each time: the faster it goes, the more is new
+    let far = length((there - uv) * U.size.xy);
+    let share = mix(U.kept.z, max(U.kept.z, 0.16), smoothstep(2.0, 24.0, far)) * clamp(sum.w * 0.75, 0.35, 1.0);
+    return vec4<f32>(max(unweave(mix(old, now, share)), vec3<f32>(0.0)), 1.0);
+}
+
+// what is held, its edges given back what following took off them: no pixel past the ones about it
+fn crisp(p: vec2<i32>) -> vec3<f32> {
+    let c = textureLoad(held, p, 0).rgb;
+    if (U.kept.y <= 0.0) { return c; }
+    let top = vec2<i32>(U.size.xy) - vec2<i32>(1);
+    let n = textureLoad(held, clamp(p + vec2<i32>(0, -1), vec2<i32>(0), top), 0).rgb;
+    let s = textureLoad(held, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), top), 0).rgb;
+    let w = textureLoad(held, clamp(p + vec2<i32>(-1, 0), vec2<i32>(0), top), 0).rgb;
+    let e = textureLoad(held, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), top), 0).rgb;
+    let lo = min(c, min(min(n, s), min(w, e)));
+    let hi = max(c, max(max(n, s), max(w, e)));
+    return clamp(c + (c - (n + s + w + e) * 0.25) * U.kept.y, lo, hi);
+}
+
 // the average, to the glass
 @fragment
 fn show(i: VOut) -> @location(0) vec4<f32> {
-    var c = textureLoad(before, vec2<i32>(i.pos.xy), 0).rgb;
+    var c = vec3<f32>(0.0);
+    if (U.kept.x < 1.0) { c = textureLoad(before, vec2<i32>(i.pos.xy), 0).rgb; }
+    if (U.kept.x > 0.0) { c = mix(c, crisp(vec2<i32>(i.pos.xy)), U.kept.x); }
     if (U.how.z > 0.5) { c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)); }
     return vec4<f32>(dithered(c, i.pos.xy), 1.0);
 }

@@ -7,6 +7,24 @@
 import type { Engine } from "./pkg/sbmm_web.js";
 import { PRESS, slop } from "./gesture.ts";
 
+/** A dozen listeners ask where the view is on the page at every move of the pointer, and each asking makes the browser
+ *  lay the whole page out again if anything on it was written since. It hardly ever moves: it is asked for real when
+ *  the window or the view has changed size, and twice a second in case it was moved by something else. */
+export function holdPlace(canvas: HTMLCanvasElement): void {
+  const real = canvas.getBoundingClientRect.bind(canvas);
+  let was = real(), when = performance.now();
+  const forget = () => { when = -1e9; };
+  addEventListener("resize", forget);
+  addEventListener("scroll", forget, true);
+  canvas.addEventListener("pointerdown", forget, true);
+  new ResizeObserver(forget).observe(canvas);
+  canvas.getBoundingClientRect = () => {
+    const now = performance.now();
+    if (now - when > 500) { was = real(); when = now; }
+    return was;
+  };
+}
+
 const GRAB = 0, DRAG = 1, RELEASE = 2, ORBIT = 3, ORBIT_DRAG = 4;
 
 export function attachInput(canvas: HTMLCanvasElement, engine: Engine, kick: () => void): void {

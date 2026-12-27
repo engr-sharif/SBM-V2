@@ -30,6 +30,7 @@ use bytemuck::{Pod, Zeroable};
 use sbmm_core::air::{Air, Clouds};
 use sbmm_core::camera::Camera;
 use sbmm_core::catalog::Catalog;
+use sbmm_core::fabric;
 use sbmm_core::glam::{DVec2, DVec3, Vec3};
 use sbmm_core::rig::{Pose, Rig, Surface};
 use sbmm_core::terrain::Scaled;
@@ -319,6 +320,8 @@ pub struct Engine {
     grid_ib: wgpu::Buffer,
     grid_indices: u32,
     sampler: wgpu::Sampler,
+    /// What ground of each kind is made of (`fabric.wgsl`), and which of the pictures have come (a bit each).
+    fabric: (wgpu::Texture, wgpu::Sampler, u32),
 
     world: Option<World>,
     rig: Rig,
@@ -329,6 +332,8 @@ pub struct Engine {
     moving: bool,
     /// When the movement in hand began, ms (`frame`'s clock).
     moving_since: f64,
+    /// When it last moved, ms.
+    moved_at: f64,
     /// Drawing-buffer pixels per pointer pixel.
     scale: f64,
     /// When the last frame was drawn, milliseconds on the caller's clock.
@@ -375,10 +380,18 @@ pub struct Engine {
     /// one of a movement), and how many times a view at rest is drawn in all.
     still: u32,
     stills: u32,
+    /// Where the last frame was seen from (clip from the pack's origin), and which of a movement's frames it was: each
+    /// is a part of a pixel over from the one before it (`post.rs`).
+    seen: Option<sbmm_core::glam::DMat4>,
+    beat: u32,
+    /// The camera of the last frame of a movement, and how many frames it is since the way it is going was looked down.
+    came: Option<(Camera, u32)>,
     /// How much of the view's pixels the last frame was drawn with, each way: 1, but for a machine that cannot
     /// keep a movement smooth at that; and the reckoning that decides it.
     part: f32,
     pace: sbmm_core::still::Pace,
+    /// How long the page was at work on the frame before this one, ms (`set_busy`).
+    busy: f64,
     /// The earlier photographs of the site, and which of them the ground wears.
     past: past::Past,
     /// Whether what stands today is drawn over an earlier photograph.
@@ -388,7 +401,9 @@ pub struct Engine {
     contours: bool,
     /// Lowest and highest surveyed ground, feet: what the elevation colours run between.
     elev: [f32; 2],
-    /// Switches for finding faults: bit 0 = the country is not tucked under the survey.
+    /// Switches for finding faults: bit 0 = the country is not tucked under the survey; bit 3 = the ground's shader is made
+    /// without what is not on the view, as for a renderer in software, however finely it is asked to draw (the same
+    /// picture, in a fraction of the time it takes one: for looking at what a graphics card is given, without one).
     debug: u32,
     /// Longest-to-shortest footprint the photograph is filtered over: 1 = off.
     aniso: f32,
@@ -574,6 +589,8 @@ impl Engine {
                 tex(7, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::FRAGMENT),
                 tex(8, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 tex(9, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                tex(10, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array, wgpu::ShaderStages::FRAGMENT),
+                wgpu::BindGroupLayoutEntry { binding: 11, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
         // the model under the ground: a block of colour, in a group of its own so that one arriving re-binds nothing else
@@ -594,6 +611,30 @@ impl Engine {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        // (made in the page's worker and handed over when the ground is first looked at close to: `put_fabric`)
+        let fabric = (
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("fabric"),
+                size: wgpu::Extent3d { width: fabric::SIDE as u32, height: fabric::SIDE as u32, depth_or_array_layers: fabric::NAMES.len() as u32 },
+                mip_level_count: fabric::SIZES as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("fabric"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 4,
+                ..Default::default()
+            }),
+            0,
+        );
         let past = past::Past::new(&device, &sampler);
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("terrain"), bind_group_layouts: &[Some(&layout), Some(&light.layout), Some(&volume_layout), Some(&past.layout)], immediate_size: 0 });
         let pipeline = ground::Ground::new(pl, format);
@@ -678,6 +719,10 @@ impl Engine {
             light,
             still: 0,
             stills: 16,
+            seen: None,
+            beat: 0,
+            came: None,
+            busy: 0.0,
             part: 1.0,
             pace: sbmm_core::still::Pace::default(),
             work: Default::default(),
@@ -718,6 +763,7 @@ impl Engine {
             grid_ib,
             grid_indices,
             sampler,
+            fabric,
             world: None,
             rig: {
                 let cam = Camera { target: DVec3::ZERO, azimuth: 0.0, elevation: std::f64::consts::FRAC_PI_2, range: 9000.0, aspect: css_w / css_h.max(1.0), viewport_h: css_h * scale };
@@ -727,6 +773,7 @@ impl Engine {
             at_home: None,
             moving: false,
             moving_since: 0.0,
+            moved_at: -1.0e9,
             scale,
             last: -1.0,
             dirty: true,
@@ -937,6 +984,8 @@ impl Engine {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&view(ponds, wgpu::TextureViewDimension::D2)) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&view(land[0], wgpu::TextureViewDimension::D2)) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&view(land[1], wgpu::TextureViewDimension::D2)) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&view(&self.fabric.0, wgpu::TextureViewDimension::D2Array)) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&self.fabric.1) },
             ],
         })
     }
@@ -954,6 +1003,37 @@ impl Engine {
             }
         }
         self.world = Some(w);
+    }
+
+    /// Which of the pictures of what the ground is made of are wanted now and have not come (`put_fabric`): none until
+    /// the ground is looked at from near enough to wear them, by a renderer that has the time.
+    pub fn fabric_wanted(&self) -> Vec<u32> {
+        if self.aniso <= 1.5 || self.rig.cam.range > 1500.0 || self.wear != 0 {
+            return Vec::new();
+        }
+        (0..fabric::NAMES.len() as u32).filter(|k| self.fabric.2 >> k & 1 == 0).collect()
+    }
+
+    /// One of them, as `fabric::bytes` makes it. False for what is no such picture.
+    pub fn put_fabric(&mut self, which: u32, bytes: &[u8]) -> bool {
+        let sizes = (0..fabric::SIZES).map(|k| fabric::SIDE >> k);
+        if which as usize >= fabric::NAMES.len() || bytes.len() != sizes.clone().map(|s| s * s * 4).sum::<usize>() {
+            return false;
+        }
+        let mut at = 0;
+        for (k, side) in sizes.enumerate() {
+            let n = side * side * 4;
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.fabric.0, mip_level: k as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: which }, aspect: wgpu::TextureAspect::All },
+                &bytes[at..at + n],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side as u32 * 4), rows_per_image: Some(side as u32) },
+                wgpu::Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
+            );
+            at += n;
+        }
+        self.fabric.2 |= 1 << which;
+        self.dirty = true;
+        true
     }
 
     /// Which way the roads run has come.
@@ -1773,7 +1853,8 @@ impl Engine {
     /// that waiting for it is the worse choice. A late frame is only seen when
     /// something is moving, so that is when none may be late.
     pub fn calm(&self) -> bool {
-        !self.moving || self.last - self.moving_since > PATIENCE_MS
+        // (a wheel turned a notch at a time, a drag put down and taken up again: between two of those it is not at rest)
+        (!self.moving && self.last - self.moved_at > REST_MS) || (self.moving && self.last - self.moving_since > PATIENCE_MS)
     }
 
     /// The file a chunk is kept under, for the page to fetch one the engine does not ask for (attributes).
@@ -2070,6 +2151,18 @@ impl Engine {
         self.dirty = true;
     }
 
+    /// How long the page was at work on the last frame, all of it, ms: a frame that is late for that is not one the
+    /// graphics were too slow for, and fewer pixels would not help it.
+    pub fn set_busy(&mut self, ms: f64) {
+        self.busy = ms;
+    }
+
+    /// The part of its pixels a movement was last found to need on this machine, as a step (`quality`'s "step"): where
+    /// the next visit begins, rather than finding it out again.
+    pub fn set_pace(&mut self, step: u32) {
+        self.pace = sbmm_core::still::Pace::at(step as usize);
+    }
+
     /// Whether trees are drawn in leaf, or as plain shapes.
     pub fn set_leaves(&mut self, on: bool) {
         self.forest.leaves = on;
@@ -2096,10 +2189,10 @@ impl Engine {
     }
 
     /// How the last frame was drawn, JSON: `{"still": times the view at rest has been drawn, "stills": of how
-    /// many, "part": of the view's pixels each way, "shadows": whether any are laid, "ms": a moving frame's time,
+    /// many, "part": of the view's pixels each way, "step": which step of those a movement is at, "shadows": whether any are laid, "ms": a moving frame's time,
     /// "grown": the cells of ground close to the eye asked for grass or a stone, "wind": how hard it blows, 0 to 1}`.
     pub fn quality(&self) -> String {
-        serde_json::json!({ "still": self.still, "stills": self.stills, "part": self.part, "shadows": self.relit(), "ms": self.pace.ms, "grown": self.meadow.drawn, "wind": self.wind.force }).to_string()
+        serde_json::json!({ "still": self.still, "stills": self.stills, "part": self.part, "step": self.pace.step(), "shadows": self.relit(), "ms": self.pace.ms, "grown": self.meadow.drawn, "wind": self.wind.force }).to_string()
     }
 
     /// Draw the view as it stands to the last sample of it, now: for a picture that is read in the same breath.
@@ -2226,6 +2319,9 @@ impl Engine {
         if moving && !self.moving {
             self.moving_since = t_ms;
         }
+        if moving {
+            self.moved_at = t_ms;
+        }
         self.moving = moving;
         self.face_trench();
         self.stats[10] = moving as u32 as f64;
@@ -2245,7 +2341,7 @@ impl Engine {
         }
         self.dirty = false;
         self.still = if same { self.still + 1 } else if moving || flowing { 0 } else { 1 };
-        self.pace.frame(moving, dt * 1000.0);
+        self.pace.frame(moving, dt * 1000.0, std::mem::take(&mut self.busy));
         // (at rest, always every pixel; a slow machine draws fewer of them while it moves)
         self.part = if moving { self.pace.part() } else { 1.0 };
         let sharp = self.still > 0;
@@ -2274,7 +2370,11 @@ impl Engine {
         let fit = sbmm_core::still::Fit::of((self.rig.cam.target - origin).as_vec3(), (self.rig.cam.range * 0.9) as f32, self.sun, self.casting());
         // a view at rest is drawn several times, each a part of a pixel over
         let (w, h) = (self.config.width as f32 * self.part, self.config.height as f32 * self.part);
-        let off = sbmm_core::still::offset(self.still);
+        // (and so is one in movement, where the last pictures can be laid under it)
+        let follows = self.still == 0 && self.stills > 1 && self.post.can_gather();
+        self.beat = if follows { self.beat % 8 + 1 } else { 0 };
+        let sample = if follows { self.beat + 1 } else { self.still };
+        let off = sbmm_core::still::offset(sample);
         let jit = [2.0 * off[0] / w, 2.0 * off[1] / h];
         let shifted = sbmm_core::glam::Mat4::from_translation(Vec3::new(jit[0], jit[1], 0.0)) * view.view_proj;
         // the hour's own light and sky, and the clouds in it: none of them in a plan view, which is a map
@@ -2286,10 +2386,10 @@ impl Engine {
         let air = Air::of(self.heaven, self.sun0, cover);
         let low = |a: f32, b: f32| ((self.heaven.z - b) / (a - b)).clamp(0.0, 1.0);
         // what the ground's shader is made with: all of it on a graphics card, what is on the view in software (ground.rs)
-        let parts = if self.aniso > 1.5 {
+        let parts = if self.aniso > 1.5 && self.debug & 8 == 0 {
             ground::ALL
         } else {
-            let on = [false, few > 0.0 || cover > 0.0, self.past.shown.any(), rain > 0.0, standing, shown.is_some(), self.wear != 0 || self.contours];
+            let on = [self.aniso > 1.5, few > 0.0 || cover > 0.0, self.past.shown.any(), rain > 0.0, standing, shown.is_some(), self.wear != 0 || self.contours];
             on.iter().enumerate().fold(0, |b, (k, on)| b | (*on as u8) << k)
         };
         self.pipeline.ready(&self.device, parts);
@@ -2310,7 +2410,7 @@ impl Engine {
             cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
             cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
             vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
-            jit: [jit[0], jit[1], self.still as f32, if self.still > 1 { 0.0 } else { 1.0 }],
+            jit: [jit[0], jit[1], sample as f32, if self.still > 1 { 0.0 } else if follows { 0.4 } else { 1.0 }],
             full: [self.config.width as f32, self.config.height as f32, self.scale as f32, if openness { 1.0 } else { 0.0 }],
             lit: if openness { self.light.place([origin.x, origin.y]) } else { [0.0; 4] },
             cast: [if relit { 1.0 - 0.8 * cover } else { 0.0 }, if standing { fade * (1.0 - 0.8 * cover) } else { 0.0 }, 1.0 / 2048.0, fit.foot() * 1.2],
@@ -2332,6 +2432,18 @@ impl Engine {
         let stride = std::mem::size_of::<Patch>() as u64;
         let mut t1 = t0;
         let (mut n, mut wanted_h, mut wanted_i, mut wanted_p) = (0u64, Vec::new(), Vec::new(), Vec::new());
+        // where the view will be in a moment, going as it goes: what it will want there is asked for after what it wants
+        // here, so that ground coming into view is there when it comes. Looked at now and then: it takes a part of a frame
+        let ahead = match (self.came.take(), moving && dt > 0.0 && dt < 0.2) {
+            (Some((was, since)), true) => {
+                let next = was.ahead(&self.rig.cam, AHEAD_S / dt).filter(|_| since >= AHEAD_EVERY);
+                self.came = Some((self.rig.cam, if next.is_some() { 0 } else { since + 1 }));
+                next.map(|c| c.view(origin))
+            }
+            (None, true) => { self.came = Some((self.rig.cam, 0)); None }
+            _ => None,
+        };
+        let mut then: Vec<(String, TileId)> = Vec::new();
         self.stats[4..10].fill(0.0);
         if let Some(w) = self.world.as_mut() {
             // the coverage map, as soon as the survey's tiles for it are in
@@ -2350,7 +2462,15 @@ impl Engine {
                 }
             }
             let water = w.still.told();
+            let made = (self.fabric.2 == (1 << fabric::NAMES.len()) - 1) as u32 as f32;
             for s in w.sources.iter_mut() {
+                // (before the view itself is: what that uses is then what was used last, and is kept)
+                if let Some(next) = ahead.as_ref().filter(|_| !s.around) {
+                    let sel = s.ground.select(next, &self.cfg);
+                    let images = s.pager.want(&sel, next.px_per_rad, self.aniso);
+                    then.extend(sel.wanted.iter().take(12).map(|t| (s.heights_name.clone(), *t)));
+                    then.extend(images.iter().take(24).map(|t| (s.images_name.clone(), *t)));
+                }
                 // the country is the backdrop: twice as coarse on screen, and not drawn where the survey hides it
                 let sel = if s.around {
                     let cfg = LodConfig { pixel_error: self.cfg.pixel_error * 2.0, ..self.cfg.clone() };
@@ -2364,19 +2484,7 @@ impl Engine {
                 }
                 wanted_h.push((s.heights_name.clone(), sel.wanted.clone()));
                 wanted_i.push((s.images_name.clone(), images));
-                if s.pager.dirty {
-                    s.pager.dirty = false;
-                    let side = s.pager.table_side();
-                    for (k, level) in s.pager.table().iter().enumerate() {
-                        let px = side >> k;
-                        self.queue.write_texture(
-                            wgpu::TexelCopyTextureInfo { texture: &s.table, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                            bytemuck::cast_slice(level),
-                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
-                            wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
-                        );
-                    }
-                }
+                send_table(&self.queue, &s.table, &mut s.pager);
                 s.count = sel.patches.len() as u64;
                 s.levels = sel.patches.iter().fold(0, |m, p| m | 1 << p.level);
                 if s.count > s.instance_cap {
@@ -2388,7 +2496,11 @@ impl Engine {
                         mapped_at_creation: false,
                     });
                 }
-                self.queue.write_buffer(&s.instances, 0, bytemuck::cast_slice::<Patch, u8>(&sel.patches));
+                // the nearest first: what they hide is then never worked out
+                let mut order: Vec<(f32, Patch)> = sel.drawn.iter().map(|d| d.1).zip(sel.patches.iter().copied()).collect();
+                order.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let patches: Vec<Patch> = order.into_iter().map(|p| p.1).collect();
+                self.queue.write_buffer(&s.instances, 0, bytemuck::cast_slice::<Patch, u8>(&patches));
 
                 let (gi, pi) = (&s.ground.index, &s.pager.index);
                 let rel = |p: [f64; 2]| [(p[0] - w.origin.x) as f32, (p[1] - w.origin.y) as f32];
@@ -2410,7 +2522,7 @@ impl Engine {
                         let a = rel([r[0], r[3]]);
                         [a[0], a[1], (n[0] as f64 / (r[2] - r[0])) as f32, (n[1] as f64 / (r[3] - r[1])) as f32]
                     }),
-                    roads: w.roads.1.filter(|_| !s.around).map_or([0.0; 4], |at| { let a = rel(at); [a[0], a[1], (1.0 / sbmm_core::roads::CELL_FT) as f32, 0.0] }),
+                    roads: w.roads.1.filter(|_| !s.around).map_or([0.0; 4], |at| { let a = rel(at); [a[0], a[1], (1.0 / sbmm_core::roads::CELL_FT) as f32, made] }),
                 };
                 self.queue.write_buffer(&s.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -2499,6 +2611,16 @@ impl Engine {
             let at = w.wanted.iter().position(|k| k.starts_with("ortho/") || k.starts_with("world/")).unwrap_or(w.wanted.len());
             let asked: Vec<String> = wanted_p.iter().filter_map(|(name, id)| { let key = pack::tile_key(name, id.z, id.x, id.y); w.names.get(&key).map(|f| format!("{key} {f}")) }).collect();
             w.wanted.splice(at..at, asked);
+            // what will be wanted in a moment
+            for (name, id) in &then {
+                let key = pack::tile_key(name, id.z, id.x, id.y);
+                if let Some(file) = w.names.get(&key) {
+                    let ask = format!("{key} {file}");
+                    if !w.wanted.contains(&ask) {
+                        w.wanted.push(ask);
+                    }
+                }
+            }
             // last, the finest ground under what has been made: what is measured does not wait on where the eye is
             for s in &w.sources {
                 for id in s.under.missing() {
@@ -2654,6 +2776,13 @@ impl Engine {
             pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             pass.set_bind_group(1, &self.light.bind, &[]);
             pass.set_bind_group(3, &self.past.bind, &[]);
+            // what stands on the ground goes in before it: a tree costs a pixel next to nothing and the ground a great deal,
+            // and of the ground behind a wood none is then worked out
+            self.forest.draw(&mut pass);
+            self.built.draw(&mut pass);
+            self.upright.draw(&mut pass);
+            pass.set_bind_group(1, &self.light.bind, &[]);
+            pass.set_bind_group(3, &self.past.bind, &[]);
             if let Some(w) = self.world.as_ref() {
                 pass.set_pipeline(self.pipeline.with(parts));
                 pass.set_bind_group(2, &self.volume_bind, &[]);
@@ -2666,13 +2795,10 @@ impl Engine {
                     pass.draw_indexed(0..self.grid_indices, 0, 0..s.count as u32);
                 }
             }
-            // what stands on the ground, against the ground's own depth
+            // what grows on it, against its own depth
             if let Some(w) = self.world.as_ref() {
                 self.meadow.draw(&mut pass, &w.sources[0].bind);
             }
-            self.forest.draw(&mut pass);
-            self.built.draw(&mut pass);
-            self.upright.draw(&mut pass);
             self.cap.sheet.draw(&mut pass);
             self.under.draw(&mut pass);
             self.strip.draw(&mut pass);
@@ -2709,7 +2835,15 @@ impl Engine {
                 self.streaks.draw(&mut pass);
             }
         }
-        self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target);
+        // where each place on this glass was on the last one's
+        let clip = view.view_proj.as_dmat4();
+        let follow = follows.then(|| {
+            let wide = view.tan_half * self.rig.cam.aspect;
+            let ray = sbmm_core::glam::DMat4::from_cols((view.basis[0] * wide).extend(0.0), (view.basis[1] * view.tan_half).extend(0.0), view.basis[2].extend(0.0), (view.eye - origin).extend(1.0));
+            post::Follow { back: (self.seen.unwrap_or(clip) * ray).as_mat4().to_cols_array(), off: [jit[0] * 0.5, -jit[1] * 0.5], share: if moving { 0.10 } else { 0.08 } }
+        });
+        self.seen = Some(clip);
+        self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target, follow);
         {
             // names go on the glass itself, over everything and at its own size
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2751,6 +2885,20 @@ impl Engine {
                 let _ = resolve.call0(&JsValue::NULL);
             });
         })
+    }
+}
+
+/// Give the GPU's page table what it lacks of a pager's.
+fn send_table(queue: &wgpu::Queue, table: &wgpu::Texture, pager: &mut ImagePager) {
+    let side = pager.table_side();
+    for p in pager.changes() {
+        let px = side >> p.k;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: table, mip_level: p.k, origin: wgpu::Origin3d { x: p.x, y: p.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(pager.level(p.k)),
+            wgpu::TexelCopyBufferLayout { offset: (p.y * px + p.x) as u64 * 4, bytes_per_row: Some(px * 4), rows_per_image: Some(p.h) },
+            wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
+        );
     }
 }
 
@@ -2862,6 +3010,11 @@ const LAY_MS: f64 = 4.0;
 /// A view that has been moving this long without a rest is given its heavy
 /// work anyway: a layer must not wait for ever on a hand that never stops.
 const PATIENCE_MS: f64 = 1500.0;
+/// How far ahead of itself a moving view asks for its ground, seconds, and every how many of its frames.
+const AHEAD_S: f64 = 0.45;
+const AHEAD_EVERY: u32 = 6;
+/// And one that has not moved for this long is at rest.
+const REST_MS: f64 = 160.0;
 
 fn now() -> f64 {
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
