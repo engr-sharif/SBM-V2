@@ -165,13 +165,15 @@ export function attachShell(): Shell {
     const card = phone.matches ? null : seen("card"), R = card ? card.offsetWidth + 58 : 0;
     const D = phone.matches ? 0 : Math.max(0, ...DRAWERS.map(id => seen(id)?.offsetHeight ?? 0));
     const L = k.shut || phone.matches ? 0 : panel.offsetWidth, free = innerWidth - L - R;
-    const now = [L, R, D, free < 900, free < 690].join();
+    // (a finger's buttons are wider: their words go sooner)
+    const tight = free < (body.classList.contains("touch") ? 850 : 690);
+    const now = [L, R, D, free < 900, tight].join();
     if (now === wrote) return;
     wrote = now;
     root.style.setProperty("--R", `${R}px`);
     root.style.setProperty("--D", `${D}px`);
     body.classList.toggle("short", free < 900);
-    body.classList.toggle("tight", free < 690);
+    body.classList.toggle("tight", tight);
   };
   const watch = () => {
     const sizes = new ResizeObserver(measure), shows = new MutationObserver(measure);

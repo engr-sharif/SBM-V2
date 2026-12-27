@@ -210,10 +210,10 @@ button, input, select, textarea { font-family: inherit; }
 #start { padding-top: 2px !important; }
 #start .bigs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #start button { position: relative; border: 0; padding: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
-#start .big { height: 148px; border-radius: 10px; overflow: hidden; background: linear-gradient(160deg, var(--ink-3), var(--ink-2)); box-shadow: inset 0 0 0 1px var(--line); }
+#start .big { height: 142px; border-radius: 10px; overflow: hidden; background: linear-gradient(160deg, var(--ink-3), var(--ink-2)); box-shadow: inset 0 0 0 1px var(--line); }
 #start .big img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 0.6s var(--ease); }
 #start .big:hover img { transform: scale(1.06); }
-#start .big::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(to top, rgb(5 8 10 / 0.94) 18%, rgb(5 8 10 / 0.5) 48%, transparent 78%); box-shadow: inset 0 0 0 1px var(--line-2); transition: box-shadow 0.14s; }
+#start .big::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(to top, rgb(5 8 10 / 0.95) 12%, rgb(5 8 10 / 0.72) 34%, transparent 62%); box-shadow: inset 0 0 0 1px var(--line-2); transition: box-shadow 0.14s; }
 #start .big:hover::after { box-shadow: inset 0 0 0 1.5px var(--lidar); }
 #start .big span { position: absolute; z-index: 1; left: 12px; right: 10px; bottom: 11px; }
 #start b { display: block; font: 640 14px/1.15 var(--display); font-stretch: 104%; }

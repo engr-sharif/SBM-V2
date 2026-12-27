@@ -127,10 +127,10 @@ export const groupsOf = (t: TopicId): Group[] => GROUPS.filter(g => g.topic === 
 /** The places to start from: each one press, a view and its layers and the header it lives under. The first four are the site's big investigations. */
 export type Go = { id: string; topic: TopicId; name: string; says: string; big?: boolean; words?: string };
 export const PLACES_TO_START: readonly Go[] = [
-  { id: "history", topic: "history", name: "The site through time", says: "Aerial photographs, 1958 to now, side by side", big: true, words: "historic historical photo photograph aerial old compare then now" },
-  { id: "levels", topic: "levels", name: "Water levels", says: "The groundwater map, 62 rounds, 2000 to 2025", big: true, words: "groundwater map water table wells" },
-  { id: "tem", topic: "tem", name: "TEM model", says: "Resistivity under the site, cut open", big: true, words: "geophysics resistivity conductivity" },
-  { id: "metals", topic: "borings", name: "Metals in the ground", says: "Mercury down 237 holes", big: true, words: "mercury arsenic soil contamination hg" },
+  { id: "history", topic: "history", name: "Then and now", says: "The site from the air since 1958", big: true, words: "the site through time historic historical photo photograph aerial old compare then now" },
+  { id: "levels", topic: "levels", name: "Water levels", says: "The groundwater, 2000 to 2025", big: true, words: "groundwater map water table wells" },
+  { id: "tem", topic: "tem", name: "TEM model", says: "The ground cut open", big: true, words: "geophysics resistivity conductivity" },
+  { id: "metals", topic: "borings", name: "Metals", says: "Mercury down 237 holes", big: true, words: "mercury arsenic soil contamination hg" },
   { id: "walk", topic: "start", name: "Walk the site", says: "Eye level, on the ground", words: "first person street" },
   { id: "tour", topic: "start", name: "The site in a minute", says: "A guided flight", words: "tour fly" },
   { id: "fill", topic: "drainage", name: "Fill the impoundment", says: "From today's level to its rim", words: "overtopping spill herman" },

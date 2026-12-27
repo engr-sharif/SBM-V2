@@ -81,7 +81,8 @@ export function attachHistory(past: Past, shell: Shell): void {
   past.changed(() => { build(); paint(); });
   // the header is the strip's own: opened with it, and put away with it when the ground wears today's photograph again
   shell.on((now, was) => {
-    if (now === "history" && !shell.shut) { if (!past.isOpen()) void past.open(); }
+    // (the oldest beside today's at once: that is what the header is pressed for)
+    if (now === "history" && !shell.shut) { if (!past.isOpen()) void past.open().then(ok => { if (ok && shell.topic === "history" && !past.link()) past.compare(true, past.photos()[0]!.label, "Now"); }); }
     else if (was === "history" && past.isOpen() && !past.link()) past.close();
   });
   if (shell.topic === "history" && !shell.shut) void past.open();

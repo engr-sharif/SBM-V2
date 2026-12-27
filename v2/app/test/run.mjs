@@ -1436,11 +1436,19 @@ for (const mode of modes) {
       const got = name => requests.some(r => r.includes(name));
       check(mode, "through time: the pack has earlier photographs, and none of them, nor their list, has been fetched before the strip is opened", !!files.keys && !!files.list && !got(files.keys) && !got(files.list) && JSON.parse(files.past).tiles === 0, files.past);
 
-      await page.click('#heads [data-topic="history"]');
+      await S(() => { void SBV2.past.open(); });
       await page.waitForFunction(() => SBV2.past.isOpen() && document.querySelectorAll("#past .stop").length > 3, null, { timeout: 60000 });
       await S(() => SBV2.settled());
       const strip = await S(() => ({ stops: SBV2.past.state().stops, words: [...document.querySelectorAll("#past .stop b")].map(b => b.textContent), said: document.querySelector("#past .what").textContent, tiles: SBV2.past.state().tiles }));
       check(mode, "through time: the strip has a tick a photograph, oldest first and now at the end, and opening it fetches no picture", strip.words.length >= 8 && strip.words[0] === "1958" && strip.words.at(-1) === "Now" && strip.words.slice(0, -1).every((w, i, a) => !i || +w > +a[i - 1]) && strip.tiles === 0 && /30 January 2024/.test(strip.said), JSON.stringify(strip));
+      await S(() => SBV2.past.close());
+      // the header, pressed: the oldest is beside today's at once
+      await page.click('#heads [data-topic="history"]');
+      await page.waitForFunction(() => { const s = SBV2.past.state(); return s.compare && !s.waiting; }, null, { timeout: 60000 }).catch(() => {});
+      const pressed = await S(() => ({ link: SBV2.past.link(), rows: [...document.querySelectorAll("#years li b")].map(b => b.textContent), left: document.querySelector('#years .side[aria-pressed="true"]')?.getAttribute("aria-label"), two: document.querySelector('#years [data-two="true"]').getAttribute("aria-checked") }));
+      check(mode, "through time: History, pressed, puts 1958 beside today's photograph, and lists every one with the two that are shown marked", pressed.link === "1958|Now" && pressed.rows.length >= 8 && pressed.rows[0] === "1958" && pressed.rows.at(-1) === "Now" && pressed.left === "1958 on the left" && pressed.two === "true", JSON.stringify(pressed));
+      await S(() => { SBV2.past.compare(false); SBV2.past.go("Now"); });
+      await S(() => SBV2.settled());
 
       // the oldest, by a press on its tick; then along by the arrow keys
       const at = await S(() => { const r = document.querySelector("#past .track > i").getBoundingClientRect(); return { x: r.left, y: r.top + 1, w: r.width }; });
