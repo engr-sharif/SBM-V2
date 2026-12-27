@@ -398,18 +398,25 @@ the pixel. With it off, or nothing to move, a view at rest draws nothing.
 **Close to the ground.** A photograph runs out a few hundred feet up; under
 that the ground used to be a blur painted on a hill. Three things take over,
 and none of them is surveyed, offered under the pointer, or in a plan view.
-*The grain*: the shader puts back the sizes of lump the photograph has no room
-for — from a few of its pixels down to a few of the view's — by the kind of
-ground the land cover says it is (tufts on grass, lumps lit from the
-photograph's sun on soil, waste and gravel, next to nothing on a road), as a
-factor about one, so the ground is no lighter for it. *What grows*: grass,
+*What it is made of*: seven pictures that tile — grass lying, crumbs of earth,
+broken rock, asphalt, leaves, and two broad ones, clumps and humps — made from
+numbers in the page's worker the first time the ground is looked at closely
+(`sbmm-core/src/fabric.rs`, `fabric.wgsl`). They are shapes and no colour: how
+each speck leans and how light it is against those round it, so the sun of now
+rakes across them and the photograph keeps its own colour. Each is taken less its
+own average over a pixel of the photograph, so nothing is put in that a photograph
+of this ground could contradict and the ground is no lighter for it; what is finer
+than a pixel of the view is averaged away before it is read. Which one a place has
+is the land cover's, wandering across the edge between two. *What grows*: grass,
 weeds and small stones, planted on lattices fixed to the world in three rings
 about the eye out to 330 ft (`sbmm-core/src/meadow.rs`, `meadow.wgsl`). An
 instance is a cell and everything about it is worked out in the vertex shader
 from the cell's own number — what grows there, how tall, which way it leans —
 in the photograph's own colour at its root, so a hillside of it is the
 photograph's hillside with a nap; all that is uploaded is a map of the ground
-round the eye, and of that only the strip the eye has moved into. Lines and
+round the eye, and of that only the strip the eye has moved into. A blade or a
+stone that would be a pixel or two sinks into the ground before it is: that was
+the speckle on a hillside a couple of hundred feet off. Lines and
 symbols are laid over the grass as over the ground. *Trees from beside them*:
 a fourth level of detail with a forked trunk, limbs, and masses of leaf with
 sky between; every crown is pushed about by waves of its own, so no two are
@@ -1276,9 +1283,28 @@ so the photograph and the linework, which filter themselves, pass through as the
 were drawn; names are drawn afterwards, on the glass. *A view at rest is drawn
 again*, sixteen times on a GPU, each a part of a pixel over from the last, and
 averaged in light; the first picture is the one the movement ended on, so it comes
-into focus and then nothing is drawn at all. *A slow machine is given fewer pixels
-while it moves* (1, .8, .64, .5 each way, by the pace of its own frames, `still.rs`)
-and every one of them at rest. A renderer in software draws a view at rest once.
+into focus and then nothing is drawn at all. *A view in movement keeps what its last
+frames had* (`follow` in `post.wgsl`): each frame is a part of a pixel over from the
+one before, and what those had of a place is found where the place was on the glass
+then, from the ground's distance and the two cameras; a colour that is none of those
+there now is brought to one that is. Leaves, stones and the photograph hold still
+while the view goes by, and as it comes to rest the one goes over into the other by
+degrees. *A slow machine is given fewer pixels while it moves* (1, .8, .64, .5 each
+way, by the pace of its own frames, `still.rs`) and every one of them at rest — but
+not for a frame that was late because the page was busy, not where fewer were no
+quicker, and a step that was tried back to no use is tried less and less often; where
+it settled is where the next visit begins. A renderer in software draws a view at
+rest once and has none of this.
+
+*No frame waits for another's work.* The table that finds the photograph's pages is
+kept up a tile at a time (working all of it out for each tile that arrived was the
+longest thing a moving frame ever did); files are asked for a few a frame and layers
+go in when the view has been at rest for a sixth of a second; the ground the view
+will want in half a second is asked for after what it wants now; what stands is drawn
+before the ground and the ground nearest first, so what they hide is never worked out.
+A page of the photograph is asked for with the two levels over it: a slope that falls
+away from the eye is sampled there, and without them it was the coarsest there is, a
+smear between sharp ground on either side.
 
 **Light.** With the sun where the photograph has it the photograph is shown as it
 is, its own shadows in it. Moved, the ground is lit again and *shadows are cast*:
