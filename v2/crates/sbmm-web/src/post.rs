@@ -21,6 +21,9 @@ struct Uniform {
 /// How many pictures of a view at rest there are before nothing is seen of what it looked like as it came to rest.
 const YOUNG: u32 = 8;
 
+/// How much of what following takes off an edge is given back to it on the glass.
+const CRISP: f32 = 0.9;
+
 /// A picture of a movement, or of a view something blows about in: how it is laid over the ones before it.
 pub struct Follow {
     /// From this picture's glass to the last one's (`back` in post.wgsl).
@@ -189,7 +192,7 @@ impl Post {
                 let from = self.last.unwrap_or(0);
                 let to = (from + 1) % 3;
                 (u.back, u.off) = (f.back, [f.off[0], f.off[1], 0.0, 0.0]);
-                u.kept = [1.0, 0.35, f.share, self.last.is_some() as u32 as f32];
+                u.kept = [1.0, CRISP, f.share, self.last.is_some() as u32 as f32];
                 pass("follow", &av[to], along, &p.binds[from * 3 + from]);
                 pass("show", glass, &self.show, &p.binds[to * 3 + to]);
                 (self.last, self.held, self.followed) = (Some(to), None, true);
@@ -202,7 +205,7 @@ impl Post {
                 let from = self.last.unwrap_or(0);
                 let to = (0..3).find(|k| Some(*k) != self.held && (*k != from || sample == 1)).unwrap();
                 let share = if self.held.is_some() { 1.0 - (sample as f32 / YOUNG as f32).min(1.0) } else { 0.0 };
-                u.kept = [share, 0.35, 0.0, 0.0];
+                u.kept = [share, CRISP, 0.0, 0.0];
                 let from = if from == to { self.held.unwrap_or((to + 1) % 3) } else { from };
                 pass("gather", &av[to], gather, &p.binds[from * 3 + from]);
                 pass("show", glass, &self.show, &p.binds[to * 3 + self.held.unwrap_or(from)]);

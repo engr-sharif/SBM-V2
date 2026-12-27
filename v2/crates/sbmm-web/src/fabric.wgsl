@@ -52,9 +52,9 @@ fn raked(lean: vec2<f32>) -> f32 {
     return -dot(lean, G.sun.xy) / max(G.sun.z, 0.40);
 }
 
-// The ground as made of a fine picture on a broad one. `rough` = how much of the light its shape takes, `toned` how much
+// The ground as made of a fine picture on a broad one, with `other` lying about in it in patches (or the same again). `rough` = how much of the light its shape takes, `toned` how much
 // its own lights and darks, `broad` how much there is of the broad one. About 0.
-fn made_of(fine: i32, wide: i32, xy: vec2<f32>, px: f32, texel: f32, rough: f32, toned: f32, broad: f32) -> f32 {
+fn made_of(fine: i32, other: i32, wide: i32, xy: vec2<f32>, px: f32, texel: f32, rough: f32, toned: f32, broad: f32) -> f32 {
     let by = vec2<f32>(0.9553, 0.2955);
     let b = cloth(wide, xy, by, BROAD_FT);
     let over = textureSampleLevel(X, X_s, spun(xy, by) / BROAD_FT, wide, log2(max(texel * 2.0 * 512.0 / BROAD_FT, 1.0)));
@@ -65,8 +65,8 @@ fn made_of(fine: i32, wide: i32, xy: vec2<f32>, px: f32, texel: f32, rough: f32,
     let near = smoothstep(1.0, 3.0, texel / px) * (1.0 - smoothstep(0.16, 0.45, px));
     if (near > 0.0) {
         let one = cloth(fine, xy, vec2<f32>(1.0, 0.0), FINE_FT);
-        let two = cloth(fine, xy + 11.7, vec2<f32>(-0.4161, 0.9093), FINE_FT * 1.31);
-        let f = mix(one, two, clamp(0.5 + (b.z - 0.5) * 7.0 + (two.z - one.z) * 1.5, 0.0, 1.0));
+        let two = cloth(other, xy + 11.7, vec2<f32>(-0.4161, 0.9093), FINE_FT * 1.31);
+        let f = mix(one, two, clamp(select(0.15, 0.5, other == fine) + (b.z - 0.5) * 7.0 + (two.z - one.z) * 1.5, 0.0, 1.0));
         s += (raked(f.xy) * rough + f.w * toned) * near;
     }
     return s;

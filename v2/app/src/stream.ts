@@ -203,11 +203,12 @@ export class Stream {
   feed(budgetMs: number): boolean {
     const t0 = performance.now();
     let fed = false;
-    const calm = this.engine.calm();
+    const calm = this.engine.calm(), resting = this.engine.resting();
     const held: Arrived[] = [];
     while (this.ready.length) {
       const a = this.ready.shift()!;
-      if ("chunk" in a && a.key !== "catalog" && !calm) { held.push(a); continue; }
+      // (what the ground is, and which way its roads run, is a twentieth of a second's work that nobody is waiting for)
+      if ("chunk" in a && a.key !== "catalog" && (!calm || (!resting && a.key.startsWith("r/")))) { held.push(a); continue; }
       this.flying.delete(a.key);
       const [layer, z, x, y] = a.key.split("/") as [string, string, string, string];
       try {

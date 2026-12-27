@@ -221,7 +221,7 @@ fn follow(i: VOut) -> @location(0) vec4<f32> {
         let q = clamp(mid + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), top);
         let c = weave(linear(textureLoad(scene, q, 0).rgb));
         let d = vec2<f32>(q) + 0.5 - p;
-        let w = exp(-2.2 * dot(d, d));
+        let w = exp(-3.6 * dot(d, d));
         sum += vec4<f32>(c * w, w);
         m1 += c;
         m2 += c * c;
@@ -242,7 +242,7 @@ fn follow(i: VOut) -> @location(0) vec4<f32> {
     old = mean + (old - mean) / max(max(out.x, max(out.y, out.z)), 1.0);
     // a place read from between pixels again and again loses a little each time: the faster it goes, the more is new
     let far = length((there - uv) * U.size.xy);
-    let share = mix(U.kept.z, max(U.kept.z, 0.16), smoothstep(2.0, 24.0, far)) * clamp(sum.w * 0.75, 0.35, 1.0);
+    let share = mix(U.kept.z, max(U.kept.z, 0.20), smoothstep(2.0, 24.0, far)) * clamp(sum.w * 0.9, 0.35, 1.0);
     return vec4<f32>(max(unweave(mix(old, now, share)), vec3<f32>(0.0)), 1.0);
 }
 

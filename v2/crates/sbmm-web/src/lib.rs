@@ -1844,6 +1844,11 @@ impl Engine {
         (!self.moving && self.last - self.moved_at > REST_MS) || (self.moving && self.last - self.moving_since > PATIENCE_MS)
     }
 
+    /// Whether it has been at rest for a moment: for what can wait as long as it takes, which is anything nobody asked for by name.
+    pub fn resting(&self) -> bool {
+        !self.moving && self.last - self.moved_at > REST_MS
+    }
+
     /// The file a chunk is kept under, for the page to fetch one the engine does not ask for (attributes).
     pub fn chunk_name(&self, key: &str) -> Option<String> {
         self.world.as_ref().and_then(|w| w.names.get(key).cloned())
@@ -2379,7 +2384,7 @@ impl Engine {
             cut: shown.map_or([0.0; 4], |c| c.rect.map(|v| v as f32)),
             cut2: shown.map_or([0.0; 4], |c| [c.value as f32, if c.level { 2.0 } else { 1.0 }, self.volume.as_ref().map_or(1.0, |v| v.deep as f32), 0.0]),
             vol: self.volume.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |v| [(v.rect[0] - origin.x) as f32, (v.rect[1] - origin.y) as f32, (v.rect[2] - origin.x) as f32, (v.rect[3] - origin.y) as f32]),
-            jit: [jit[0], jit[1], sample as f32, if self.still > 1 { 0.0 } else if follows { 0.4 } else { 1.0 }],
+            jit: [jit[0], jit[1], sample as f32, if self.still > 1 { 0.0 } else if follows { 0.2 } else { 1.0 }],
             full: [self.config.width as f32, self.config.height as f32, self.scale as f32, if openness { 1.0 } else { 0.0 }],
             lit: if openness { self.light.place([origin.x, origin.y]) } else { [0.0; 4] },
             cast: [if relit { 1.0 - 0.8 * cover } else { 0.0 }, if standing { fade * (1.0 - 0.8 * cover) } else { 0.0 }, 1.0 / 2048.0, fit.foot() * 1.2],
@@ -2809,7 +2814,7 @@ impl Engine {
         let follow = follows.then(|| {
             let wide = view.tan_half * self.rig.cam.aspect;
             let ray = sbmm_core::glam::DMat4::from_cols((view.basis[0] * wide).extend(0.0), (view.basis[1] * view.tan_half).extend(0.0), view.basis[2].extend(0.0), (view.eye - origin).extend(1.0));
-            post::Follow { back: (self.seen.unwrap_or(clip) * ray).as_mat4().to_cols_array(), off: [jit[0] * 0.5, -jit[1] * 0.5], share: if moving { 0.10 } else { 0.08 } }
+            post::Follow { back: (self.seen.unwrap_or(clip) * ray).as_mat4().to_cols_array(), off: [jit[0] * 0.5, -jit[1] * 0.5], share: if moving { 0.14 } else { 0.09 } }
         });
         self.seen = Some(clip);
         self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target, follow);
