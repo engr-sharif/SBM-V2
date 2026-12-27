@@ -103,10 +103,9 @@ body.filming :is(#bar, #layersBtn, #layers, #legend, #card, #nav, #status, #tool
 #views .tours .foot { display: flex; gap: 4px; }
 #views .tours .foot > * { flex: 1; min-width: 0; }
 #views .acts { grid-template-columns: 1fr 1fr; }
-#card header .stand { flex: none; margin-left: 5px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
-#card header .stand:hover { background: rgba(255, 255, 255, 0.12); }
-#card .stand + .close { margin-left: 6px; }
-body.touch #card header .stand { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
+#card header .stand { flex: none; min-height: 28px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: none; color: var(--text); font: 520 12px/1.2 var(--sans); cursor: pointer; }
+#card header .stand:hover { background: var(--ink-3); border-color: rgb(95 224 211 / 0.45); }
+body.touch #card header .stand { min-height: 42px; }
 body.touch #views .tours :is(.go, .x, .new, .foot button, input, select) { min-height: 40px; }
 body.touch #views .tours .x { min-width: 40px; }
 body.touch #tour { height: 50px; gap: 3px; }

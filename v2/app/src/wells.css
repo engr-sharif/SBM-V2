@@ -73,6 +73,8 @@
 #card .gw :is(select, button, summary):focus-visible { outline: 2px solid var(--lidar); outline-offset: 1px; border-radius: 6px; }
 #card .gw select :is(option, optgroup) { background: var(--ink-2); }
 #card .gw h5 select { flex: 1 1 0; min-width: 0; margin-left: auto; }
+#card .gw h5 select.when { flex: 0 1 122px; margin-left: 0; }
+#card .gw h5 > span { white-space: nowrap; }
 #card .gw .ions h5 select { flex: 0 1 auto; }
 #card .gw h5 button { flex: none; }
 #card .gw .ions h5 > :nth-child(1) { margin-left: auto; }

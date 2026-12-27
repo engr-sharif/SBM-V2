@@ -1630,11 +1630,6 @@ Taken (say so if any is wrong):
    used where present.
 4. **The current app is frozen** except for fixes; new features go to V2.
 
-Yours, none of them blocking:
-
-- **Hosting V2 for a phone.** The repository is public; switching GitHub Pages
-  on makes the site data reachable by link, as it is for the original. Say when
-  you want it on.
-- **The RTX machine.** GPU frame time cannot be measured on the build machine
-  (it has no GPU). When phase 1 lands there will be a page to open and a number
-  to paste back.
+Yours, not blocking: **how it runs on your own machine.** Frame time on a real
+graphics card cannot be measured where this is built (it has none): `?` then
+*Copy diagnostics* gives the numbers.

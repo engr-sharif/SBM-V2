@@ -61,6 +61,7 @@ const NEAR = 1.5, FAR = 40;
 export function attachLogSheet(engine: Engine, stream: Stream, kick: () => void): LogSheet {
   const el = document.createElement("aside");
   el.id = "logsheet";
+  el.className = "glass";
   el.hidden = true;
   el.setAttribute("aria-label", "Boring log");
   el.innerHTML =

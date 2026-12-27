@@ -629,7 +629,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
       z.setAttribute("aria-pressed", "false");
       opts.append(z);
     }
-    opts.append(when);
+    head.append(when);
     const fig = el("figure", "trend");
     const key = el("p", "tkey");
     const draw = () => {
