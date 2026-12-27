@@ -7,7 +7,9 @@
 import { STAND, type StandAt } from "./walk.ts";
 import { asked as linkAsks } from "./link.ts";
 import { OUTS, sendOut } from "./sendout.ts";
-import { logCsv, stripLog, summary, type Hole } from "./borelog.ts";
+import { logCsv, type Hole } from "./borelog.ts";
+import { logCard } from "./logcard.ts";
+import { assaysOf } from "./logassay.ts";
 import type { Section } from "./section.ts";
 import type { LogSheet } from "./logsheet.ts";
 import type { Earth } from "./earth.ts";
@@ -636,7 +638,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   /** (each under the name its layer has in the panel) */
   const under = (x: number, y: number) => (JSON.parse(engine.pick_features(x, y)) as Found[]).map(f => ({ ...f, label: seatOf({ id: f.layer, label: f.label }).name }));
   // the mark goes when the card does, however the card went
-  new MutationObserver(() => { if (card.hidden && engine.marked().some(n => n > 0)) { engine.unmark(); kick(); } }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(() => { if (!card.hidden) return; engine.unmark_down(); if (engine.marked().some(n => n > 0)) engine.unmark(); kick(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   const hover = () => {
     asked = false;
     const f = at && !down ? under(at[0], at[1])[0] : undefined;
@@ -1141,10 +1143,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   };
   /** A boring's log leads its card: the contacts as logged, then the strip. Its tables leave as CSV. */
   const logOn = (h: Hole, acts: HTMLElement, table: HTMLElement, f: Found) => {
-    for (const [k, v] of summary(h)) table.append(el("dt", "", k), el("dd", "", v));
-    const strip = el("dd", "log");
-    strip.innerHTML = stripLog(h);
-    table.append(strip);
+    const mine = showing, on = logCard(h, ft => { if (ft === null || mine !== showing) engine.unmark_down(); else engine.mark_down(h.x, h.y, ft); kick(); });
+    table.before(on.box);
+    on.box.append(table);
+    if (!acts.parentNode) on.box.after(acts);
+    // the laboratory's columns come when its table does; the log does not wait for them
+    const lab = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.metals;
+    if (lab) void stream.json<SoilTable | MetalsTable<HoleMetals>>(lab).then(t => { if (mine === showing) { const a = assaysOf(t, h.id); if (a.length) on.put(a); } }, () => { /* the card says so where its results would be */ });
+    // opened from a place down the hole's column, it is read there
+    if (f.column) on.cursor.go(f.column.at_ft);
     // the strip is the quick look; the sheet is the log at a scale, with every stratum in words
     const prefix = (JSON.parse(engine.layers()) as Tree).layers.find(l => l.id === f.layer)?.logs;
     if (prefix) {
@@ -1730,7 +1737,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
       // the report's own table says another native contact at four holes: the logger's remark is the one used, and that is said
       const other = p?.["Native contact, Table 4-1 (ft)"];
       if (typeof other === "number") {
-        const dd = [...table.querySelectorAll("dt")].find(t => /^native contact/i.test(t.textContent ?? ""))?.nextElementSibling as HTMLElement | null;
+        const dd = [...card.querySelectorAll("dt")].find(t => /^native contact/i.test(t.textContent ?? ""))?.nextElementSibling as HTMLElement | null;
         if (dd) { dd.title = `The logger's own remark on the log. Table 4-1 of the investigation's report says ${other} ft.`; dd.append(el("small", "", ` · Table 4-1 says ${other} ft`)); }
       }
       if (!acts.parentNode) card.insertBefore(acts, table.nextSibling);

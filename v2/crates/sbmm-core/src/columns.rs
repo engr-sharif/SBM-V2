@@ -54,7 +54,7 @@ pub const MIN_PX: f64 = 3.0;
 /// How many sides the prism has: enough that, turned, its width changes by a thirtieth.
 pub const SIDES: usize = 12;
 /// How much wider than its column a collar is, at the contact and at the water.
-const COLLAR: [f32; 2] = [2.3, 1.9];
+const COLLAR: [f32; 2] = [1.8, 1.6];
 /// Half a collar's height, feet, close by (from far the shader keeps it thick enough to be seen).
 const COLLAR_FT: f32 = 0.2;
 /// A stretch of a hole thinner than this is not a band.

@@ -4,14 +4,14 @@
 // Drawn as the holes' columns are (`columns.wgsl` says why): SOLID with the
 // ground, against its depth, where the ground is cut open or the pipe stands
 // over it; and as a GHOST over the ground, where the ground hides it. What
-// differs is what a well is. Its screen has its slots — a rule every so many
-// feet, spaced so that they are seen as slots from wherever it is looked at —
-// and the water's level is marked by a triangle on its point, which is the
-// draughtsman's sign for one, turned round the pipe.
+// differs is what a well is: a pipe, drawn as if it were of glass, so that what
+// is in it is seen. Empty, it is its two bright sides round the dark; with
+// water in it the water fills it, inside the wall, to a bright surface at the
+// level that was read. The screen is the same glass cut with slots, in ranks
+// round it. The level has its sign, the draughtsman's triangle on its point.
 //
-// `common.wgsl` is prepended, and the two least widths (`MIN_FT`, `MIN_PX`).
+// `common.wgsl` and `round.wgsl` are prepended, and the two least widths.
 
-const EDGE: vec3<f32> = vec3<f32>(0.010, 0.014, 0.018);
 const GHOST: f32 = 0.95;
 const GHOST_DEEP: f32 = 0.72;
 
@@ -20,13 +20,14 @@ const GHOST_DEEP: f32 = 0.72;
 struct COut {
     @builtin(position) pos: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) n: vec3<f32>,
+    @location(1) end: f32,   // 1 on a top, -1 on a foot, 0 on a side
     @location(2) col: vec3<f32>,
     @location(3) vz: f32,    // feet along the view
-    @location(4) rim: f32,
+    @location(4) wide: vec3<f32>,  // the radius out to where the colour reaches and out to the edge, and the feet across a CSS pixel, there
     @location(5) z: f32,     // the elevation, unstretched
-    @location(6) what: f32,  // casing, screen, mark, cap
-    @location(7) ft: f32,    // feet across a CSS pixel there
+    @location(6) @interpolate(flat) axis: vec4<f32>,  // the axis on the plan; the elevation of the top of the stretch, and of its foot
+    @location(7) @interpolate(flat) what: f32,  // casing, screen, mark, cap
+    @location(8) @interpolate(flat) wet: f32,
 }
 
 @vertex
@@ -39,56 +40,71 @@ fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>,
     let r = max(MIN_FT * 0.5, MIN_PX * 0.5 * ft);
     var body = r * wide.x;
     var lift = 0.0;
-    var normal = n;
     if (wide.z > 1.5 && wide.z < 2.5) {
         // the mark: a cone on its point at the level, as tall as it is wide, never so small it is not seen
-        body = max(body, 4.6 * ft);
-        lift = (1.0 - p.z) * body * 1.7;
-        body = body * (1.0 - p.z);
-        if (abs(n.z) < 0.5) { normal = normalize(vec3<f32>(n.xy, -0.6)); }
+        body = max(body, 4.0 * ft);
+        lift = (1.0 - p.z) * body * 1.5;
+        body = max(body * (1.0 - p.z), ft * 0.2);
     } else if (wide.y > 0.0) {
-        lift = (1.0 - 2.0 * p.z) * max(wide.y, r * 0.45);
+        lift = (1.0 - 2.0 * p.z) * max(wide.y, max(r * 0.2, ft));
     }
-    let edge = max(ft, body * 0.09);
-    let world = axis + vec3<f32>(p.xy * (body + edge), lift);
+    let full = body + max(ft, body * 0.04) * select(1.0, 1.0 - p.z, wide.z > 1.5 && wide.z < 2.5);
+    let world = axis + vec3<f32>(p.xy * full * HULL, lift);
     var o: COut;
     o.pos = G.view_proj * vec4<f32>(world, 1.0);
     o.world = world;
-    o.n = normal;
+    o.end = n.z;
     o.col = pow(rgb.rgb, vec3<f32>(2.2));
     o.vz = dot(world - G.eye.xyz, G.cam_f.xyz);
-    o.rim = body / (body + edge);
+    o.wide = vec3<f32>(body, full, ft);
     o.z = elev;
+    o.axis = vec4<f32>(at.xy, at.z, at.z - at.w);
     o.what = wide.z;
-    o.ft = ft;
+    // (water is told from an empty pipe by its colour: it is the blue one)
+    o.wet = select(0.0, 1.0, rgb.b > rgb.r * 1.5);
     return o;
 }
 
-fn shade(i: COut) -> vec3<f32> {
-    let n = normalize(i.n);
-    let v = G.eye.xyz - i.world;
-    var base = i.col;
-    if (i.what > 0.5 && i.what < 1.5) {
-        // the slots: feet apart by twos, so that one is some seven pixels from the next however far off the eye is
-        let every = exp2(ceil(log2(max(i.ft * 6.0, 0.24))));
-        let t = abs(fract(i.z / every) - 0.5) * 2.0;
-        let soft = clamp(i.ft * 2.0 / every, 0.05, 0.5);
-        base = mix(base * 0.22, base, smoothstep(0.42 - soft, 0.42 + soft, t));
+// The colour of a point of a well, and how much of the pixel is the well's.
+fn shade(i: COut) -> vec4<f32> {
+    let o = round_at(i.world, i.axis.xy, i.wide.y, i.end);
+    let rim = i.wide.x / i.wide.y;
+    let s = abs(o.s);
+    let px = i.wide.z / i.wide.y;
+    let c = sqrt(max(1.0 - s * s, 0.0));
+    let glass = vec3<f32>(0.62, 0.70, 0.74);
+    var col = i.col * o.lit + vec3<f32>(o.glint * 0.22);
+    if (i.what < 1.5) {
+        let up = o.z / G.hq.w;
+        if (abs(i.end) < 0.5) {
+            // the wall of the pipe, a fifth of the way in; and what is inside it
+            let wall = smoothstep(0.74 - px, 0.80 + px, s / rim);
+            let inside = mix(vec3<f32>(0.045, 0.060, 0.068) + glass * 0.10 * c, i.col * (0.62 + 0.50 * c), i.wet);
+            col = mix(inside, glass * (0.55 + 0.50 * o.lit), wall);
+            if (i.what > 0.5) {
+                // the slots: short cuts in ranks round the pipe, so many feet apart by twos that one is some six pixels
+                // from the next however far off the eye is; a rank over the next is set half a slot down
+                let every = exp2(ceil(log2(max(i.wide.z * 5.0, 0.24))));
+                let rank = o.turn / 6.2831853 * 6.0;
+                let t = abs(fract((i.z + up) / every) - 0.5) * 2.0;
+                let soft = clamp(i.wide.z * 1.6 / every, 0.05, 0.5);
+                let cut_ = (1.0 - smoothstep(0.40 - soft, 0.40 + soft, t)) * mix(1.0, smoothstep(0.80, 0.70, abs(fract(rank) - 0.5) * 2.0), 1.0 - smoothstep(0.10, 0.25, i.wide.z));
+                let sand = vec3<f32>(0.90, 0.72, 0.38);
+                col = mix(mix(col, sand * (0.35 + 0.75 * o.lit), 0.62), mix(vec3<f32>(0.05, 0.045, 0.03), i.col * 0.75, i.wet), cut_);
+            }
+            // the light down it that a pipe has
+            col += vec3<f32>(0.42) * exp(-pow((o.s + 0.42) * 7.0, 2.0)) * mix(0.8, 1.0, i.wet);
+        } else if (i.wet > 0.5 && i.end > 0.5) {
+            // the water's own surface
+            col = mix(vec3<f32>(0.55, 0.86, 1.0), glass, smoothstep(0.74, 0.80, s / rim));
+        }
+    } else if (i.what < 2.5) {
+        // the mark: flat and pale, a shade darker on the side away from the lamp
+        col = mix(i.col, vec3<f32>(0.30, 0.62, 0.86), smoothstep(-0.2, 1.0, o.s) * 0.55) * 0.95;
     }
-    var col = base * 0.9;
-    if (abs(n.z) < 0.9) {
-        let across = normalize(vec3<f32>(v.xy, 0.0) + vec3<f32>(1e-6, 0.0, 0.0));
-        let facing = max(dot(normalize(vec3<f32>(n.xy, 0.0)), across), 0.0);
-        let s = sqrt(max(1.0 - facing * facing, 0.0));
-        let inner = min(s / i.rim, 1.0);
-        // round, with a line of light down it a third of the way over, as a pipe has
-        let side = dot(normalize(vec3<f32>(n.xy, 0.0)), vec3<f32>(-across.y, across.x, 0.0));
-        let glint = exp(-pow((side - 0.38) * 5.0, 2.0)) * 0.35;
-        col = base * (0.48 + 0.52 * sqrt(1.0 - inner * inner)) + vec3<f32>(glint);
-        col = mix(col, EDGE, clamp((s - i.rim) / (1.0 - i.rim) * 3.0, 0.0, 1.0));
-    }
-    let far = max(length(v) - G.cam_f.w, 0.0);
-    return mix(col, haze_to(i.world), veil(i.world, far));
+    col = mix(col, EDGE, smoothstep(rim - 0.5 * px, rim + 0.5 * px, s));
+    let far = max(length(G.eye.xyz - i.world) - G.cam_f.w, 0.0);
+    return vec4<f32>(mix(col, haze_to(i.world), veil(i.world, far)), 1.0 - smoothstep(1.0 - 0.5 * px, 1.0 + 0.5 * px, s));
 }
 
 struct CFrag {
@@ -99,7 +115,9 @@ struct CFrag {
 @fragment
 fn fs(i: COut) -> CFrag {
     var o: CFrag;
-    o.color = vec4<f32>(encode(shade(i)), 1.0);
+    let c = shade(i);
+    if (c.a < 0.5) { discard; }
+    o.color = vec4<f32>(encode(c.rgb), 1.0);
     o.depth = vec4<f32>(0.0);
     return o;
 }
@@ -108,6 +126,7 @@ fn fs(i: COut) -> CFrag {
 fn ghost_fs(i: COut) -> @location(0) vec4<f32> {
     let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
     if (ground <= 0.0 || i.vz <= ground * 1.00001 + 0.05) { discard; }
-    let a = G.solid.x * mix(GHOST_DEEP, GHOST, exp((ground - i.vz) / 400.0));
-    return vec4<f32>(encode(shade(i)) * a, a);
+    let c = shade(i);
+    let a = c.a * G.solid.x * mix(GHOST_DEEP, GHOST, exp((ground - i.vz) / 400.0));
+    return vec4<f32>(encode(c.rgb) * a, a);
 }

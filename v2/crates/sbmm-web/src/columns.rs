@@ -14,6 +14,7 @@
 //! stretches over a metal's level are together at the end of the buffer, and
 //! are drawn once more as the glow round them.
 
+use super::*;
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::columns::{self, Columns, Hit, Hole};
 use sbmm_core::metals::{self, Count, Read, Sample, Scale, Table as Lab};
@@ -71,7 +72,12 @@ pub struct Holes {
     tables: BTreeMap<String, Lab>,
     metal: Option<String>,
     scale: Option<Scale>,
+    /// The depth being read on a hole's log: where the hole is, and how far down it. A lit ring round the column there.
+    read: Option<[f64; 3]>,
 }
+
+/// The ring at the depth being read: how much wider than its column, half its height in feet, and lit from within.
+const READ: ([f32; 3], [u8; 4]) = ([1.75, 0.22, 2.0], [0x5F, 0xE0, 0xD3, 0xFF]);
 
 /// What a column says of a metal at a depth: the sample that speaks for it, what it read, and its colour.
 pub struct Said<'a> {
@@ -86,7 +92,7 @@ pub struct Said<'a> {
 impl Holes {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, ground_depth: wgpu::TextureFormat, depth: wgpu::TextureFormat, globals: &wgpu::Buffer, reach: &wgpu::TextureView, under: &wgpu::Buffer) -> Holes {
         // (how thin a column may be is said once, in sbmm-core, where a pointer is asked against the same two numbers)
-        let source = format!("{}\nconst MIN_FT: f32 = {:?};\nconst MIN_PX: f32 = {:?};\n{}", include_str!("common.wgsl"), columns::MIN_FT as f32, columns::MIN_PX as f32, include_str!("columns.wgsl"));
+        let source = format!("{}\n{}\nconst MIN_FT: f32 = {:?};\nconst MIN_PX: f32 = {:?};\n{}", include_str!("common.wgsl"), include_str!("round.wgsl"), columns::MIN_FT as f32, columns::MIN_PX as f32, include_str!("columns.wgsl"));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("columns"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let uniform = || wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let how = wgpu::BindGroupLayoutEntry { binding: 2, ..uniform() };
@@ -170,6 +176,7 @@ impl Holes {
             tables: BTreeMap::new(),
             metal: None,
             scale: None,
+            read: None,
         }
     }
 
@@ -181,8 +188,8 @@ impl Holes {
     /// The chunk has arrived; `lab` says which of the laboratory's tables a layer is in. Answers how many holes it has.
     pub fn put(&mut self, device: &wgpu::Device, bytes: &[u8], lab: impl Fn(&str) -> Option<String>) -> Result<usize, String> {
         let cols = Columns::from_json(std::str::from_utf8(bytes).map_err(|e| format!("columns: {e}"))?)?;
-        // room for every band and both collars of every hole: what was logged always fits
-        let room = cols.holes.iter().map(|h| h.bands.len() + 2).sum::<usize>().max(1);
+        // room for every band and both collars of every hole, and the ring at the depth being read: what was logged always fits
+        let room = cols.holes.iter().map(|h| h.bands.len() + 2).sum::<usize>() + 1;
         let n = cols.holes.len();
         let away = taken(&cols, &self.named);
         let lab = cols.layers.iter().map(|l| lab(l)).collect();
@@ -265,6 +272,16 @@ impl Holes {
         }
     }
 
+    /// A hole's log is being read at a depth (`x, y`, feet down), or it is no longer. True when that is a change.
+    pub fn set_read(&mut self, at: Option<[f64; 3]>) -> bool {
+        let new = at != self.read;
+        self.read = at;
+        if let Some(t) = self.table.as_mut() {
+            t.stale |= new;
+        }
+        new
+    }
+
     /// Decide what is drawn: the holes of the layers `drawn` says are on.
     /// The buffer is written only when that is not what it holds. Answers
     /// `(holes, prisms)` to be drawn.
@@ -279,8 +296,8 @@ impl Holes {
             t.stale = false;
             let shown = |i: usize, h: &Hole| t.on[h.layer as usize] && !t.away[i];
             let mut hot = 0..0;
-            let all = match &self.scale {
-                None => columns::instances(&t.cols, origin, shown),
+            let mut all = match &self.scale {
+                None => made_of(columns::instances(&t.cols, origin, shown)),
                 Some(scale) => {
                     let (mut out, mut over) = (Vec::new(), Vec::new());
                     for (i, h) in t.cols.holes.iter().enumerate() {
@@ -297,6 +314,13 @@ impl Holes {
                     out
                 }
             };
+            if let Some((h, d)) = self.read.and_then(|r| Some((t.cols.holes.iter().enumerate().find(|(i, h)| shown(*i, h) && (h.x - r[0]).hypot(h.y - r[1]) <= SAME_FT)?.1, r[2]))) {
+                // (with no metal to glow, it is the ring that does)
+                if hot.is_empty() {
+                    hot = all.len() as u32..all.len() as u32 + 1;
+                }
+                all.push(([(h.x - origin[0]) as f32, (h.y - origin[1]) as f32, (h.z - d.clamp(0.0, h.depth)) as f32, 0.0], READ.0, READ.1));
+            }
             let inst: Vec<Inst> = all.into_iter().map(|(at, wide, rgb)| Inst { at, wide, rgb }).collect();
             t.prisms = inst.len() as u32;
             t.hot = hot;
@@ -390,6 +414,18 @@ impl Holes {
     }
 }
 
+/// Say to the shader what each logged stretch is made of, in the fourth number of its colour (250 and its class, waste
+/// first; 254 and over, nothing): it is drawn with the grain of it (`columns.wgsl`, `made`).
+fn made_of(mut all: Vec<columns::Inst>) -> Vec<columns::Inst> {
+    for (_, wide, c) in all.iter_mut().filter(|i| i.1[1] == 0.0) {
+        debug_assert!(wide[2] == 0.0);
+        if let Some(k) = columns::CLASSES[..3].iter().position(|k| k.2 == c[..3]) {
+            c[3] = 251 + k as u8;
+        }
+    }
+    all
+}
+
 /// Which holes stand where a section says its own do.
 fn taken(cols: &Columns, named: &[[f64; 2]]) -> Vec<bool> {
     cols.holes.iter().map(|h| named.iter().any(|p| (p[0] - h.x).hypot(p[1] - h.y) <= SAME_FT)).collect()
@@ -405,4 +441,23 @@ fn ghost_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &
         layout,
         entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(reach) }, wgpu::BindGroupEntry { binding: 2, resource: under.as_entire_binding() }],
     })
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// Mark the depth a hole's log is being read at on its column: the hole that stands at `x, y`, `down` feet under
+    /// its ground. Nothing where it has no column.
+    pub fn mark_down(&mut self, x: f64, y: f64, down: f64) {
+        self.holes.set_read((x.is_finite() && y.is_finite() && down.is_finite()).then_some([x, y, down]));
+    }
+
+    /// The log is no longer read there. True when it was.
+    pub fn unmark_down(&mut self) -> bool {
+        self.holes.set_read(None)
+    }
+
+    /// The depth marked on a hole's column, for a test: `[x, y, down]`, or nothing.
+    pub fn marked_down(&self) -> Vec<f64> {
+        self.holes.read.map_or(Vec::new(), |r| r.to_vec())
+    }
 }

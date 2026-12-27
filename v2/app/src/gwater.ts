@@ -23,6 +23,8 @@ import { READ, type Reading as Read } from "./hud.ts";
 import { tried, tryAgain, whyOf } from "./load.ts";
 import * as W from "./wells.ts";
 import * as P from "./piper.ts";
+import "./tokens.css";
+import "./wells.css";
 
 export const TABLE = "invest/water_table";
 export const WELLS = "invest/monitoring_wells";
@@ -533,14 +535,24 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
         const h = W.hydroGeom(w, W.aboutOf(near), span);
         const n = w.levels.filter(l => l[2] !== null).length;
         if (!h) { fig.replaceChildren(el("p", "said", "No water level on record.")); return; }
-        follow(fig, w.levels.map(l => ({ x: h.x(l[0]), y: l[2] !== null ? h.y(l[2]) : W.HYDRO.h - W.HYDRO.b - 4, text: W.readingText(w, l, g.sources) })), W.HYDRO.w, W.HYDRO.h, n ? `${n} levels, ft NAVD88 · at the pipe, ft below ground` : "never read with water in it");
+        follow(fig, w.levels.map(l => ({ x: h.x(l[0]), y: l[2] !== null ? h.y(l[2]) : h.foot - 4, text: W.readingText(w, l, g.sources) })), W.HYDRO.w, W.HYDRO.h, n ? `${n} levels · ft NAVD88 · down the pipe, ft below ground` : "never read with water in it");
+        // (over a chart whose axis is drawn in there is room for what is said of it, beside the head of the pipe)
+        fig.classList.toggle("inset", h.top - W.HYDRO.t >= 40);
         const line = fig.querySelector<SVGLineElement>(".also");
         also = day => { line?.setAttribute("visibility", day === null ? "hidden" : "visible"); if (day !== null) for (const k of ["x1", "x2"]) line?.setAttribute(k, h.x(day).toFixed(1)); };
       };
       drawH();
       date = drawH;
       const dl = el("dl", "lv");
-      for (const [k, v, tip] of W.levelRows(w)) { const dd = el("dd", "", v); if (tip) { dd.title = tip; dd.append(el("small", "", tip)); } dl.append(el("dt", "", k), dd); }
+      for (const [k, v, tip] of W.levelRows(w)) {
+        // the number leads; what it is of, and when, is under it
+        const m = /^([\d.,]+(?: – [\d.,]+)?(?: ft)?)(?: · | )?(.*)$/.exec(v), div = el("div"), dd = el("dd");
+        dd.append(el("b", "", m?.[1] ?? v));
+        if (m?.[2]) dd.append(el("small", "", ` ${m[2]}`));
+        if (tip) { dd.title = tip; dd.append(el("small", "", ` ${tip}`)); }
+        div.append(el("dt", "", k), dd);
+        dl.append(div);
+      }
       box.append(fig, dl);
       for (const n of w.notes ?? []) box.append(el("p", "note", n));
       // four rounds or more in the last few years, and others before them: they can be looked at on their own
@@ -665,7 +677,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     const figs = el("div", "pair"), said = el("p", "said");
     const paintIons = () => {
       const i = good[on]!;
-      figs.innerHTML = `<figure>${P.piper(good.map((q, k) => ({ ions: q, ink: fam.ink, key: String(k), on: k === on })), 160, { small: true }).svg}</figure><figure>${P.stiff(i, 160, 128, fam.ink, P.stiffTop(...good))}<figcaption>meq/L</figcaption></figure>`;
+      figs.innerHTML = `<figure>${P.piper(good.map((q, k) => ({ ions: q, ink: fam.ink, key: String(k), on: k === on })), 176, { small: true }).svg}</figure><figure>${P.stiff(i, 176, 140, fam.ink, P.stiffTop(...good))}<figcaption>meq/L</figcaption></figure>`;
       const o = P.otherShare(i);
       said.textContent = `${W.dayText(i.day)} · ${P.kind(i)}${i.ph === undefined ? "" : ` · pH ${i.ph.toFixed(1)}`}${i.tds === undefined ? "" : ` · ${W.conc(i.tds)} mg/L dissolved`} · balance ${i.balance > 0 ? "+" : i.balance < 0 ? "−" : ""}${Math.abs(i.balance).toFixed(1)} %${o > P.OTHER ? ` · ${Math.round(o * 100)} % of the cations are Fe, Al, Mn, NH₄ and acid, which a Piper has no corner for` : ""}`;
     };

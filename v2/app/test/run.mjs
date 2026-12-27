@@ -234,26 +234,58 @@ for (const mode of modes) {
     // ---- a boring's card leads with what was logged down the hole
     await ask("SB-9");
     await page.keyboard.press("Enter");
-    await page.waitForFunction(() => !!document.querySelector("#card dd.log svg"), null, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#card .blog svg.card"), null, { timeout: 60000 }).catch(() => {});
+    // (every text of a drawing as the page sets it, less the air over and under its letters: the pairs that meet)
+    await S(() => { globalThis.__clash = svg => { const bs = [...svg.querySelectorAll("text")].map(t => { const r = t.getBoundingClientRect(), tall = Math.abs(r.width) > 0 && t.hasAttribute("transform"), k = tall ? 0 : r.height * 0.2; return { s: t.textContent, l: r.left + (tall ? r.width * 0.2 : 0), r: r.right - (tall ? r.width * 0.2 : 0), t: r.top + k, b: r.bottom - k }; }).filter(q => q.r > q.l), hits = []; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) { const [a, b] = [bs[i], bs[j]]; if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5) hits.push(`"${a.s}" / "${b.s}"`); } return { n: bs.length, hits }; }; });
     const bl = await S(() => {
       const card = document.getElementById("card");
       const pairs = [...card.querySelectorAll("dl dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent ?? "", dt.hidden]);
-      const svg = card.querySelector("dd.log svg");
+      const svg = card.querySelector(".blog .log svg.card");
       const fold = card.querySelector("dt.fold button");
       const hiddenBefore = pairs.filter(p => p[2]).length;
       fold?.click();
-      return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector("dl").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
+      return { head: card.querySelector("header")?.textContent ?? "", native: pairs.find(p => p[0] === "Native contact")?.[1] ?? "", water: pairs.find(p => p[0] === "Groundwater")?.[1] ?? "", marks: svg ? svg.querySelectorAll("*").length : 0, wide: svg ? svg.getBoundingClientRect().width : 0, room: card.querySelector(".blog .log").clientWidth, csv: [...card.querySelectorAll(".acts button")].some(b => b.textContent === "Log as CSV"), fold: fold?.textContent ?? "", hiddenBefore, hiddenAfter: [...card.querySelectorAll("dl dt")].filter(dt => dt.hidden).length };
     });
-    check(mode, "a boring's card leads with its log: the contact as logged, the strip, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    check(mode, "a boring's card leads with its log: the contact as logged, the log drawn, the tables as CSV; the dataset's row folds under it", /SB-9/.test(bl.head) && /^7\.5 ft · logger/.test(bl.native) && /^32\.0 ft bgs/.test(bl.water) && bl.marks > 100 && bl.wide > 250 && bl.wide <= bl.room && bl.csv && bl.hiddenBefore > 5 && bl.hiddenAfter === 0, `${bl.head} · native ${bl.native} · ${bl.marks} marks, ${Math.round(bl.wide)} px in ${bl.room} · ${bl.fold}`);
+    // ---- the log on the card is read by pointing at it: everything logged at that depth is said under it, and the same
+    // depth is ringed on the hole's column in the ground; the arrow keys read it too, and no text of it is on another
+    const reads = await S(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms)), log = document.querySelector("#card .blog .log"), svg = log.querySelector("svg.card"), read = document.querySelector("#card .blog .reader");
+      const still = read.textContent, drives = [...svg.querySelectorAll("g.spt")], g = drives.find(e => e.dataset.ref === "SS-3").querySelector("rect").getBoundingClientRect();
+      log.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: g.left + 2, clientY: g.top + g.height / 2 }));
+      await wait(60);
+      const pointed = { said: read.textContent, line: log.querySelector(".logcur text.a")?.textContent ?? "", ring: Array.from(SBV2.engine.marked_down()) };
+      const key = k => log.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+      key("Home"); key("ArrowDown"); key("ArrowDown");
+      await wait(60);
+      const keyed = { line: log.querySelector(".logcur text.a")?.textContent ?? "", ring: Array.from(SBV2.engine.marked_down()) };
+      log.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+      await wait(60);
+      return { still, pointed, keyed, left: Array.from(SBV2.engine.marked_down()).length, back: read.textContent === still, clash: globalThis.__clash(svg) };
+    });
+    check(mode, "the card's log is read by pointing at it: the drive, the soil and the pH at that depth are said, and the depth is ringed on the hole's column; the arrow keys read it as well; left, who logged it is said again", /SS-3/.test(reads.pointed.said) && /N\s*18/.test(reads.pointed.said) && /pH/.test(reads.pointed.said) && reads.pointed.ring.length === 3 && Math.abs(reads.pointed.ring[2] - Number(reads.pointed.line)) < 0.01 && Math.abs(reads.pointed.ring[2] - 8.25) < 0.15 && reads.keyed.line === "1.0" && Math.abs(reads.keyed.ring[2] - 1) < 1e-3 && reads.left === 0 && reads.back && /logged|Logged/.test(reads.still), JSON.stringify({ ...reads, still: reads.still.slice(0, 60) }));
+    check(mode, "no two texts of the card's log are on each other, as the page's own faces draw them", reads.clash.n > 30 && reads.clash.hits.length === 0, `${reads.clash.n} texts, ${reads.clash.hits.slice(0, 4).join("; ")}`);
     // ---- the log as a sheet at a scale: every stratum in words, the headings held still above it; at another
     // scale and by elevation; and beside its neighbours on one elevation datum, their horizons joined
     const lsheet = await S(async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms)), L = SBV2.logsheet, el = document.getElementById("logsheet");
       [...document.querySelectorAll("#card .acts button")].find(b => b.textContent === "Log sheet")?.click();
-      for (let k = 0; k < 200 && !(L.said().open && el.querySelector(".body svg")); k++) await wait(50);
-      const body = el.querySelector(".body"), svg = () => body.querySelector("svg"), box = () => svg().getBoundingClientRect();
-      const heads = () => [...el.querySelectorAll(".heads text")].map(t => t.textContent);
+      for (let k = 0; k < 200 && !(L.said().open && el.querySelector(".body svg.sheet")); k++) await wait(50);
+      const body = el.querySelector(".body"), svg = () => body.querySelector("svg.log"), box = () => svg().getBoundingClientRect();
+      const heads = () => [...el.querySelectorAll("div.heads text.hd")].map(t => t.textContent);
       const at5 = { said: L.said(), w: box().width, h: box().height, room: body.clientWidth, heads: heads(), words: svg().querySelectorAll("text").length, lead: el.querySelector(".lead").textContent, under: getComputedStyle(document.getElementById("card")).display === "none", marked: Array.from(SBV2.engine.marked()) };
+      // the headings stand over their own columns
+      const over = (() => { const h = el.querySelector("div.heads svg").getBoundingClientRect(), b = box(); return Math.abs(h.left - b.left) + Math.abs(h.width - b.width); })();
+      const clash = globalThis.__clash(svg());
+      // the wheel with Ctrl held is a zoom about the pointer: the depth under it stays under it
+      const paper = el.querySelector(".paper"), at = () => { const b = box(); return b; }, py = body.getBoundingClientRect().top + 220, px = box().left + 200;
+      const point = () => { paper.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: px, clientY: py })); return L.said().cursor; };
+      const was = point();
+      for (let k = 0; k < 4; k++) { body.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true, clientX: px, clientY: py })); await wait(40); }
+      await wait(500);
+      paper.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+      const zoomed = { was, ft: L.said().ft_per_in, now: point(), read: el.querySelector(".reader").textContent };
+      paper.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
       const sc = el.querySelector("select.sc"); sc.value = "10"; sc.dispatchEvent(new Event("change"));
       await wait(150);
       const at10 = { h: box().height, what: el.querySelector(".what").textContent };
@@ -265,16 +297,18 @@ for (const mode of modes) {
       const byElev = heads();
       el.querySelector('.tabs button[data-v="compare"]').click();
       for (let k = 0; k < 200 && !body.querySelector("svg.blcmp"); k++) await wait(50);
-      const cmp = { said: L.said(), names: [...body.querySelectorAll("text.who")].map(t => t.textContent), links: body.querySelectorAll('line[class^="lk-"]').length, chips: el.querySelectorAll(".pick .chip").length, fits: box().height <= body.clientHeight + 2 };
+      const cmp = { said: L.said(), names: [...body.querySelectorAll("text.who")].map(t => t.textContent), links: body.querySelectorAll("path.lk").length, chips: el.querySelectorAll(".pick .chip").length, fits: box().height <= body.clientHeight + 2 };
       // a neighbour's name opens its own log
       body.querySelectorAll("text.who")[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await wait(200);
       const other = L.said();
       el.querySelector(".close").click();
       await wait(50);
-      return { at5, at10, print, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
+      return { at5, over, clash, zoomed, at10, print, byElev, cmp, other, closed: !L.said().open && getComputedStyle(document.getElementById("card")).display !== "none" };
     });
-    check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(560, lsheet.at5.room - 18)) < 2 && lsheet.at5.heads.includes("DESCRIPTION") && lsheet.at5.heads[0] === "FT BGS" && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "ELEV ft" && lsheet.byElev.at(-1) === "FT BGS", JSON.stringify({ at5: lsheet.at5, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "a boring's log opens as a sheet at a scale: one inch to five feet, every column headed, the card waiting under it; at ten feet it is half as long, and it reads by elevation", lsheet.at5.said.open && lsheet.at5.said.hole === "SB-9" && lsheet.at5.said.ft_per_in === 5 && Math.abs(lsheet.at5.w - Math.max(330, lsheet.at5.room - 24)) < 2 && lsheet.at5.heads.includes("Description") && lsheet.at5.heads[0] === "Depth, ft" && lsheet.over < 1 && lsheet.at5.words > 60 && /native contact 7\.5 ft/.test(lsheet.at5.lead) && lsheet.at5.under && lsheet.at5.marked[1] === 1 && /1 in = 10 ft/.test(lsheet.at10.what) && lsheet.at10.h < lsheet.at5.h * 0.62 && lsheet.byElev[0] === "Elev, ft" && lsheet.byElev.includes("Depth, ft"), JSON.stringify({ at5: lsheet.at5, over: lsheet.over, at10: lsheet.at10, byElev: lsheet.byElev }));
+    check(mode, "no two texts of the sheet are on each other, as the page's own faces draw them", lsheet.clash.n > 60 && lsheet.clash.hits.length === 0, `${lsheet.clash.n} texts, ${lsheet.clash.hits.slice(0, 4).join("; ")}`);
+    check(mode, "the sheet zooms about the pointer: the depth under it stays there while the scale changes, and what is logged at it is said", lsheet.zoomed.ft < 4.5 && lsheet.zoomed.was > 0 && Math.abs(lsheet.zoomed.now - lsheet.zoomed.was) <= 0.15 && lsheet.zoomed.read.length > 20, JSON.stringify(lsheet.zoomed));
     check(mode, "the log prints as the current app's sheet: Letter pages of 43 ft at one inch to five feet, each drawing 7.5 in wide, the lidar's ground beside the surveyed", lsheet.print.button && lsheet.print.pages >= 1 && lsheet.print.last && lsheet.print.wide === lsheet.print.pages && lsheet.print.letter && lsheet.print.lidar, JSON.stringify(lsheet.print));
     check(mode, "Compare stands a hole beside its three nearest on one elevation datum, their horizons joined; a neighbour's name opens its log; closing brings the card back", lsheet.cmp.said.view === "compare" && lsheet.cmp.names.length === 4 && lsheet.cmp.names[0] === "SB-9" && lsheet.cmp.said.compared.join() === lsheet.cmp.names.join() && lsheet.cmp.links > 0 && lsheet.cmp.chips === 4 && lsheet.cmp.fits && lsheet.other.view === "log" && lsheet.other.hole === lsheet.cmp.names[1] && lsheet.closed, JSON.stringify({ cmp: lsheet.cmp, other: lsheet.other, closed: lsheet.closed }));
     await S(() => { document.getElementById("card").hidden = true; SBV2.engine.set_layer(JSON.parse(SBV2.engine.layers()).layers.find(l => l.id.startsWith("invest/soil_borings_2025")).id, false, 1); SBV2.kick(); });
@@ -385,7 +419,7 @@ for (const mode of modes) {
       const r = t.getBoundingClientRect();
       out.box = [r.left, r.top, r.right, r.bottom]; out.view = [innerWidth, innerHeight];
       t.querySelector("tbody tr").click();
-      for (let k = 0; k < 600 && !document.querySelector("#card dd.log svg"); k++) await wait(50);
+      for (let k = 0; k < 600 && !document.querySelector("#card .blog svg.card"); k++) await wait(50);
       await SBV2.settled();
       out.card = document.querySelector("#card header")?.textContent ?? "";
       out.at = [...t.querySelectorAll("tr.at")].map(r => r.children[0].textContent);
@@ -2583,7 +2617,7 @@ for (const mode of modes) {
         return { off, plan, rowCount: row().columns, tilted, none, ghost, bare, rest, cost: [withThem, without], tris: faces, at: [s[0], s[1]], cam: Array.from(E.camera()) };
       });
       const box = await S(() => { const r = SBV2.canvas.getBoundingClientRect(); return [r.left, r.top]; });
-      const card = () => S(() => { const c = document.getElementById("card"); return { open: !c.hidden, name: c.querySelector("header b")?.textContent ?? "", at: c.querySelector("dd.downhole")?.previousElementSibling?.textContent ?? "", what: c.querySelector("dd.downhole")?.textContent ?? "", log: !!c.querySelector("dd.log"), marked: Array.from(SBV2.engine.marked()) }; });
+      const card = () => S(() => { const c = document.getElementById("card"); return { open: !c.hidden, name: c.querySelector("header b")?.textContent ?? "", at: c.querySelector("dd.downhole")?.previousElementSibling?.textContent ?? "", what: c.querySelector("dd.downhole")?.textContent ?? "", log: !!c.querySelector(".blog .log svg"), marked: Array.from(SBV2.engine.marked()) }; });
       // a pointer on the ghost names the hole, and a click opens the hole's own card: its log, and "at 40 ft"
       await page.mouse.move(box[0] + first.at[0], box[1] + first.at[1]);
       await S(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));   // (what is pointed at is named with the next frame drawn, which on a slow machine is seconds off)

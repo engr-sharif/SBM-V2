@@ -430,15 +430,15 @@ body.short:has(#foot > :not([hidden])) #legend { display: none; }
 #sheet.wide { width: calc(100% - var(--L) - 80px); }
 :is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet)[hidden] { display: none; }
 /* what stands in their headers, and a card's own controls: the panel's, the same size and the same face */
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 7px 12px 7px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header > b { font: 660 15px/1.2 var(--display); font-stretch: 105%; white-space: nowrap; }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font: 400 12px/1.3 var(--sans); font-variant-numeric: tabular-nums; }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header :is(button, select, input):not(.seg button, .tabs button, .close), #card :is(.vol, .pad) :is(button, select, input) { min-height: 28px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--ink); color: var(--text); font: 480 12px/1.2 var(--sans); }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header input:not([type="checkbox"]), #card :is(.vol, .pad) input { background: var(--void); font-family: var(--mono); padding: 0 8px; }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header button:not(.seg button, .tabs button, .close):hover:not(:disabled), #card :is(.vol, .pad) button:hover:not(:disabled) { background: var(--ink-3); border-color: rgb(95 224 211 / 0.45); }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header button:not(.close)[aria-pressed="true"] { background: rgb(95 224 211 / 0.14); border-color: rgb(95 224 211 / 0.5); color: var(--lidar); }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header .close { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: 18px; line-height: 1; cursor: pointer; }
-:is(#section, #xsec, #table, #storm, #piper, #logsheet, #sheet) > header .close:hover { background: var(--ink-3); color: var(--text); }
+:is(#xsec, #table, #storm, #sheet) > header { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 7px 12px 7px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+:is(#xsec, #table, #storm, #sheet) > header > b { font: 660 15px/1.2 var(--display); font-stretch: 105%; white-space: nowrap; }
+:is(#xsec, #table, #storm, #sheet) > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font: 400 12px/1.3 var(--sans); font-variant-numeric: tabular-nums; }
+:is(#xsec, #table, #storm, #sheet) > header :is(button, select, input):not(.seg button, .tabs button, .close), #card :is(.vol, .pad) :is(button, select, input) { min-height: 28px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--ink); color: var(--text); font: 480 12px/1.2 var(--sans); }
+:is(#xsec, #table, #storm, #sheet) > header input:not([type="checkbox"]), #card :is(.vol, .pad) input { background: var(--void); font-family: var(--mono); padding: 0 8px; }
+:is(#xsec, #table, #storm, #sheet) > header button:not(.seg button, .tabs button, .close):hover:not(:disabled), #card :is(.vol, .pad) button:hover:not(:disabled) { background: var(--ink-3); border-color: rgb(95 224 211 / 0.45); }
+:is(#xsec, #table, #storm, #sheet) > header button:not(.close)[aria-pressed="true"] { background: rgb(95 224 211 / 0.14); border-color: rgb(95 224 211 / 0.5); color: var(--lidar); }
+:is(#xsec, #table, #storm, #sheet) > header .close { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: 18px; line-height: 1; cursor: pointer; }
+:is(#xsec, #table, #storm, #sheet) > header .close:hover { background: var(--ink-3); color: var(--text); }
 
 /* ---- find or do anything */
 #palette { position: fixed; inset: 0; z-index: 7000; display: flex; justify-content: center; align-items: flex-start; padding: calc(var(--bar) + 26px) 14px 14px; background: rgb(5 8 10 / 0.6); animation: fade 0.14s; }
