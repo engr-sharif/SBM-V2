@@ -11,6 +11,8 @@ import type { Transport } from "./pack.ts";
 import { LoadError, once, type Kind, type Trouble } from "./load.ts";
 
 const MAX_IN_FLIGHT = 8;
+/** Asking for a file takes the page most of a millisecond: so many are begun in one frame, and the rest in the next. */
+const PER_FRAME = 3;
 /** How long something that failed waits before it is asked for again: longer each time, and never for ever. */
 const WAITS_MS = [1500, 4000, 10_000, 20_000, 40_000];
 /** A failure is put right by itself, or it is said: how many times in a row it has to happen to be said. */
@@ -102,8 +104,11 @@ export class Stream {
     else this.ready.push({ key, bitmap: await decode(bytes) });
   }
 
+  /** More was asked for by the last frame than one frame begins: the next one, drawn or not, goes on with it. */
+  owes = false;
   /** After a drawn frame: start fetching what it asked for. */
   request(): void {
+    this.owes = false;
     if (this.fetching >= MAX_IN_FLIGHT) return;
     const now = performance.now();
     const wanted = this.engine.wanted();
@@ -115,13 +120,17 @@ export class Stream {
       if (gone) this.onTrouble();
     }
     if (this.hold > now) { this.wake(); return; }
+    let begun = 0;
     for (const w of wanted) {
       if (this.fetching >= MAX_IN_FLIGHT) break;
+      // (something more is due at the next frame, which this asks for: a view at rest may have none of its own)
+      if (begun >= PER_FRAME) { this.owes = true; this.kick(); break; }
       const cut = w.indexOf(" ");
       const key = w.slice(0, cut);
       if (this.flying.has(key) || (this.failed.get(key)?.until ?? 0) > now) continue;
       this.flying.add(key);
       this.fetching++;
+      begun++;
       void this.fetch(key, w.slice(cut + 1));
     }
     this.wake();

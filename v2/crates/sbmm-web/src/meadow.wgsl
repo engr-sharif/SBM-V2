@@ -140,6 +140,12 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     // (a ring's tufts are as broad as its cells are apart)
     let spread = R.a.x * 0.42;
     let up = v.z;
+    // How many of the view's pixels it stands: a blade under a pixel or two is not grass but a speck, there in one frame
+    // and gone in the next. It sinks into the ground before it is that small, and loses its lights and darks on the way.
+    let px = R.a.w * d;
+    let stands_px = tall / px;
+    full *= smoothstep(1.6, 4.5, stands_px * (1.0 + 0.16 * R.a.x));
+    if (full <= 0.01) { return nothing(); }
     let h = tall * (0.50 + 0.80 * blade.y * blade.y + 0.15 * blade.y) * full * (1.0 + 0.16 * R.a.x);
     let from_eye = normalize(root - G.eye.xy);
     // a blade is turned any way, but never quite edge on
@@ -157,7 +163,7 @@ fn vs(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let n = normalize(vec3<f32>(-g.xy * G.hq.w, 1.0));
     // the colour: the photograph's, about its own mean from foot to tip; some of it dry
     let dry = blade.w * blade.w * (1.0 - 0.6 * max(green, 0.0));
-    let deep = mix(0.60, 0.86, smoothstep(20.0, 160.0, d));
+    let deep = mix(0.93, mix(0.60, 0.86, smoothstep(20.0, 160.0, d)), smoothstep(2.5, 12.0, stands_px));
     var col = photo.rgb * mix(deep, 1.96 - deep, up) * (0.86 + 0.28 * blade.z);
     col *= mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.05, 0.80), dry);
     col *= mix(vec3<f32>(1.0), vec3<f32>(0.92, 1.07, 0.86), max(green, 0.0) * 0.7);
@@ -192,7 +198,9 @@ fn vs_stone(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let s = dice(own, 211u);
     // many small ones and a few the size of a fist or a foot: nothing anyone would log as a boulder
     let size = (0.05 + 0.34 * pow(s.x, 5.0)) * smoothstep(R.a.z, R.a.z * 0.7, d) * G.solid.w;
-    if (size < R.a.w * d * 0.35) { return nothing(); }
+    // (a stone that is not two pixels across is a speck that comes and goes: it lies in the ground's own grain instead)
+    let across = size / max(R.a.w * d, 1e-6);
+    if (across < 0.8) { return nothing(); }
     let turn = s.y * 6.2831853;
     let rot = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
     // each corner in or out by a share of its own, so that no two are the same stone
@@ -206,7 +214,7 @@ fn vs_stone(@location(0) v: vec3<f32>, @location(1) cell: vec2<i32>) -> MOut {
     let m = v / shape;
     o.n = normalize(vec3<f32>(rot * m.xy, m.z));
     let lum = dot(photo.rgb, vec3<f32>(0.30, 0.59, 0.11));
-    o.col = mix(photo.rgb, vec3<f32>(lum), 0.35) * (0.80 + 0.75 * s.w) * mix(0.55, 1.0, smoothstep(-0.4, 0.5, v.z));
+    o.col = mix(photo.rgb, mix(photo.rgb, vec3<f32>(lum), 0.35) * (0.80 + 0.75 * s.w) * mix(0.55, 1.0, smoothstep(-0.4, 0.5, v.z)), smoothstep(0.8, 2.6, across));
     o.root = vec3<f32>(root, 0.0);
     // a stone stands in the light, it was not photographed: it is lit by all of it
     o.then = 1.0;

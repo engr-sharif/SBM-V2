@@ -11,7 +11,7 @@ struct Source {
     pool: vec4<f32>, // where the map of them lies: xy = its corner node, relative to the view's origin; z = 1 / its cell
     cov: vec4<f32>,  // xy = the coverage map's south-west node, relative to the view's origin; zw = 1 / its size in feet
     land: vec4<f32>, // where the land cover lies: xy = its north-west corner, relative to the view's origin; zw = 1 / the feet a cell is across and down (0 = it has not come, or this is not its ground)
-    roads: vec4<f32>, // where the map of the roads lies: xy = its first node (south-west), relative to the view's origin; z = 1 / its cell (0 = the same)
+    roads: vec4<f32>, // where the map of the roads lies: xy = its first node (south-west), relative to the view's origin; z = 1 / its cell (0 = the same); w = how much of what the ground is made of is shown (fabric.wgsl; 0 = it has not come)
 }
 
 @group(0) @binding(1) var H: texture_2d_array<u32>;

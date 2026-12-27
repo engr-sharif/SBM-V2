@@ -161,17 +161,8 @@ impl Past {
         }
         let want = al.want(&years, sel, px_per_rad, aniso);
         let side = al.pager.table_side();
-        if let Some((_, table)) = self.store.as_ref().filter(|_| al.pager.dirty) {
-            al.pager.dirty = false;
-            for (k, level) in al.pager.table().iter().enumerate() {
-                let px = side >> k;
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture: table, mip_level: k as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(level),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px * 4), rows_per_image: Some(px) },
-                    wgpu::Extent3d { width: px, height: px, depth_or_array_layers: 1 },
-                );
-            }
+        if let Some((_, table)) = self.store.as_ref() {
+            crate::send_table(queue, table, &mut al.pager);
         }
         let s = &self.shown;
         let at = |k: Option<usize>| k.map_or([0.0; 4], |k| { let c = al.corner(k); [c[0], c[1], 1.0, 0.0] });

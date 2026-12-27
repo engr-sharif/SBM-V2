@@ -702,6 +702,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (down) down.far = Math.max(down.far, Math.hypot(at[0] - down.x, at[1] - down.y));
     // with a tool in hand the pointer is the tool's: the sketch follows it, and nothing is named under it
     if (tools.active()) { if (!down) tools.move(at[0], at[1]); tip.hidden = true; canvas.classList.remove("over"); return; }
+    // (nor while the view is being turned: what goes by under the pointer then is not being pointed at, and finding it costs a part of the frame)
+    if (e.buttons && !down) { tip.hidden = true; return; }
     if (!asked) { asked = true; requestAnimationFrame(hover); }
   });
   canvas.addEventListener("dblclick", e => { if (tools.active()) { tools.finish(); e.preventDefault(); } });

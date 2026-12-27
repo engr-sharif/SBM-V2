@@ -15,7 +15,7 @@ use std::collections::HashMap;
 pub const PARTS: [&str; 7] = ["FINE", "SKIES", "YEARS", "RAINS", "CASTS", "CUTS", "READS"];
 pub const ALL: u8 = (1 << PARTS.len()) - 1;
 
-const SOURCE: &str = concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("source.wgsl"), include_str!("past.wgsl"), include_str!("roads.wgsl"), include_str!("terrain.wgsl"));
+const SOURCE: &str = concat!(include_str!("common.wgsl"), include_str!("light.wgsl"), include_str!("clouds.wgsl"), include_str!("source.wgsl"), include_str!("past.wgsl"), include_str!("fabric.wgsl"), include_str!("roads.wgsl"), include_str!("terrain.wgsl"));
 
 pub struct Ground {
     layout: wgpu::PipelineLayout,

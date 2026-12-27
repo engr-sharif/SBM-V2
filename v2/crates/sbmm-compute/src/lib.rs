@@ -1493,5 +1493,10 @@ mod web {
         pub fn end(&mut self, h: u32) {
             self.0.end(h);
         }
+        /// A picture of what ground of a kind is made of, for the view to wear close to (`sbmm_core::fabric`): made here
+        /// because it takes a tenth of a second and a frame cannot.
+        pub fn fabric(&self, which: u32) -> Vec<u8> {
+            sbmm_core::fabric::bytes(which as usize)
+        }
     }
 }
