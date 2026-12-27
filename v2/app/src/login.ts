@@ -10,7 +10,7 @@ import "./tokens.css";
 import "./login.css";
 import Drawer from "./login.worker.ts?worker&inline";
 import type { FromScene, ToScene } from "./login.worker.ts";
-import { DIVE } from "./login.scene.ts";
+import { DIVE, HANDOVER } from "./login.scene.ts";
 import { drawStill } from "./login.still.ts";
 import { BODY } from "./login.relief.ts";
 
@@ -20,8 +20,8 @@ export type Login = {
   /** How the app's own start is going, in the gate's words. "Ready" when there is something to go to. */
   status(text: string): void;
   wrong(): void;
-  /** Let in: go, as soon as there is something to go to, and say when it is over. */
-  leave(done: () => void): void;
+  /** Let in: go, as soon as there is something to go to. Says when the app begins to show (it moves from then on), and when it is over. */
+  leave(shows: () => void, done: () => void): void;
 };
 
 /** As fine as it is worth drawing: points of light gain nothing past this, and a large screen would pay for it in every frame. */
@@ -31,7 +31,7 @@ export function login(cover: HTMLElement): Login {
   const input = cover.querySelector("input")!, field = cover.querySelector<HTMLElement>(".field")!;
   const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let canvas: HTMLCanvasElement | null = null, meanwhile: HTMLCanvasElement | null = null, worker: Worker | null = null, watch: ResizeObserver | null = null;
-  let drawn = false, ready = false, going = false, waiting: (() => void) | null = null, over: (() => void) | null = null, length = 0;
+  let drawn = false, ready = false, going = false, waiting: (() => void) | null = null, shows: (() => void) | null = null, over: (() => void) | null = null, length = 0;
   let heard: (() => void) | null = null;
   const say = (m: ToScene, give: Transferable[] = []) => worker?.postMessage(m, give);
   const box = () => { const { width, height } = cover.getBoundingClientRect(), w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height)); return { w, h, dpr: fineness(w, h) }; };
@@ -89,6 +89,7 @@ export function login(cover: HTMLElement): Login {
     else if (cover.classList.contains("flat")) flat();
   };
 
+  const show = () => { const f = shows; shows = null; f?.(); };
   const clear = () => {
     watch?.disconnect();
     watch = null;
@@ -97,9 +98,9 @@ export function login(cover: HTMLElement): Login {
     meanwhile?.remove();
     canvas = meanwhile = null;
     going = false;
-    over = waiting = null;
+    over = waiting = shows = null;
   };
-  const finish = () => { const f = over; if (!f) return; clear(); f(); };
+  const finish = () => { const f = over; if (!f) return; show(); clear(); f(); };
 
   const go = (done: () => void) => {
     going = true;
@@ -109,11 +110,12 @@ export function login(cover: HTMLElement): Login {
     cover.classList.add("leaving", ...(flight ? ["down"] : []));
     if (flight) say({ t: "leave" });
     const mine = over;
+    if (flight) setTimeout(() => { if (over === mine) show(); }, HANDOVER * DIVE * 1000); else show();
     setTimeout(() => { if (over === mine) finish(); }, flight ? DIVE * 1000 : calm() ? 200 : 420);
   };
 
   // in a hurry: any key or press while it is on its way is the end of it
-  const skip = (e: Event) => { if (going && !(e instanceof KeyboardEvent && e.repeat)) { cover.classList.add("cut"); const mine = over; setTimeout(() => { if (over === mine) finish(); }, 130); } };
+  const skip = (e: Event) => { if (going && !(e instanceof KeyboardEvent && e.repeat)) { cover.classList.add("cut"); show(); const mine = over; setTimeout(() => { if (over === mine) finish(); }, 130); } };
   for (const t of ["keydown", "pointerdown"]) document.addEventListener(t, skip, { capture: true, passive: true });
 
   // the hand over the ground
@@ -168,7 +170,7 @@ export function login(cover: HTMLElement): Login {
       cover.style.setProperty("--load", ready ? "1" : /\d/.test(text) ? "0.8" : "0.3");
       cover.classList.toggle("ready", ready);
       if (ready) say({ t: "begin" });
-      if (waiting && (ready || failed)) { const f = waiting; waiting = null; if (ready) go(f); else { clear(); f(); } }
+      if (waiting && (ready || failed)) { const f = waiting; waiting = null; if (ready) go(f); else { show(); clear(); f(); } }
     },
     wrong() {
       cover.classList.remove("wrong");
@@ -176,7 +178,8 @@ export function login(cover: HTMLElement): Login {
       cover.classList.add("wrong");
       strike(-1);
     },
-    leave(done) {
+    leave(begins, done) {
+      shows = begins;
       input.blur();
       input.readOnly = true;
       if (ready || document.getElementById("fatal")?.hidden === false) { go(done); return; }

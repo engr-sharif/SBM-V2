@@ -10,8 +10,13 @@
   background: radial-gradient(ellipse 74% 92% at 0% 100%, rgb(5 8 10 / 0.9) 0%, rgb(5 8 10 / 0.74) 34%, rgb(5 8 10 / 0.36) 62%, transparent 100%), radial-gradient(ellipse 46% 30% at 100% 100%, rgb(5 8 10 / 0.88) 0%, rgb(5 8 10 / 0.6) 45%, transparent 100%); }
 #gate > :not(canvas) { z-index: 2; }
 
-#gate .mark { position: absolute; left: var(--edge); top: clamp(22px, 4.4vh, 48px); display: flex; align-items: center; gap: 12px; font: 780 17px/1 var(--display); font-stretch: 125%; letter-spacing: 0.02em; }
-#gate .mark i { width: 2px; height: 22px; background: var(--cinnabar); }
+#gate .mark { position: absolute; left: var(--edge); top: clamp(22px, 4.4vh, 48px); display: flex; align-items: center; gap: 11px; }
+/* (the app's own mark, as it stands at the head of its page) */
+#gate .mark b { font: 760 19px/1 var(--display); font-stretch: 116%; letter-spacing: 0.02em; }
+#gate .mark path { fill: none; stroke-width: 2; stroke-linecap: round; }
+#gate .mark .r1 { stroke: var(--lidar); }
+#gate .mark .r2 { stroke: var(--sulphur); opacity: 0.85; }
+#gate .mark .r3 { stroke: var(--cinnabar); opacity: 0.85; }
 
 #gate form { position: absolute; left: var(--edge); bottom: calc(clamp(28px, 6.4vh, 72px) + var(--foot)); width: min(400px, calc(100% - 2 * var(--edge))); }
 #gate h1 { margin: 0 0 0 -0.055em; width: max-content; font: 560 clamp(60px, min(8.4vw, 15.5vh), 190px)/0.88 var(--display); font-stretch: 125%; letter-spacing: -0.05em; }

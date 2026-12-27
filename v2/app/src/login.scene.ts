@@ -150,12 +150,22 @@ export function viewpoint(site: Field, world: Field, w: number, h: number) {
   return { at: { eye, yaw: yaw * rad, half: Math.atan(w / 2 / f), project, horizon: h / 2 + Math.tan(pitch * rad) * f }, height: groundOf(site, world), wet: (x: number, y: number) => { for (const { head: { x0, y0, cell, w: n, h: m }, what } of [site, world]) { const i = Math.round((x + OX - x0) / cell), j = Math.round((y + OY - y0) / cell); if (i >= 0 && j >= 0 && i < n && j < m) return what[j * n + i]! > 1; } return false; } };
 }
 
+/** Where the way down ends, as the app's own camera would say it (camera.rs: what it looks at, the way it looks, how far
+ *  down, from how far, through its open lens): the app starts there, so that the points settle onto the ground they are of. */
+export const LANDING = { x: 6371950, y: 2128200, z: 1348.4, az: 246, el: 15, range: 2400, fov: 55 };
+/** How far along the way down (0 to 1) the app begins to show, and is let go. */
+export const HANDOVER = 0.5;
+const landed = (): Pose => {
+  const L = LANDING, a = (L.az * Math.PI) / 180, e = (L.el * Math.PI) / 180;
+  return { eye: [L.x - OX - L.range * Math.sin(a) * Math.cos(e), L.y - OY - L.range * Math.cos(a) * Math.cos(e), L.z - HEAD.lake + L.range * Math.sin(e)], yaw: L.az, pitch: -L.el, fov: L.fov };
+};
+
 // ---- the shaders ----
 
 const COMMON = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform mat4 VP; uniform vec3 eye; uniform vec2 px; uniform float dpr;
-uniform float T, still, veil, dive;
+uniform float T, still, veil, dive, up;   // (up: how much of the heights' standing up is left)
 uniform vec4 fan;      // the middle of the rows: x, y, heading, half its width
 uniform vec4 siteAt, worldAt;   // a grid's south-west corner, its cell, 1 / its size (square cells: x and y differ below)
 uniform vec4 inv;      // 1 / (w, h) of the site grid, of the world grid
@@ -177,7 +187,7 @@ float cubic(sampler2D s, vec2 uv, vec2 i) {
 vec2 uvS(vec2 p) { return ((p - siteAt.xy) / siteAt.z + .5) * inv.xy; }
 vec2 uvW(vec2 p) { return ((p - worldAt.xy) / worldAt.z + .5) * inv.zw; }
 float onSite(vec2 p) { vec2 u = uvS(p), e = min(u, 1. - u); return smoothstep(0., .05, min(e.x, e.y)); }
-float ground(vec2 p) { float k = onSite(p), z = 0.; if (k < 1.) z = cubic(worldZ, uvW(p), inv.zw); if (k > 0.) z = mix(z, cubic(siteZ, uvS(p), inv.xy), k); return z; }
+float ground(vec2 p) { float k = onSite(p), z = 0.; if (k < 1.) z = cubic(worldZ, uvW(p), inv.zw); if (k > 0.) z = mix(z, cubic(siteZ, uvS(p), inv.xy), k); return z * up; }
 // which way it faces (x, y), whether it was surveyed, whether it is water
 vec4 what(vec2 p) { float k = onSite(p); vec4 v = texture(worldN, uvW(p)); if (k > 0.) v = mix(v, texture(siteN, uvS(p)), k); return vec4(v.xy * 2. - 1., v.zw); }
 // how long ago the line passed a place: it goes out from under the aircraft, slantwise, as fast as the eye sees it go
@@ -266,8 +276,8 @@ void main() {
     else { cool = max(cool, g * 1.3); lift += r * .02 * g * (.25 + m); } }
   if (beam.z > 0.) { float b = length(q - beam.xy) / beam.w, g = beam.z * exp(-b * b * 1.3); cool = max(cool, g * 1.25); lift += beam.w * .07 * g * m; }
   float shimmer = still > .5 ? 1. : .84 + .16 * sin(T * mix(.7, 2.6, m) + j * 40.);
-  // unlocked: the ground lets go of them
-  if (dive > 0.) { float g = dive * dive; lift += g * (40. + 520. * m * m) ; q += g * 260. * (vec2(j, k) - .5); }
+  // unlocked: the ground lets go of them on the way, and they are back on it at the end
+  if (dive > 0.) { float g = sin(min(dive / .82, 1.) * 3.14159); g *= g; lift += g * (12. + 240. * m * m); q += g * 120. * (vec2(j, k) - .5); }
   vec3 p = vec3(q, max(z, lvl > -1. ? z : 0.) + lift + 1.5);
   float d = length(p - eye);
   // lit from low on the right, across the slopes
@@ -292,9 +302,9 @@ void main() {
   // a point as large as the one before the lens is a dim disc of light, not a lamp
   lum *= mix(1., .16, soft) * keep * bright * shimmer;
   vec3 col = mix(mix(LIDAR * .8, ICE, clamp(lum * .85, 0., 1.)), vec3(1.), clamp((lum - 1.1) * .6, 0., .5));
-  col = col * lum * (1. - .55 * smoothstep(0., .5, dive)) + LIDAR * cool * keep * bright * (.35 + lum) * 1.1 * mix(1., .3, soft);
+  col = col * lum * (1. - .45 * smoothstep(0., .4, dive)) + LIDAR * cool * keep * bright * (.35 + lum) * 1.1 * mix(1., .3, soft);
   col = mix(col, (CINNABAR * 1.15 + vec3(.0, .10, .06) * m) * (.34 + .75 * min(lum, 1.1)) * keep * bright * mix(1., .3, soft), clamp(hot, 0., 1.));
-  col *= smoothstep(60., mix(420., 1500., dive), d) * (1. - smoothstep(.68, 1., dive));
+  col *= smoothstep(60., mix(420., 1500., dive), d) * (1. - smoothstep(.74, 1., dive));
   // going down through them, each is the line it draws across the eye
   if (streak > 0.) {
     vec4 now = VP * vec4(p, 1.), was = VPwas * vec4(p, 1.); float far = length((now.xy / now.w - was.xy / was.w) * px) * .5;   // (the longer, the fainter: it is the same light)
@@ -402,7 +412,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
   const vp = new Float32Array(16), vpWas = new Float32Array(16), back = new Float32Array(16);
   let pose: Pose = { eye: [0, 0, 0], yaw: 0, pitch: 0, fov: 40 };
 
-  const place = (m: Marks): { dive: number; veil: number } => {
+  const place = (m: Marks): { dive: number; veil: number; up: number } => {
     const b = standing(W, H), t = m.t, rad = Math.PI / 180;
     let [x, y, z] = b.eye, yaw = b.yaw, pitch = b.pitch, fov = b.fov;
     if (!m.still) {
@@ -413,15 +423,16 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
       yaw += 1.5 * Math.sin(t * 0.041) + hand.px * 1.5; pitch += hand.py * 0.7;
       x += hand.px * -60; y += hand.px * 105; z += hand.py * 55;
     }
-    let dive = 0, veil = 1;
+    let dive = 0, veil = 1, up = 1;
     if (m.gone !== undefined) {
-      const g = clamp((t - m.gone) / DIVE), run = g * g * (0.35 + 0.65 * g);
+      const g = clamp((t - m.gone) / DIVE), q = clamp(g / 0.82), run = q * q * q * (q * (q * 6 - 15) + 10), low = Math.sin(Math.PI * run), L = landed();
       dive = g;
-      veil = 1 - smooth(0.42, 0.86, g);
-      const tx = 250, ty = 150, tz = 210;
-      x = mix(x, tx, run); y = mix(y, ty, run); z = mix(z, tz, Math.pow(run, 0.8));
-      z = Math.max(z, height(x, y) + 90);
-      pitch = mix(pitch, -34, smooth(0.15, 1, g)); fov = mix(fov, 74, smooth(0, 1, g));
+      veil = 1 - smooth(HANDOVER, 0.86, g);
+      up = mix(1, 1 / RELIEF, run);
+      // down until the ground goes by under it, and up to where the app is waiting
+      x = mix(x, L.eye[0], run); y = mix(y, L.eye[1], run);
+      z = Math.max(mix(z, L.eye[2], run) - 340 * low * low, height(x, y) * up + 80);
+      yaw = mix(yaw, L.yaw, run); pitch = mix(pitch, L.pitch, run) - 9 * low; fov = mix(fov, L.fov, run) + 24 * low;
     }
     // a wrong password shakes the ground it is all standing on
     for (let i = 0; i < 6; i++) { const q = t - pulses[i * 4 + 2]!; if (pulses[i * 4 + 3]! < 0 && q > 0 && q < 0.9) { const s = Math.exp(-q * 6) * -pulses[i * 4 + 3]!; yaw += Math.sin(q * 58) * 0.42 * s; pitch += Math.sin(q * 71 + 1) * 0.3 * s; } }
@@ -437,7 +448,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
     const s = (Math.tan(pose.fov / 2));
     for (let i = 0; i < 3; i++) { back[i] = R[i]! * s * asp; back[4 + i] = U[i]! * s; back[8 + i] = 0; back[12 + i] = D[i]! + pose.eye[i]!; }
     back[3] = back[7] = back[11] = 0; back[15] = 1;
-    return { dive, veil };
+    return { dive, veil, up };
   };
 
   /** The ground under a place on the screen: walked out along the line of sight until it is under it. */
@@ -477,7 +488,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
       hand.px += (hand.x - hand.px) * slow; hand.py += (hand.y - hand.py) * slow;
       const was = m.gone !== undefined && t > m.gone;
       if (was) { place({ ...m, t: Math.max(m.gone!, t - 0.05) }); vpWas.set(vp); }
-      const { dive, veil } = place(m);
+      const { dive, veil, up } = place(m);
       const hit = hand.on && !m.still && dive === 0 ? under(hand.x, hand.y) : null, quick = 1 - Math.exp(-dt * 11);
       if (hit) { if (hand.glow < 0.02) { hand.gx = hit[0]; hand.gy = hit[1]; } hand.gx += (hit[0] - hand.gx) * quick; hand.gy += (hit[1] - hand.gy) * quick; }
       hand.glow += ((hit ? 1 : 0) - hand.glow) * (1 - Math.exp(-dt * 6));
@@ -498,7 +509,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
         gl.uniform3fv(u("eye"), pose.eye);
         gl.uniform2f(u("px"), W, H);
         const f = (n: string, ...v: number[]) => { const l = u(n); if (l) (v.length === 1 ? gl.uniform1f(l, v[0]!) : gl.uniform4fv(l, v)); };
-        f("dpr", dpr); f("T", t); f("still", m.still ? 1 : 0); f("veil", veil); f("dive", dive);
+        f("dpr", dpr); f("T", t); f("still", m.still ? 1 : 0); f("veil", veil); f("dive", dive); f("up", up);
         f("fan", b.eye[0], b.eye[1], heading, half);
         f("siteAt", site.head.x0 - OX, site.head.y0 - OY, site.head.cell, 0);
         f("worldAt", world.head.x0 - OX, world.head.y0 - OY, world.head.cell, 0);
@@ -552,7 +563,7 @@ export function createScene(canvas: OffscreenCanvas | HTMLCanvasElement, body: s
       const upTo = (r: number) => Math.round(rows * 0.74 * (1 - Math.pow(clamp((R0 / r - R0 / 14000) / (1 - R0 / 14000)), 1 / 1.4))) * along;
       gl.uniform1f(u("mirror"), 1);
       gl.drawArrays(gl.POINTS, upTo(3600), along * rows - upTo(3600));
-      gl.uniform1f(u("lvl"), HERMAN * RELIEF);
+      gl.uniform1f(u("lvl"), HERMAN * RELIEF * up);
       gl.drawArrays(gl.POINTS, upTo(1700), upTo(6500) - upTo(1700));
     },
     free() { gl.getExtension("WEBGL_lose_context")?.loseContext(); },

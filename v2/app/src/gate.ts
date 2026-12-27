@@ -98,7 +98,8 @@ export function gate(): Gate {
   // what is seen while it is up, and how it goes (login.ts): a picture, which has no say in any of this
   const scene = login(cover);
   const show = (again: boolean) => { cover.hidden = false; input.value = ""; note.textContent = ""; scene.arrive(again); requestAnimationFrame(() => input.focus()); };
-  const hide = () => scene.leave(() => { if (!locked) cover.hidden = true; });
+  // (whoever waits for `unlocked` is told as the app begins to show, so that it is moving by the time it is seen)
+  const hide = () => scene.leave(open, () => { if (!locked) cover.hidden = true; });
   const stamp = () => store.set(ACTIVE_KEY, String(Date.now()));
 
   if (locked) show(false);
@@ -119,7 +120,6 @@ export function gate(): Gate {
       stamp();
       locked = false;
       hide();
-      open();
     });
   });
 

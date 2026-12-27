@@ -26,7 +26,7 @@ const check = (ok, name, got = "") => { if (!ok) fails++; console.log(`${ok ? "P
 
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), "login-"));
 const main = `import { gate } from "${ROOT}/src/gate.ts"; import "${ROOT}/src/style.css";
-const t = performance.now(), g = gate(); globalThis.G = g; globalThis.took = performance.now() - t;
+const t = performance.now(), g = gate(); globalThis.G = g; g.unlocked.then(() => { globalThis.shown = performance.now(); }); globalThis.took = performance.now() - t;
 globalThis.keys = 0; document.addEventListener("keydown", () => { globalThis.keys++; });
 if (!/wait/.test(location.search)) g.status("Ready");`;
 const alone = { name: "alone", enforce: "pre", resolveId: i => (/src\/main\.ts$/.test(i) ? "\0alone.js" : null), load: i => (i === "\0alone.js" ? main : null) };
@@ -80,11 +80,12 @@ const enter = async (p, w) => { await p.fill("#gatePw", w); await p.keyboard.pre
   await p.fill("#gatePw", WORD);
   const way = await p.evaluate(() => new Promise(r => {
     const g = document.getElementById("gate"), t0 = performance.now(), out = {};
-    new MutationObserver(() => { const t = Math.round(performance.now() - t0); if (/leaving/.test(g.className)) out.left ??= t; if (/down/.test(g.className)) out.down = true; if (!G.locked) out.open ??= t; if (g.hidden) r({ ...out, over: t }); }).observe(g, { attributes: true });
+    new MutationObserver(() => { const t = Math.round(performance.now() - t0); if (/leaving/.test(g.className)) out.left ??= t; if (/down/.test(g.className)) out.down = true; if (!G.locked) out.open ??= t; if (g.hidden) r({ ...out, over: t, shown: Math.round(globalThis.shown - t0) }); }).observe(g, { attributes: true });
     g.querySelector("form").requestSubmit();
   }));
   const after = await see(p);
   check(way.down && way.over - way.left > 1200 && way.over - way.left < 2600 && way.left < 700, "the right one goes down through the points, once and for about a second and a half", JSON.stringify(way));
+  check(way.shown - way.left > 500 && way.shown - way.left < 1000 && way.shown < way.over, "whoever waits for it is told as the app begins to show, not after", `${way.shown - way.left} ms in`);
   check(!after.up && !after.locked && after.record && after.canvases === 0, "and the canvas is given back when it is over");
   await p.evaluate(() => G.lock());
   await drawn(p);
