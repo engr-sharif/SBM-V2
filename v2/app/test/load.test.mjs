@@ -92,7 +92,7 @@ check(settingsOf(["sbv2.layers.v2", "sbv2.tem.v1", "sbv2.view.v1", "sbv2.work.v1
 
 // ---- the stream
 // (as the page has it: a frame that something went into is drawn, and a drawn frame asks for what it lacks)
-const ENGINE = () => ({ want: [], got: [], bad: new Set(), wanted() { return this.want.filter(w => !this.got.includes(w.split(" ")[0])); }, calm: () => true, chunk_name: k => k.replace(/\W/g, ""), put_chunk(k) { if (this.bad.has(k)) throw "Corrupt(\"vector chunk\")"; this.got.push(k); } });
+const ENGINE = () => ({ want: [], got: [], bad: new Set(), wanted() { return this.want.filter(w => !this.got.includes(w.split(" ")[0])); }, calm: () => true, resting: () => true, chunk_name: k => k.replace(/\W/g, ""), put_chunk(k) { if (this.bad.has(k)) throw "Corrupt(\"vector chunk\")"; this.got.push(k); } });
 const streamOf = () => { const e = ENGINE(), s = new Stream(e, httpTransport(""), new Set(), () => { if (s.feed(Infinity)) s.request(); }); let said = 0; s.onTrouble = () => said++; return { e, s, said: () => said }; };
 {
   const { e, s } = streamOf();

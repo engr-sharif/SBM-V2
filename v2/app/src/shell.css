@@ -544,7 +544,7 @@ body.touch #mode em { display: none; }
   #heads button { padding: 0 13px; font-size: 14px; font-stretch: 96%; }
   #heads button::after { bottom: auto; top: -1px; }
   #layersBtn { display: none; }
-  #layers { left: 0; right: 0; top: auto; bottom: var(--tabs); height: min(60%, 560px); width: auto; border: 0; border-top: 1px solid var(--line-2); border-radius: 16px 16px 0 0; z-index: 6; box-shadow: 0 -16px 50px rgb(0 0 0 / 0.5); overflow: hidden; }
+  #layers { left: 0; right: 0; top: auto; bottom: var(--tabs); height: min(60%, 560px, 100% - var(--tabs) - 236px); width: auto; border: 0; border-top: 1px solid var(--line-2); border-radius: 16px 16px 0 0; z-index: 6; box-shadow: 0 -16px 50px rgb(0 0 0 / 0.5); overflow: hidden; }
   #layers.comes { animation: rises 0.26s var(--ease); }
   #layers.comes .body { animation: none; }
   @keyframes rises { from { transform: translateY(40px); opacity: 0.6; } }
