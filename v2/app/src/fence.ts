@@ -32,7 +32,9 @@
 // at its station as what it is, a log not loaded; nothing is joined to it or
 // across it, and the card, the CSV and the DXF say so.
 
-import { column, famOf, classColor, classWord, fmt, textBox, type Hole, type Stratum } from "./borelog.ts";
+import { famOf, classColor, classWord, fmt, type Hole, type Stratum } from "./borelog.ts";
+import { boxOf, MONO, NIGHT, SANS, widthOf } from "./ink.ts";
+import { core, CORE_DEFS } from "./logdraw.ts";
 
 // ---- formatting, as the current app formats ------------------------------------
 
@@ -208,7 +210,7 @@ export const HZ: readonly Horizon[] = [
   { key: "water", label: "water level", tone: "water", dash: "4 2", w: 1.3,
     ft: h => (h.water && h.water.encountered && h.water.depth != null ? h.water.depth : null) },
 ];
-const hzColor = (tone: string): string => tone === "water" ? "#55C1FF" : classColor(tone);
+const hzColor = (tone: string): string => tone === "water" ? NIGHT.water : tone === "bedrock" ? NIGHT.rock : classColor(tone);
 
 /** The horizon a hole states, as an ELEVATION; null when it states none. */
 export function horizonZ(hz: Horizon, h: Hole | null): number | null {
@@ -376,15 +378,17 @@ export function derive(spec: FenceSpec, holes: Hole[] | HoleIndex, ground: Groun
 // bar and the exaggeration, the class key, the horizon key, the TEM scale
 // where the model is behind, and the rule — laid out by what each needs at
 // this width, so its height is worked out, not fixed.
-export const FOOT = { axis: 12, staLab: 29, spanRule: 43, span: 56, spanLine: 13, row: 18, noteLine: 14 } as const;
+export const FOOT = { axis: 12, staLab: 30, spanRule: 44, span: 48, spanLine: 14, row: 19, noteLine: 16 } as const;
 const PADL = 52, PADR = 46, HEADROOM = 34, CW = 78;
+/** A hole on the section: half its core's width, and how far right of it N is drawn, from and to. */
+const HALF = 17, STEMS = [23, 49] as const;
 /** Nothing in the drawing is set smaller than this, px; a hole's id is a size up. */
-const FS = 10, FS_ID = 11;
-const C = { ink: "#E8EEF1", ax: "#6C7F8A", hd: "#8FA3AE", grid: "rgba(44,59,69,.55)",
-            ground: "#E8EEF1", tick: "#FFD34D", plate: "#0D1215" } as const;
+const FS = 11, FS_ID = 12.5;
+const C = { ink: NIGHT.text, ax: NIGHT.faint, hd: NIGHT.dim, grid: NIGHT.rule,
+            ground: NIGHT.text, tick: NIGHT.text, plate: NIGHT.ground } as const;
 // A section standing in the ground is a cut face: a paper the colour of the
 // ground it is cut through, lighter where it is weathered near the top.
-const EARTH = { top: "#B19D81", foot: "#8A7963", grid: "rgba(24,17,10,.30)" } as const;
+const EARTH = { top: "#B7A58B", foot: "#91816B", grid: "rgba(24,17,10,.26)" } as const;
 
 // The order texts are placed in, the higher first: the holes' headings (a
 // name is never left out), the drawing's furniture (keys, the rule, the
@@ -395,8 +399,11 @@ type Box = { x0: number; x1: number; y0: number; y1: number };
 const SLACK = 1;
 const hits = (a: Box, b: Box, slack: number = SLACK): boolean =>
   Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > slack && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > slack;
-/** How wide a text is taken to be (the strip log's own estimate: a little wide). */
-const wide = (s: string, size: number): number => { const b = textBox(0, 0, s, size, null); return b.x1 - b.x0; };
+/** Words are set in the reading face, and every number in the figures' one. */
+const faceOf = (s: string): "sans" | "mono" => (/^[\d.,+·\s–-]+( ft)?$/.test(s) ? "mono" : "sans");
+/** How wide a text is, px. */
+const wide = (s: string, size: number): number => widthOf(s, size, faceOf(s) === "mono" ? "mono" : "bold");
+const textBox = (x: number, y: number, s: string, size: number, anchor: string | null): Box => boxOf(x, y, s, size, faceOf(s) === "mono" ? "mono" : "bold", (anchor ?? "start") as "start" | "middle" | "end");
 type Own = { head: string; notes: string[] };
 type Txt = { x: number; y: number; s: string; col: string; size: number; anchor: string | null; extra: string; pri: number; owner: Own | null };
 /** Which band of the drawing a part is in: the plot, the station axis, the keys. */
@@ -456,7 +463,7 @@ type Head = {
   /** the leader's top, relative to the top of the plot; null where there is none */
   pole: number | null;
 };
-const FLAG_ROW = 13, FLAG_MOST = 6;
+const FLAG_ROW = 15, FLAG_MOST = 6;
 
 /** Two headings side by side on one line read as one: they keep this much between them, px. */
 const HEAD_GAP = 10;
@@ -484,9 +491,9 @@ function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: n
     // (a fence through named holes has every hole on its line: an offset of nothing is not said)
     const sub = lost.includes(q.id) ? NOT_LOADED : through ? staLabel(q.sta) : `${staLabel(q.sta)} · ${off}`;
     // the column as drawn: its class band to its sample boxes, the collar down to the hole's foot
-    const col: Box | null = h && h.elev != null ? { x0: x - CW / 2 + 17, x1: x + CW / 2 - 1, y0, y1: y0 + (h.depth || 0) * vppf } : null;
+    const col: Box | null = h && h.elev != null ? { x0: x - HALF - 6, x1: x + STEMS[1] + 3, y0, y1: y0 + (h.depth || 0) * vppf } : null;
     const half = Math.max(wide(q.id, FS_ID), wide(sub, FS)) / 2;
-    const over: Box = { x0: x - half, x1: x + half, y0: y0 - 19 - 0.8 * FS_ID, y1: y0 - 4 };
+    const over: Box = { x0: x - half, x1: x + half, y0: y0 - 22 - 0.8 * FS_ID, y1: y0 - 4 };
     return { q, x, y0, sub, col, over };
   });
   // a heading stands over its collar only where it lands on nothing: not a neighbour's column or its heading, nor the
@@ -500,8 +507,8 @@ function headings(holes: Projected[], B: HoleIndex, ground: Sample[], xOf: (s: n
   at.forEach((a, i) => {
     if (crowded[i]) return;
     out[i] = { q: a.q, x: a.x, y0: a.y0, how: "over", says: "all", lift: 0, pole: null, texts: [
-      { x: a.x, y: a.y0 - 19, s: a.q.id, size: FS_ID, anchor: "middle", id: true },
-      { x: a.x, y: a.y0 - 6, s: a.sub, size: FS, anchor: "middle", id: false }] };
+      { x: a.x, y: a.y0 - 22, s: a.q.id, size: FS_ID, anchor: "middle", id: true },
+      { x: a.x, y: a.y0 - 8, s: a.sub, size: FS, anchor: "middle", id: false }] };
     placed.push(a.over);
   });
   const cols = at.map(a => a.col);
@@ -605,7 +612,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
   const gridInk = face ? EARTH.grid : C.grid;
 
   // ---- the elevation grid and the two elevation axes
-  const stepFt = vppf >= 6 ? 5 : vppf >= 2.4 ? 10 : vppf >= 1 ? 25 : 50;
+  const stepFt = vppf >= 6 ? 5 : vppf >= 2.4 ? 10 : vppf >= 1 ? 25 : vppf >= 0.3 ? 50 : 100;
   for (let z = Math.ceil(R.zBot / stepFt) * stepFt; z <= R.zTop; z += stepFt) {
     const y = yOf(z);
     const g = own(line(PADL - 6, y, W - PADR + 6, y, gridInk, .6));
@@ -625,8 +632,8 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     } else temNote = "outside the TEM survey";
   }
   // (each over its own axis, and set from the drawing's edge: the words are wider than the axis's numbers)
-  text(6, 13, "ELEV ft", C.hd, FS, null, "", PRI.furn, null);
-  text(W - 6, 13, "ELEV ft", C.hd, FS, "end", "", PRI.furn, null);
+  text(6, 13, "Elev, ft", C.hd, FS, null, "", PRI.furn, null);
+  text(W - 6, 13, "Elev, ft", C.hd, FS, "end", "", PRI.furn, null);
 
   // ---- the station axis along the bottom: a station no closer than its own words are wide
   band = 1;
@@ -656,6 +663,22 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     if (!co) continue;
     spans.push({ a, b, co });
   }
+  // (what is over the ground is air: the straight line between two collars is not the ground, and a band is not drawn above it)
+  let sky = "";
+  {
+    const runs: XY[][] = [];
+    let run: XY[] = [];
+    for (const g of R.ground) { if (isFinite(g.z)) run.push([xOf(g.sta), yOf(g.z)]); else if (run.length) { runs.push(run); run = []; } }
+    if (run.length) runs.push(run);
+    const low = foot + 2, whole = runs.length === 1 && R.ground.every(g => isFinite(g.z));
+    // where a stretch of the line has no ground read under it, nothing says where the air ends: all of it is let through
+    const d = whole ? `M${runs[0]!.map(q => q[0].toFixed(1) + " " + q[1].toFixed(1)).join("L")}L${(W - PADR + 6).toFixed(1)} ${runs[0]![runs[0]!.length - 1]![1].toFixed(1)}V${low.toFixed(1)}H${(PADL - 6).toFixed(1)}V${runs[0]![0]![1].toFixed(1)}Z` : "";
+    if (d) {
+      defs.push(`<clipPath id="fnunder"><path d="${d}"/></clipPath>`);
+      sky = ` clip-path="url(#fnunder)"`;
+      if (!face) raw(`<path class="fnbody" d="${d}" fill="${C.hd}" fill-opacity=".06"/>`);
+    }
+  }
   let nBands = 0, nUnits = 0, nPinch = 0;
   for (const sp of spans) {
     const xa = xOf(sp.a.sta), xb = xOf(sp.b.sta);
@@ -666,12 +689,12 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       raw(`<polygon class="fnband" data-cls="${esc(bd.cls)}"`
         + ` data-a="${esc(sp.a.id)}" data-b="${esc(sp.b.id)}"`
         + ` data-ended="${bd.ended ? 1 : 0}" points="${pts4.map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ")}"`
-        + ` fill="${col}" fill-opacity="${face ? (bd.cls === "bedrock" ? ".38" : ".46") : (bd.cls === "bedrock" ? ".13" : ".17")}"`
-        + ` stroke="none"/>`);
-      raw(line(xa, yOf(bd.a.top), xb, yOf(bd.b.top), col, 1.1, null, "fnbandedge"));
+        + ` fill="${col}" fill-opacity="${face ? (bd.cls === "bedrock" ? ".40" : ".46") : ".20"}"`
+        + ` stroke="none"${sky}/>`);
+      raw(line(xa, yOf(bd.a.top), xb, yOf(bd.b.top), col, 1.1, null, "fnbandedge", ` stroke-opacity=".55"${sky}`));
       raw(line(xa, yOf(bd.a.base), xb, yOf(bd.b.base), col, 1.1,
         bd.ended ? "3 4" : null, "fnbandedge",
-        ` data-ended="${bd.ended ? 1 : 0}"`));
+        ` data-ended="${bd.ended ? 1 : 0}" stroke-opacity=".55"${sky}`));
       nBands++;
     }
     // the units inside a band, matched in order by USCS family
@@ -679,7 +702,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       raw(line(xa, yOf(u.za), xb, yOf(u.zb), C.hd, u.sure ? 1 : .8,
         u.sure ? null : "2 3", "fnunit",
         ` data-cls="${esc(u.cls)}" data-sure="${u.sure ? 1 : 0}"`
-        + ` data-uscs="${esc(u.uscs || "")}"`));
+        + ` data-uscs="${esc(u.uscs || "")}" stroke-opacity="${face ? ".6" : ".42"}"${sky}`));
       nUnits++;
     }
     // a unit only one hole logged pinches out to a POINT at mid-span
@@ -691,7 +714,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
         + ` d="M${x0.toFixed(1)} ${yOf(u.top).toFixed(1)} L${xm.toFixed(1)} ${ym.toFixed(1)}`
         + ` L${x0.toFixed(1)} ${yOf(u.base).toFixed(1)}" fill="none"`
         + ` stroke="${classColor(pn.cls)}" stroke-width=".9" stroke-dasharray="2 3"`
-        + ` stroke-opacity=".8"/>`);
+        + ` stroke-opacity="${face ? ".8" : ".5"}"${sky}/>`);
       nPinch++;
     }
   }
@@ -747,15 +770,27 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       ticks.set(q.id, own(line(x - 7, yz, x + 7, yz, C.tick, 1.6, null, "fnelevtick",
         ` data-hole="${esc(q.id)}" data-elev="${h.elev}"`)));
     }
-    const r = column(h, { tier: "stick", w: CW, ppf: vppf, datum: "elev",
-      zTop: R.zTop, zBot: R.zBot, padTop: PADT, axes: false });
-    defs.push(r.defs);
-    const y0 = r.yOf(0);
-    for (const t of r.texts) fixed.push(textBox(x - CW / 2 + t.x, t.y, t.s, t.size, t.anchor));
+    // its core, where its own ground is on the one datum; N beside it, 0 to 50; and its horizons across it
+    const yd = (ft: number): number => yOf(h.elev - ft), y0 = yd(0);
+    const c = core(h, { x: x - HALF, w: HALF * 2, yOf: yd, fine: true, symbols: true, clear: HZ.flatMap(hz => hz.ft(h) ?? []) });
+    for (const t of c.texts) fixed.push(boxOf(t.x, t.y, t.s, t.size, t.face, t.anchor));
+    let stems = "", heads2 = "", stops = "";
+    const [n0, n1] = [x + STEMS[0], x + STEMS[1]], quiet = face ? "#1E1710" : NIGHT.data;
+    for (const s of h.spt) {
+      if (s.n == null && !s.n_text) continue;
+      const y = yd((s.top + s.base) / 2), full = s.refusal || s.n == null, xn = full ? n1 : n0 + (n1 - n0) * Math.min(1, s.n! / 50);
+      stems += `M${n0.toFixed(1)} ${y.toFixed(1)}H${xn.toFixed(1)}`;
+      if (full) stops += `M${xn.toFixed(1)} ${(y - 2.4).toFixed(1)}v4.8`; else heads2 += `M${xn.toFixed(1)} ${y.toFixed(1)}h.01`;
+    }
+    const across = HZ.flatMap(hz => { const ft = hz.ft(h); if (ft == null) return []; const y = yd(ft).toFixed(1), d = `M${(x - HALF - 6).toFixed(1)} ${y}H${(x + HALF + 3).toFixed(1)}`; return [`<path class="fnhz" data-hz="${hz.key}" data-ft="${ft}" d="${d}" stroke="#1B1611" stroke-opacity=".8" stroke-width="${hz.w + 2}" fill="none"/><path d="${d}" stroke="${hzColor(hz.tone)}" stroke-width="${hz.w + 0.2}" fill="none"/>`]; }).join("");
     raw(`<g class="fncol" data-hole="${esc(q.id)}" data-y0="${y0.toFixed(2)}"`
       + ` data-elev="${h.elev == null ? "" : h.elev}" data-sta="${q.sta.toFixed(2)}"`
-      + ` data-off="${q.off.toFixed(2)}" transform="translate(${(x - CW / 2).toFixed(1)},0)">`
-      + r.g + `</g>`);
+      + ` data-off="${q.off.toFixed(2)}">`
+      // (the core is set off from what is drawn behind it)
+      + `<rect x="${(x - HALF - 7).toFixed(1)}" y="${y0.toFixed(1)}" width="${HALF * 2 + 9}" height="${(yd(h.depth) - y0 + 1).toFixed(1)}" fill="${plate}" fill-opacity="${face ? ".35" : ".75"}"/>`
+      + c.g
+      + `<path d="M${n0.toFixed(1)} ${y0.toFixed(1)}V${yd(h.depth).toFixed(1)}" stroke="${quiet}" stroke-opacity=".3" fill="none"/><path class="fnn" d="${stems}" stroke="${quiet}" stroke-opacity=".6" fill="none"/><path d="${stops}" stroke="${quiet}" stroke-width="1.4" fill="none"/><path d="${heads2}" stroke="${quiet}" stroke-width="3.6" stroke-linecap="round" fill="none"/>`
+      + across + `</g>`);
   }
   // ---- the headings, over the columns: a leader first where one was moved off its collar
   for (const hd of heads) {
@@ -774,8 +809,9 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     for (const sp of spans) {
       const d = Math.hypot(sp.a.x - sp.b.x, sp.a.y - sp.b.y);
       const xm = (xOf(sp.a.sta) + xOf(sp.b.sta)) / 2, words = `${fmt0(d)} ft`;
-      const rule = own(line(xOf(sp.a.sta) + 4, foot + FOOT.spanRule,
-        xOf(sp.b.sta) - 4, foot + FOOT.spanRule, C.grid, 1));
+      const x0 = xOf(sp.a.sta), x1 = xOf(sp.b.sta), half = wide(words, FS) / 2 + 7, yr = foot + FOOT.spanRule;
+      if (x1 - x0 > half * 2 + 8) raw(`<path d="M${x0.toFixed(1)} ${yr - 3.5}v7M${x0.toFixed(1)} ${yr}H${(xm - half).toFixed(1)}M${(xm + half).toFixed(1)} ${yr}H${x1.toFixed(1)}M${x1.toFixed(1)} ${yr - 3.5}v7" stroke="${NIGHT.rule2}" fill="none"/>`);
+      const rule = own(line(x0 + 4, yr, x0 + 4, yr, C.grid, 1));
       const boxAt = (k: number): Box => textBox(xm, foot + FOOT.span + k * FOOT.spanLine, words, FS, "middle");
       const k = rows[0]!.some(b => hits(b, boxAt(0), -3)) && !rows[1]!.some(b => hits(b, boxAt(1), -3)) ? 1 : 0;
       rows[k]!.push(boxAt(k));
@@ -824,7 +860,7 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
       w: 22 + wide(classWord(cls), FS),
       put: (x: number, yy: number) => {
         raw(`<rect x="${x}" y="${(yy - 8).toFixed(1)}" width="16" height="8"`
-          + ` fill="${classColor(cls)}" fill-opacity=".45" stroke="${classColor(cls)}"`
+          + ` fill="${classColor(cls)}" fill-opacity=".5" stroke="${classColor(cls)}"`
           + ` stroke-width=".8"/>`);
         text(x + 22, yy, classWord(cls), C.ax, FS, null, "", PRI.furn, null);
       },
@@ -898,24 +934,25 @@ export function drawFence(f: Fence, opts: DrawOpts = {}): Drawing {
     }
     const t = q.t;
     if (!kept.has(t)) return "";
-    return `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" fill="${t.col}" font-size="${t.size || FS}"`
+    return `<text x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" fill="${face && t.extra.includes("fnhead") ? "#FFFFFF" : face ? "#2A2118" : t.col}" font-size="${t.size || FS}"${faceOf(t.s) === "sans" ? ` font-family="${SANS}"` : ""}`
       + `${t.anchor ? ` text-anchor="${t.anchor}"` : ""}${t.extra}>${esc(t.s)}</text>`;
   };
   if (face) defs.push(`<linearGradient id="fnearth" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${EARTH.top}"/><stop offset="1" stop-color="${EARTH.foot}"/></linearGradient>`);
-  const STYLE = `<style>text{font-family:"SF Mono",ui-monospace,Consolas,Menlo,monospace}</style>`;
+  defs.push(CORE_DEFS);
+  const TYPE = ` font-family="${MONO}"`;
   const paper = face
     // the earth runs from the top of the plot to its foot; the margins round it are the foot's colour
     ? `<rect x="0" y="0" width="${W}" height="${H}" fill="${EARTH.foot}"/><rect x="0" y="${PADT}" width="${W}" height="${drawH.toFixed(1)}" fill="url(#fnearth)"/>`
-    : o.bg === false ? "" : `<rect x="0" y="0" width="${W}" height="${H}" fill="${o.bg || "#12181C"}"/>`;
+    : o.bg === false ? "" : `<rect x="0" y="0" width="${W}" height="${H}" fill="${o.bg || C.plate}"/>`;
   // (the patterns are the plot's, the TEM scale's colours the key's: each cut carries its own)
   const defsOf = (d: string[]): string => `<defs>${d.join("").replace(/<\/?defs>/g, "")}</defs>`;
   const cut = (cls: string, part: string, b: Band, y0: number, y1: number): string =>
     `<svg class="fnsvg ${cls}" data-part="${part}" viewBox="0 ${y0} ${W} ${y1 - y0}" width="${W}" height="${y1 - y0}"`
-    + ` xmlns="http://www.w3.org/2000/svg"${b ? ` aria-hidden="true"` : ` role="img"`}>` + STYLE + paper
+    + ` xmlns="http://www.w3.org/2000/svg"${b ? ` aria-hidden="true"` : ` role="img"`}${TYPE}>` + paper
     + (b === 0 ? defsOf(defs) : b === 2 && keyDefs.length ? defsOf(keyDefs) : "") + p.filter(q => q.b === b).map(mark).join("") + `</svg>`;
 
   const svg = `<svg class="fnsvg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"`
-    + ` xmlns="http://www.w3.org/2000/svg" role="img">` + STYLE + paper + defsOf(defs.concat(keyDefs))
+    + ` xmlns="http://www.w3.org/2000/svg" role="img"${TYPE}>` + paper + defsOf(defs.concat(keyDefs))
     + p.map(mark).join("") + `</svg>`;
   return { svg, left, w: W, h: H, drawH, hppf, vppf, xOf, yOf,
            parts: { plot: cut("fnplot", "plot", 0, 0, cutAxis), axis: cut("fnaxis", "axis", 1, cutAxis, cutKey), key: cut("fnkey", "key", 2, cutKey, H) },
@@ -1028,8 +1065,8 @@ export function fenceDxfEntities(f: Fence | null): { layers: DxfLayer[]; entitie
   // the horizons, one polyline through the holes that state them
   const HL: Record<string, [string, string]> = {
     native: ["FENCE-CONTACT", hzColor("contact")],
-    rock: ["FENCE-BEDROCK", hzColor("bedrock")],
-    water: ["FENCE-WATER", hzColor("water")],
+    rock: ["FENCE-BEDROCK", classColor("bedrock")],
+    water: ["FENCE-WATER", "#55C1FF"],
   };
   for (const hz of HZ) {
     const [ln, lc] = HL[hz.key]!;

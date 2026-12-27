@@ -1,21 +1,19 @@
 // A boring's log as the printed sheet: the appendix the team hands out.
 //
 // One Letter page per 43 ft of hole at one inch to five feet, the header block
-// repeated on every page with "page 2 of 3", the column headings drawn again at
+// repeated on every page with "page 2 of 3", the columns' names drawn again at
 // the top of every page, the class legend once on the last page of the
-// document, and a foot on each page. Black on white, with the class tints and
-// the USCS patterns kept.
+// document, and a foot on each page. It is the sheet the screen has
+// (logdraw.ts), on white: the core flat, its tints and its patterns kept.
 //
-// A port of the current app's printed sheet (js/borewin.js sheetHtml, which
-// printSheet hands to the report engine's preview unchanged), and its output
-// is the reference: the same pages, the same header text and the same drawing
-// through the same column renderer. It is PURE — holes and options in, strings
-// out, nothing read from a page or a global.
+// The pages and the header block are the current app's (js/borewin.js
+// sheetHtml), text for text. It is PURE — holes and options in, strings out,
+// nothing read from a page or a global.
 //
 // The page height is arithmetic, not a taste: Letter is 11 in, at 0.35 in
 // margins 10.3 in of it prints, the header block is about 1.15 in, so 9.1 in is
 // left for the drawing, and at 96 px to the inch and five feet to the inch
-// (19.2 px a foot) that is 43 ft plus the 30 px heading strip and a 10 px foot.
+// (19.2 px a foot) that is 43 ft, the columns' names and a small foot.
 // The drawing is 720 px wide, which is exactly 7.5 in at 96 dpi, and it is
 // given that width rather than the paper's, so the scale printed is the scale
 // stated. Change any of these numbers and redo the division.
@@ -27,7 +25,9 @@
 // assigned, prints no lidar difference and the foot carries no mark, exactly as
 // the current app does in a build without those parts.
 
-import { classColor, classWord, column, fmt, type Hole } from "./borelog.ts";
+import { classWord, fmt, type Hole } from "./borelog.ts";
+import { coreOf, PAPER } from "./ink.ts";
+import { drawLog, type Assay } from "./logdraw.ts";
 
 /** Feet of hole on one printed page at one inch to five feet. */
 export const PAGE_FT = 43;
@@ -50,6 +50,8 @@ export type PrintOpts = {
   /** The lidar ground at the hole, ft NAVD88: the current app asks the
    *  analysis DEM and prints the difference from the surveyed ground. */
   lidar?: (id: string) => number | null | undefined;
+  /** What the laboratory found down a hole, for the sheet's own columns of it. */
+  assays?: (id: string) => Assay[];
   /** The watermark's words, printed in the foot of every page. */
   mark?: string;
 };
@@ -68,8 +70,7 @@ const today = (): string => new Date().toISOString().slice(0, 10);
 
 // ---- the print stylesheet ---------------------------------------------------
 
-/** The sheet's own stylesheet, character for character the current app's: a
- *  Letter page at 0.35 in margins, a page break after every page but the last,
+/** The sheet's own stylesheet: a Letter page at 0.35 in margins, a page break after every page but the last,
  *  and the drawing held at 720 px — never width:100%, or the drawing prints at
  *  whatever the paper happens to be. */
 export const PRINT_CSS = `
@@ -98,7 +99,8 @@ export const PRINT_CSS = `
        a picture rather than a log sheet. */
     svg{display:block;width:720px;height:auto}
     .lg{display:flex;flex-wrap:wrap;gap:10px;font-size:9.5px;margin-top:8px;border-top:1px solid #111;padding-top:6px}
-    .lg i{display:inline-block;width:11px;height:11px;border:1px solid #111;vertical-align:-1px;margin-right:3px}
+    .lg i{display:inline-block;width:11px;height:11px;border:1px solid #111;vertical-align:-1px;margin-right:4px}
+    .lg i.ln{height:3px;width:16px;border:0;vertical-align:3px}
     .ft{position:absolute;bottom:-2px;right:0;font-size:8.5px;color:#666}
     .ft2{position:absolute;bottom:-2px;left:0;font-size:8.5px;color:#666}
   `;
@@ -156,32 +158,22 @@ export function headerHtml(h: Hole, page: number, pages: number, opts: PrintOpts
       ${(c.flags || []).length ? `<div class="flags">${esc(c.flags.join(" · "))} — not reconciled</div>` : ""}`;
 }
 
-/** The class legend, printed once, on the last page of the document. */
+/** What the drawing's colours and marks are, printed once, on the last page of the document. */
 export function legendHtml(): string {
   const cls = ["waste", "native", "bedrock", "unknown"];
+  const line = (c: string, t: string) => `<span><i class="ln" style="background:${c}"></i>${esc(t)}</span>`;
   return `<div class="lg">`
-    + cls.map(k => `<span><i style="background:${classColor(k)}"></i>${esc(classWord(k))}</span>`).join("")
-    + `<span><i style="background:${classColor("contact")}"></i>native contact (logger's remark)</span>`
-    + `<span><i style="background:#55C1FF"></i>groundwater</span>`
-    + `<span>USCS pattern per ASTM D2488 · tint = logged class</span>`
-    + `<span>N = SPT blows/ft · PP tsf · pH rule at 4</span>`
+    + cls.map(k => `<span><i style="background:${coreOf(k).paper}"></i>${esc(classWord(k))}</span>`).join("")
+    + line("#FFC61A", "native contact (logger's remark)") + line(PAPER.rock, "top of bedrock") + line(PAPER.water, "groundwater")
+    + `<span>pattern = USCS symbol, tint = logged class</span>`
+    + `<span>N = SPT blows/ft, the box beside it the drive and what was recovered</span>`
+    + `<span>PP = pocket penetrometer</span><span>pH: under 4 shaded</span>`
     + `</div>`;
 }
 
-/** One page's drawing: the sheet tier of the column renderer at 19.2 px a
- *  foot, 720 px wide, in print colours, with its headings in a 30 px top
- *  margin and a 10 px foot. */
+/** One page's drawing: the sheet at 19.2 px a foot, 720 px wide, on white. */
 function pageSvg(h: Hole, from: number, to: number, opts: PrintOpts): string {
-  const elev = h.elev as number | null;
-  const byElev = opts.datum === "elev" && elev != null;
-  const r = column(h, {
-    tier: "sheet", ppf: DPI / 5, w: PAGE_W, print: true, headings: true,
-    ...(byElev ? { datum: "elev" as const, zTop: elev - from, zBot: elev - to } : { top: from, bot: to }),
-    padTop: 30, padBot: 10,
-  });
-  return `<svg viewBox="0 0 ${r.w} ${r.h}" width="${r.w}" height="${r.h}"`
-    + ` xmlns="http://www.w3.org/2000/svg"><style>text{font-family:ui-monospace,Consolas,monospace}</style>`
-    + r.defs + r.g + `</svg>`;
+  return drawLog(h, { w: PAGE_W, ppf: DPI / 5, top: from, bot: to, ink: PAPER, flat: true, heads: true, assays: opts.assays?.(h.id) ?? [], datum: opts.datum ?? "depth" }).svg;
 }
 
 /** The pages of one hole, as the current app lays them out. */
@@ -191,8 +183,7 @@ export function pagesOf(hole: Hole, opts: PrintOpts = {}): Page[] {
 }
 
 /** A whole printable document for one or many holes, in the order given: a
- *  full HTML string with its own stylesheet, character for character what the
- *  current app hands to its print preview. */
+ *  full HTML string with its own stylesheet. */
 export function printHtml(holes: Hole[], opts: PrintOpts = {}): string {
   const date = opts.date ?? today();
   const o: PrintOpts = { ...opts, date };

@@ -300,10 +300,6 @@ body { position: relative; user-select: none; -webkit-user-select: none; }
 #card .stage input { width: 100%; accent-color: var(--accent); margin: 0; }
 #card .stage output { font: 400 11.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
 
-/* a boring's log on its card: the strip is drawn 300 px wide, so the card makes room for it */
-#card.haslog { width: 348px; max-width: calc(100% - 82px); }
-#card dd.log { grid-column: 1 / -1; text-align: left; padding: 6px 0 2px; }
-#card dd.log svg { display: block; max-width: 100%; height: auto; margin: 0 auto; overflow: visible; /* the depth drilled is written a few pixels left of the strip's own edge */ }
 #card dt.fold { grid-column: 1 / -1; padding-top: 4px; }
 #card dt.fold button { border: 0; background: none; color: var(--dim); font: inherit; padding: 0; cursor: pointer; text-decoration: underline dotted; }
 #card dt.fold button:hover { color: var(--text); }
@@ -388,53 +384,22 @@ body.touch #ground .folds button { min-height: 40px; }
 #card .lmmore summary:hover { color: var(--text); }
 
 /* a fence's section: a drawer across the foot of the view, clear of the scale bar */
-#section, #xsec { position: absolute; left: 14px; right: 14px; bottom: 52px; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
-#section[hidden], #xsec[hidden] { display: none; }
-#section > header, #xsec > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-#section > header b, #xsec > header b { font-weight: 600; white-space: nowrap; }
-#section > header .what, #xsec > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-#section > header label, #xsec > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
-#section select, #section > header button, #xsec select, #xsec > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
+#xsec { position: absolute; left: 14px; right: 14px; bottom: 52px; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
+#xsec[hidden] { display: none; }
+#xsec > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+#xsec > header b { font-weight: 600; white-space: nowrap; }
+#xsec > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+#xsec > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+#xsec select, #xsec > header button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #xsec select.ag { max-width: 190px; }
 #xsec select :is(option, optgroup) { background: #12181c; color: var(--text); }
-#section select:disabled, #xsec select:disabled { opacity: 0.5; cursor: default; }
-#section > header button:hover, #xsec > header button:hover { background: rgba(255, 255, 255, 0.12); }
+#xsec select:disabled { opacity: 0.5; cursor: default; }
+#xsec > header button:hover { background: rgba(255, 255, 255, 0.12); }
 /* standing in the ground, the section is on the view: the drawer is only its header, and gives the view back */
-#section.standing .draw { display: none; }
 body.stood #layers, body.stood #card { max-height: none; }
-#section > header button.stand[aria-pressed="true"], #section > header button.tem[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-#section > header .close, #xsec > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
-#section .draw, #xsec .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
-#section .draw svg, #xsec .draw svg { display: block; margin: 0 auto; max-width: none; }
-/* a boring's log as a sheet at a scale: over the view between the layers and the view's own buttons */
-#logsheet { position: absolute; left: 304px; right: 68px; top: 64px; bottom: 52px; display: flex; flex-direction: column; overflow: hidden; z-index: 3; background: rgba(13, 18, 21, 0.95); }
-#logsheet[hidden] { display: none; }
-#logsheet > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-#logsheet > header b { font-weight: 600; white-space: nowrap; }
-#logsheet > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-#logsheet > header label { display: flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
-#logsheet > header label[hidden] { display: none; }
-#logsheet select, #logsheet > header button, #logsheet .chip { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); }
-#logsheet select, #logsheet > header button { cursor: pointer; }
-#logsheet > header button:hover { background: rgba(255, 255, 255, 0.12); }
-#logsheet .tabs { display: flex; gap: 0; }
-#logsheet .tabs button { border-radius: 0; margin-left: -1px; }
-#logsheet .tabs button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
-#logsheet .tabs button:last-child { border-radius: 0 6px 6px 0; }
-#logsheet .tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-#logsheet > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
-#logsheet .lead { margin: 0; padding: 6px 12px; font: 400 11.5px/1.4 var(--mono); color: var(--dim); border-bottom: 1px solid var(--line); }
-#logsheet .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px; border-bottom: 1px solid var(--line); }
-#logsheet .lead:empty, #logsheet .pick:empty, #logsheet .heads:empty { display: none; }
-#logsheet .chip { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); padding: 2px 3px 2px 8px; }
-#logsheet .chip button { border: 0; background: none; color: var(--dim); font-size: 14px; line-height: 1; padding: 0 3px; cursor: pointer; }
-#logsheet .chip button:disabled { opacity: 0.3; cursor: default; }
-#logsheet .heads { flex: 0 0 auto; overflow: hidden; padding: 0 8px; }
-#logsheet .body { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 0 8px 8px; font-size: 12px; color: var(--dim); outline: none; }
-#logsheet[data-view="compare"] .body { padding-top: 8px; }
-#logsheet svg { display: block; max-width: none; }
-/* the sheet is what is being read: the card it was opened from waits under it */
-body.logsheeted #card { display: none; }
+#xsec > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
+#xsec .draw { overflow: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; padding: 6px 8px 8px; font-size: 12px; color: var(--dim); min-height: 60px; }
+#xsec .draw svg { display: block; margin: 0 auto; max-width: none; }
 /* a layer's attributes as a table: the same drawer */
 #table { position: absolute; left: 14px; right: 14px; bottom: 52px; height: 40%; max-height: 46%; display: flex; flex-direction: column; overflow: hidden; z-index: 2; }
 #table[hidden] { display: none; }
@@ -518,9 +483,7 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #brand span { display: none; }
   #coords { display: none; }
   #keys { right: 14px; width: auto; }
-  #logsheet { left: 6px; right: 6px; top: 58px; bottom: 108px; }
-  #logsheet > header { flex-wrap: wrap; row-gap: 5px; }
-  #section, #xsec { bottom: 108px; max-height: 50%; }
+  #xsec { bottom: 108px; max-height: 50%; }
   #table { bottom: 108px; height: 46%; max-height: 50%; }
   #storm { bottom: 108px; max-height: 50%; }
   #storm > header { flex-wrap: wrap; row-gap: 5px; }
@@ -529,8 +492,8 @@ body.sectioned #card { max-height: calc(54% - 28px); }
   #storm .right { position: static; order: -1; }
   #table > header { flex-wrap: wrap; row-gap: 5px; }
   #table > header input { flex: 1 1 120px; width: auto; }
-  #section > header, #xsec > header { flex-wrap: wrap; row-gap: 5px; }
-  #section > header .what, #xsec > header .what { flex-basis: 40%; }
+  #xsec > header { flex-wrap: wrap; row-gap: 5px; }
+  #xsec > header .what { flex-basis: 40%; }
   body.sectioned #card { display: none; }
   /* where the sun is sits beside the switches instead of under them */
   #ground { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; }
@@ -758,7 +721,6 @@ body.sectioned:not(.stood) #layers > header { position: sticky; top: 0; z-index:
 /* ---- legibility: drawings and lists (one block; see each rule's own line) ---- */
 /* a fence's section: its station axis is held at the foot of the drawer while the plot scrolls under it */
 /* (the drawer's own padding is inside what the axis is held to: it is set down over it) */
-#section .draw svg.fnaxis { position: sticky; bottom: -8px; z-index: 1; box-shadow: 0 -6px 8px -6px rgba(0, 0, 0, 0.55); }
 /* a class's swatch: a light hairline round it, so a dark blue or a dark red line of EA's CAD can be seen on the panel
    (not a class that is only names: its swatch is a letter, and a line round a letter fills it in) */
 #layers .sw svg:not(:has(text)), #layers .key svg:not(:has(text)) { overflow: visible; filter: drop-shadow(0.7px 0 0 rgba(226, 234, 238, 0.5)) drop-shadow(-0.7px 0 0 rgba(226, 234, 238, 0.5)) drop-shadow(0 0.7px 0 rgba(226, 234, 238, 0.5)) drop-shadow(0 -0.7px 0 rgba(226, 234, 238, 0.5)); }
@@ -911,13 +873,10 @@ body.touch #card .stage input { height: 40px; }
 body.touch #card .lmmore summary { padding: 12px 0; }
 
 /* ---- the drawers and the sheets: every control on their own line 40 px, the line wrapping where it must */
-body.touch :is(#section, #xsec, #table, #storm, #logsheet, #sheet) > header { flex-wrap: wrap; gap: 6px 8px; padding: 5px 4px 5px 12px; }
-body.touch :is(#section, #xsec, #table, #storm, #logsheet, #sheet) > header :is(button, select, input) { min-height: 40px; min-width: 44px; padding: 0 12px; }
-body.touch :is(#section, #xsec, #table, #storm, #logsheet, #sheet) > header button { font-size: 12.5px; }
-body.touch :is(#section, #xsec, #table, #storm, #logsheet, #sheet) > header .close { margin-left: auto; padding: 0; font-size: 23px; }
-body.touch #logsheet .chip { min-height: 40px; padding-left: 12px; }
-body.touch #logsheet .chip button { min-width: 36px; min-height: 40px; font-size: 20px; }
-body.touch #logsheet .pick select { min-height: 40px; }
+body.touch :is(#xsec, #table, #storm, #sheet) > header { flex-wrap: wrap; gap: 6px 8px; padding: 5px 4px 5px 12px; }
+body.touch :is(#xsec, #table, #storm, #sheet) > header :is(button, select, input) { min-height: 40px; min-width: 44px; padding: 0 12px; }
+body.touch :is(#xsec, #table, #storm, #sheet) > header button { font-size: 12.5px; }
+body.touch :is(#xsec, #table, #storm, #sheet) > header .close { margin-left: auto; padding: 0; font-size: 23px; }
 body.touch #storm form.own { flex-wrap: wrap; row-gap: 6px; }
 body.touch #storm form.own input { width: 76px; }
 body.touch #table th { padding-top: 13px; padding-bottom: 12px; }
@@ -927,7 +886,6 @@ body.touch #gate .field button { min-height: 44px; min-width: 44px; }
 /* (the view's own buttons are a little wider under a finger: what stands beside them keeps clear) */
 @media (min-width: 601px) {
   body.touch #card { right: 76px; }
-  body.touch #logsheet { right: 76px; }
   body.touch #layers { top: 106px; }
   body.touch #keys { top: 106px; max-height: calc(100% - 168px); }
 }
@@ -971,19 +929,19 @@ body.touch #mode em { display: none; }
   /* …and a card and a drawer stop short of them, however short the glass (`--nav-foot` is where those buttons
      end, measured by touch.ts: one more button in that column and everything here still stops short of it) */
   body.touch #card, body.touch #card.haslog { max-height: min(48%, calc(100% - 119px - var(--nav-foot, 285px))); }
-  body.touch :is(#section, #xsec, #storm) { max-height: min(50%, calc(100% - 119px - var(--nav-foot, 285px))); }
+  body.touch :is(#xsec, #storm) { max-height: min(50%, calc(100% - 119px - var(--nav-foot, 285px))); }
   body.touch #table { height: min(46%, calc(100% - 119px - var(--nav-foot, 285px))); max-height: none; }
   /* the gestures and the settings are a sheet at the foot, like a card: the layers button stays in reach */
   body.touch #keys { left: 14px; right: 14px; top: auto; bottom: 108px; width: auto; max-height: min(64%, calc(100% - 119px - var(--nav-foot, 285px))); }
   /* a drawer's cross stands at the top corner of its own line, whatever that line wraps to; its name and what
      it is of have the first row, the controls the rows under it */
-  body.touch :is(#section, #xsec, #table, #sheet) > header { position: relative; }
-  body.touch :is(#section, #xsec, #table, #sheet) > header .close { position: absolute; right: 4px; top: 5px; margin: 0; }
-  body.touch :is(#section, #xsec, #table, #sheet) > header .what { flex: 1 1 55%; margin-right: 44px; }
+  body.touch :is(#xsec, #table, #sheet) > header { position: relative; }
+  body.touch :is(#xsec, #table, #sheet) > header .close { position: absolute; right: 4px; top: 5px; margin: 0; }
+  body.touch :is(#xsec, #table, #sheet) > header .what { flex: 1 1 55%; margin-right: 44px; }
   body.touch #sheet > header .which { max-width: 40%; }
   body.touch #sheet > header .what { flex-basis: 30%; }
   /* a sheet that is read fills the glass: it has its own cross */
-  body.touch #logsheet, body.touch #sheet { top: 8px; }
+  body.touch #sheet { top: 8px; }
   /* the design storm: its name and which storm on one line, what the storm is on the next, in full */
   body.touch #storm > header > b { order: 0; }
   body.touch #storm > header .which { order: 0; flex: 1 1 0; min-width: 0; }
@@ -1398,144 +1356,16 @@ body.touch #under .pick button, body.touch #under .pick select { min-height: 40p
 body.touch #under .sources button, body.touch #under .acts button { min-height: 40px; padding: 0 14px; font-size: 12px; }
 body.touch #under .ct { min-height: 44px; margin: 0 0 0 -12px; padding-left: 12px; }
 body.touch #under .ct input { width: 18px; height: 18px; }
-/* the water under the site through time: the date across the foot of the view, over how its water has stood */
-#gwbar { position: absolute; left: calc(50% + 135px); bottom: 14px; transform: translateX(-50%); width: min(600px, calc(100% - 640px)); min-width: 440px; padding: 8px 12px 7px; z-index: 1; }
-#gwbar[hidden], body.sectioned #gwbar, body.logsheeted #gwbar { display: none; }
-#gwbar > header { display: flex; align-items: center; gap: 7px; }
-#gwbar > header p { flex: 1 1 0; min-width: 0; margin: 0 2px; line-height: 1.25; }
-#gwbar > header p b, #gwbar > header p span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-#gwbar > header p b { font: 600 14px/1.25 var(--sans); color: #fff; }
-#gwbar > header p span { font-size: 11px; color: var(--dim); }
-#gwbar button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 4px 8px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
-#gwbar button:hover { background: rgba(255, 255, 255, 0.12); }
-#gwbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-#gwbar button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-#gwbar .play { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
-#gwbar .seg { display: flex; }
-#gwbar .seg button:first-child { border-radius: 6px 0 0 6px; }
-#gwbar .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
-#gwbar .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 2px; color: var(--dim); }
-#gwbar .track { position: relative; height: 46px; margin-top: 4px; }
-#gwbar .track svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-#gwbar .track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; -webkit-appearance: none; appearance: none; touch-action: none; }
-#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 46px; }
-#gwbar .track input::-moz-range-thumb { width: 16px; height: 46px; border: 0; }
-#gwbar .track:focus-within { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-#gwbar .track .z { stroke: rgba(255, 255, 255, 0.18); stroke-dasharray: 2 3; }
-#gwbar .track .a { fill: rgba(63, 167, 214, 0.2); }
-#gwbar .track .l { fill: none; stroke: #6fc6ea; stroke-width: 1.4; stroke-linejoin: round; }
-#gwbar .track .t { stroke: rgba(255, 255, 255, 0.42); }
-#gwbar .track text { font: 10px var(--mono); fill: var(--dim); }
-#gwbar .track .c line { stroke: #fff; stroke-width: 1.4; }
-#gwbar .track .c circle { fill: #fff; stroke: #0d1317; stroke-width: 1.5; }
-#gwbar .leg { display: flex; align-items: center; gap: 7px; margin-top: 4px; font: 10.5px/1 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
-#gwbar .leg i { position: relative; flex: 1 1 0; height: 7px; border-radius: 4px; }
-#gwbar .leg em { position: absolute; top: -3px; width: 2px; height: 13px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6); }
-#gwbar .leg small { font: 11px/1 var(--sans); }
-#gwbar.only .leg, #gwbar.only .seg, #gwbar.only .flow, #gwbar.only .round { display: none; }
-#gwbar.busy .play { animation: gwbusy 0.9s ease-in-out infinite alternate; }
 @keyframes gwbusy { to { opacity: 0.45; } }
 /* (the legend, the scale and the card stand clear of it) */
 body.gwbar #card { max-height: calc(100% - 244px); }
-@media (max-width: 1390px) { body.gwbar #legend { bottom: 142px; } #gwbar { left: 50%; } }
-@media (max-width: 1180px) { body.gwbar #legend { bottom: 180px; } #gwbar { bottom: 52px; width: min(620px, calc(100% - 28px)); min-width: 0; } }
-@media (max-width: 600px) { #gwbar { left: 10px; right: 10px; width: auto; transform: none; bottom: 104px; } #gwbar .round, body:has(#card:not([hidden])) #gwbar { display: none; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 80px); } #gwbar > header .close { order: 1; } #gwbar .seg, #gwbar .flow { order: 2; } }
 #layers .gwctl { padding: 2px 12px 6px 34px; font-size: 11.5px; color: var(--dim); }
 #layers .gwctl p { margin: 0 0 5px; line-height: 1.45; }
 #layers .gwctl .btns { display: flex; flex-wrap: wrap; gap: 5px; }
 #layers .gwctl button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
 #layers .gwctl button:hover { background: rgba(255, 255, 255, 0.12); }
 
-/* a well's card: its water through time, what is in it, and what its ions make it */
-#card.hasgw { width: 350px; max-width: calc(100% - 82px); }
-#card .gw { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
-#card .gwfold { flex: 0 1 auto; min-height: 30px; display: flex; flex-direction: column; border-top: 1px solid var(--line); overflow: hidden; }
-#card .gwfold summary { flex: none; padding: 7px 12px; font-size: 12px; color: var(--dim); cursor: pointer; }
-#card .gwfold summary:hover { color: var(--text); }
-#card .gwfold .gw { max-height: 52vh; }
-#card .gwfold[open] { flex: 1 1 260px; min-height: 180px; }
-#card .gw figure { margin: 0; }
-#card .gw dl { overflow: visible; }
-#card .gw .hydro { padding: 8px 12px 0; }
-#card .gw .trend { padding: 0 12px; }
-#card .gw svg { display: block; width: 100%; height: auto; outline: 0; }
-#card .gw svg:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-#card .gw .hydro svg, #card .gw .trend svg { cursor: crosshair; touch-action: pan-y; }
-#card .gw svg text { font: 10px var(--mono); fill: var(--dim); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: rgba(16, 22, 26, 0.82); stroke-width: 2.6px; stroke-linejoin: round; }
-#card .gw .said { min-height: 31px; padding: 3px 0 0; font: 11px/1.4 var(--sans); color: var(--text); font-variant-numeric: tabular-nums; }
-#card .gw dl.lv { padding: 4px 12px 8px; }
 #card dl.lv small { display: block; font: 10.5px/1.35 var(--sans); color: var(--dim); }
-#card .gw .g, #card .gw .tk { stroke: rgba(255, 255, 255, 0.08); }
-#card .gw .tk { stroke: rgba(255, 255, 255, 0.3); }
-#card .gw .ax { stroke: rgba(255, 255, 255, 0.24); }
-#card .hydro .soil { fill: #6e5f4c; fill-opacity: 0.5; }
-#card .hydro .grd { stroke: #c8ae85; stroke-width: 1.3; fill: none; }
-#card .hydro .case { fill: #141c21; stroke: #8fa1a8; stroke-width: 0.8; }
-#card .hydro .wat { fill: #2b8fc6; fill-opacity: 0.6; }
-#card .hydro .wrng { fill: #7fd3f4; fill-opacity: 0.75; }
-#card .hydro .scr { fill: #ffd98a; fill-opacity: 0.16; stroke: #ffd98a; stroke-width: 0.9; }
-#card .hydro .slot { stroke: #ffd98a; stroke-width: 0.8; }
-#card .hydro .lens { fill: rgba(255, 255, 255, 0.045); stroke: rgba(255, 255, 255, 0.1); }
-#card .hydro .band { fill: #ffd98a; fill-opacity: 0.07; }
-#card .gw svg text.bn { fill: #cfb277; }
-#card .gw svg text.gn { fill: #c8ae85; }
-#card .gw svg text.d { font-size: 9px; }
-#card .hydro .ref { fill: none; stroke: #4fa3f7; stroke-width: 1.2; stroke-linecap: round; stroke-opacity: 0.75; }
-#card .hydro .ref.lake { stroke: #58b8a4; }
-#card .gw svg text.rf { fill: #8fc4fa; }
-#card .gw svg text.rf.lake { fill: #8fd6c6; }
-#card .hydro .srv { fill: none; stroke: #ffd166; stroke-width: 1.5; }
-#card .hydro .also { stroke: #ffd166; stroke-opacity: 0.7; stroke-width: 1; }
-#card .hydro .now { stroke: #fff; stroke-opacity: 0.35; stroke-width: 1; }
-#card .hydro .ln { fill: none; stroke: #6fc6ea; stroke-width: 1.5; stroke-linejoin: round; }
-#card .hydro .pt { fill: #a9e2f8; }
-#card .hydro .dry { fill: none; stroke: #e8b34b; stroke-width: 1.1; }
-#card .gw .c line { stroke: #fff; stroke-opacity: 0.55; }
-#card .gw .c circle { fill: #fff; }
-#card .gw h5 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 12px 6px; border-top: 1px solid var(--line); font: 600 12px/1.2 var(--sans); }
-#card .gw h5 select { flex: 1 1 0; min-width: 0; margin-left: auto; border: 1px solid var(--line); background: #171f24; color: var(--text); border-radius: 6px; padding: 3px 6px; font: 400 11.5px/1.2 var(--sans); }
-#card .gw .ions h5 select { flex: 0 1 auto; }
-#card .gw h5 button { flex: none; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 99px; padding: 3px 9px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
-#card .gw .ions h5 > :nth-child(1) { margin-left: auto; }
-#card .trend .over { fill: #ff8a7a; fill-opacity: 0.07; }
-#card .trend .lv.site { stroke: #ff8a7a; stroke-width: 1.2; stroke-dasharray: 5 3; }
-#card .trend .lv.mcl { stroke: #ffd166; stroke-width: 1; stroke-dasharray: 2 3; }
-#card .gw svg text.ln.site { fill: #ffb0a4; }
-#card .gw svg text.ln.mcl { fill: #ffdf9a; }
-#card .trend .tl { fill: none; stroke-width: 1.4; stroke-linejoin: round; stroke-opacity: 0.75; }
-#card .trend .tl.tt { stroke: #f2f5f7; }
-#card .trend .tl.ds { stroke: #6fc6ea; stroke-dasharray: 4 2.5; }
-#card .trend .m { stroke-width: 1.5; }
-#card .trend .m.tt { fill: #f2f5f7; stroke: #f2f5f7; }
-#card .trend .m.ds { fill: #6fc6ea; stroke: #6fc6ea; }
-#card .trend .m.nd { fill: #10171b; }
-#card .trend .m.dup { opacity: 0.42; }
-#card .trend .m.off { opacity: 0.45; }
-#card .trend .sn { stroke-width: 2; stroke: rgba(255, 255, 255, 0.25); }
-#card .trend .sn.sp, #card .gw .tkey b.sp { stroke: #7fd48a; background: #7fd48a; }
-#card .trend .sn.au, #card .gw .tkey b.au { stroke: #f0803c; background: #f0803c; }
-#card .gw .tkey b { display: inline-block; width: 2.5px; height: 9px; margin-right: 5px; vertical-align: -1px; }
-#card .gw .opts { display: flex; justify-content: flex-end; gap: 6px; margin: 0; padding: 0 12px 4px; }
-#card .gw .opts:not(:has(> :not([hidden]))) { display: none; }
-#card .gw .opts button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 2px 8px; font: 400 11px/1.2 var(--sans); cursor: pointer; }
-#card .gw .opts button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-#card .gw .when { border: 1px solid var(--line); background: #171f24; color: var(--text); border-radius: 6px; padding: 2px 6px; font: 400 11px/1.2 var(--sans); }
-#card .gw .when[hidden], #card .gw .note[hidden] { display: none; }
-#card .trend .m.at { stroke: #ffd166; stroke-width: 2.4; opacity: 1; }
-#card .trend .lt { fill: none; stroke-width: 1.2; }
-#card .trend .lt.tt { stroke: #f2f5f7; }
-#card .trend .lt.ds { stroke: #6fc6ea; }
-#card .gw .tkey { display: flex; flex-wrap: wrap; gap: 3px 12px; margin: 0; padding: 2px 12px 8px; font-size: 10.5px; color: var(--dim); }
-#card .gw .tkey i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border: 1.4px solid #f2f5f7; background: #f2f5f7; border-radius: 50%; vertical-align: -1px; }
-#card .gw .tkey i.ds { width: 7px; height: 7px; border-color: #6fc6ea; background: #6fc6ea; border-radius: 0; transform: rotate(45deg); }
-#card .gw .tkey i.sq { border-radius: 0; }
-#card .gw .tkey i.nd { background: none; }
-#card .gw .tkey i.dup { opacity: 0.42; }
-#card .gw .pair { display: flex; gap: 6px; padding: 0 12px; align-items: center; }
-#card .gw .pair figure { flex: 1 1 0; min-width: 0; position: relative; }
-#card .gw .pair figcaption { position: absolute; right: 0; bottom: -9px; font-size: 9.5px; color: var(--dim); }
-#card .gw .ions .said { padding: 8px 12px 8px; }
-#card .gw .acts { flex-wrap: wrap; padding-top: 4px; }
 #card .gwlist { padding: 0 12px 8px; font-size: 11.5px; }
 #card .gwlist summary { cursor: pointer; color: var(--dim); }
 #card .gwlist summary:hover { color: var(--text); }
@@ -1548,45 +1378,3 @@ body.gwbar #card { max-height: calc(100% - 244px); }
 #card[data-round] dl.lv { flex: none; overflow: visible; }
 #card .gwlists { flex: 0 1 auto; overflow-y: auto; min-height: 60px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
 
-/* a Piper and a Stiff, on a card and in the drawer of every water */
-.piper .fld { fill: rgba(255, 255, 255, 0.025); }
-.piper .g { fill: none; stroke: rgba(255, 255, 255, 0.09); stroke-width: 0.8; }
-.piper .ed { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1; stroke-linejoin: round; }
-.piper text, .stiff text { font: 10px var(--mono); fill: var(--dim); }
-.piper text.nm { font: 11px var(--sans); fill: var(--text); }
-#card .gw svg.piper text.nm, #card .gw svg.stiff text { font: 9.5px var(--sans); }
-.piper .mk circle { fill: var(--i); stroke: #0d1317; stroke-width: 0.8; }
-.piper .mk.ho circle { fill: #0d1317; fill-opacity: 0.75; stroke: var(--i); stroke-width: 1.7; }
-.piper .mk.bk { opacity: 0.4; }
-.piper .mk.on circle, .piper .mk.hot circle { stroke: #fff; stroke-width: 1.6; }
-.piper .mk.on.ho circle { fill: var(--i); fill-opacity: 0.55; }
-.piper .mk.hot { opacity: 1; }
-.stiff .g { stroke: rgba(255, 255, 255, 0.1); }
-.stiff .ax { stroke: rgba(255, 255, 255, 0.5); }
-.stiff .sh { fill: var(--i); fill-opacity: 0.42; stroke: var(--i); stroke-width: 1.4; stroke-linejoin: round; }
-#piper { position: absolute; left: 14px; right: 14px; bottom: 52px; height: min(660px, calc(100% - 130px)); display: flex; flex-direction: column; overflow: hidden; z-index: 3; background: rgba(13, 19, 23, 0.93); }
-#piper[hidden] { display: none; }
-#piper > header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
-#piper > header b { font-weight: 600; white-space: nowrap; }
-#piper > header .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-#piper select, #piper button { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--text); border-radius: 6px; padding: 3px 7px; font: 400 11.5px/1.2 var(--sans); cursor: pointer; }
-#piper select option { background: #131a1e; }
-#piper button:hover { background: rgba(255, 255, 255, 0.12); }
-#piper > header .close { border: 0; background: none; font-size: 17px; line-height: 1; padding: 0 4px; color: var(--dim); }
-#piper .body { flex: 1 1 auto; min-height: 0; display: flex; gap: 18px; padding: 10px 12px; }
-#piper .big { flex: 1 1 54%; min-width: 0; margin: 0; display: grid; place-items: center; }
-#piper .big svg { display: block; max-width: 100%; }
-#piper .big .mk { cursor: pointer; }
-#piper .side { flex: 1 1 46%; min-width: 0; display: flex; flex-direction: column; }
-#piper .fams { display: flex; flex-wrap: wrap; gap: 5px; }
-#piper .fams button { border-radius: 99px; padding: 3px 9px; }
-#piper .fams button[aria-pressed="false"] { opacity: 0.45; }
-#piper .fams i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
-#piper .side .said { margin: 8px 0; min-height: 34px; font-size: 12px; line-height: 1.4; }
-#piper .stiffs { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)); gap: 6px; align-content: start; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
-#piper .stiffs button { padding: 5px 5px 4px; text-align: left; background: rgba(255, 255, 255, 0.025); }
-#piper .stiffs button span { display: block; padding: 0 3px 2px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#piper .stiffs button[aria-pressed="true"] { border-color: #fff; background: rgba(255, 255, 255, 0.08); }
-#piper .stiffs svg { display: block; width: 100%; height: auto; }
-#piper .stiffs svg text { font: 9.5px var(--sans); }
-@media (max-width: 900px) { #piper .body { flex-direction: column; overflow-y: auto; } #piper .big, #piper .side, #piper .stiffs { flex: none; } #piper .stiffs { overflow: visible; } }

@@ -8,6 +8,7 @@
 
 import { readFileSync } from "node:fs";
 import { aboutOf, analytesOf, besides, daily, chemCsv, dayOf, dayText, dotsOf, HYDRO, hydroGeom, hydrograph, inSeason, isoDay, levelAbout, levelChart, levelRows, levelsCsv, lineOf, readingText, seasonOf, spanText, standing, ticks, TREND, trend, trendGeom, trendSaid, yearTicks } from "../src/wells.ts";
+import { boxOf, meet } from "../src/ink.ts";
 import { parseXml } from "./svgcheck.mjs";
 
 let bad = 0;
@@ -19,15 +20,16 @@ const well = id => gw.wells.find(w => w.id === id);
 gw.known = { name: "Herman Impoundment", levels: [{ day: dayOf(2024, 1, 30), z: 1336.58, by: "the lidar, Jan 2024" }, { day: dayOf(2026, 8, 15), z: 1336.45, by: "the survey, Aug 2026" }] };
 const beside = z => [{ name: "impoundment", key: "hi", pts: [[100, z], [400, z + 0.1]] }];
 
-/** The texts of a drawing as boxes, and the pairs of them that lie over one another. */
+/** The texts of a drawing as the boxes their letters fill at 11 px, and the pairs of them that lie over one another. */
 const clashes = svg => {
-  const t = [...svg.matchAll(/<text([^>]*)>([^<]*)<\/text>/g)].map(m => {
-    const at = k => Number(new RegExp(`${k}="([-\\d.]+)"`).exec(m[1])?.[1]), a = /text-anchor="(\w+)"/.exec(m[1])?.[1], w = m[2].length * (/class="d"/.test(m[1]) ? 5.4 : 6);
-    const x = at("x") - (a === "end" ? w : a === "middle" ? w / 2 : 0);
-    return { s: m[2], x0: x, x1: x + w, y0: at("y") - 7.5, y1: at("y") + 1 };
+  const [, W, H] = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg).map(Number);
+  const t = [...svg.matchAll(/<text([^>]*)>([^<]*)<\/text>/g)].filter(m => m[2]).map(m => {
+    const at = k => Number(new RegExp(` ${k}="([-\\d.]+)"`).exec(m[1])?.[1]), a = /text-anchor="(\w+)"/.exec(m[1])?.[1];
+    // (what is named is in the words' face, and every number in the numbers')
+    return { s: m[2], ...boxOf(at("x"), at("y"), m[2], 11, /class="(rf|gn|ln|u)\b/.test(m[1]) ? "sans" : "mono", a) };
   });
-  const out = [];
-  t.forEach((p, i) => t.slice(i + 1).forEach(q => { if (Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > 1 && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > 1) out.push(`${p.s}|${q.s}`); }));
+  const out = t.filter(p => p.x0 < -1 || p.x1 > W + 1 || p.y0 < -1 || p.y1 > H + 1).map(p => `off: ${p.s}`);
+  t.forEach((p, i) => t.slice(i + 1).forEach(q => { if (meet(p, q)) out.push(`${p.s}|${q.s}`); }));
   return out;
 };
 
@@ -53,7 +55,7 @@ check("how the site stands is the middle well's own departure", standing([{ ...w
   check("a reading is said with its level, its depth and who read it", readingText(w0, w0.levels[0], ["EA"]) === "11 Apr 1970 · 90.00 ft · 10.0 ft below ground · EA" && /dry/.test(readingText(w0, w0.levels[1], ["EA"])));
   check("a water beside it is drawn where it does not flatten the well's own, and left out where it would", /impoundment/.test(hydrograph(w0, beside(95))) && !/impoundment/.test(hydrograph(w0, beside(160))));
   const k = hydrograph(w0, [], null, [0, 4000]), at = [...k.matchAll(/class="pt" cx="([\d.]+)"/g)].map(m => Number(m[1]));
-  check("kept to other days, it is drawn on those", at.every(v => v > HYDRO.l && v < HYDRO.w * 0.65), at.join());
+  check("kept to other days, it is drawn on those", at.every(v => v > HYDRO.l && v <= HYDRO.l + (HYDRO.w - HYDRO.l - HYDRO.r) * 0.5 + 0.1), at.join());
   check("a well with no visit has no chart", hydrograph({ ...w0, levels: [] }) === "");
 }
 {
