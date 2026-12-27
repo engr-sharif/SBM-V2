@@ -6,21 +6,27 @@
 <meta name="theme-color" content="#0b1013">
 <title>SBMM Site Explorer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1013'/%3E%3Cpath d='M5 22l7-9 5 6 3-4 7 7' fill='none' stroke='%235cc8c2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <script type="module" crossorigin src="./assets/index-B-tQxvYD.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DqGIjaSD.css">
+  <script type="module" crossorigin src="./assets/index-H84GD16n.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-D1XtJCbh.css">
 </head>
 <body>
 <canvas id="view" tabindex="0" aria-label="The site"></canvas>
 <div id="progress" aria-hidden="true"></div>
-<header id="brand"><b>SBMM</b><span>Site Explorer</span><em>V2</em></header>
-<button id="layersBtn" class="glass" title="Layers (L)" aria-pressed="true" hidden>
-  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4 3 9l9 5 9-5-9-5ZM3 14l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
-  Layers <b>0</b>
-</button>
-<aside id="layers" class="glass" aria-label="Layers">
-  <header><span>Layers</span><button class="close" aria-label="Close">×</button></header>
+<header id="bar">
+  <button id="brand" type="button" title="Start: where to begin">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path class="r3" d="M3 24.500c5-1 6.500-7 10.500-7s5 4 8 3.500 3.500-5 7.500-5"/><path class="r2" d="M3 19.500c5-1 6.500-8 10.500-8s5 4.500 8 4 3.500-5.500 7.500-5.500"/><path class="r1" d="M3 14.500c5-1 6.500-9 10.500-9s5 5 8 4.500 3.500-6 7.500-6"/></svg>
+    <b>SBMM</b><span>Site Explorer</span>
+  </button>
+  <nav id="heads" aria-label="What there is to look at"></nav>
+  <div id="sys"></div>
+</header>
+<aside id="layers" aria-label="Panel">
+  <header><div><h2></h2><p></p></div><button class="close" aria-label="Fold the panel away">×</button></header>
   <div class="body"></div>
 </aside>
+<button id="layersBtn" type="button" aria-label="The panel" aria-pressed="true">
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m14 7-5 5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</button>
 <nav id="tools" class="glass" aria-label="Measure">
   <button data-tool="distance" title="Distance (D)" aria-pressed="false">
     <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 18 18 4M4 18v-4M4 18h4M18 4v4M18 4h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Distance</span>
@@ -34,8 +40,8 @@
   <button data-tool="raindrop" title="Raindrop — where water set down here goes (R)" aria-pressed="false">
     <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3.5c3.2 4.2 5.5 7.3 5.5 10.2a5.5 5.5 0 0 1-11 0c0-2.9 2.3-6 5.500-10.2Z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Raindrop</span>
   </button>
-  <button data-tool="fence" title="Fence — a section through the borings along a line (F)" aria-pressed="false">
-    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 9c4-3 7 2 10 0s5-2 8 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6 8v11M12 9.5v9.5M18 8v11" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg><span>Fence</span>
+  <button data-tool="fence" title="Section — the ground between borings, along a line (F)" aria-pressed="false">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 9c4-3 7 2 10 0s5-2 8 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6 8v11M12 9.5v9.5M18 8v11" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg><span>Section</span>
   </button>
   <button data-tool="boundary" title="Trace — a pile's edge, a contour or a toe, read off the ground at a click (B)" aria-pressed="false">
     <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 15c0-5 3-9 8-9s7 3 6 7-5 6-9 6-5-1-5-4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-dasharray="2.600 2.200" stroke-linecap="round"/><circle cx="12" cy="12.500" r="1.800" fill="currentColor"/></svg><span>Trace</span>
@@ -61,6 +67,7 @@
     <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="m16 7 4 4-4 4M20 11H10a5 5 0 0 0 0 10h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
 </nav>
+<div id="foot"></div>
 <div id="mode" class="glass" role="status" hidden><b></b><span class="v"></span><span class="d"></span><em></em><input id="typed" type="text" autocomplete="off" spellcheck="false" hidden></div>
 <div id="toast" class="glass" role="status" hidden></div>
 <div id="tip" hidden></div>
@@ -84,14 +91,23 @@
 <aside id="perf" hidden></aside>
 <div id="fatal" hidden></div>
 <div id="gate" hidden>
-  <form class="glass" autocomplete="off">
-    <header><b>SBMM</b><span>Site Explorer</span></header>
-    <p>Sulphur Bank Mercury Mine · OU1</p>
+  <div class="mark" aria-hidden="true">
+    <svg viewBox="0 0 32 32" width="30" height="30"><path class="r3" d="M3 24.500c5-1 6.500-7 10.500-7s5 4 8 3.500 3.500-5 7.500-5"/><path class="r2" d="M3 19.500c5-1 6.500-8 10.500-8s5 4.500 8 4 3.500-5.500 7.500-5.500"/><path class="r1" d="M3 14.500c5-1 6.500-9 10.500-9s5 5 8 4.500 3.500-6 7.500-6"/></svg>
+    <b>SBMM</b>
+  </div>
+  <form aria-label="Unlock the Site Explorer">
+    <h1>Site <span>Explorer</span></h1>
+    <p class="where">Sulphur Bank Mercury Mine <b>OU1</b></p>
     <label for="gatePw">Password</label>
-    <div class="field"><input id="gatePw" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="gateNote"><button type="submit" aria-label="Unlock">→</button></div>
+    <div class="field">
+      <input id="gatePw" name="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-describedby="gateNote">
+      <button type="submit" aria-label="Unlock"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <i class="load" aria-hidden="true"></i>
+    </div>
     <div id="gateNote" class="note" role="alert"></div>
-    <div class="state">Loading the site…</div>
+    <div class="state" role="status">Loading the site…</div>
   </form>
+  <p class="view">West over the impoundment and Clear Lake to Mount Konocti<br>Site lidar, January 2024. Hills beyond, USGS.</p>
 </div>
 </body>
 </html>
