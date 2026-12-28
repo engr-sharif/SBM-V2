@@ -13,10 +13,9 @@
 // over it. It is fainter the farther it is from a well, by the share each node
 // carries, and is not there at all past the wells' hull and its margin.
 //
-// ON IT, both worked out here from the same heights: its contours, two feet
-// apart (one from close by, five from far), every tenth foot heavier; and the
-// way the water falls, an arrow to a patch of ground, longer where it falls
-// faster. While moving water is asked for, a gleam runs down each arrow.
+// ON IT its contours, worked out here from the same heights: two feet apart (one
+// from close by, five from far), every tenth foot heavier. The ways the water
+// goes down it are drawn after (`ways.wgsl`).
 //
 // `common.wgsl` is prepended.
 
@@ -24,7 +23,7 @@ struct Water {
     at: vec4<f32>,     // xy = the lattice's south-west node, relative to the pack origin; z = its cell; w = how far the date is between the two rounds
     size: vec4<f32>,   // xy = its nodes each way; z = the layer's opacity; w = what the colour says (0 elevation, 1 depth below ground)
     walled: vec4<f32>, // x = 1: what is cut open is cut to show a wall, which has the water drawn on it, and this is not drawn in front of it
-    scale: vec4<f32>,  // xy = the two ends of the colours, feet; z = contour interval, feet; w = feet between arrows (0 = none)
+    scale: vec4<f32>,  // xy = the two ends of the colours, feet; z = contour interval, feet
 }
 
 @group(0) @binding(1) var D: texture_2d<f32>;
@@ -81,41 +80,8 @@ fn ramp(t: f32) -> vec3<f32> {
 // a line `half` pixels wide either side of where `d` pixels is 0
 fn line(d: f32, half: f32) -> f32 { return 1.0 - smoothstep(half - 0.5, half + 0.5, abs(d)); }
 
-// the arrow of the patch a place is in: how much of it is here (x), and how brightly it is lit (y)
-fn arrow(xy: vec2<f32>, px: f32) -> vec2<f32> {
-    let every = W.scale.w;
-    if (every <= 0.0) { return vec2<f32>(0.0); }
-    // (every other row stands half a patch over, so that they do not line up into streets)
-    let row = floor(xy.y / every);
-    let off = vec2<f32>(fract(row * 0.5) * every, 0.0);
-    let c = (floor((xy + off) / every) + 0.5) * every - off;
-    let n = vec2<i32>(floor((c - W.at.xy) / W.at.z + 0.5));
-    if (n.x < 2 || n.y < 2 || n.x > i32(W.size.x) - 3 || n.y > i32(W.size.y) - 3) { return vec2<f32>(0.0); }
-    let g = vec2<f32>(level(n + vec2<i32>(2, 0)) - level(n - vec2<i32>(2, 0)), level(n + vec2<i32>(0, 2)) - level(n - vec2<i32>(0, 2))) / (4.0 * W.at.z);
-    let fall = length(g);
-    if (fall < 0.0006) { return vec2<f32>(0.0); }   // as good as level: it has no way
-    let d = -g / fall;
-    let p = xy - c;
-    let u = dot(p, d);
-    let v = abs(dot(p, vec2<f32>(-d.y, d.x)));
-    // a foot in a thousand is a short arrow, a foot in twenty a long one
-    let long = every * mix(0.16, 0.42, clamp((log2(fall) + 10.0) / 6.0, 0.0, 1.0));
-    let head = clamp(every * 0.15, px * 5.0, long * 0.9);
-    let wide = max(px * 0.95, every * 0.011);
-    let shaft = (1.0 - smoothstep(wide - px * 0.5, wide + px * 0.5, v)) * step(-long, u) * step(u, long - head * 0.8);
-    let reach = (long - u) / head;   // 0 at the point, 1 at the back of the head
-    let tip = step(0.0, reach) * (1.0 - smoothstep(1.0 - px / head, 1.0, reach)) * (1.0 - smoothstep(reach * head * 0.42 - px * 0.5, reach * head * 0.42 + px * 0.5, v));
-    var lit = 0.0;
-    if (G.solid.y >= 0.0) {
-        let t = fract((u + long) / (2.0 * long) * 0.6 - G.solid.y * 0.45 + fract(sin(dot(c, vec2<f32>(0.013, 0.031))) * 43.7));
-        lit = smoothstep(0.75, 1.0, t);
-    }
-    return vec2<f32>(max(shaft, tip), lit);
-}
-
 // colour, and how much of it there is
 fn face(i: TOut, zx: f32, zy: f32, wx: vec2<f32>, wy: vec2<f32>) -> vec4<f32> {
-    let px = max(min(length(wx), length(wy)), 0.001);
     let ez = max(length(vec2<f32>(zx, zy)), 1e-6);
     // which way it faces, its relief made ten times what it is: a water table is flat to the eye
     let q = vec2<i32>(floor((i.world.xy - W.at.xy) / W.at.z + 0.5));
@@ -140,9 +106,6 @@ fn face(i: TOut, zx: f32, zy: f32, wx: vec2<f32>, wy: vec2<f32>) -> vec4<f32> {
     let ink = max(thin, bold);
     col = mix(col, vec3<f32>(0.90, 0.97, 1.0), ink);
     a = mix(a, 0.97, ink);
-    let w = arrow(i.world.xy, px);
-    col = mix(col, mix(vec3<f32>(0.006, 0.020, 0.045), vec3<f32>(0.75, 0.97, 1.0), w.y), w.x * 0.92);
-    a = mix(a, 0.95, w.x);
     let far = max(distance(G.eye.xyz, i.world) - G.cam_f.w, 0.0);
     col = mix(col, haze_to(i.world), veil(i.world, far));
     return vec4<f32>(col, a * W.size.z * i.fade);
@@ -173,7 +136,7 @@ fn ghost_fs(i: TOut) -> @location(0) vec4<f32> {
     let zy = dpdy(i.z);
     let wx = dpdx(i.world.xy);
     let wy = dpdy(i.world.xy);
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     if (i.fade < 0.02 || ground <= 0.0 || i.vz <= ground * 1.00001 + 0.05) { discard; }
     let c = face(i, zx, zy, wx, wy);
     return vec4<f32>(encode(c.rgb) * c.a, c.a);

@@ -80,7 +80,7 @@ impl Under {
         let blend = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let laid = |label, layout: &wgpu::BindGroupLayout, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], with_ground: bool| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-            let one = Some(wgpu::ColorTargetState { format, blend: (!with_ground).then_some(wgpu::BlendState { color: blend, alpha: if fs == "ghost_fs" { crate::post::APART } else { blend } }), write_mask: wgpu::ColorWrites::ALL });
+            let one = Some(wgpu::ColorTargetState { format, blend: (!with_ground).then_some(wgpu::BlendState { color: blend, alpha: blend }), write_mask: wgpu::ColorWrites::ALL });
             let two = [one.clone(), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })];
             let alone = [one];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

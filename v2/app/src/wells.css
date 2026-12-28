@@ -1,7 +1,7 @@
 /* The wells and the water: a well's card (its pipe and its water on one axis, what is in the water, what its ions make
    it), the bar the rounds are walked by, and every water on one Piper diagram. One accent, the water's own blue; what is
    over a level is the over colour, and the rest is quiet. */
-#card.hasgw, #gwbar, #piper { --w: #5cc1f2; --w-soft: rgb(92 193 242 / 0.16); --over: #ff6a4d; --mid: #f0b04a; --screen: #e2bb6c; --soil: #c4a67c; }
+#card.hasgw, #gwbar, #piper { --w: #5cc1f2; --w-soft: rgb(92 193 242 / 0.16); --over: #ff6a4d; --mid: #f0b04a; --screen: #e2bb6c; --lake: #45b8a4; --hi: #f39a3e; --soil: #c4a67c; }
 
 /* ---- the card */
 #card .gw { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
@@ -65,6 +65,37 @@
 #card .hydro .dry { fill: none; stroke: var(--mid); stroke-width: 1.1; }
 #card .gw .c line { stroke: var(--lidar); stroke-opacity: 0.7; }
 #card .gw .c circle { fill: var(--ink); stroke: var(--lidar); stroke-width: 2; }
+
+/* the two waters it lies between */
+#card .hydro .wl { fill: none; stroke-width: 1.4; stroke-linejoin: round; }
+#card .hydro .wl.lake { stroke: var(--lake); }
+#card .hydro .wl.hi { stroke: var(--hi); }
+#card .hydro .out { stroke: var(--mid); stroke-dasharray: 5 3; stroke-width: 1; }
+#card .hydro .rain { fill: none; stroke: #6fc0f0; stroke-width: 1.2; }
+#card .hydro .wp.lake { fill: var(--lake); }
+#card .hydro .wp.hi { fill: var(--hi); }
+#card .hydro .wp.shore { fill: #d8f1fd; }
+#card .gw .tkey b.lake, #card .gw .tkey b.hi { width: 14px; height: 2px; vertical-align: 3px; background: var(--lake); }
+#card .gw .tkey b.hi { background: var(--hi); }
+#card .gw .tkey i.shore { width: 6px; height: 6px; border-color: #d8f1fd; background: #d8f1fd; vertical-align: 1px; }
+#card .gw .find { margin: 0; padding: 0 12px 4px; font: 500 13.5px/1.45 var(--sans); color: var(--text); }
+#card .gw table.beside { width: calc(100% - 24px); margin: 6px 12px 8px; border-collapse: collapse; font: 11.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+#card .gw table.beside :is(th, td) { padding: 4px 0 4px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#card .gw table.beside th { font: 400 11px/1.3 var(--sans); color: var(--dim); }
+#card .gw table.beside :is(th, td):first-child { padding-left: 0; text-align: left; }
+#card .gw table.beside button { border: 0; padding: 0; background: none; color: var(--lidar); font: inherit; cursor: pointer; }
+#card .gw table.beside small { font: 10.5px var(--sans); color: var(--dim); }
+#card .gw .acts a { display: inline-flex; align-items: center; padding: 0 6px; font-size: 12px; color: var(--lidar); }
+#card .gwadd { margin: 4px 12px 10px; border-top: 1px solid var(--line); }
+#card .gwadd summary { padding: 10px 0 8px; font: 600 12.5px/1.2 var(--sans); cursor: pointer; }
+#card .gwadd :is(textarea, input) { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; background: var(--ink-2); color: var(--text); padding: 8px; font: 12.5px/1.5 var(--mono); }
+#card .gwadd textarea { resize: vertical; min-height: 84px; }
+#card .gwadd :is(textarea, input):focus-visible { outline: 2px solid var(--lidar); outline-offset: 1px; }
+#card .gwadd label { display: block; margin: 8px 0; font-size: 11.5px; color: var(--dim); }
+#card .gwadd input { margin-top: 4px; }
+#card .gwadd .btns { display: flex; gap: 8px; margin: 8px 0 0; }
+#card .gwadd .btns button { height: 30px; padding: 0 14px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--ink-3); color: var(--text); font: 500 12.5px/1 var(--sans); cursor: pointer; }
+#card .gwadd .note { padding: 8px 0 0; }
 
 /* what is in its water */
 #card .gw h5 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 12px 8px; border-top: 1px solid var(--line); font: 600 12.5px/1.2 var(--sans); color: var(--text); }
@@ -168,7 +199,8 @@
 #gwbar[hidden] { display: none; }
 #gwbar > header { display: flex; align-items: center; gap: 6px; }
 #gwbar > header p { flex: 1 1 0; min-width: 0; margin: 0 4px; line-height: 1.25; }
-#gwbar > header p b, #gwbar > header p span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#gwbar > header p b { white-space: nowrap; text-overflow: ellipsis; }
+#gwbar > header p b, #gwbar > header p span { display: block; overflow: hidden; font-variant-numeric: tabular-nums; }
 #gwbar > header p b { font: 600 14px/1.3 var(--display); color: var(--text); }
 #gwbar > header p span { font-size: 11px; color: var(--dim); }
 #gwbar button { height: 28px; border: 1px solid var(--line); background: var(--ink-2); color: var(--text); border-radius: 6px; padding: 0 9px; font: 400 12px/1 var(--sans); cursor: pointer; transition: background 140ms, border-color 140ms; }
@@ -181,24 +213,40 @@
 #gwbar .seg button:first-child { border-radius: 6px 0 0 6px; }
 #gwbar .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
 #gwbar .close { border: 0; background: none; font-size: 20px; padding: 0 5px; color: var(--dim); }
-#gwbar .track { position: relative; height: 46px; margin-top: 6px; }
+#gwbar .track { position: relative; height: 80px; margin-top: 6px; }
 #gwbar .track svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-#gwbar .track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; -webkit-appearance: none; appearance: none; touch-action: none; }
-#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 46px; }
-#gwbar .track input::-moz-range-thumb { width: 16px; height: 46px; border: 0; }
+#gwbar .track .cur { right: auto; width: 12px; will-change: transform; }
+#gwbar .track input { position: absolute; inset: 0 0 0 30px; width: calc(100% - 30px); height: 100%; margin: 0; opacity: 0; cursor: ew-resize; -webkit-appearance: none; appearance: none; touch-action: none; }
+#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 80px; }
+#gwbar .track input::-moz-range-thumb { width: 16px; height: 80px; border: 0; }
 #gwbar .track:focus-within { outline: 2px solid var(--lidar); outline-offset: 2px; border-radius: 4px; }
-#gwbar .track .z { stroke: var(--line-2); stroke-dasharray: 2 3; }
-#gwbar .track .a { fill: var(--w-soft); }
-#gwbar .track .l { fill: none; stroke: var(--w); stroke-width: 1.4; stroke-linejoin: round; }
+#gwbar .track .z { stroke: var(--line); }
+#gwbar .track .a { fill: var(--lake); fill-opacity: 0.16; }
+#gwbar .track .l { fill: none; stroke-width: 1.4; stroke-linejoin: round; }
+#gwbar .track .l.lake { stroke: var(--lake); }
+#gwbar .track .l.hi { stroke: var(--hi); }
+#gwbar .track .p.hi { fill: var(--hi); }
+#gwbar .track .p.shore { fill: #d8f1fd; }
+#gwbar .track text.zt { font-size: 10px; }
 #gwbar .track .t { stroke: rgb(173 216 224 / 0.4); }
 #gwbar .track text { font: 11px var(--mono); fill: var(--dim); }
 #gwbar .track .c line { stroke: var(--text); stroke-width: 1.4; }
-#gwbar .track .c circle { fill: var(--text); stroke: var(--ink); stroke-width: 1.5; }
+#gwbar .track .c circle { stroke: var(--text); stroke-width: 1.6; }
+#gwbar .track .c .hi { fill: var(--hi); }
+#gwbar .track .c .lake { fill: var(--lake); }
 #gwbar .leg { display: flex; align-items: center; gap: 8px; margin-top: 6px; font: 11px/1 var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; }
 #gwbar .leg i { position: relative; flex: 1 1 0; height: 6px; border-radius: 3px; }
 #gwbar .leg em { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); }
 #gwbar .leg small { font: 11px/1 var(--sans); }
+#gwbar > header p i { font-style: normal; font-weight: 600; }
+#gwbar > header p .hi { color: var(--hi); }
+#gwbar > header p .lake { color: #63cdb9; }
+#gwbar > header p .shore { color: #d8f1fd; }
+#gwbar .leg .key { margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--line); font: 11px/1.2 var(--sans); white-space: nowrap; }
+#gwbar .leg .key[hidden] { display: none; }
+#gwbar .leg .key b { display: inline-block; width: 16px; height: 2px; margin: 0 6px 3px 10px; background: #9edbfa; }
+#gwbar .leg .key b.rim { margin-left: 0; background: #ff7a14; }
 #gwbar.only :is(.leg, .seg, .flow, .round) { display: none; }
 #gwbar.busy .play { animation: gwbusy 0.9s ease-in-out infinite alternate; }
-@media (max-width: 600px) { #gwbar .round { display: none; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 80px); } #gwbar > header .close { order: 1; } #gwbar .seg, #gwbar .flow { order: 2; } }
+@media (max-width: 600px) { #gwbar .round, #gwbar .leg .key { display: none; } #gwbar .track, #gwbar .track input::-webkit-slider-thumb { height: 64px; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 96px); } #gwbar > header .close { order: 1; } #gwbar .seg, #gwbar .flow { order: 2; } }
 @media (prefers-reduced-motion: reduce) { #gwbar *, #piper *, #card .gw * { transition: none !important; } #gwbar.busy .play { animation: none; } }

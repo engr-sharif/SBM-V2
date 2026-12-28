@@ -76,11 +76,30 @@ fn the_rounds_and_a_surface_are_the_readings_of_the_source() {
         assert!(fade[j * nx + i] > 200, "{} is on the surface", w["id"]);
     }
     assert!(worst < 3.0 && far <= 4, "the surface is {worst:.2} ft off a well, more than a foot at {far}");
-    // in 2025 the impoundment is held to what two measures of it agree on, and the lake's gauge record had stopped; on the
-    // rounds before 2016 a water is held to its gauge, at a level it was read to stand between about those days
-    let held = t["held"].as_array().unwrap();
-    assert_eq!((held.len(), held[0]["name"].as_str()), (1, Some("Herman Impoundment")));
-    assert!((held[0]["z"].as_f64().unwrap() - 1336.5).abs() < 0.1);
+    // the impoundment is held to its logger and the lake to its gauge, each at a level it was read to stand at about those days
+    let held = |n: &str| t["held"].as_array().unwrap().iter().find(|h| h["name"] == n).unwrap()["z"].as_f64().unwrap();
+    assert_eq!(t["held"].as_array().unwrap().len(), 2);
+    assert!((held("Herman Impoundment") - 1336.02).abs() < 0.03 && (held("Clear Lake") - 1323.82).abs() < 0.03, "{}", t["held"]);
+    // the water goes to the lake: the wells by the shore stand over it, and what leaves the impoundment comes to it. The
+    // overview says the same of the round as the round does
+    let over = rounds.last().unwrap();
+    let beside: Vec<f64> = t["beside"].as_array().unwrap().iter().map(|b| b[1].as_f64().unwrap()).collect();
+    assert!(beside.len() >= 12 && beside.iter().filter(|b| **b > 0.16).count() * 5 >= beside.len() * 4, "{beside:?}");
+    assert_eq!((over["lake"].as_f64(), over["hi"].as_f64(), over["shore"].as_u64()), (Some(held("Clear Lake")), Some(held("Herman Impoundment")), Some(beside.len() as u64)));
+    let ways = t["flow"]["ways"].as_array().unwrap();
+    let from_rim: Vec<&Value> = ways.iter().filter(|w| w["rim"] == true).collect();
+    assert!(from_rim.len() >= 3 && from_rim.iter().any(|w| w["to"] == "Clear Lake"), "{} ways, {} from the impoundment", ways.len(), from_rim.len());
+    for w in ways {
+        let p: Vec<[f64; 3]> = w["p"].as_array().unwrap().iter().map(|p| [p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()]).collect();
+        assert!(p.len() > 1 && p.windows(2).all(|q| q[1][2] <= q[0][2] + 0.011), "a way goes up: {w}");
+    }
+    // a level of the impoundment handed over with a job, for a round it was not read on, is what that round is held to;
+    // and it is gone with the next job that has none
+    let blank = rounds.iter().find(|r| r["hi"].is_null()).expect("December 2007: it was not read from August to January");
+    let (n, d) = (blank["round"].as_u64().unwrap(), blank["from"].as_i64().unwrap());
+    let r = answer(&[&format!(r#"{{"kind":"gwater","round":{n},"read":[[{d},1337.25]]}}"#), &format!(r#"{{"kind":"gwater","round":{n}}}"#)]).unwrap();
+    let high = |t: &Result<Value, String>| t.as_ref().unwrap()["held"].as_array().unwrap().iter().find(|h| h["name"] == "Herman Impoundment").map(|h| (h["z"].as_f64().unwrap(), h["by"].as_str().unwrap().to_string()));
+    assert_eq!((high(&r[0]), high(&r[1])), (Some((1337.25, "a reading added on this computer".into())), None));
     let mut by = std::collections::HashMap::new();
     for r in rounds.iter().step_by(6) {
         let (k, a, b) = (r["round"].as_u64().unwrap(), r["from"].as_i64().unwrap(), r["to"].as_i64().unwrap());
@@ -126,4 +145,18 @@ fn the_rounds_and_a_surface_are_the_readings_of_the_source() {
         assert!((here - m[2].as_f64().unwrap()).abs() < 1.2, "{m}: {here}");
     }
     eprintln!("{} · {} · marks {}", t["rows"], t["error_without"], marks.len());
+}
+
+/// What the surfaces say of the way the water goes, round by round: printed, to be looked at.
+#[test]
+#[ignore]
+fn the_way_it_goes() {
+    let Some(a) = answer(&[r#"{"kind":"gwater"}"#]) else { return };
+    let rounds: Vec<u64> = a[0].as_ref().unwrap()["rounds"].as_array().unwrap().iter().map(|r| r["round"].as_u64().unwrap()).collect();
+    let jobs: Vec<String> = rounds.iter().map(|k| format!(r#"{{"kind":"gwater","round":{k}}}"#)).collect();
+    for t in answer(&jobs.iter().map(String::as_str).collect::<Vec<_>>()).unwrap() {
+        let t = t.unwrap();
+        let day = |k: &str| t[k].as_i64().unwrap();
+        println!("{} share {:.2} rim {} ways {} beside {} held {} to {}", 1970.0 + day("from") as f64 / 365.25, t["flow"]["lake_share"].as_f64().unwrap_or(-1.0), t["flow"]["rim"], t["flow"]["ways"].as_array().unwrap().len(), t["beside"].as_array().unwrap().iter().map(|b| format!("{:.1}", b[1].as_f64().unwrap())).collect::<Vec<_>>().join(","), t["held"].as_array().unwrap().iter().map(|h| format!("{} {}", h["name"].as_str().unwrap().split(' ').next().unwrap(), h["z"])).collect::<Vec<_>>().join(" "), t["flow"]["to"]);
+    }
 }

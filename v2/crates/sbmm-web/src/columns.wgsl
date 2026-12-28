@@ -170,7 +170,7 @@ fn shade(i: COut) -> vec4<f32> {
 
 struct CFrag {
     @location(0) color: vec4<f32>,
-    // the second target is the GROUND's depth: a column is not ground, and says so
+    // the second target is the GROUND's depth: a column is not ground, and says so (`off`)
     @location(1) depth: vec4<f32>,
 }
 
@@ -179,14 +179,14 @@ fn fs(i: COut) -> CFrag {
     var o: CFrag;
     let c = shade(i);
     if (c.a < 0.5) { discard; }
-    o.color = vec4<f32>(encode(c.rgb), 0.0);   // (and so nothing to follow it by: post.wgsl)
-    o.depth = vec4<f32>(0.0);
+    o.color = vec4<f32>(encode(c.rgb), 1.0);
+    o.depth = vec4<f32>(off(i.vz), 0.0, 0.0, 1.0);
     return o;
 }
 
 @fragment
 fn ghost_fs(i: COut) -> @location(0) vec4<f32> {
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     // only behind something: over the sky, a standing section or a column's own solid part there is nothing to be behind
     if (ground <= 0.0 || i.vz <= ground * 1.0004 + 0.05) { discard; }
     // faint, and fainter behind a hill than just under the surface
@@ -205,7 +205,7 @@ fn halo_fs(i: COut) -> @location(0) vec4<f32> {
     // from the stretch's own side out to the glow's reach
     let out = clamp((s - 1.0 / HALO) / (1.0 - 1.0 / HALO), 0.0, 1.0);
     let g = (1.0 - out) * (1.0 - out) * 0.42;
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     var a = G.solid.x;
     if (ground > 0.0 && i.vz > ground) { a *= mix(0.55, 0.95, U.how.x); }
     return vec4<f32>(encode(i.col) * g * a, 0.0);   // added: it takes nothing away

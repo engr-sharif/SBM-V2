@@ -2406,7 +2406,7 @@ impl Engine {
             sun0: [self.sun0.x, self.sun0.y, self.sun0.z, 1.0],
             misc: [self.scale as f32 * self.part, if self.srgb_target { 0.0 } else { 1.0 }, self.lod_tint as u32 as f32, self.imagery as u32 as f32],
             img: [0.0, 1.0, 1.0, self.aniso],
-            cam_r: (view.basis[0] * (view.tan_half * self.rig.cam.aspect)).as_vec3().extend(0.0).to_array(),
+            cam_r: (view.basis[0] * (view.tan_half * self.rig.cam.aspect)).as_vec3().extend(1.0).to_array(),
             cam_u: (view.basis[1] * view.tan_half).as_vec3().extend(0.0).to_array(),
             cam_f: view.basis[2].as_vec3().extend(view.distance as f32).to_array(),
             fog: [(1.0 + (air.haze - 1.0) * fade + 3.2 * rain) / 70_000.0, view.near as f32, w, h],
@@ -2830,9 +2830,7 @@ impl Engine {
             self.under.draw_veil(&mut pass);
             self.layers.draw(&mut pass, ft_px, |pass| {
                 self.under.draw_ghost(pass);
-                self.mains.draw_ghost(pass);
                 self.water.draw_ghost(pass);
-                self.holes.draw_ghost(pass);
             });
             // the wire of a fence, and what stands but is thinner than a pixel can show
             self.upright.draw_over(&mut pass, &self.light.bind);
@@ -2849,8 +2847,24 @@ impl Engine {
         });
         self.seen = Some(clip);
         self.post.draw(&self.queue, &mut enc, &color, if sharp && self.stills > 1 { self.still } else { 0 }, self.part, !self.srgb_target, follow);
+        // The rest goes on the glass itself, over everything and at its own size: the holes' columns, the wells and the mains
+        // where they are seen through the ground, the symbols, and the names. The scene is shifted a part of a pixel from
+        // frame to frame and laid over the frames before it (post.wgsl), which is what a hillside of leaves needs and what a
+        // thin pipe is ruined by: found again at the ground's distance it pales as the view moves, and drawn afresh in every
+        // shifted frame it twinkles. These have soft edges of their own, and are the same moving and at rest.
+        if self.holes.ghosted || self.mains.ghosted || self.water.ghosted() || self.layers.has_points(ft_px) {
+            self.queue.submit([enc.finish()]);
+            enc = self.device.create_command_encoder(&Default::default());
+            let mut on = g;
+            on.view_proj = view.view_proj.to_cols_array();
+            on.misc[0] = self.scale as f32;
+            on.cam_r[3] = self.part;
+            on.fog[2] = self.config.width as f32;
+            on.fog[3] = self.config.height as f32;
+            on.jit = [0.0, 0.0, 1.0, 1.0];
+            self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&on));
+        }
         {
-            // names go on the glass itself, over everything and at its own size
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("names"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
@@ -2859,6 +2873,10 @@ impl Engine {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            self.mains.draw_ghost(&mut pass);
+            self.water.draw_glass(&mut pass);
+            self.holes.draw_ghost(&mut pass);
+            self.layers.draw_points(&mut pass, ft_px);
             self.layers.draw_labels(&mut pass);
         }
         self.queue.submit([enc.finish()]);

@@ -20,6 +20,11 @@
 //!   there). It is worked out everywhere on the grid and says how far each
 //!   node is from a well and whether it is inside the wells' hull and a margin
 //!   round it: what lies outside is not to be drawn.
+//! * [`Slope`] — the way the water goes: down the surface from a place, step by
+//!   step, until it is in open water, past what is mapped, or in a low of the
+//!   surface it does not leave. The slope of the table is what drives the water
+//!   sideways through the ground; how fast it goes, and whether the ground
+//!   turns it aside, a surface of levels does not say.
 //! * [`leave_one_out`] — each well in turn left out and read from the rest: the
 //!   error of the surface where there is no well, said in feet.
 
@@ -260,6 +265,129 @@ pub fn error(loo: &[f64]) -> Option<[f64; 3]> {
         a[i] + (a[(i + 1).min(a.len() - 1)] - a[i]) * (t - i as f64)
     };
     Some([at(0.5), at(0.9), (loo.iter().map(|e| e * e).sum::<f64>() / loo.len() as f64).sqrt()])
+}
+
+/// Where a way down the table ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum End {
+    /// In a body of open water: which, in the order they were given.
+    Open(usize),
+    /// Past what is mapped.
+    Edge,
+    /// In a low of the surface, or where it is as good as level.
+    Low,
+}
+
+/// Flatter than this and water is not said to go anywhere: a foot in twenty thousand.
+pub const LEVEL: f64 = 5e-5;
+
+/// The table as something water goes down: its heights at the lattice's nodes, and what is at each — `None` where
+/// nothing is mapped, `Some(None)` where the table is, `Some(Some(k))` in open water `k`.
+pub struct Slope<'a> {
+    pub z: &'a [f32],
+    pub what: &'a [Option<Option<usize>>],
+    pub at: Lattice,
+}
+
+impl Slope<'_> {
+    /// The height at a place, and how it changes a foot east and a foot north.
+    pub fn read(&self, x: f64, y: f64) -> Option<(f64, [f64; 2])> {
+        let a = self.at;
+        let (u, v) = ((x - a.x0) / a.cell, (y - a.y0) / a.cell);
+        if !(u >= 0.0 && v >= 0.0 && u < (a.nx - 1) as f64 && v < (a.ny - 1) as f64) {
+            return None;
+        }
+        let (i, j) = (u as usize, v as usize);
+        let (f, g) = (u - i as f64, v - j as f64);
+        let z = |i: usize, j: usize| self.z[j * a.nx + i] as f64;
+        // (the slope at a node is across the two either side of it, and between nodes a mix of theirs: it does not jump at a cell's edge)
+        let slope = |i: usize, j: usize| {
+            let (w, e, s, n) = (i.saturating_sub(1), (i + 1).min(a.nx - 1), j.saturating_sub(1), (j + 1).min(a.ny - 1));
+            [(z(e, j) - z(w, j)) / ((e - w) as f64 * a.cell), (z(i, n) - z(i, s)) / ((n - s) as f64 * a.cell)]
+        };
+        let mix = |p: f64, q: f64, r: f64, t: f64| (p * (1.0 - f) + q * f) * (1.0 - g) + (r * (1.0 - f) + t * f) * g;
+        let (p, q, r, t) = (slope(i, j), slope(i + 1, j), slope(i, j + 1), slope(i + 1, j + 1));
+        Some((mix(z(i, j), z(i + 1, j), z(i, j + 1), z(i + 1, j + 1)), [mix(p[0], q[0], r[0], t[0]), mix(p[1], q[1], r[1], t[1])]))
+    }
+
+    /// What is at a place: what is at the node nearest it.
+    pub fn here(&self, x: f64, y: f64) -> Option<Option<usize>> {
+        let a = self.at;
+        let (i, j) = (((x - a.x0) / a.cell).round(), ((y - a.y0) / a.cell).round());
+        if i < 0.0 || j < 0.0 || i >= a.nx as f64 || j >= a.ny as f64 {
+            return None;
+        }
+        self.what[j as usize * a.nx + i as usize]
+    }
+
+    /// The way down from a place, a step of half a cell at a time: the places it goes by, `[x, y, height]`, the first
+    /// where it began, and where it ends.
+    pub fn down(&self, from: [f64; 2]) -> (Vec<[f64; 3]>, End) {
+        let step = self.at.cell * 0.5;
+        let [mut x, mut y] = from;
+        let mut out: Vec<[f64; 3]> = Vec::new();
+        let mut low = f64::INFINITY;
+        for _ in 0..4 * (self.at.nx + self.at.ny) {
+            let Some((z, g)) = self.read(x, y) else { return (out, End::Edge) };
+            out.push([x, y, z]);
+            match self.here(x, y) {
+                None => return (out, End::Edge),
+                Some(Some(k)) => return (out, End::Open(k)),
+                Some(None) => {}
+            }
+            let fall = hypot(g[0], g[1]);
+            // a step that is no lower than the one before last has gone round the bottom of a low
+            if fall < LEVEL || z > low + 1e-4 {
+                return (out, End::Low);
+            }
+            low = low.min(z);
+            // the slope half a step on is the one that is taken
+            let (hx, hy) = (x - g[0] / fall * step * 0.5, y - g[1] / fall * step * 0.5);
+            let g = self.read(hx, hy).map_or(g, |r| r.1);
+            let fall = hypot(g[0], g[1]);
+            if fall < LEVEL {
+                return (out, End::Low);
+            }
+            x -= g[0] / fall * step;
+            y -= g[1] / fall * step;
+        }
+        (out, End::Low)
+    }
+
+    /// Where the way down from each mapped node ends; `None` where nothing is mapped, or in open water.
+    pub fn ends(&self) -> Vec<Option<End>> {
+        let a = self.at;
+        let mut out: Vec<Option<End>> = vec![None; self.z.len()];
+        // (from the lowest up: a way that comes to a node whose end is known has the same end)
+        let mut order: Vec<usize> = (0..self.z.len()).filter(|&k| self.what[k] == Some(None)).collect();
+        order.sort_by(|p, q| self.z[*p].total_cmp(&self.z[*q]));
+        let step = a.cell * 0.5;
+        for k in order {
+            let (mut x, mut y) = (a.x0 + (k % a.nx) as f64 * a.cell, a.y0 + (k / a.nx) as f64 * a.cell);
+            let own = self.z[k] as f64;
+            let mut end = End::Low;
+            for _ in 0..4 * (a.nx + a.ny) {
+                let Some((_, g)) = self.read(x, y) else { end = End::Edge; break };
+                let fall = hypot(g[0], g[1]);
+                if fall < LEVEL {
+                    break;
+                }
+                x -= g[0] / fall * step;
+                y -= g[1] / fall * step;
+                match self.here(x, y) {
+                    None => { end = End::Edge; break }
+                    Some(Some(w)) => { end = End::Open(w); break }
+                    Some(None) => {}
+                }
+                let n = ((y - a.y0) / a.cell).round() as usize * a.nx + ((x - a.x0) / a.cell).round() as usize;
+                if n != k && (self.z[n] as f64) < own {
+                    if let Some(e) = out[n] { end = e; break }
+                }
+            }
+            out[k] = Some(end);
+        }
+        out
+    }
 }
 
 /// The median of numbers; none of none.

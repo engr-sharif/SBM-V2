@@ -143,7 +143,8 @@ enum Job {
     /// the pipes let it out (discharge.rs).
     Discharge(Box<discharge::Ask>),
     /// The water table (gwater.rs): the rounds that have the wells for one, or the surface of one of them.
-    Water { round: Option<usize> },
+    /// `read`: levels of the impoundment read since, `[day, elevation]`, that the pack has not.
+    Water { round: Option<usize>, read: Vec<(i64, f64)> },
     /// Contours at an interval over a box or an area of one's own (contour.rs).
     Contours(contour::Ask),
     /// The fill between a cap's surface and the ground (capfill.rs).
@@ -710,7 +711,10 @@ impl Host {
                 let against = if matches!(base, VolBase::Design) { Some(Box::new(against::Against::from_json(&j["against"])?)) } else { None };
                 Job::Volume { ring, base, against, range: j["range"].as_bool().unwrap_or(false), map: j["map"].as_bool().unwrap_or(false) }
             }
-            Some("gwater") => Job::Water { round: j["round"].as_u64().map(|r| r as usize) },
+            Some("gwater") => Job::Water {
+                round: j["round"].as_u64().map(|r| r as usize),
+                read: j["read"].as_array().map(|a| a.iter().filter_map(|l| Some((l[0].as_i64()?, l[1].as_f64().filter(|z| z.is_finite())?))).collect()).unwrap_or_default(),
+            },
             Some("overtop") => {
                 let ring: Vec<[f64; 2]> = j["ring"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
                 if ring.len() < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
@@ -1098,11 +1102,12 @@ impl Host {
                 })
             }
             Job::Boundary { how, x, y } => self.boundary(*how, *x, *y),
-            Job::Water { round } => {
+            Job::Water { round, read } => {
                 if let Err(step) = self.wells() {
                     return step;
                 }
-                let (w, ground) = &**self.wells.as_ref().expect("read above");
+                let (w, ground) = &mut **self.wells.as_mut().expect("read above");
+                w.add(read);
                 match round {
                     None => Step::Done(w.rounds_json(ground)),
                     Some(k) => w.table_json(*k, ground).map_or_else(Step::Fail, Step::Done),

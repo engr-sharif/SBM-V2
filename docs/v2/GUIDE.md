@@ -170,7 +170,9 @@ Through SB-9, SB-10, SB-11: stations 0 / 463.70 / 869.19 ft, 5 class bands, 9 un
 **Water levels** at the top.
 
 - **Monitoring wells**: each a pipe with its screen and the water in it. A well's card has its water through time, any analyte, its Stiff and Piper diagrams, tables and CSV. *Since 2021* shows recent rounds alone; the line joins one season, spring unless you change it. **Cut** opens the ground at the well.
-- **Groundwater map**: a surface through the shallow wells, 62 rounds from 2000 to 2025, coloured by elevation or by depth, with contours and the way it falls. Play it, drag the date, or ← →. **Round** says which wells it is through, which are left out and why, and its error; CSV and GIS grid.
+- **Groundwater map**: a surface through the shallow wells, 62 rounds from 2000 to 2025, coloured by elevation or by depth, with contours and the ways the water goes down it: amber from the impoundment, blue from elsewhere, brighter where they end in Clear Lake. The bar has the impoundment's level and the lake's on one axis, the wells by the shore between them, and says how far each stands over the lake. Play it, drag the date, or ← →. **Round** says which wells it is through, which are left out and why, and its error; CSV and GIS grid.
+- **Clear Lake** (under the map's row, or in the find box): the USGS gauge at Lakeport every day since 1913; each well within 500 ft of the shore against the lake on the day it was read; how often the lake stands over a level, all year and October to December; CSV of each.
+- **Impoundment**: its level since 2000, by hand and by both loggers, over the lake's and under the discharge pipes; conductance, water temperature, and the weather station's rain. **Add readings** takes a date and an elevation a line, pasted from a sheet (staff readings with the elevation of the staff's zero): they are kept in the browser and the groundwater map is worked out with them.
 - **Surface water samples**: runoff and the ponds, the same card. Every water of the site on one Piper diagram: *Piper* in the find box.
 
 ## TEM

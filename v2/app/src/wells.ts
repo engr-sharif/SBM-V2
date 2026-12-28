@@ -15,8 +15,10 @@ export type Well = { id: string; x: number; y: number; ground: number; toc?: num
 export type Groundwater = {
   sources: string[]; wells: Well[]; rounds: [number, number][];
   /** The open waters whose level was read: by a gauge, `[day, elevation]`. */
-  waters: { name: string; by: string; note: string; at?: [number, number]; dry?: number; levels: [number, number][] }[];
-  known: { name: string; levels: { day: number; z: number; by: string }[] } | null;
+  waters: { name: string; by: string; note: string; at?: [number, number]; dry?: number; levels: [number, number][]; /** What read them, where that is more than one thing: a level's own third number says which. */ bys?: string[] }[];
+  known: { name: string; /** What it runs out through first: the lower pipe's invert. */ out?: number; levels: { day: number; z: number; by: string }[] } | null;
+  /** The open waters as they are drawn. */
+  open?: { name: string; ring: [number, number][] }[];
 };
 export type Analyte = { name: string; sym?: string; unit: string; group: string };
 export type Sample = { site: string; day: number; how: string; dup?: true; station?: string; src: number; codes: string[] };
@@ -139,7 +141,7 @@ export function ticks(lo: number, hi: number, n: number): number[] {
 /** Years to mark along a time axis: every one, second, fifth or tenth. */
 export function yearTicks(d0: number, d1: number, n = 6): number[] {
   const [a, b] = [new Date(d0 * DAY).getUTCFullYear(), new Date(d1 * DAY).getUTCFullYear()];
-  const step = [1, 2, 5, 10].find(s => (b - a) / s <= n) ?? 10;
+  const step = [1, 2, 5, 10, 20].find(s => (b - a) / s <= n) ?? 50;
   const out: number[] = [];
   for (let y = Math.ceil(a / step) * step; y <= b; y += step) if (dayOf(y) >= d0 && dayOf(y) <= d1) out.push(y);
   return out;
@@ -387,8 +389,8 @@ export function trendGeom(dots: Dot[], levels: number[], span: [number, number] 
   return { l, log, lo, hi, d0, d1, x: d => l + ((d - d0) / (d1 - d0)) * (w - l - r), y: v => t + (1 - (f(Math.max(v, log ? lo : -Infinity)) - f(lo)) / (f(hi) - f(lo))) * (h - t - b) };
 }
 
-/** Months or years along a chemistry axis. */
-function timeTicks(d0: number, d1: number): [number, string][] {
+/** Months or years along an axis of days. */
+export function timeTicks(d0: number, d1: number): [number, string][] {
   if (d1 - d0 > 1100) return yearTicks(d0, d1).map(y => [dayOf(y), String(y)]);
   const step = d1 - d0 > 500 ? 6 : 3, out: [number, string][] = [];
   const a = new Date(d0 * DAY);

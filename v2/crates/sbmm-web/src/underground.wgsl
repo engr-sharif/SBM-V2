@@ -44,7 +44,7 @@ fn veil_vs(@builtin(vertex_index) i: u32) -> FOut {
 
 @fragment
 fn veil_fs(i: FOut) -> @location(0) vec4<f32> {
-    let d = textureLoad(D, vec2<i32>(i.pos.xy), 0).r;
+    let d = found(textureLoad(D, there(i.pos.xy), 0).r);
     if (d == 0.0) { discard; }
     let ndc = unshift(i.clip.xy);
     let p = G.eye.xyz + (G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y) * abs(d);
@@ -116,7 +116,7 @@ fn fs(i: SOut) -> SFrag {
 @fragment
 fn ghost_fs(i: SOut) -> @location(0) vec4<f32> {
     let col = worn(i);
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     // (it lies under the ground everywhere: only what stands well in front of the ground, a cut's own side, is in front of
     // it. Held to the foot, its thin edge would be lace wherever the ground is drawn a foot off its own level)
     if (i.over < 1.0 || ground <= 0.0 || i.vz <= ground * 0.9985 - 1.0) { discard; }

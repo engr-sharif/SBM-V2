@@ -15,11 +15,15 @@ report's workbooks. They are not in this repository; what is taken from them is:
     water_results.csv               the PDI's own water results (Tables 6-3 and 8-3)
     equis_action_levels.csv         the levels the databases carry by name
     scribe_app_results.csv          Scribe's results on the mine: its wells (WG) and the waters standing and running on it (WS)
-    scribe_app_water_levels.csv     the staff gauges of the impoundment and the Northwest Pit, and Clear Lake's gauge
+    scribe_app_water_levels.csv     the staff gauge of the Northwest Pit
     scribe_app_locations.csv        where Scribe's stations are
     scribe_hg_level.csv             the seasons of dissolved mercury, as first worked out: what --check holds this to
 
-and, from this repository, data/datasets/ds_wells.json: where the wells are.
+and, from this repository,
+
+    data/datasets/ds_wells.json     where the wells are
+    data/v2/clear_lake.json         Clear Lake's level every day, from USGS (tools/build_lake.py): run that first
+    data/v2/impoundment.json        the impoundment's level, by hand and logged (tools/build_impoundment.py): and that
 
 It writes four files:
 
@@ -41,17 +45,25 @@ WHAT IS CHANGED, AND WHY (each is said on the well's own card)
   * MW-30D stands 12 ft from where it was tabulated: at Scribe's position, whose
     ground fits its own better.
 
-THE STAFF GAUGES read upwards from their zero: a level is the zero and the
-reading together. (EA's database takes the reading away, which puts the
-impoundment under its own bed; Scribe adds it, and the two surveys of the
-water agree with that.) The zeros are taken as NAVD88: no survey of them is on
-record, and that is said wherever a level of one is shown.
+THE NORTHWEST PIT'S STAFF reads upwards from its zero: a level is the zero and
+the reading together. (EA's database takes the reading away; Scribe adds it.) No
+survey of the zero is on record. Read so, the pit's water stands within 0.1 ft of
+Clear Lake at 8 of its 12 readings, over a range of three feet and more: the two
+are taken to be one water, and the zero to be NAVD88.
+
+THE IMPOUNDMENT is its hydrologist's own record (tools/build_impoundment.py): the
+same readings by hand as the databases have, on the staff's zero in NAVD88 and
+not on the old datum's, 2.8 to 2.9 ft lower, which both of them hold.
+
+CLEAR LAKE is USGS's own record on USGS's own surveyed zero. Scribe's copy of
+it, used before, ends in 2015, stands 0.30 ft higher and has days that are not
+the gauge's: none of it is taken.
 
 WHAT IS LEFT OUT
 
   * remarks on readings (they name people and property owners); a remark that
     says "dry" is kept as that;
-  * EA's own elevations of the two staff gauges, for the reason above;
+  * EA's own elevations of the two staff gauges, and Scribe's of the impoundment's, for the reasons above;
   * in Scribe: two places held back until EPA agrees to them, pore water of the
     lake bed, Clear Lake's own stations, three old mine wells and the stations
     with no position that are not one of the site's waters; results under two
@@ -74,10 +86,27 @@ iso = lambda d: (EPOCH + datetime.timedelta(days=d)).isoformat()
 GAUGES = {"PIT POLE": "Herman Impoundment", "NW STAFF": "Northwest Pit", "NW Pit": "Northwest Pit"}
 # and as they are read here, with the lake's: the water each is of, and what is said of it
 WATERS = {
-    "PIT POLE": ("Herman Impoundment", "staff gauge", "staff gauge, zero taken as NAVD88: not confirmed by survey"),
-    "NW STAFF": ("Northwest Pit", "staff gauge", "staff gauge, zero taken as NAVD88: not confirmed by survey"),
-    "Clear Lake (USGS 11450000)": ("Clear Lake", "USGS 11450000", "USGS gauge 11450000, daily"),
+    "NW STAFF": ("Northwest Pit", "staff gauge", "staff gauge, its zero not surveyed: it stands within 0.1 ft of Clear Lake at 8 of 12 readings"),
 }
+LAKE, HIGH = "Clear Lake (USGS 11450000)", "PIT POLE"
+# the lake's days that go with the wells: from the year they were first gauged
+LAKE_FROM = datetime.date(1999, 1, 1)
+
+
+def lake():
+    """Clear Lake with the wells: its level each day since they were first gauged, from USGS."""
+    q = json.load(open(os.path.join(OUT, "clear_lake.json"), encoding="utf-8"))
+    first, zero = day(q["first"]), q["zero"]
+    return {"name": "Clear Lake", "by": q["station"], "note": f"USGS gauge at Lakeport, daily mean · its zero {zero:,.2f} ft NAVD88 by GNSS survey, ±{q['zero_within']:.2f} ft",
+            "levels": [[first + k, round(zero + h / 100, 2)] for k, h in enumerate(q["h"]) if h is not None and first + k >= day(LAKE_FROM.isoformat())]}
+
+
+def impoundment():
+    """The impoundment's level, by hand and logged (tools/build_impoundment.py): [day, elevation, which of `bys`]."""
+    q = json.load(open(os.path.join(OUT, "impoundment.json"), encoding="utf-8"))
+    return {"name": q["name"], "by": q["by"][-1], "bys": q["by"], "note": "by hand to 2015, EA's transducer 2016 to 2021 (it dropped a foot in February 2020 with nothing to explain it), and a logger since October 2023 set to the surveyed level of 17 August 2026", "levels": q["levels"]}
+
+
 # a round is every reading of days no more than four apart, over no more than three weeks
 GAP_DAYS, ROUND_DAYS = 4, 21
 
@@ -174,6 +203,8 @@ def waters(rows):
     out = {g: {"name": n, "by": by, "note": note, "levels": [], "dry": 0} for g, (n, by, note) in WATERS.items()}
     at = {r["location"]: r for r in rows("scribe_app_locations.csv")}
     for r in rows("scribe_app_water_levels.csv"):
+        if r["well"] in (LAKE, HIGH):
+            continue
         w = out[r["well"]]
         if r["dry"] == "True":
             w["dry"] += 1
@@ -185,7 +216,7 @@ def waters(rows):
         w["levels"].sort()
         if not w["dry"]:
             del w["dry"]
-    return list(out.values())
+    return [impoundment(), *out.values(), lake()]
 
 
 def rounds(ws):
@@ -612,16 +643,31 @@ def check(folder):
             lost += not any(float(f"{v * k:.10g}") in vals for k in (1, 1000, 0.001))
     if lost:
         say(lost, "of Scribe's values are not here")
-    # the waters: every reading of a gauge that was not dry, zero plus reading, and Herman's within the two surveys' reach
+    # the waters: every reading of the pit's staff that was not dry, zero plus reading, and how it stands with the lake;
+    # the impoundment's and the lake's as their own files have them
     want = collections.defaultdict(list)
     for r in rows("scribe_app_water_levels.csv"):
         if r["dry"] != "True":
             want[r["well"]].append((day(r["date"]), fl(r["elev"])))
             if abs(fl(r["ref"]) + fl(r["dtw"]) - fl(r["elev"])) > 0.011:
                 say("gauge", r["well"], r["date"], "is not its zero and its reading")
-    for (g, w), have_ in zip(WATERS.items(), gw["waters"]):
+    by_name = {w["name"]: w for w in gw["waters"]}
+    stage = dict(map(tuple, by_name["Clear Lake"]["levels"]))
+    if sum(abs(z - stage[d]) <= 0.1 for d, z in want["NW STAFF"]) != 8 or len(want["NW STAFF"]) != 12:
+        say("the pit does not stand with the lake as is said of it")
+    if by_name["Herman Impoundment"] != impoundment():
+        say("the impoundment's levels are not its own file's")
+    for g, w in WATERS.items():
+        have_ = by_name[w[0]]
         if w[0] != have_["name"] or sorted(want[g]) != [tuple(l) for l in have_["levels"]]:
             say("the levels of", w[0], "are not the gauge's")
+    # and the lake's: USGS's days, one for one, and Scribe's copy of them the same readings on its own zero but for the days that are not
+    q, L = json.load(open(os.path.join(OUT, "clear_lake.json"), encoding="utf-8")), gw["waters"][-1]
+    usgs = {day(q["first"]) + k: round(q["zero"] + h / 100, 2) for k, h in enumerate(q["h"]) if h is not None}
+    if L["name"] != "Clear Lake" or any(usgs.get(d) != z for d, z in L["levels"]) or len(L["levels"]) != sum(d >= day(LAKE_FROM.isoformat()) for d in usgs):
+        say("the lake's levels are not USGS's")
+    apart = [z - usgs[d] for d, z in want[LAKE] if d in usgs]
+    print(f"Clear Lake: {len(L['levels'])} days of USGS's; Scribe's {len(apart)} stand {statistics.median(apart):+.2f} ft off them, {sum(abs(a - statistics.median(apart)) > 0.5 for a in apart)} of them by half a foot more or less than that")
     # dissolved mercury by season, against what was worked out when the data were first read: the day's median of the routine samples
     S_, hg = chem["samples"], next(i for i, a in enumerate(A) if a["name"] == "Mercury")
     seasons = 0
