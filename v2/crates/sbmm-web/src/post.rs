@@ -24,12 +24,6 @@ const YOUNG: u32 = 8;
 /// How much of what following takes off an edge is given back to it on the glass.
 const CRISP: f32 = 0.9;
 
-/// How the scene's alpha is left by what is drawn over the ground without being on it: a pipe seen through the ground, a
-/// symbol standing over its point, a fence's wire. The colour goes over what is there as any layer's does; the alpha
-/// under it goes down by as much of the pixel as it took, and says there that the ground's distance is not this thing's
-/// (`follow` in post.wgsl: found again by that distance it is looked for where it never was, and pales as the view moves).
-pub const APART: wgpu::BlendComponent = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-
 /// A picture of a movement, or of a view something blows about in: how it is laid over the ones before it.
 pub struct Follow {
     /// From this picture's glass to the last one's (`back` in post.wgsl).

@@ -46,7 +46,7 @@ struct Ground {
 
 fn ground(frag: vec4<f32>, clip: vec4<f32>) -> Ground {
     var g: Ground;
-    g.vz = textureLoad(D, vec2<i32>(frag.xy), 0).r;
+    g.vz = found(textureLoad(D, there(frag.xy), 0).r);
     g.hit = g.vz > 0.0;
     let ndc = unshift(clip.xy / clip.w);
     g.p = G.eye.xyz + (G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y) * g.vz;
@@ -175,7 +175,7 @@ fn at_level(frag: vec4<f32>, clip: vec4<f32>, z: f32) -> Ground {
     let ndc = unshift(clip.xy / clip.w);
     let ray = G.cam_f.xyz + G.cam_r.xyz * ndc.x + G.cam_u.xyz * ndc.y;
     g.vz = (z * G.hq.w - G.eye.z) / select(ray.z, -1e-6, abs(ray.z) < 1e-6);
-    let seen = abs(textureLoad(D, vec2<i32>(frag.xy), 0).r);
+    let seen = abs(found(textureLoad(D, there(frag.xy), 0).r));
     let before = (g.vz - seen) * abs(ray.z);   // feet of height by which what is seen there stands over the plane
     g.hit = g.vz > 0.0 && (seen <= 0.0 || (before < 1.6 * G.hq.w && g.vz - seen < 80.0));
     g.p = G.eye.xyz + ray * g.vz;
@@ -204,7 +204,7 @@ fn line_fs(i: LineOut) -> @location(0) vec4<f32> {
     if (S.pt[c].z > 0.0 && G.solid.y >= 0.0) { run = G.solid.y * S.pt[c].z; }
     var col = S.stroke[c];
     // (a line at a level of its own, where it crosses a design's surface: that pixel is the surface's, and says so)
-    if (i.info.z != 0.0 && textureLoad(D, vec2<i32>(i.pos.xy), 0).r < 0.0) { col = vec4<f32>(S.opts.yzw, col.a); }
+    if (i.info.z != 0.0 && found(textureLoad(D, there(i.pos.xy), 0).r) < 0.0) { col = vec4<f32>(S.opts.yzw, col.a); }
     col = vec4<f32>(mix(col.rgb, i.own.rgb, i.own.a), col.a);
     if (w.z > 0.0) {
         let period = (w.z + w.w) * scale;
@@ -319,7 +319,7 @@ fn symbol(shape: u32, p: vec2<f32>, r: f32) -> f32 {
 fn point_fs(i: PointOut) -> @location(0) vec4<f32> {
     // hidden where the ground in front of the point is nearer than the point, with room
     // for the symbol itself: its lower half is always "behind" the ground it stands on
-    var terrain = textureLoad(D, vec2<i32>(i.pos.xy), 0).r;
+    var terrain = found(textureLoad(D, there(i.pos.xy), 0).r);
     if (terrain <= 0.0) { terrain = 1e30; }   // the sky hides nothing
     let c = u32(i.info.x);
     let size = S.pt[c].x * G.misc.x;

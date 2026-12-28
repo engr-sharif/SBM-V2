@@ -57,7 +57,7 @@ impl Mains {
         let make = |layout: &wgpu::BindGroupLayout, ghost: bool| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pipes"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
             let solid = [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-            let faint = [Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: crate::post::APART }), write_mask: wgpu::ColorWrites::ALL })];
+            let faint = [Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: over }), write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("pipes"),
                 layout: Some(&pl),

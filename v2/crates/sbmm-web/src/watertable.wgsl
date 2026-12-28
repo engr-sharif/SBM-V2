@@ -173,7 +173,7 @@ fn ghost_fs(i: TOut) -> @location(0) vec4<f32> {
     let zy = dpdy(i.z);
     let wx = dpdx(i.world.xy);
     let wy = dpdy(i.world.xy);
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     if (i.fade < 0.02 || ground <= 0.0 || i.vz <= ground * 1.00001 + 0.05) { discard; }
     let c = face(i, zx, zy, wx, wy);
     return vec4<f32>(encode(c.rgb) * c.a, c.a);

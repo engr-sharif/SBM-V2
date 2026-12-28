@@ -169,6 +169,15 @@ fn beyond(c: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 }
 
 // where a fragment is on the view, -1 to 1, before the shift this frame was drawn with
+// The distance a layer finds at its pixel (`D`: feet along the view to the ground, less than 0 where what is there stands
+// on it). A hole's column, a pipe, a section's wall is neither: it says how far it is from past OFF_GROUND, for the picture
+// before to be found by (post.wgsl), and to everything that asks what it lies on there is nothing there.
+const OFF_GROUND: f32 = 1.0e6;
+fn off(vz: f32) -> f32 { return -(OFF_GROUND + vz); }
+fn found(d: f32) -> f32 { return select(d, 0.0, d < -0.5 * OFF_GROUND); }
+// ...and which pixel of it that is: what is drawn on the glass itself is drawn at the glass's size, and it at the scene's
+fn there(pos: vec2<f32>) -> vec2<i32> { return vec2<i32>(pos * G.cam_r.w); }
+
 fn unshift(ndc: vec2<f32>) -> vec2<f32> {
     return ndc - G.jit.xy;
 }

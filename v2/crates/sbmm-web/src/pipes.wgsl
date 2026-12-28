@@ -93,14 +93,14 @@ struct PFrag {
 @fragment
 fn fs(i: POut) -> PFrag {
     var o: PFrag;
-    o.color = vec4<f32>(encode(shade(i)), 0.0);   // (and so nothing to follow it by: post.wgsl)
-    o.depth = vec4<f32>(0.0);
+    o.color = vec4<f32>(encode(shade(i)), 1.0);
+    o.depth = vec4<f32>(off(i.vz), 0.0, 0.0, 1.0);
     return o;
 }
 
 @fragment
 fn ghost_fs(i: POut) -> @location(0) vec4<f32> {
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     if (ground <= 0.0 || i.vz <= ground * 1.0004 + 0.05) { discard; }
     let a = G.solid.x * mix(GHOST_DEEP, GHOST, exp((ground - i.vz) / 250.0));
     return vec4<f32>(encode(shade(i)) * a, a);

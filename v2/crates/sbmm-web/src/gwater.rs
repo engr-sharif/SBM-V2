@@ -106,7 +106,7 @@ fn pair_of(device: &wgpu::Device, label: &str, source: &str, layouts: [&wgpu::Bi
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layouts[ghost as usize])], immediate_size: 0 });
         let one = |blend| Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL });
         let solid = [one(None), Some(wgpu::ColorTargetState { format: ground_depth, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-        let laid = [one(Some(wgpu::BlendState { color: over, alpha: crate::post::APART }))];
+        let laid = [one(Some(wgpu::BlendState { color: over, alpha: over }))];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
@@ -246,9 +246,18 @@ impl Water {
         self.pipes_in(pass, &self.wells_solid, &self.wells_bind);
     }
 
-    /// With the layers, over the ground: what it hides. The table, and the wells standing through it.
+    /// With the layers, over the ground: what it hides of the table.
     pub fn draw_ghost<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         self.table_in(pass, true);
+    }
+
+    /// Whether this frame has wells to draw there.
+    pub fn ghosted(&self) -> bool {
+        self.ghosted
+    }
+
+    /// On the glass: the wells standing through the ground.
+    pub fn draw_glass<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         if self.ghosted {
             self.pipes_in(pass, &self.wells_ghost, &self.wells_ghost_bind);
         }

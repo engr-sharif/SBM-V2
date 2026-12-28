@@ -117,14 +117,14 @@ fn fs(i: COut) -> CFrag {
     var o: CFrag;
     let c = shade(i);
     if (c.a < 0.5) { discard; }
-    o.color = vec4<f32>(encode(c.rgb), 0.0);   // (and so nothing to follow it by: post.wgsl)
-    o.depth = vec4<f32>(0.0);
+    o.color = vec4<f32>(encode(c.rgb), 1.0);
+    o.depth = vec4<f32>(off(i.vz), 0.0, 0.0, 1.0);
     return o;
 }
 
 @fragment
 fn ghost_fs(i: COut) -> @location(0) vec4<f32> {
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     if (ground <= 0.0 || i.vz <= ground * 1.00001 + 0.05) { discard; }
     let c = shade(i);
     let a = c.a * G.solid.x * mix(GHOST_DEEP, GHOST, exp((ground - i.vz) / 400.0));

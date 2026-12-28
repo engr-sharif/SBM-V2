@@ -4286,29 +4286,31 @@ for (const mode of modes) {
         return { once: +off(once).toFixed(2), kept: +off(kept).toFixed(2), apart: Math.max(...c1.slice(0, 6).map((v, i) => Math.abs(v - c2[i]))) };
       });
       check(mode, "a view in movement keeps what its last frames had: it is nearer the gathered view than one drawn once is", drawn.apart < 1e-6 && drawn.kept < drawn.once * 0.85, JSON.stringify(drawn));
-      // what is seen through the ground is not at the ground's distance: followed by it, a well's pipe pales as the view goes
-      // by. How much of the view the wells are — it, with them and without — is the same drawn once and followed
+      // a pipe is a thin thing seen through the ground: laid over its last frames at the ground's distance it pales as the
+      // view goes by, and drawn afresh in frames that are each shifted a part of a pixel it twinkles. It is on the glass,
+      // and is neither: as much of the view, followed, as drawn once; and the same each time the view comes back to a place
       const pipes = await S(async () => {
         const E = SBV2.engine, V = SBV2.canvas, L = JSON.parse(E.layers()).layers, was = L.filter(l => /^(base|invest)\//.test(l.id)).map(l => [l.id, l.on, l.opacity]), wells = L.find(l => l.id.startsWith("invest/monitoring_wells")).id;
         const size = k => { const r = devicePixelRatio * k; V.width = Math.round(V.clientWidth * r); V.height = Math.round(V.clientHeight * r); E.resize(V.clientWidth, V.clientHeight, r); };
         for (const [id] of was) E.set_layer(id, id === wells, 1);
         E.fly(6371700, 2128200, 20, 14, 900, 0); size(0.5); SBV2.kick(); await SBV2.settled(60000);
         const c = document.createElement("canvas"); c.width = V.width; c.height = V.height;
-        const g = c.getContext("2d", { willReadFrequently: true });
+        const g = c.getContext("2d", { willReadFrequently: true }), grab = () => { g.drawImage(V, 0, 0); return g.getImageData(0, 0, c.width, c.height).data; };
         const go = (n, on) => {
           E.set_layer(wells, on, 1); E.fly(6371700, 2128200, 20, 14, 900, 0); E.set_stills(1); E.frame(performance.now()); E.set_stills(n);
-          let t = performance.now() + 50, x = V.clientWidth / 2; const y = V.clientHeight / 2;
+          let t = performance.now() + 50, x = V.clientWidth / 2; const y = V.clientHeight / 2, got = [];
           E.pointer(3, x, y, t);
-          for (let i = 0; i < 12; i++) { t += 16.7; x += 9; E.pointer(4, x, y, t); E.frame(t); }
-          g.drawImage(V, 0, 0); E.pointer(2, x, y, t + 600); return g.getImageData(0, 0, c.width, c.height).data;
+          for (let i = 0; i < 13; i++) { t += 16.7; x += i < 8 ? 9 : i % 2 ? 9 : -9; E.pointer(4, x, y, t); E.frame(t); if (i >= 8 && i % 2 === 0) got.push(grab()); }
+          E.pointer(2, x, y, t + 600); return got;
         };
-        const seen = n => { const a = go(n, true), b = go(n, false); let s = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.abs(a[i + 1] - b[i + 1]); if (d > 24) s += d; } return s; };
+        const off = (a, b, i) => Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+        const seen = n => { const a = go(n, true), b = go(n, false); let s = 0, t = 0, m = 0; for (let i = 0; i < a[0].length; i += 4) { const d = off(a[2], b[2], i); if (d > 70) { s += d; m++; t += (off(a[0], a[1], i) + off(a[1], a[2], i)) / 6; } } return { s, m, twinkle: t / Math.max(m, 1) }; };
         const once = seen(1), kept = seen(4);
         for (const [id, on, o] of was) E.set_layer(id, on, o);
         size(1); E.set_stills(1); SBV2.kick(); await SBV2.settled(60000);
-        return { once, kept, share: +(kept / once).toFixed(2) };
+        return { of: once.m, share: +(kept.s / once.s).toFixed(2), twinkle: +kept.twinkle.toFixed(2), once: +once.twinkle.toFixed(2) };
       });
-      check(mode, "a well's pipe seen through the ground keeps its colour while the view moves", pipes.once > 5000 && pipes.share > 0.85, JSON.stringify(pipes));
+      check(mode, "a well's pipe seen through the ground keeps its colour while the view moves, and does not twinkle", pipes.of > 300 && pipes.share > 0.9 && pipes.twinkle < 3, JSON.stringify(pipes));
       await S(() => { SBV2.engine.set_stills(1); SBV2.kick(); });
 
       // the sun low in the north-west: the ground west of the impoundment's rim goes into shade; put back, it is as it was

@@ -496,6 +496,17 @@ fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, usage: wgpu::
     b
 }
 
+/// The runs of a batch that are drawn.
+fn go<'a, T: Laid>(pass: &mut wgpu::RenderPass<'a>, b: &'a Batch<T>, indices: u32) {
+    if b.runs.is_empty() {
+        return;
+    }
+    pass.set_vertex_buffer(1, b.buf.slice(..));
+    for &(first, n) in &b.runs {
+        pass.draw_indexed(0..indices, 0, first..first + n);
+    }
+}
+
 impl Layers {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Layers {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("decal"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("decal.wgsl")).into()) });
@@ -544,7 +555,7 @@ impl Layers {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { alpha: if label == "points" { crate::post::APART } else { blend.alpha }, ..blend }), write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -1291,15 +1302,6 @@ impl Layers {
     /// `under` draws what belongs between the pictures and everything else that is laid on the ground.
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64, under: impl FnOnce(&mut wgpu::RenderPass<'a>)) {
         let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
-        fn go<'a, T: Laid>(pass: &mut wgpu::RenderPass<'a>, b: &'a Batch<T>, indices: u32) {
-            if b.runs.is_empty() {
-                return;
-            }
-            pass.set_vertex_buffer(1, b.buf.slice(..));
-            for &(first, n) in &b.runs {
-                pass.draw_indexed(0..indices, 0, first..first + n);
-            }
-        }
         // pictures first: a sheet lies under every layer's linework, wherever its layer is listed
         for l in self.list.iter().filter(|l| l.on && l.opacity > 0.0) {
             if let Some(bind) = l.pic.as_ref().and_then(|p| p.bind.as_ref()) {
@@ -1328,6 +1330,16 @@ impl Layers {
                 go(pass, b, 6);
             }
         }
+    }
+
+    /// Whether there is a symbol to draw.
+    pub fn has_points(&self, ft_per_px: f64) -> bool {
+        self.list.iter().any(|l| l.on && l.opacity > 0.0 && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m) && l.loaded.as_ref().is_some_and(|x| x.points.as_ref().is_some_and(|b| !b.runs.is_empty())))
+    }
+
+    /// The symbols, on the glass itself: each is a drawing with edges of its own, the same moving and at rest.
+    pub fn draw_points<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, ft_per_px: f64) {
+        let shown = |l: &&Layer| l.on && l.opacity > 0.0 && l.loaded.is_some() && l.decl.max_ft_per_px.is_none_or(|m| ft_per_px <= m);
         for l in self.list.iter().filter(shown) {
             if let Some(b) = l.loaded.as_ref().unwrap().points.as_ref().filter(|b| !b.runs.is_empty()) {
                 pass.set_pipeline(&self.points);

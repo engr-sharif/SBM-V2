@@ -146,7 +146,7 @@ fn fs_near(i: ROut) -> RFrag {
 
 // is what is `vz` feet along the view hidden at this pixel by what is drawn there?
 fn hidden(frag: vec2<f32>, vz: f32) -> bool {
-    let d = abs(textureLoad(D, vec2<i32>(frag), 0).r);
+    let d = abs(found(textureLoad(D, there(frag), 0).r));
     return d > 0.0 && vz > d * 1.0004 + 0.06;
 }
 
@@ -250,7 +250,7 @@ fn vs_foot(@builtin(vertex_index) i: u32, @location(1) ends: vec4<f32>, @locatio
 
 @fragment
 fn fs_foot(i: Foot) -> @location(0) vec4<f32> {
-    let d = textureLoad(D, vec2<i32>(i.pos.xy), 0).r;
+    let d = found(textureLoad(D, there(i.pos.xy), 0).r);
     let v = i.world - G.eye.xyz;
     let far = dot(v, G.cam_f.xyz);
     if (d <= 0.0 || far <= 0.0 || d > far) { discard; }

@@ -53,7 +53,7 @@ fn fs(i: RainOut) -> @location(0) vec4<f32> {
     let d = normalize(ray);
     let level = length(d.xy);
     let ahead = max(dot(d, G.cam_f.xyz), 0.05);
-    let ground = abs(textureLoad(D, vec2<i32>(i.pos.xy), 0).r);
+    let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     let px = 2.0 * length(G.cam_u.xyz) / G.fog.w;
     var clear = 1.0;
     var r = 8.0;
