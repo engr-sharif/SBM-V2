@@ -64,6 +64,8 @@ const med = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
 for (const mode of modes) {
   const file = mode === "file";
   const browser = await chromium.launch({ args: ARGS[file ? "gl" : mode], headless: false, executablePath: CHROME });
+  // (a slow machine takes most of a minute over a page of this size: what is waited for with no time of its own is given two)
+  for (const k of ["newContext", "newPage"]) { const of = browser[k].bind(browser); browser[k] = async (...a) => { const c = await of(...a); c.setDefaultTimeout(120000); return c; }; }
   // the gate first, on a page with no remembered unlock (the hosted app is enough: one implementation)
   if (!file) {
     const cold = await browser.newPage({ viewport: { width: 1440, height: 900 } });

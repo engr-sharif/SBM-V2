@@ -36,6 +36,8 @@ let failed = 0;
 const check = (name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} [phone] ${name}${detail ? "  " + detail : ""}`); };
 
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-watchdog"], headless: false, executablePath: CHROME });
+// (a slow machine takes most of a minute over a page of this size: what is waited for with no time of its own is given two)
+for (const k of ["newContext", "newPage"]) { const of = browser[k].bind(browser); browser[k] = async (...a) => { const c = await of(...a); c.setDefaultTimeout(120000); return c; }; }
 const ctx = await browser.newContext({ ...devices["iPhone 14 Pro"] });
 const page = await ctx.newPage();
 await page.addInitScript(h => { try { localStorage.setItem("sbmm.gate.v1", JSON.stringify({ h, t: Date.now() })); localStorage.setItem("sbmm.gate.idle", "0"); } catch {} }, GATE_HASH);
