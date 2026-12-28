@@ -1507,8 +1507,22 @@ their level, drawn only within the wells' hull plus 200 ft, and fades away from 
 leave-one-out error is on the round's card. A well's card has its hydrograph, its chemistry
 from 2000 compared season with season, and its Stiff and Piper; every water of the site is
 on one Piper in a drawer. Runoff and pond samples are a layer with the same card. Source:
-`data/v2/`, made and checked by `tools/build_gwater.py`. Open: a survey of the two staff
-gauges' zeros; coordinates of the acid drainage pond.
+`data/v2/`, made and checked by `tools/build_gwater.py`. Open: a survey of the Northwest
+Pit's staff; coordinates of the acid drainage pond.
+
+**The two waters it lies between.** Clear Lake is the USGS record at Lakeport, daily since
+1913, on USGS's own surveyed zero, 1,320.74 ft NAVD88 ±0.16 (`tools/build_lake.py`; run it
+again to bring it up to date). The impoundment is its hydrologist's record, 2000 to
+October 2026 (`tools/build_impoundment.py` says what is left out and why): by hand, EA's
+transducer, and the logger set to the level surveyed on 17 August 2026. EPA's copies of
+both, used before, are not: its lake stood 0.30 ft high and ended in 2015, its impoundment
+was on the old datum, 2.8 to 2.9 ft low. What they say together: the shallow wells within
+500 ft of the shore stood over the lake at 85 % of 940 readings, level with it at 15 and
+under it at 1; the impoundment stands about 12 ft over it, 712 ft away; on every round but one some
+of the water that leaves the impoundment ends in the lake down the table's own slope
+(`gwater.rs`, `flow`). The table's slope is a direction and not a rate: no conductivity is
+in it. The logger's own rain gauge catches a quarter of what the weather station does and
+is not used. The impoundment's highest since 2000 is 1.2 ft under the discharge pipes.
 
 **On foot, tours and film.** V, the figure by the view's buttons, Ctrl+K or *Stand here* on
 a card goes down to eye level, 5.6 ft over the lidar, and Esc goes back. Walking keeps to

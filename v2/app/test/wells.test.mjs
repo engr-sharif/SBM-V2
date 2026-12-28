@@ -17,7 +17,7 @@ const read = f => JSON.parse(readFileSync(new URL(`../../../data/v2/${f}`, impor
 const gw = read("gwater.json"), chem = read("gwchem.json");
 const well = id => gw.wells.find(w => w.id === id);
 // (the pack puts the two surveys of the impoundment beside its gauge)
-gw.known = { name: "Herman Impoundment", levels: [{ day: dayOf(2024, 1, 30), z: 1336.58, by: "the lidar, Jan 2024" }, { day: dayOf(2026, 8, 15), z: 1336.45, by: "the survey, Aug 2026" }] };
+gw.known = { name: "Herman Impoundment", levels: [{ day: dayOf(2024, 1, 30), z: 1336.58, by: "the lidar, Jan 2024" }, { day: dayOf(2026, 8, 17), z: 1336.45, by: "the survey, Aug 2026" }] };
 const beside = z => [{ name: "impoundment", key: "hi", pts: [[100, z], [400, z + 0.1]] }];
 
 /** The texts of a drawing as the boxes their letters fill at 11 px, and the pairs of them that lie over one another. */
@@ -84,10 +84,11 @@ check("how the site stands is the middle well's own departure", standing([{ ...w
 {
   const hi = gw.waters.find(w => w.name === "Herman Impoundment"), lake = gw.waters.find(w => w.name === "Clear Lake"), pit = gw.waters.find(w => w.name === "Northwest Pit");
   const r = w => [Math.min(...w.levels.map(l => l[1])), Math.max(...w.levels.map(l => l[1]))];
-  check("the staff gauges read upwards from their zeros: the impoundment 1,332.1 to 1,337.5 ft, the pit over 1,325.24", r(hi).map(v => v.toFixed(1)).join() === "1332.1,1337.5" && r(pit)[0] > 1325.24 && hi.levels.length === 138 && lake.levels.length === 6610, `${r(hi)} ${r(pit)} ${r(lake)}`);
-  check("and each says its zero is not confirmed by survey", [hi, pit].every(w => w.note === "staff gauge, zero taken as NAVD88: not confirmed by survey"));
+  check("the pit's staff reads upwards from its zero, 1,325.24 ft, and says that no survey of it is on record", r(pit)[0] > 1325.24 && pit.levels.length === 12 && /zero not surveyed/.test(pit.note), `${r(pit)}`);
+  check("the impoundment is the same water by hand and by both its loggers: 1,334 to 1,341 ft, always over the lake and never at the pipes that let it out", r(hi)[0] > 1334.3 && r(hi)[1] < 1341.53 && hi.bys.length === 3 && [0, 1, 2].every(k => hi.levels.filter(l => l[2] === k).length > 100) && (() => { const at = new Map(lake.levels); return hi.levels.every(l => l[1] - at.get(l[0]) > 5); })(), `${r(hi)}, ${hi.levels.length} levels; the lake ${r(lake)}`);
+  check("its logger stands at the level surveyed on 17 August 2026, and within half a foot of the lidar's of 30 January 2024", gw.known.levels.every((k, i) => Math.abs(hi.levels.find(l => l[0] === k.day)[1] - k.z) < [0.5, 0.02][i]));
   const b = besides(gw, dayOf(2000), dayOf(2025, 12, 31));
-  check("beside a well a water is a month's middle reading", b.length === 2 && b.every(q => q.pts.every((p, i) => !i || p[0] - q.pts[i - 1][0] > 0)) && b[1].pts.length < 240 && aboutOf(b)[0] > 1332, b.map(q => `${q.name} ${q.pts.length}`).join());
+  check("beside a well a water is a month's middle reading", b.length === 2 && b.every(q => q.pts.every((p, i) => !i || p[0] - q.pts[i - 1][0] > 0)) && b.every(q => q.pts.length < 330) && aboutOf(b)[0] > 1334, b.map(q => `${q.name} ${q.pts.length}`).join());
   for (const w of [hi, lake]) { const c = levelChart(w.name, w.levels, w === hi ? gw.known.levels : []); parseXml(c.svg); check(`${w.name}'s own chart is well-formed and small`, c.svg.length < 60000 && !/NaN/.test(c.svg) && clashes(c.svg).length === 0, `${c.svg.length} bytes`); }
 }
 

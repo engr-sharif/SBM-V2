@@ -10,7 +10,13 @@
 //!   impoundment found its level to be (its gauge is in the source);
 //! * `g/gwground` — the ground at the lattice's nodes: what the depth to the
 //!   water is taken from, and what the water does not stand over;
-//! * `g/gwchem` — the water results, whole. Read when a well is asked about.
+//! * `g/gwchem` — the water results, whole. Read when a well is asked about;
+//! * `g/lake` — Clear Lake's level every day since 1913, from USGS
+//!   (`data/v2/clear_lake.json`, made by `tools/build_lake.py`), as it stands.
+//!   Read when the lake is;
+//! * `g/hi` — the impoundment's level since 2000 and its logger's days
+//!   (`data/v2/impoundment.json`, made by `tools/build_impoundment.py`), as it
+//!   stands. Read when the impoundment is.
 //!
 //! And a layer, `invest/water_table`, which has nothing in the pack: the
 //! surface of a round is worked out when it is looked at (the worker's job
@@ -27,11 +33,15 @@ use std::path::Path;
 pub const WATER: &str = "g/gwater";
 pub const GROUND: &str = "g/gwground";
 pub const CHEM: &str = "g/gwchem";
+pub const LAKE: &str = "g/lake";
+pub const HIGH: &str = "g/hi";
 /// The layer, and the analysis that works it out.
 pub const TABLE: &str = "invest/water_table";
 pub const JOB: &str = "gwater";
 const SRC: &str = "data/v2/gwater.json";
 const CHEM_SRC: &str = "data/v2/gwchem.json";
+const LAKE_SRC: &str = "data/v2/clear_lake.json";
+const HIGH_SRC: &str = "data/v2/impoundment.json";
 /// Feet between the lattice's nodes.
 const CELL: f64 = 20.0;
 /// The wells' layer, as its row is named.
@@ -52,6 +62,20 @@ fn lattice(wells: &Value) -> Option<(f64, f64, usize, usize)> {
     let (x0, y0) = (((b[0] - MARGIN_FT) / CELL).floor() * CELL, ((b[1] - MARGIN_FT) / CELL).floor() * CELL);
     let n = |a: f64, z: f64| ((z + MARGIN_FT - a) / CELL).ceil() as usize + 1;
     Some((x0, y0, n(x0, b[2]), n(y0, b[3])))
+}
+
+/// Days since 1970-01-01 of a date written YYYY-MM-DD.
+fn civil(s: &str) -> Option<i64> {
+    let mut p = s.split('-').map(|v| v.parse::<i64>().ok());
+    Some(day(p.next()??, p.next()??, p.next()??))
+}
+
+fn day(y: i64, m: i64, d: i64) -> i64 {
+    let (y, m2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * m2 + 2) / 5 + d - 1;
+    era * 146_097 + doe - 719_468
 }
 
 /// EA's outlines of open water, each once (the geodatabase and the drawings both carry most of them).
@@ -79,21 +103,15 @@ fn open_water(repo: &Path) -> Vec<Value> {
 /// The impoundment's level where no gauge says it: the lidar's flat return, and the survey of August 2026. A round
 /// between two that agree is held to them.
 fn known_level(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> Option<Value> {
-    let day = |y: i64, m: i64, d: i64| {
-        // days since 1970-01-01 (the civil calendar)
-        let (y, m2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
-        let era = y.div_euclid(400);
-        let yoe = y - era * 400;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * m2 + 2) / 5 + d - 1;
-        era * 146_097 + doe - 719_468
-    };
     let gis = crate::pools::source(repo)?;
     let pool = crate::pools::build(&gis, stack, origin).into_iter().find(|p| p.name.contains("Herman"))?;
     let s: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("data/datasets/ds_survey_2026.json")).ok()?).ok()?;
     let z = s["points"].as_array()?.iter().find(|p| p["id"] == "Water Level")?["a"]["elevation"].as_f64()?;
-    Some(json!({ "name": pool.name, "levels": [
+    // (and what lets it out first: the lower of the two pipes at the sandbag wall)
+    let pipe = s["points"].as_array()?.iter().filter(|p| p["id"].as_str().is_some_and(|i| i.starts_with("SD PIPE"))).filter_map(|p| p["a"]["elevation"].as_f64()).fold(f64::INFINITY, f64::min);
+    Some(json!({ "name": pool.name, "out": pipe.is_finite().then_some(pipe), "levels": [
         { "day": day(2024, 1, 30), "z": (pool.level * 100.0).round() / 100.0, "by": "the lidar, Jan 2024" },
-        { "day": day(2026, 8, 15), "z": z, "by": "the survey, Aug 2026" },
+        { "day": day(2026, 8, 17), "z": z, "by": "the survey, Aug 2026" },
     ] }))
 }
 
@@ -125,6 +143,12 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Layer, 
     if let Some(c) = text(repo, CHEM_SRC)? {
         out.push((CHEM.to_string(), c.into_bytes()));
     }
+    if let Some(c) = text(repo, LAKE_SRC)? {
+        out.push((LAKE.to_string(), c.into_bytes()));
+    }
+    if let Some(c) = text(repo, HIGH_SRC)? {
+        out.push((HIGH.to_string(), c.into_bytes()));
+    }
     let n = v["wells"].as_array().map_or(0, Vec::len);
     println!("layers: groundwater: {n} wells, {} readings, a lattice of {nx} x {ny} at {CELL} ft; {}", v["wells"].as_array().map_or(0, |w| w.iter().map(|w| w["levels"].as_array().map_or(0, Vec::len)).sum::<usize>()), out.iter().map(|c| format!("{} {} bytes", c.0, c.1.len())).collect::<Vec<_>>().join(", "));
     let mut l = Layer::new(
@@ -133,7 +157,7 @@ pub fn build(repo: &Path, stack: &[Grid], origin: [f64; 2]) -> R<Option<(Layer, 
         "Water table through time",
         false,
         vec![class("", None, Some(col("#3FA7D6", 0.8)), None)],
-        Some(format!("The water standing in the shallow wells on a round of readings, and a surface through it (kriging on a {CELL}-ft lattice, drawn within the wells' hull and {MARGIN_FT} ft of it). The shallow wells are those whose screen begins no more than 25 ft below the water in them; of a nest, the shallowest with water in its screen. Levels: EA's databases, 1999 to 2024, and the PDI's gauging, 2025 and 2026; elevations NAVD88. Worked out when the layer is switched on, not stored. Interpolated, planning-level.")),
+        Some(format!("The water standing in the shallow wells on a round of readings, and a surface through it (kriging on a {CELL}-ft lattice, drawn within the wells' hull and {MARGIN_FT} ft of it). The shallow wells are those whose screen begins no more than 25 ft below the water in them; of a nest, the shallowest with water in its screen. Levels: EA's databases, 1999 to 2024, and the PDI's gauging, 2025 and 2026; the impoundment's by hand and by its loggers; the surface is held at the shores to Clear Lake (USGS 11450000) and the impoundment on the round's days. Elevations NAVD88. Worked out when the layer is switched on, not stored. Interpolated, planning-level.")),
     );
     l.decl.chunk = String::new();
     l.decl.props = None;
@@ -218,6 +242,39 @@ pub fn check(repo: &Path, stack: &[Grid], origin: [f64; 2], file: &dyn Fn(&str) 
             return Err(format!("{CHEM}: a result of no sample, of no analyte, or with no number"));
         }
         also = format!("; {} water results of {s} samples", r.len());
+    }
+    if let Some(c) = text(repo, LAKE_SRC)? {
+        if file(LAKE)? != c.as_bytes() {
+            return Err(format!("{LAKE}: not the source's"));
+        }
+        let q: Value = serde_json::from_str(&c).map_err(|e| format!("{LAKE_SRC}: {e}"))?;
+        let zero = q["zero"].as_f64().ok_or("the lake's gauge has no zero")?;
+        // the lake with the wells is the same record: each of its days is the gauge's reading over the gauge's zero
+        let day0 = civil(q["first"].as_str().ok_or("the lake's record has no first day")?).ok_or("the lake's first day is not one")?;
+        let h = q["h"].as_array().ok_or("the lake has no levels")?;
+        let w = got["waters"].as_array().and_then(|w| w.iter().find(|w| w["name"] == "Clear Lake")).ok_or(format!("{WATER}: no lake"))?;
+        let mut n = 0;
+        for l in w["levels"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let (d, z) = (l[0].as_i64().unwrap_or(-1), l[1].as_f64().unwrap_or(f64::NAN));
+            let r = h.get((d - day0) as usize).and_then(Value::as_f64).ok_or(format!("{WATER}: the lake on day {d} is not in its record"))?;
+            if ((zero + r / 100.0) - z).abs() > 0.0051 {
+                return Err(format!("{WATER}: the lake on day {d} is {z}, its gauge says {}", zero + r / 100.0));
+            }
+            n += 1;
+        }
+        also += &format!("; the lake's {} days, {n} of them with the wells", h.iter().filter(|v| v.is_number()).count());
+    }
+    if let Some(c) = text(repo, HIGH_SRC)? {
+        if file(HIGH)? != c.as_bytes() {
+            return Err(format!("{HIGH}: not the source's"));
+        }
+        let q: Value = serde_json::from_str(&c).map_err(|e| format!("{HIGH_SRC}: {e}"))?;
+        // the impoundment with the wells is the same record, level for level
+        let w = got["waters"].as_array().and_then(|w| w.iter().find(|w| w["name"] == q["name"])).ok_or(format!("{WATER}: no impoundment"))?;
+        if w["levels"] != q["levels"] || q["levels"].as_array().is_none_or(Vec::is_empty) {
+            return Err(format!("{WATER}: the impoundment's levels are not its own record's"));
+        }
+        also += &format!("; the impoundment's {} levels", q["levels"].as_array().map_or(0, Vec::len));
     }
     Ok(Some(format!("groundwater: {} wells ({screens} with a screen), {n} readings ({dry} dry) read back number for number; the ground at {known} of {} nodes{also}", wells.len(), g.w * g.h)))
 }

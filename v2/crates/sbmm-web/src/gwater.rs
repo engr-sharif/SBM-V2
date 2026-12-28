@@ -51,6 +51,23 @@ struct Pipes {
     stale: bool,
 }
 
+/// A piece of a way the water goes: its two ends, each with how far along it is; how long the way is, whether it comes from
+/// the impoundment, whether it comes to the lake, and where along it the light begins.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Piece {
+    a: [f32; 4],
+    b: [f32; 4],
+    of: [f32; 4],
+}
+
+/// The ways, once some have been handed over.
+struct Ways {
+    buf: wgpu::Buffer,
+    count: u32,
+    lines: u32,
+}
+
 /// The table, once a round of it has been handed over.
 struct Sheet {
     pair: Pair,
@@ -77,8 +94,12 @@ pub struct Water {
     uniform: wgpu::Buffer,
     was: Uniform,
     sheet: Option<Sheet>,
+    ways_ink: wgpu::RenderPipeline,
+    quad: wgpu::Buffer,
+    ways: Option<Ways>,
     /// What the colour says (0 the water's elevation, 1 its depth below ground), and the ends of the colours.
     colour: [f32; 3],
+    /// Whether the ways the water goes are drawn.
     arrows: bool,
     /// The ground is cut open to show a standing section's wall.
     pub walled: bool,
@@ -151,6 +172,7 @@ impl Water {
             wells_ghost_bind: ghost_group(device, &wells_ghost_layout, globals, reach),
             wells_solid,
             wells_ghost,
+            ways_ink: ways_pipeline(device, &wells_ghost_layout, format),
             wells_ghost_layout,
             vb: filled(device, queue, "a well's shape", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&verts)),
             prism_ib: filled(device, queue, "a well's shape", wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&idx)),
@@ -162,6 +184,8 @@ impl Water {
             uniform: device.create_buffer(&wgpu::BufferDescriptor { label: Some("water table"), size: std::mem::size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             was: Uniform::default(),
             sheet: None,
+            quad: filled(device, queue, "a piece of a way", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&[-1.0f32, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0])),
+            ways: None,
             colour: [0.0, 1318.0, 1350.0],
             arrows: true,
             walled: false,
@@ -205,14 +229,13 @@ impl Water {
         self.shown = table > 0.0 && self.sheet.is_some();
         if let Some(s) = self.sheet.as_ref().filter(|_| self.shown) {
             let p = &s.pair;
-            // contours a foot apart where a foot of them can be read, two, or five; an arrow to about ninety pixels
+            // contours a foot apart where a foot of them can be read, two, or five
             let iv = if ft_px < 0.6 { 1.0 } else if ft_px < 3.0 { 2.0 } else { 5.0 };
-            let every = if self.arrows { (2.0f64).powf((ft_px * 85.0).max(40.0).log2().round()) } else { 0.0 };
             let u = Uniform {
                 at: [(p.x0 - origin[0]) as f32, (p.y0 - origin[1]) as f32, p.cell as f32, p.mix],
                 size: [p.nx as f32, p.ny as f32, table, self.colour[0]],
                 walled: [self.walled as u32 as f32, 0.0, 0.0, 0.0],
-                scale: [self.colour[1], self.colour[2], iv, every as f32],
+                scale: [self.colour[1], self.colour[2], iv, 0.0],
             };
             if u != self.was {
                 self.was = u;
@@ -251,21 +274,32 @@ impl Water {
         self.table_in(pass, true);
     }
 
-    /// Whether this frame has wells to draw there.
+    /// Whether this frame has anything to draw there.
     pub fn ghosted(&self) -> bool {
-        self.ghosted
+        self.ghosted || self.goes()
     }
 
-    /// On the glass: the wells standing through the ground.
+    fn goes(&self) -> bool {
+        self.shown && self.arrows && self.ways.as_ref().is_some_and(|w| w.count > 0)
+    }
+
+    /// On the glass: the ways the water goes, and the wells standing through the ground.
     pub fn draw_glass<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if let Some(w) = self.ways.as_ref().filter(|_| self.goes()) {
+            pass.set_pipeline(&self.ways_ink);
+            pass.set_bind_group(0, &self.wells_ghost_bind, &[]);
+            pass.set_vertex_buffer(0, self.quad.slice(..));
+            pass.set_vertex_buffer(1, w.buf.slice(..));
+            pass.draw(0..6, 0..w.count);
+        }
         if self.ghosted {
             self.pipes_in(pass, &self.wells_ghost, &self.wells_ghost_bind);
         }
     }
 
-    /// Whether the table has a gleam to run down its arrows.
+    /// Whether there are ways for light to run down.
     pub fn flows(&self) -> bool {
-        self.arrows && self.sheet.is_some()
+        self.arrows && self.ways.is_some()
     }
 
     /// The wells a standing section has on its wall are not drawn beside it (`columns::Holes::set_away`).
@@ -294,6 +328,30 @@ impl Water {
     pub fn at(&self, x: f64, y: f64) -> Option<wells::At> {
         self.sheet.as_ref().filter(|_| self.shown)?.pair.at(x, y)
     }
+}
+
+fn ways_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ways"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("common.wgsl"), include_str!("ways.wgsl")).into()) });
+    let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ways"),
+        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ways"), bind_group_layouts: &[Some(layout)], immediate_size: 0 })),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }),
+                Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Piece>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4] }),
+            ],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: over }), write_mask: wgpu::ColorWrites::ALL })] }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn ghost_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, globals: &wgpu::Buffer, reach: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -393,6 +451,26 @@ impl Engine {
         true
     }
 
+    /// The ways the water goes on the round looked at: `[[[x, y, elevation]…], whether it comes from the impoundment,
+    /// whether it ends in Clear Lake]…`; an empty list takes them away. Answers how many there are.
+    pub fn set_water_ways(&mut self, json: &str) -> u32 {
+        let ways: Vec<(Vec<[f64; 3]>, bool, bool)> = serde_json::from_str(if json.is_empty() { "[]" } else { json }).unwrap_or_default();
+        let Some(o) = self.world.as_ref().map(|w| w.origin) else { return 0 };
+        let mut all: Vec<Piece> = Vec::new();
+        let mut lines = 0;
+        for (n, (p, rim, lake)) in ways.iter().enumerate().filter(|w| w.1 .0.len() > 1) {
+            lines += 1;
+            let mut at = 0.0f64;
+            let far: Vec<f64> = std::iter::once(0.0).chain(p.windows(2).map(|q| { at += (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]); at })).collect();
+            let of = [at as f32, *rim as u32 as f32, *lake as u32 as f32, (n as f32 * 0.618_034).fract()];
+            let end = |k: usize| [(p[k][0] - o.x) as f32, (p[k][1] - o.y) as f32, p[k][2] as f32, far[k] as f32];
+            all.extend((1..p.len()).map(|k| Piece { a: end(k - 1), b: end(k), of }));
+        }
+        self.water.ways = (!all.is_empty()).then(|| Ways { buf: filled(&self.device, &self.queue, "ways", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&all)), count: all.len() as u32, lines });
+        self.dirty = true;
+        lines
+    }
+
     /// How far the date is from the first round handed over towards the second, 0 to 1.
     pub fn set_water_date(&mut self, mix: f32) {
         if let Some(s) = self.water.sheet.as_mut().filter(|s| s.pair.mix != mix.clamp(0.0, 1.0)) {
@@ -402,7 +480,7 @@ impl Engine {
     }
 
     /// What the table's colour says — the water's elevation, or (`depth`) how far it is below ground — the two ends of
-    /// the colours, feet, and whether the way it falls is drawn.
+    /// the colours, feet, and whether the ways it goes are drawn.
     pub fn set_water_style(&mut self, depth: bool, lo: f32, hi: f32, arrows: bool) {
         self.water.colour = [depth as u32 as f32, lo, hi];
         self.water.arrows = arrows;
@@ -424,6 +502,7 @@ impl Engine {
         serde_json::json!({
             "wells": p.map_or(0, |p| p.wells.len()), "drawn": p.map_or(0, |p| p.drawn), "prisms": p.map_or(0, |p| p.count), "known": p.map_or(0, |p| p.level.iter().flatten().count()),
             "ghost": self.water.ghosted, "table": self.water.shown, "nodes": self.water.sheet.as_ref().map_or(0, |s| s.pair.nx * s.pair.ny), "mix": self.water.sheet.as_ref().map_or(0.0, |s| s.pair.mix),
+            "ways": if self.water.goes() { self.water.ways.as_ref().map_or(0, |w| w.lines) } else { 0 },
         })
         .to_string()
     }
