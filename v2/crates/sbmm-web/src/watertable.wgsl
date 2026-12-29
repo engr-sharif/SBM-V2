@@ -13,8 +13,10 @@
 // over it. It is fainter the farther it is from a well, by the share each node
 // carries, and is not there at all past the wells' hull and its margin.
 //
-// ON IT its contours, worked out here from the same heights: two feet apart (one
-// from close by, five from far), every tenth foot heavier. The ways the water
+// ON IT its contours, worked out here from the same heights, smooth between the
+// nodes (`fine`): of the water's elevation, or of its depth when that is what the
+// colour says; as far apart as `sbmm-core/src/wells.rs` `interval` says for how
+// near it is looked at, some of them heavier; named along them by the page's letters. The ways the water
 // goes down it are drawn after (`ways.wgsl`).
 //
 // `common.wgsl` is prepended.
@@ -22,7 +24,7 @@
 struct Water {
     at: vec4<f32>,     // xy = the lattice's south-west node, relative to the pack origin; z = its cell; w = how far the date is between the two rounds
     size: vec4<f32>,   // xy = its nodes each way; z = the layer's opacity; w = what the colour says (0 elevation, 1 depth below ground)
-    walled: vec4<f32>, // x = 1: what is cut open is cut to show a wall, which has the water drawn on it, and this is not drawn in front of it
+    walled: vec4<f32>, // y = the feet between the heavy contours; z = 1: near enough that a contour is to be smooth between the nodes; x = 1: what is cut open is cut to show a wall, which has the water drawn on it, and this is not drawn in front of it
     scale: vec4<f32>,  // xy = the two ends of the colours, feet; z = contour interval, feet
 }
 
@@ -77,11 +79,39 @@ fn ramp(t: f32) -> vec3<f32> {
     return pow(mix(s[k], s[k + 1], f - f32(k)) / 255.0, vec3<f32>(2.2));
 }
 
+// the four shares of a cubic through four nodes in a row (Catmull and Rom's), `t` of the way from the second to the third
+fn shares(t: f32) -> vec4<f32> {
+    return vec4<f32>(((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t - 2.5) * t * t + 1.0, ((-1.5 * t + 2.0) * t + 0.5) * t, (0.5 * t - 0.5) * t * t);
+}
+// what the lines are of at a place — the water's elevation, or how deep it is — smooth across the nodes, and a node's
+// own at the node; where there is no ground near for a depth, as the corners of the piece have it
+fn fine(i: TOut) -> f32 {
+    if (W.walled.z < 0.5) { return select(i.z, i.deep, W.size.w > 0.5); }
+    let q = (i.world.xy - W.at.xy) / W.at.z;
+    let c = floor(q);
+    let u = shares(q.x - c.x);
+    let v = shares(q.y - c.y);
+    var z = 0.0;
+    var g = 0.0;
+    var low = 0.0;
+    for (var b = 0; b < 4; b++) {
+        for (var a = 0; a < 4; a++) {
+            let t = node(vec2<i32>(c) + vec2<i32>(a - 1, b - 1));
+            let w = u[a] * v[b];
+            z += mix(t.x, t.y, W.at.w) * w;
+            g += t.w * w;
+            low = min(low, t.w);
+        }
+    }
+    if (W.size.w < 0.5) { return z; }
+    return select(g - z, i.deep, low < -1.0e5);
+}
+
 // a line `half` pixels wide either side of where `d` pixels is 0
 fn line(d: f32, half: f32) -> f32 { return 1.0 - smoothstep(half - 0.5, half + 0.5, abs(d)); }
 
 // colour, and how much of it there is
-fn face(i: TOut, zx: f32, zy: f32, wx: vec2<f32>, wy: vec2<f32>) -> vec4<f32> {
+fn face(i: TOut, level_of: f32, zx: f32, zy: f32, wx: vec2<f32>, wy: vec2<f32>) -> vec4<f32> {
     let ez = max(length(vec2<f32>(zx, zy)), 1e-6);
     // which way it faces, its relief made ten times what it is: a water table is flat to the eye
     let q = vec2<i32>(floor((i.world.xy - W.at.xy) / W.at.z + 0.5));
@@ -98,11 +128,12 @@ fn face(i: TOut, zx: f32, zy: f32, wx: vec2<f32>, wy: vec2<f32>) -> vec4<f32> {
     // contours, thinned out where they would run together
     let iv = W.scale.z;
     let per = ez / iv;
-    let d1 = (fract(i.z / iv + 0.5) - 0.5) / max(per, 1e-6);
-    let d10 = (fract(i.z / 10.0 + 0.5) - 0.5) / max(ez / 10.0, 1e-6);
+    let every = max(W.walled.y, iv);
+    let d1 = (fract(level_of / iv + 0.5) - 0.5) / max(per, 1e-6);
+    let d10 = (fract(level_of / every + 0.5) - 0.5) / max(ez / every, 1e-6);
     let real = smoothstep(0.00004, 0.0002, per);
     let thin = line(d1, 0.75) * (1.0 - smoothstep(0.12, 0.34, per)) * 0.75 * real;
-    let bold = line(d10, 1.35) * (1.0 - smoothstep(0.3, 1.0, ez / 10.0)) * real;
+    let bold = line(d10, 1.35) * (1.0 - smoothstep(0.12, 0.34, ez / every)) * real;
     let ink = max(thin, bold);
     col = mix(col, vec3<f32>(0.90, 0.97, 1.0), ink);
     a = mix(a, 0.97, ink);
@@ -118,11 +149,12 @@ struct TFrag {
 
 @fragment
 fn fs(i: TOut) -> TFrag {
-    let zx = dpdx(i.z);
-    let zy = dpdy(i.z);
+    let line_of = fine(i);
+    let zx = dpdx(line_of);
+    let zy = dpdy(line_of);
     let wx = dpdx(i.world.xy);
     let wy = dpdy(i.world.xy);
-    let c = face(i, zx, zy, wx, wy);
+    let c = face(i, line_of, zx, zy, wx, wy);
     if (i.fade < 0.02 || screen(i.pos.xy) >= c.a || (W.walled.x > 0.5 && in_cut(i.world.xy))) { discard; }
     var o: TFrag;
     o.color = vec4<f32>(encode(c.rgb), 1.0);
@@ -132,12 +164,13 @@ fn fs(i: TOut) -> TFrag {
 
 @fragment
 fn ghost_fs(i: TOut) -> @location(0) vec4<f32> {
-    let zx = dpdx(i.z);
-    let zy = dpdy(i.z);
+    let line_of = fine(i);
+    let zx = dpdx(line_of);
+    let zy = dpdy(line_of);
     let wx = dpdx(i.world.xy);
     let wy = dpdy(i.world.xy);
     let ground = abs(found(textureLoad(D, there(i.pos.xy), 0).r));
     if (i.fade < 0.02 || ground <= 0.0 || i.vz <= ground * 1.00001 + 0.05) { discard; }
-    let c = face(i, zx, zy, wx, wy);
+    let c = face(i, line_of, zx, zy, wx, wy);
     return vec4<f32>(encode(c.rgb) * c.a, c.a);
 }

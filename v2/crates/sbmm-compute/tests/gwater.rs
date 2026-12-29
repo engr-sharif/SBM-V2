@@ -133,18 +133,7 @@ fn the_rounds_and_a_surface_are_the_readings_of_the_source() {
     }
     let at = |x: f64, y: f64| fade[((y - y0) / cell).round() as usize * nx + ((x - x0) / cell).round() as usize];
     assert_eq!(at(6_372_350.0, 2_127_650.0), 0, "the impoundment");
-    // the contours named are contours: the surface there is that level
-    let marks = t["marks"].as_array().unwrap();
-    assert!(marks.len() >= 6);
-    for m in marks {
-        let (fx, fy) = ((m[0].as_f64().unwrap() - x0) / cell, (m[1].as_f64().unwrap() - y0) / cell);
-        let (i, j) = (fx as usize, fy as usize);
-        let q = |a: usize, b: usize| z[b * nx + a] as f64;
-        let (u, v) = (fx - i as f64, fy - j as f64);
-        let here = (q(i, j) * (1.0 - u) + q(i + 1, j) * u) * (1.0 - v) + (q(i, j + 1) * (1.0 - u) + q(i + 1, j + 1) * u) * v;
-        assert!((here - m[2].as_f64().unwrap()).abs() < 1.2, "{m}: {here}");
-    }
-    eprintln!("{} · {} · marks {}", t["rows"], t["error_without"], marks.len());
+    eprintln!("{} · {}", t["rows"], t["error_without"]);
 }
 
 /// What the surfaces say of the way the water goes, round by round: printed, to be looked at.
@@ -159,4 +148,14 @@ fn the_way_it_goes() {
         let day = |k: &str| t[k].as_i64().unwrap();
         println!("{} share {:.2} rim {} ways {} beside {} held {} to {}", 1970.0 + day("from") as f64 / 365.25, t["flow"]["lake_share"].as_f64().unwrap_or(-1.0), t["flow"]["rim"], t["flow"]["ways"].as_array().unwrap().len(), t["beside"].as_array().unwrap().iter().map(|b| format!("{:.1}", b[1].as_f64().unwrap())).collect::<Vec<_>>().join(","), t["held"].as_array().unwrap().iter().map(|h| format!("{} {}", h["name"].as_str().unwrap().split(' ').next().unwrap(), h["z"])).collect::<Vec<_>>().join(" "), t["flow"]["to"]);
     }
+}
+
+/// How well a place is known, by how far off the nearest well is: every step says more than the last or as much.
+#[test]
+fn a_place_is_known_the_less_the_farther_its_nearest_well() {
+    let Some(a) = answer(&[r#"{"kind":"gwater"}"#]) else { return };
+    let t: Vec<[f64; 2]> = a[0].as_ref().unwrap()["trust"].as_array().unwrap().iter().map(|r| [r[1].as_f64().unwrap(), r[2].as_f64().unwrap()]).collect();
+    println!("{t:?}");
+    assert_eq!(t.len(), 4);
+    assert!(t[0][0] < t[3][0] && t.iter().all(|r| r[0] < r[1]), "{t:?}");
 }

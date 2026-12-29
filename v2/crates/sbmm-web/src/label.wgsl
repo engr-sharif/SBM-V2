@@ -16,11 +16,16 @@ struct LabelOut {
 }
 
 @vertex
-fn vs(@location(0) corner: vec2<f32>, @location(1) rect: vec4<f32>, @location(2) uvr: vec4<f32>, @location(3) tint: vec4<f32>) -> LabelOut {
+fn vs(@location(0) corner: vec2<f32>, @location(1) rect: vec4<f32>, @location(2) uvr: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) turn: vec2<f32>) -> LabelOut {
     // the picture's pixels on the screen's pixels: the corner is snapped, and the
     // size is a whole number of them already
     let size = rect.zw * G.full.z;
-    let px = round(rect.xy * G.full.z - size * 0.5) + (corner * 0.5 + 0.5) * size;
+    var px = round(rect.xy * G.full.z - size * 0.5) + (corner * 0.5 + 0.5) * size;
+    // a name that runs along its line is turned about its middle
+    if (turn.y != 0.0) {
+        let c = corner * 0.5 * size;
+        px = rect.xy * G.full.z + vec2<f32>(c.x * turn.x - c.y * turn.y, c.x * turn.y + c.y * turn.x);
+    }
     var o: LabelOut;
     o.pos = vec4<f32>(px.x / G.full.x * 2.0 - 1.0, 1.0 - px.y / G.full.y * 2.0, 0.5, 1.0);
     o.uv = uvr.xy + (corner * 0.5 + 0.5) * uvr.zw;

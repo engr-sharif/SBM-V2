@@ -151,6 +151,29 @@ pub struct At {
     pub towards: f64,
 }
 
+/// A place on a contour where it could be named: the water's elevation there, the way the line runs, what it is the
+/// line of, and how steep that is across it, feet a foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub along: [f64; 2],
+    pub level: f64,
+    pub fall: f64,
+}
+
+/// How far apart the contours are at so many feet to a pixel, and which of them are drawn heavy: of the water's
+/// elevation, or of its depth, whose lines have the ground's own shape in them and are closer together.
+pub fn interval(depth: bool, ft_px: f64) -> (f64, f64) {
+    let of = |t: [(f64, f64, f64); 4], far: (f64, f64)| t.iter().find(|s| ft_px < s.0).map_or(far, |s| (s.1, s.2));
+    if depth {
+        of([(0.35, 2.0, 10.0), (0.8, 5.0, 20.0), (6.0, 10.0, 50.0), (f64::MAX, 20.0, 100.0)], (20.0, 100.0))
+    } else {
+        of([(0.4, 0.5, 5.0), (1.2, 1.0, 5.0), (3.0, 2.0, 10.0), (8.0, 5.0, 10.0)], (10.0, 50.0))
+    }
+}
+
 impl Pair {
     pub fn whole(&self) -> bool {
         let n = self.nx * self.ny;
@@ -160,28 +183,114 @@ impl Pair {
     pub fn node(&self, k: usize) -> f32 {
         self.z[0][k] + (self.z[1][k] - self.z[0][k]) * self.mix
     }
-    /// The water at a place on the date, read between the four nodes round it; none where it is not drawn.
-    pub fn at(&self, x: f64, y: f64) -> Option<At> {
-        if !self.whole() {
-            return None;
-        }
+    /// How strongly the date is drawn at a node.
+    fn ink(&self, k: usize) -> f32 {
+        self.fade[0][k] + (self.fade[1][k] - self.fade[0][k]) * self.mix
+    }
+    /// The cell a place is in, and how far across it; none off the lattice.
+    fn cell_of(&self, x: f64, y: f64) -> Option<(usize, usize, f64, f64)> {
         let (u, v) = ((x - self.x0) / self.cell, (y - self.y0) / self.cell);
-        if !(u >= 0.0 && v >= 0.0 && u < (self.nx - 1) as f64 && v < (self.ny - 1) as f64) {
+        (self.whole() && u >= 0.0 && v >= 0.0 && u < (self.nx - 1) as f64 && v < (self.ny - 1) as f64).then(|| (u as usize, v as usize, u.fract(), v.fract()))
+    }
+    /// A quantity of the nodes at a place, and how it rises to the east and to the north, a foot: smooth from cell to
+    /// cell and exactly a node's own at the node (Catmull and Rom's cubic, as the shader draws the lines by,
+    /// `watertable.wgsl` `fine`).
+    fn smooth(&self, f: &dyn Fn(usize) -> f64, x: f64, y: f64) -> Option<(f64, [f64; 2])> {
+        let (i, j, u, v) = self.cell_of(x, y)?;
+        let w = |t: f64| [((-0.5 * t + 1.0) * t - 0.5) * t, (1.5 * t - 2.5) * t * t + 1.0, ((-1.5 * t + 2.0) * t + 0.5) * t, (0.5 * t - 0.5) * t * t];
+        let d = |t: f64| [(-1.5 * t + 2.0) * t - 0.5, (4.5 * t - 5.0) * t, (-4.5 * t + 4.0) * t + 0.5, (1.5 * t - 1.0) * t];
+        let (wu, wv, du, dv) = (w(u), w(v), d(u), d(v));
+        let mut o = (0.0, [0.0; 2]);
+        for b in 0..4 {
+            let row = (j + b).saturating_sub(1).min(self.ny - 1) * self.nx;
+            for a in 0..4 {
+                let z = f(row + (i + a).saturating_sub(1).min(self.nx - 1));
+                o.0 += z * wu[a] * wv[b];
+                o.1[0] += z * du[a] * wv[b];
+                o.1[1] += z * wu[a] * dv[b];
+            }
+        }
+        (o.0.is_finite()).then_some((o.0, [o.1[0] / self.cell, o.1[1] / self.cell]))
+    }
+    /// The water at a place on the date; none where it is not drawn.
+    pub fn at(&self, x: f64, y: f64) -> Option<At> {
+        let (i, j, u, v) = self.cell_of(x, y)?;
+        let k = j * self.nx + i;
+        let shown: f64 = [(k, (1.0 - u) * (1.0 - v)), (k + 1, u * (1.0 - v)), (k + self.nx, (1.0 - u) * v), (k + self.nx + 1, u * v)].iter().map(|(k, w)| self.ink(*k) as f64 * w).sum();
+        if shown < 0.1 {
             return None;
         }
-        let (i, j) = (u as usize, v as usize);
-        let (fu, fv) = (u - i as f64, v - j as f64);
-        let k = [j * self.nx + i, j * self.nx + i + 1, (j + 1) * self.nx + i, (j + 1) * self.nx + i + 1];
-        let w = [(1.0 - fu) * (1.0 - fv), fu * (1.0 - fv), (1.0 - fu) * fv, fu * fv];
-        let read = |f: &dyn Fn(usize) -> f32| k.iter().zip(w).map(|(k, w)| f(*k) as f64 * w).sum::<f64>();
-        let fade = read(&|k| self.fade[0][k] + (self.fade[1][k] - self.fade[0][k]) * self.mix);
-        if fade < 0.1 {
-            return None;
+        let (z, g) = self.smooth(&|k| self.node(k) as f64, x, y)?;
+        Some(At { z, fall: g[0].hypot(g[1]), towards: (-g[0]).atan2(-g[1]).to_degrees().rem_euclid(360.0) })
+    }
+    /// Places on the contours where one could be named, every `iv` feet of the water's elevation or — `depth` — of the
+    /// ground over it: on the line as it is drawn, `apart` feet or more between two of one line.
+    pub fn marks(&self, depth: bool, iv: f64, apart: f64) -> Vec<Mark> {
+        let mut out: Vec<Mark> = Vec::new();
+        if !self.whole() || !(iv > 0.0 && apart > 0.0) {
+            return out;
         }
-        let h = |k: usize| self.node(k) as f64;
-        let gx = ((h(k[1]) - h(k[0])) * (1.0 - fv) + (h(k[3]) - h(k[2])) * fv) / self.cell;
-        let gy = ((h(k[2]) - h(k[0])) * (1.0 - fu) + (h(k[3]) - h(k[1])) * fu) / self.cell;
-        Some(At { z: read(&|k| self.node(k)), fall: gx.hypot(gy), towards: (-gx).atan2(-gy).to_degrees().rem_euclid(360.0) })
+        let f = |k: usize| if depth { (self.ground[k] - self.node(k)) as f64 } else { self.node(k) as f64 };
+        // where each line has been marked, by the squares of a net as wide as marks are kept apart
+        let mut near: std::collections::HashMap<(i64, i64, i64), Vec<[f64; 2]>> = Default::default();
+        for j in 0..self.ny - 1 {
+            for i in 0..self.nx - 1 {
+                let k = [j * self.nx + i, j * self.nx + i + 1, (j + 1) * self.nx + i + 1, (j + 1) * self.nx + i];
+                if k.iter().any(|k| self.ink(*k) < 0.35) {
+                    continue;
+                }
+                let h = k.map(&f);
+                let (lo, hi) = h.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+                // (no ground there, or so steep that its lines run together)
+                if !(hi - lo).is_finite() || (hi - lo) / iv > 40.0 {
+                    continue;
+                }
+                let corner = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+                let mut n = (lo / iv).ceil() as i64;
+                while n as f64 * iv <= hi {
+                    let level = n as f64 * iv;
+                    n += 1;
+                    let cut: Vec<[f64; 2]> = (0..4)
+                        .filter_map(|e| {
+                            let (a, b) = (h[e], h[(e + 1) % 4]);
+                            ((a < level) != (b < level)).then(|| { let t = (level - a) / (b - a); std::array::from_fn(|q| corner[e][q] + (corner[(e + 1) % 4][q] - corner[e][q]) * t) })
+                        })
+                        .collect();
+                    if cut.len() != 2 || (depth && level <= 0.0) {
+                        continue;
+                    }
+                    let mid = |q: usize| (cut[0][q] + cut[1][q]) * 0.5;
+                    let mut p = [self.x0 + (i as f64 + mid(0)) * self.cell, self.y0 + (j as f64 + mid(1)) * self.cell];
+                    // from the straight line across the cell onto the line that is drawn
+                    let mut g = [0.0; 2];
+                    let mut off = f64::MAX;
+                    for _ in 0..4 {
+                        let Some((v, s)) = self.smooth(&f, p[0], p[1]) else { break };
+                        g = s;
+                        off = v - level;
+                        let steep = s[0] * s[0] + s[1] * s[1];
+                        if off.abs() < 1e-3 || steep < 1e-12 {
+                            break;
+                        }
+                        p = [p[0] - s[0] * off / steep, p[1] - s[1] * off / steep];
+                    }
+                    let fall = g[0].hypot(g[1]);
+                    if off.abs() > 0.02 * iv.max(1.0) || fall < 1e-6 {
+                        continue;
+                    }
+                    let net = |p: [f64; 2]| ((p[0] / apart).floor() as i64, (p[1] / apart).floor() as i64);
+                    let (a, b) = net(p);
+                    let taken = (-1..=1).any(|di| (-1..=1).any(|dj| near.get(&(n, a + di, b + dj)).is_some_and(|v| v.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < apart))));
+                    if taken {
+                        continue;
+                    }
+                    let Some((z, _)) = self.smooth(&|k| self.node(k) as f64, p[0], p[1]) else { continue };
+                    near.entry((n, a, b)).or_default().push(p);
+                    out.push(Mark { x: p[0], y: p[1], z, along: [-g[1] / fall, g[0] / fall], level, fall });
+                }
+            }
+        }
+        out
     }
     /// The nodes as the shader reads them, four numbers each: the two elevations, how strongly the date is drawn
     /// there, and the ground (far below the water where there is none).
@@ -253,6 +362,25 @@ mod tests {
         assert!(p.at(990.0, 2030.0).is_none() && p.at(1101.0, 2030.0).is_none());
         p.fade = [vec![0.0; nx * ny], vec![0.0; nx * ny]];
         assert!(p.at(1030.0, 2030.0).is_none());
+        // a place on each of its lines, on the line, running along it, and none nearer another of its own than was asked
+        p.fade = [vec![1.0; nx * ny], vec![1.0; nx * ny]];
+        p.mix = 0.0;
+        let m = p.marks(false, 0.25, 30.0);
+        assert!(!m.is_empty() && m.iter().all(|m| (p.at(m.x, m.y).unwrap().z - m.level).abs() < 2e-3 && m.along[0].abs() < 1e-3 && (m.fall - 0.01).abs() < 6e-3), "{m:?}");
+        assert!(m.iter().enumerate().all(|(i, a)| m[..i].iter().all(|b| a.level != b.level || (a.x - b.x).hypot(a.y - b.y) >= 30.0)));
+        let d = p.marks(true, 0.25, 30.0);
+        assert!(!d.is_empty() && d.iter().all(|m| (1350.0 - p.at(m.x, m.y).unwrap().z - m.level).abs() < 2e-3));
+        // it is a node's own at a node, and smooth across from one cell to the next
+        let hill: Vec<f32> = (0..nx * ny).map(|k| 1330.0 + ((k * 7919) % 13) as f32 * 0.3).collect();
+        let q = Pair { z: [hill.clone(), hill.clone()], ..p.clone() };
+        assert!((q.at(1040.0, 2040.0).unwrap().z - hill[2 * nx + 2] as f64).abs() < 1e-9);
+        let (a, b) = (q.at(1039.999, 2030.0).unwrap(), q.at(1040.001, 2030.0).unwrap());
+        assert!((a.z - b.z).abs() < 1e-3 && (a.fall - b.fall).abs() < 1e-3 && (a.towards - b.towards).abs() < 0.5);
+        // the closer it is looked at, the closer they are, and a heavy one is one of them
+        for depth in [false, true] {
+            let v: Vec<(f64, f64)> = [0.1, 0.5, 1.0, 2.5, 5.0, 20.0].iter().map(|f| interval(depth, *f)).collect();
+            assert!(v.windows(2).all(|w| w[0].0 <= w[1].0) && v.iter().all(|(a, b)| b > a && (b / a).fract() == 0.0), "{v:?}");
+        }
         // the two shares travel in one number and come apart again
         p.fade = [vec![0.5; nx * ny], vec![0.2; nx * ny]];
         let t = p.texels()[7];

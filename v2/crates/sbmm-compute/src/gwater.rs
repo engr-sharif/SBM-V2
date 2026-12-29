@@ -43,6 +43,8 @@ pub const HIGH: &str = "Herman Impoundment";
 pub const LAKE: &str = "Clear Lake";
 /// What it is drawn at out there, of its strength.
 const FAINT: f64 = 0.25;
+/// How well the surface is known at a place is said by how far the nearest well is: the ends of the steps it is said in, feet.
+const MISS_FT: [f64; 4] = [100.0, 200.0, 400.0, f64::INFINITY];
 
 struct Reading {
     day: i64,
@@ -192,10 +194,15 @@ impl Wells {
     /// The rounds that have the wells for a surface: which, when, how many wells were read and used, and the error. And
     /// the ground at the lattice's nodes, which is every round's: 32-bit floats, the south row first, in base64.
     pub fn rounds_json(&self, ground: &Surface) -> Value {
+        // how far off a well is read from the others, by how far the nearest of them is: every well of every round
+        let mut missed: Vec<(f64, f64)> = Vec::new();
         let rounds: Vec<Value> = (0..self.rounds.len())
             .filter_map(|k| {
                 let r = self.round(k);
-                let e = (r.used.len() >= wt::LEAST).then(|| wt::leave_one_out(&self.points(&r), r.used.len()).and_then(|l| wt::error(&l)))??;
+                let held = self.points(&r);
+                let loo = (r.used.len() >= wt::LEAST).then(|| wt::leave_one_out(&held, held.len()))??;
+                let e = wt::error(&loo)?;
+                missed.extend(held.iter().zip(&loo).map(|(h, l)| (held.iter().filter(|o| !std::ptr::eq(*o, h)).map(|o| (o.x - h.x).hypot(o.y - h.y)).fold(f64::INFINITY, f64::min), *l)));
                 // the two waters it lies between, and how far the wells by the shore stand over the lake
                 let of = |n: &str| self.waters.iter().find(|w| w.name == n).and_then(|w| self.level(w, k));
                 let (lake, hi) = (of(LAKE).map(|l| l.0), of(HIGH));
@@ -205,7 +212,18 @@ impl Wells {
             .collect();
         let shallow = self.unit.iter().filter(|u| u.is_none()).count();
         let bytes: Vec<u8> = (0..self.at.ny).flat_map(|j| (0..self.at.nx).map(move |i| (i, j))).flat_map(|(i, j)| ground.z(i, j).to_le_bytes()).collect();
+        // (the last of them for as far as the surface is drawn)
+        let mut from = 0.0;
+        let trust: Vec<Value> = MISS_FT
+            .iter()
+            .filter_map(|&to| {
+                let e = wt::error(&missed.iter().filter(|m| m.0 >= from && m.0 < to).map(|m| m.1).collect::<Vec<_>>())?;
+                from = to;
+                Some(json!([if to.is_finite() { json!(to) } else { Value::Null }, r1(e[0]), r1(e[1])]))
+            })
+            .collect();
         json!({
+            "trust": trust,
             "ground": base64::engine::general_purpose::STANDARD.encode(bytes),
             "rounds": rounds, "of": self.rounds.len(), "least": wt::LEAST, "shallow": shallow, "wells": self.wells.len(),
             "lattice": { "x0": self.at.x0, "y0": self.at.y0, "cell": self.at.cell, "nx": self.at.nx, "ny": self.at.ny },
@@ -318,7 +336,7 @@ impl Wells {
         }
         if let (Some(hi), Some(lake)) = (held_at(HIGH), held_at(LAKE)) {
             let far = self.apart();
-            rows.push(["Impoundment over lake".into(), format!("{:.1} ft", hi - lake), format!("{far:.0} ft apart at the nearest: {:.1} ft in 100", (hi - lake) / far * 100.0)]);
+            rows.push(["HI over Clear Lake".into(), format!("{:.1} ft", hi - lake), format!("{far:.0} ft apart at the nearest: {:.1} ft in 100", (hi - lake) / far * 100.0)]);
         }
         if wet > 0 {
             rows.push(["At the ground".into(), format!("{:.1} ac", wet as f64 * acre), "the levels would stand over it".into()]);
@@ -333,7 +351,7 @@ impl Wells {
             "error_without": (!waters.is_empty()).then(|| wt::error(&alone)).flatten().map(|e| e.map(r2)),
             "held": waters.iter().map(|(w, z, by)| json!({ "name": w.name, "z": z, "by": by, "note": if by.starts_with(&w.by) { w.note.as_str() } else { "" } })).collect::<Vec<_>>(),
             "lo": r2(lo), "hi": r2(hi), "acres": (shown as f64 * acre * 10.0).round() / 10.0, "at_ground_ac": (wet as f64 * acre * 10.0).round() / 10.0,
-            "rows": rows, "marks": self.marks(&z, &fade), "flow": flow,
+            "rows": rows, "flow": flow,
             "beside": beside.iter().map(|b| json!([b.0, r2(b.1)])).collect::<Vec<_>>(),
             "z": b64.encode(bytes), "fade": b64.encode(&fade),
         }))
@@ -425,52 +443,6 @@ impl Wells {
             "rim": { "out": out_of, "in": into, "to_lake": to_lake },
             "ways": ways,
         })
-    }
-
-    /// Where the contours are named: on each that is a round number of feet, along its longest runs, away from the
-    /// edges. `[x, y, level]`.
-    fn marks(&self, z: &[f32], fade: &[u8]) -> Vec<[f64; 3]> {
-        let at = self.at;
-        let seen: Vec<f32> = z.iter().zip(fade).map(|(z, f)| if *f > 90 { *z } else { f32::NAN }).collect();
-        let (lo, hi) = seen.iter().filter(|z| !z.is_nan()).fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(*z), b.max(*z)));
-        let mut out: Vec<[f64; 3]> = Vec::new();
-        // every ten feet, and every two where the table is flat enough to have few of those
-        let mut levels: Vec<f64> = Vec::new();
-        let mut v = (lo as f64 / 2.0).ceil() * 2.0;
-        while v <= hi as f64 {
-            if v % 10.0 == 0.0 || v <= lo as f64 + 16.0 {
-                levels.push(v);
-            }
-            v += 2.0;
-        }
-        for v in levels {
-            let mut lines = sbmm_kernels::geom::march_one(&seen, at.nx, at.ny, at.cell, 0.0, 0.0, v, 2.0);
-            let len = |l: &[[f64; 2]]| l.windows(2).map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])).sum::<f64>();
-            lines.sort_by(|a, b| len(b).total_cmp(&len(a)));
-            for l in lines.iter().take(3) {
-                let all = len(l);
-                if all < 400.0 {
-                    continue;
-                }
-                let every = if all > 3000.0 { 3 } else { 1 };
-                for k in 0..every {
-                    let mut left = all * (2 * k + 1) as f64 / (2 * every) as f64;
-                    for s in l.windows(2) {
-                        let d = (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
-                        if left <= d {
-                            let t = left / d.max(1e-9);
-                            let p = [at.x0 + s[0][0] + (s[1][0] - s[0][0]) * t, at.y0 + s[0][1] + (s[1][1] - s[0][1]) * t];
-                            if out.iter().all(|o| (o[0] - p[0]).hypot(o[1] - p[1]) > 180.0) {
-                                out.push([r2(p[0]), r2(p[1]), v]);
-                            }
-                            break;
-                        }
-                        left -= d;
-                    }
-                }
-            }
-        }
-        out
     }
 }
 

@@ -214,7 +214,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const gwater = attachGwater(engine, stream, compute, kick, {
     card: document.getElementById("card")!, fresh: () => freshCard(), live: turn => turn === showing, head: (what, sub) => headOf(what, sub), save: (name, text, type) => saveText(name, text, type), say: tools.say,
     visit: name => { const l = layersOf().find(x => x.id.startsWith(WELLS)); const i = l ? (JSON.parse(engine.feature_names(l.id)) as string[]).indexOf(name) : -1; if (l && i >= 0) goTo({ layer: l.id, i, name }, l); },
-    render: () => render(), named, off: id => layer(id, false),
+    render: () => render(), named, off: id => layer(id, false), busy: () => tools.active(),
   });
 
   // the places that can be found: every named feature of every layer, from one small chunk

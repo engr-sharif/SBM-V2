@@ -2919,7 +2919,7 @@ for (const mode of modes) {
         const text = { title: document.querySelector("#gwbar p b").textContent, sub: document.querySelector("#gwbar p span").textContent, value: document.querySelector("#gwbar input").getAttribute("aria-valuetext"), row: [...document.querySelectorAll("#layers .gwctl p")].map(p => p.textContent).find(t => /shallow/.test(t)) ?? "" };
         return { before, barWas, ready, s, engine: JSON.parse(E.groundwater()), wells: gw.wells.length, close: off.filter(o => o[1] < 1).length, of: off.length, v, said, text, waiting: row("invest/water_table").on, away: [E.water_at(6376500, 2127000).length, E.water_at(6372350, 2127650).length] };
       });
-      check(mode, "the water table is worked out when its row is switched on, from the last round of readings: 52 wells of 74, 62 rounds of 135, and says so", table.barWas && !table.before.table && table.ready && table.s.bar && table.s.rounds === 62 && table.s.of === 135 && table.s.used === 52 && table.s.read === 74 && table.text.title === "29 Sep – 2 Oct 2025" && /^52 of 74 wells read · /.test(table.text.sub) && /52 of 74 wells, round 62 of 62/.test(table.text.value) && /^29 Sep – 2 Oct 2025 · 52 shallow wells/.test(table.text.row), JSON.stringify(table.text));
+      check(mode, "the water table is worked out when its row is switched on, from the last round of readings: 52 wells of 74, 62 rounds of 135, and says so", table.barWas && !table.before.table && table.ready && table.s.bar && table.s.rounds === 62 && table.s.of === 135 && table.s.used === 52 && table.s.read === 74 && table.text.title === "29 Sep – 2 Oct 2025" && table.text.sub === "52 of 74 wells read" && /52 of 74 wells, round 62 of 62/.test(table.text.value) && /^29 Sep – 2 Oct 2025 · 52 shallow wells/.test(table.text.row), JSON.stringify(table.text));
       check(mode, "at a well the table is that well's reading; under the pointer it says how far down the water is; past the wells and under open water there is none", table.close >= 48 && table.v.length === 4 && /^water [\d.]+ ft down, at 1,?3\d\d\.\d ft$/.test(table.said?.name ?? "") && table.away.every(n => n === 0) && table.engine.table && table.engine.nodes === 39396, `${table.close} of ${table.of} read within a foot; at MW-13 ${table.said?.name}`);
       check(mode, "every well stands in the ground as a pipe, with the water it had about that date in it", table.engine.wells === table.wells && table.wells === 95 && table.engine.drawn >= 93 && table.engine.known >= 70, JSON.stringify(table.engine));
       await S(() => document.querySelector("#gwbar input").focus());
@@ -2930,18 +2930,59 @@ for (const mode of modes) {
         await G.go(57);
         const seen = [];
         document.querySelector("#gwbar .play").click();
-        await until(() => { const s = G.state(); seen.push([s.at + s.mix, JSON.parse(SBV2.engine.groundwater()).mix]); return s.at === 61 && s.mix === 0 && !s.playing; }, 600);
+        await until(() => { const s = G.state(); seen.push([s.at + s.mix, JSON.parse(SBV2.engine.groundwater()).mix]); return s.at === 61 && s.mix === 0 && !s.playing; }, 1800);
         await wait(100);
         return { end: G.state(), between: seen.filter(p => p[1] > 0.02 && p[1] < 0.98).length, up: seen.every((p, i) => !i || p[0] >= seen[i - 1][0] - 1e-9), pressed: document.querySelector("#gwbar .play").getAttribute("aria-pressed") };
       });
       check(mode, "an arrow key moves the date a round, not the view; played, one round turns into the next and it stops at the last", back.s.at === 60 && back.title !== "29 Sep – 2 Oct 2025" && played.end.at === 61 && played.end.mix === 0 && played.up && played.pressed === "false" && (played.between > 0 || await S(() => matchMedia("(prefers-reduced-motion: reduce)").matches)), `${back.title}; seen between rounds ${played.between} times`);
+      // the contours named where the view is, closer as it nears and of what the colour is; what is under the pointer; the chart
+      // pointed at, and the wheel over it
+      const look = await S(async () => {
+        const { until, wait } = globalThis.__gw, E = SBV2.engine, G = SBV2.gwater, chip = document.getElementById("gwread"), r = SBV2.canvas.getBoundingClientRect(), out = {};
+        document.getElementById("card").hidden = true;
+        await until(() => G.state().ready);
+        const names = () => { E.frame(performance.now()); return JSON.parse(E.labels()).filter(l => l.layer === "mywork/gw_contours"); };
+        const view = async (x, y, ft) => { E.fly(x, y, 0, 90, ft, 0); SBV2.kick(); await SBV2.settled(60000); await wait(300); return { names: names().map(l => l.name), lines: JSON.parse(E.groundwater()).lines }; };
+        const point = async (x, y) => { SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + x, clientY: r.top + y, pointerType: "mouse", bubbles: true })); await until(() => !chip.hidden, 60); return chip.hidden ? "" : [...chip.children].map(p => p.textContent).join("|"); };
+        const mw = (await SBV2.stream.json("g/gwater")).wells.find(w => w.id === "MW-13");
+        out.far = await view(6372000, 2127900, 5200);
+        out.near = await view(mw.x, mw.y, 700);
+        const [cx, cy] = [r.width / 2, r.height / 2];
+        out.well = await point(cx + 6, cy);
+        out.under = Array.from(E.water_under(cx + 6, cy));
+        G.colour("depth");
+        out.deep = await view(mw.x, mw.y, 700);
+        out.down = await point(cx + 6, cy);
+        G.colour("elev");
+        await view(6372700, 2127700, 700);
+        out.pit = await point(cx, cy);
+        SBV2.canvas.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" })); out.gone = await until(() => chip.hidden, 60);
+        // the chart: a day HI was not read on, and one it was
+        const t = document.querySelector("#gwbar .track"), b = t.getBoundingClientRect(), tag = t.querySelector(".tag");
+        t.dispatchEvent(new PointerEvent("pointermove", { clientX: b.left + b.width * 0.3, clientY: b.top + 30, pointerType: "mouse" }));
+        out.tag = [...tag.children].map(p => p.textContent).join("|"); out.inside = tag.getBoundingClientRect().right <= b.right + 1;
+        t.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+        out.away = tag.hidden;
+        const from = G.state().at;
+        document.getElementById("gwbar").dispatchEvent(new WheelEvent("wheel", { deltaY: -120, cancelable: true, bubbles: true }));
+        await until(() => G.state().at === from - 1 && G.state().mix === 0 && G.state().ready);
+        out.wheel = [from, G.state().at];
+        await G.go(61);
+        await until(() => G.state().at === 61 && G.state().ready);
+        const says = document.querySelector("#gwbar .says"), q = document.querySelector("#gwbar .help");
+        q.click(); out.says = !says.hidden && says.querySelectorAll("dt").length; q.click(); out.shut = says.hidden;
+        return out;
+      });
+      check(mode, "the water's contours are named where the view is: every five feet from afar, every foot near by, and in Depth by how far down", look.far.lines === 5 && look.far.names.length >= 6 && look.far.names.every(n => /^1,3\d[05]$/.test(n)) && look.near.lines <= 1 && look.near.names.length >= 2 && look.near.names.every(n => /^1,3\d\d(\.5)?$/.test(n)) && look.deep.names.length >= 1 && look.deep.names.every(n => /^\d+ ft down$/.test(n)), JSON.stringify({ far: look.far, near: look.near, deep: look.deep }));
+      check(mode, "beside the pointer is the water there: its elevation, its depth, the way it flows, how well it is known and the nearest well; over HI, its level; and nothing when the pointer has gone", /^1,325\.\d ftwater\|[\d.]+ ft down, ground at 1,3\d\d\.\d ft\|Flows \w+, falling [\d.]+ ft in 100 ft\|Usually within 1\.4 ft\|Nearest well MW-13, \d+ ft away$/.test(look.well) && look.under.length === 6 && Math.abs(look.under[5] - look.under[2] - Number(/\|([\d.]+) ft down/.exec(look.well)?.[1])) < 0.06 && /^[\d.]+ ft downto water\|Water at 1,325/.test(look.down) && /^1,336\.03 ftHI\|12\.2 ft over Clear Lake\|29 Sep – 2 Oct 2025$/.test(look.pit) && look.gone, JSON.stringify({ well: look.well, down: look.down, pit: look.pit }));
+      check(mode, "pointing along the chart gives HI and Clear Lake on that day; the wheel over the bar goes a round at a time; the ? says what the words are", /^\d+ \w+ 20\d\d\|HI1,3[34]\d\.\d\d ft.*\|Clear Lake1,3[23]\d\.\d\d ft\|HI over it[\d.]+ ft$/.test(look.tag) && look.inside && look.away && look.wheel[1] === look.wheel[0] - 1 && look.says === 7 && look.shut, JSON.stringify({ tag: look.tag, wheel: look.wheel }));
       const about = await S(async () => { const { until } = globalThis.__gw; SBV2.gwater.about(); const c = document.getElementById("card"); await until(() => c.querySelectorAll(".gwlist").length === 2); return { rows: [...c.querySelectorAll("dl dt")].map(d => d.textContent), text: c.innerText, used: c.querySelectorAll(".gwlist")[0].querySelectorAll("tbody tr").length, out: c.querySelectorAll(".gwlist")[1].querySelectorAll("tbody tr").length }; });
       check(mode, "the round's card lists the wells the table is through and those left out with why, its error, and what it is held to", about.used === 52 && about.out >= 20 && /Error/.test(about.rows.join()) && /half within that/.test(about.text) && /Herman Impoundment/.test(about.rows.join()) && /interpolated, planning-level/.test(about.text), about.rows.join(" · "));
       // the two waters it lies between: the lake's card, the impoundment's, and a reading added to it
       const lake = await S(async () => {
         const { until, wait } = globalThis.__gw, G = SBV2.gwater, c = document.getElementById("card");
         await until(() => G.state().ready);
-        const ways = G.state().ways, bar = document.querySelector("#gwbar p span").textContent, track = [...document.querySelectorAll("#gwbar .track .l")].map(p => p.getAttribute("d").length);
+        const ways = G.state().ways, bar = document.querySelector("#gwbar .nums").innerText.replace(/\s+/g, " ").trim(), track = [...document.querySelectorAll("#gwbar .track .l")].map(p => p.getAttribute("d").length);
         await G.water("Clear Lake");
         await until(() => c.querySelector("table.beside tbody tr"));
         const span = () => c.querySelector(".hydro svg").getAttribute("aria-label");
@@ -2951,7 +2992,7 @@ for (const mode of modes) {
         return { ...out, all: span(), wide: c.querySelector(".gw").scrollWidth <= c.querySelector(".gw").clientWidth + 1 };
       });
       check(mode, "Clear Lake's card has its level from USGS since 1913, and what the wells beside it say: the groundwater falls towards it", /^Clear Lake/.test(lake.title) && /Since 1913 1,317\.2 – 1,332\.1/.test(lake.facts) && /On the round 1,323\.82 ft/.test(lake.facts) && /^It falls towards the lake: 8\d % of \d{3} readings stood over it\.$/.test(lake.find) && lake.wells === 32 && /^Clear Lake: 1 Jan 1913 to /.test(lake.all) && !/1913/.test(lake.with) && lake.acts.includes("Levels CSV") && lake.wide, JSON.stringify({ find: lake.find, near: lake.near, facts: lake.facts }));
-      check(mode, "the ways the water goes lie on the table, and the bar says how far the impoundment and the shore's wells stand over the lake", lake.ways > 30 && /^52 of 74 wells read · impoundment 12\.2 ft, shore wells 0\.8 ft over Clear Lake$/.test(lake.bar) && lake.track.length === 2 && lake.track.every(n => n > 1000), `${lake.ways} ways; ${lake.bar}`);
+      check(mode, "the ways the water goes lie on the table, and the bar has the level of HI and of Clear Lake on the round, and how far it and the shore's wells stand over the lake", lake.ways > 30 && lake.bar === "HI 1,336.03ft read 1 Oct 2025 Clear Lake 1,323.82ft daily mean HI over the lake 12.2ft Shore wells over the lake 0.8ft 15 wells" && lake.track.length === 2 && lake.track.every(n => n > 1000), `${lake.ways} ways; ${lake.bar}`);
       const high = await S(async () => {
         const { until } = globalThis.__gw, G = SBV2.gwater, c = document.getElementById("card"), kept = localStorage.getItem("sbv2.impoundment.v1");
         const press = t => [...c.querySelectorAll(".gwadd button")].find(b => b.textContent === t).click();
@@ -2971,21 +3012,21 @@ for (const mode of modes) {
         c.querySelector(".gwadd textarea").value = "Date\tStage (feet NAVD88)\n12/10/2007\t1337.25";
         press("Add");
         await until(() => G.state().added === 1 && G.state().ready && [...c.querySelectorAll(".gwadd button")].some(b => b.textContent === "Take them off"));
-        const bar = document.querySelector("#gwbar p span").textContent;
+        const level = () => document.querySelector("#gwbar .nums .hi b").textContent, bar = level();
         await G.about();
         await until(() => /added on this computer/.test(c.innerText), 200);
         const about = c.innerText.includes("held to it · a reading added on this computer"), store = localStorage.getItem("sbv2.impoundment.v1");
         await G.water("Herman Impoundment");
         press("Take them off");
         await until(() => G.state().added === 0 && G.state().ready);
-        const after = document.querySelector("#gwbar p span").textContent;
+        const after = level();
         if (kept === null) localStorage.removeItem("sbv2.impoundment.v1");
         await G.go(61);
         await until(() => G.state().at === 61 && G.state().ready);
         return { facts, rain, no, i, bar, about, store, after };
       });
       check(mode, "the impoundment's card has its latest level, how far it is under the pipes that let it out, and the rain beside it", /Latest 1,335\.33 ft 26 Oct 2026/.test(high.facts) && /Under the discharge pipes 6\.2 ft at its highest since 2000, 1\.2 ft under them/.test(high.facts) && /27\.\d in, water year 2026/.test(high.rain), `${high.facts}; ${high.rain}`);
-      check(mode, "a level added to it is what a round it was not read on is held to, until it is taken off; a staff reading asks for its zero", /zero is needed/.test(high.no) && /impoundment 1\d\.\d ft/.test(high.bar) && !/impoundment/.test(high.after) && high.about && /1337\.25/.test(high.store), JSON.stringify({ round: high.i, bar: high.bar, after: high.after, no: high.no }));
+      check(mode, "a level added to it is what a round it was not read on is held to, until it is taken off; a staff reading asks for its zero", /zero is needed/.test(high.no) && high.bar === "1,337.25ft" && high.after === "—" && high.about && /1337\.25/.test(high.store), JSON.stringify({ round: high.i, bar: high.bar, after: high.after, no: high.no }));
       const well = await S(async () => {
         const { visit, wait, until } = globalThis.__gw, c = document.getElementById("card");
         await visit("Monitoring wells", "MW-13");
@@ -3008,7 +3049,7 @@ for (const mode of modes) {
       check(mode, "a well's card leads with its water through time, a mark a reading, read along with the arrow keys", well.name === "MW-13" && well.pts === well.read && well.read > 30 && / ft · [\d.]+ ft below ground · /.test(well.first) && !well.spill, `${well.pts} levels; ${well.first}`);
       check(mode, "under it what is in its water: dissolved and total apart, the line of one season, the level drawn, and any analyte", well.spring.of === "spring" && well.spring.joined === 9 && well.all > 9 && /^dissolved in spring /.test(well.spring.said) && /median of 9 springs 154/.test(well.spring.said) && well.spring.level.some(t => /SBMM level/.test(t)) && well.as === "Arsenic", well.spring.said);
       check(mode, "and what its ions make it, with the tables to take away; the dataset's row folds away under it", well.piper >= 3 && well.stiff && ["Cut", "Levels CSV", "Chemistry CSV"].every(t => well.acts.includes(t)) && /^Show the dataset's row/.test(well.fold), `${well.piper} rounds; ${well.acts.join(", ")}; ${well.fold}`);
-      const cut = await S(async () => { const { until, wait } = globalThis.__gw; [...document.querySelectorAll("#card .gw .acts button")].find(b => b.textContent === "Cut").click(); const up = await until(() => SBV2.engine.strip() > 0, 100); await wait(900); await SBV2.settled(60000); const cam = Array.from(SBV2.engine.camera()); document.getElementById("card").hidden = true; await wait(100); return { up, el: cam[4], down: SBV2.engine.strip() }; });
+      const cut = await S(async () => { const { until, wait } = globalThis.__gw; [...document.querySelectorAll("#card .gw .acts button")].find(b => b.textContent === "Cut").click(); const up = await until(() => SBV2.engine.strip() > 0, 100); await wait(900); await until(() => { const el = SBV2.engine.camera()[4]; return el > 15 && el < 35; }, 200); await SBV2.settled(60000); const cam = Array.from(SBV2.engine.camera()); document.getElementById("card").hidden = true; await wait(100); return { up, el: cam[4], down: SBV2.engine.strip() }; });
       check(mode, "the ground is cut open at the well, and is whole again when its card goes", cut.up && cut.el > 15 && cut.el < 35 && cut.down === 0, JSON.stringify(cut));
       const piper = await S(async () => {
         const { until, wait } = globalThis.__gw, d = document.getElementById("piper");

@@ -5,7 +5,7 @@
 // Prints PASS/FAIL lines; any FAIL exits 1.
 
 import { readFileSync } from "node:fs";
-import { CHART, exceeds, highCsv, lakeCsv, lakeLevels, levelLines, LOGGED, loggedChart, path, readLevels, shoreCsv, shoreSays, shoreWells, waterYear } from "../src/lake.ts";
+import { CHART, exceeds, highCsv, lakeCsv, lakeLevels, levelLines, LOGGED, loggedChart, nearLevel, path, readLevels, shoreCsv, shoreSays, shoreWells, waterYear } from "../src/lake.ts";
 import { dayOf, isoDay } from "../src/wells.ts";
 import { parseXml } from "./svgcheck.mjs";
 
@@ -22,6 +22,12 @@ const gw = read("gwater.json"), rec = read("clear_lake.json"), hi = read("impoun
   check("a staff reading takes the elevation of its zero, and is not taken without it", t("2026-11-02 0.7").levels.length === 0 && /gauge's zero is needed/.test(t("2026-11-02 0.7").not[0]) && t("2026-11-02 0.7", 1334.49).levels[0][1] === 1335.19);
   const b = t("2026-13-40, 1335\n2027-01-04, 1335\n2026-11-02, 1435.2\n2026-11-02\n15.2.2026 1335");
   check("what is no date, not yet, no level or none it could stand at is said and left", b.levels.length === 0 && b.not.length === 5, b.not.join(" | "));
+}
+
+// ---- a day's level: that day's, or the nearest reading and its own day
+{
+  const v = [[100, 1], [110, 2], [200, 3]], at = (d, n = 45) => nearLevel(v, d, n)?.[0] ?? null;
+  check("a day has the reading of the day, else the nearest within so many days, else none", at(110) === 110 && at(104) === 100 && at(105) === 100 && at(106) === 110 && at(60) === 100 && at(54) === null && at(155) === 110 && at(156) === 200 && at(245) === 200 && at(246) === null && nearLevel([], 1, 9) === null);
 }
 
 // ---- the lake
