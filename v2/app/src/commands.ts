@@ -22,7 +22,7 @@ type Layer = { id: string; group: string; sub: string | null; label: string; on:
 type Hooks = {
   engine: Engine; shell: Shell; tools: Tools; views: Views; walk: Walk; ground: Ground; past: Past; storm: StormDrawer; kick(): void;
   link?: (() => Promise<void>) | undefined; lock(): void; keys(): void; locate(): void; photo(): void;
-  panel: { known(): Promise<Known[]>; whyNoPlaces(): string; visit(k: Known): void; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void>; water(name: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
+  panel: { crew: { command(): Command }; known(): Promise<Known[]>; whyNoPlaces(): string; visit(k: Known): void; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; layer(id: string, on: boolean): void; print(): void; showCap(): void; presets: { sets(): { name: string; says: string; own: boolean }[]; apply(name: string): boolean; back(): boolean; usual(): void }; cap: { any(): boolean }; gwater: { piper(at?: string): Promise<void>; water(name: string): Promise<void> }; datasets: { open(text: string, file: string): void }; contours: { open(): void }; underground: Pick<Underground, "set" | "setting" | "results"> };
 };
 
 /** What the open card's buttons are to a hand that knows AutoCAD. */
@@ -79,6 +79,7 @@ export function commandsOf(h: Hooks): Command[] {
   tool("dimension", "Dimension", ["DIM", "DAL"], "M", "annotate");
   tool("text", "Text", ["DT", "MT", "TEXT"], "T", "label annotate note");
   tool("redline", "Redline", ["INK", "MARKUP", "REVCLOUD"], "", "freehand sketch pencil");
+  out.push(h.panel.crew.command());
   out.push({ id: "photo", name: "Photograph", words: "picture camera gps field", of: "Tool", run: h.photo });
   out.push({ id: "undo", name: "Undo", short: ["U"], key: "Ctrl+Z", of: "Edit", run: () => press("#undo") }, { id: "redo", name: "Redo", key: "Ctrl+Y", of: "Edit", run: () => press("#redo") });
 

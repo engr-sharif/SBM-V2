@@ -7,6 +7,7 @@
 mod analysis;
 mod cap;
 mod columns;
+mod crew;
 mod pipes;
 mod ground;
 mod gwater;
@@ -349,6 +350,8 @@ pub struct Engine {
     built: solids::Built,
     /// The fences; the power poles and their wires.
     upright: standing::Standing,
+    /// Two engineers, for the fun of it.
+    crew: crew::Crew,
     tree_table: Option<(Vec<u8>, Option<String>)>,
     /// Grass and stones close to the eye; and the wind that moves them and the trees.
     meadow: meadow::Meadow,
@@ -689,6 +692,7 @@ impl Engine {
         let forest = trees::Forest::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let built = solids::Built::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout);
         let upright = standing::Standing::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout, &reach);
+        let crew = crew::Crew::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &globals, &light.layout, &reach);
         let meadow = meadow::Meadow::new(&device, &queue, format, GROUND_DEPTH, DEPTH, &layout, &light.layout);
         let strip = strip::Strip::new(&device, format, GROUND_DEPTH, DEPTH);
         let cap = cap::Cap::new(sheet::Sheet::new(&device, format, GROUND_DEPTH, DEPTH, &globals, &light.layout));
@@ -703,6 +707,7 @@ impl Engine {
             forest,
             built,
             upright,
+            crew,
             meadow,
             wind: Wind::default(),
             strip,
@@ -1535,6 +1540,7 @@ impl Engine {
     /// and its legs through the pipes march. Off, each is the line it is.
     pub fn set_flow(&mut self, on: bool) {
         self.flow = on;
+        self.crew.moves = on;
         self.dirty = true;
     }
 
@@ -1549,7 +1555,7 @@ impl Engine {
     /// is drawn. The page then asks for a frame at the animation's own pace;
     /// with nothing to move, a view at rest draws nothing.
     pub fn flowing(&self) -> bool {
-        (self.flow && (self.layers.flows() || self.raining() > 0.0 || (self.layers.drawn(gwater::TABLE) && self.water.flows()))) || self.mains.running()
+        (self.flow && (self.layers.flows() || self.raining() > 0.0 || (self.layers.drawn(gwater::TABLE) && self.water.flows()))) || self.mains.running() || self.crew.acting()
     }
 
     /// A layer's picture has arrived (a drawing sheet, key `i/…`), decoded by
@@ -2168,6 +2174,40 @@ impl Engine {
         self.pace = sbmm_core::still::Pace::at(step as usize);
     }
 
+    /// Which of the two engineers is under a pixel (0, 1), or -1.
+    pub fn crew_under(&self, x: f64, y: f64) -> i32 {
+        let Some(w) = self.world.as_ref() else { return -1 };
+        let cam = &self.rig.cam;
+        let (o, d) = cam.ray(DVec2::new(x, y), self.rig.size());
+        let d = d.normalize();
+        let far = Lands(&w.sources, self.cfg.z_scale).raycast(o, d).map_or(f64::INFINITY, |p| (p - o).length());
+        let away = (DVec2::from(sbmm_core::crew::AT) - o.truncate()).length().max(1.0);
+        let px = away * 2.0 * (cam.fov_y() * 0.5).tan() / self.rig.size().y;
+        self.crew.pick(o - w.origin, d, far, px * 3.0 * self.finger).map_or(-1, |i| i as i32)
+    }
+
+    /// Over the hat of one of them on the view, `[x, y]` in CSS pixels; empty while there is nothing of them to see.
+    pub fn crew_over(&self, who: u32) -> Vec<f64> {
+        let (Some(w), Some(p)) = (self.world.as_ref(), self.crew.over(who as usize)) else { return Vec::new() };
+        let (at, ahead) = self.rig.cam.project(p + w.origin, self.rig.size());
+        if ahead { vec![at.x, at.y] } else { Vec::new() }
+    }
+
+    /// Hello: they turn to the eye and wave.
+    pub fn crew_wave(&mut self) {
+        self.crew.wave(self.rig.cam.eye());
+        self.dirty = true;
+    }
+
+    /// How it is with them, JSON; and `at` a time of theirs, seconds, when there is one to be (for a picture of it).
+    pub fn crew_said(&mut self, at: Option<f64>) -> String {
+        if let Some(t) = at {
+            self.crew.set_clock(t);
+            self.dirty = true;
+        }
+        self.crew.said().to_string()
+    }
+
     /// Whether trees are drawn in leaf, or as plain shapes.
     pub fn set_leaves(&mut self, on: bool) {
         self.forest.leaves = on;
@@ -2298,6 +2338,7 @@ impl Engine {
         self.under.rebind(&self.device, &self.globals, &self.reach);
         self.holes.rebind(&self.device, &self.globals, &self.reach, &self.under.uniform);
         self.upright.rebind(&self.device, &self.globals, &self.reach);
+        self.crew.rebind(&self.device, &self.globals, &self.reach);
         self.mains.rebind(&self.device, &self.globals, &self.reach);
         self.streaks.rebind(&self.device, &self.globals, &self.reach);
         self.water.rebind(&self.device, &self.globals, &self.reach);
@@ -2337,6 +2378,9 @@ impl Engine {
         let up = self.world.as_ref().and_then(|w| Scaled(&w.sources[0].ground, self.cfg.z_scale).height(eye.x, eye.y)).map_or(f64::MAX, |h| eye.z - h);
         let life = if self.meadow.on && self.wear == 0 && self.imagery && !self.contours && up < sbmm_core::meadow::REACH { self.tree_fade() } else { 0.0 };
         self.wind.blow(t_ms, dt * 1000.0, moving, life > 0.0 || (self.tree_fade() > 0.0 && self.rig.cam.range < 2500.0 && self.forest.shown() > 0));
+        let zs = self.cfg.z_scale;
+        let bench = |w: &Option<World>, x: f64, y: f64| w.as_ref().and_then(|w| w.sources[0].ground.height_at(sbmm_core::crew::AT[0] + x, sbmm_core::crew::AT[1] + y)).map_or(sbmm_core::crew::GROUND_FT, f64::from) * zs as f64;
+        self.crew.look(t_ms, &self.rig.cam, self.rig.size(), &|x, y| bench(&self.world, x, y));
         let flowing = self.flowing() || self.breezing();
         self.stats[20] = 0.0;
         // a view that nothing has changed is drawn again only until it has been drawn enough times
@@ -2728,6 +2772,9 @@ impl Engine {
             None => 0.0,
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        // (their lamps are lit as the sun goes)
+        let dark = self.heaven.extend(air.moved.max(cover)).w * ((0.10 - self.heaven.z) / 0.16).clamp(0.0, 1.0);
+        self.crew.prepare(&self.queue, origin, &|x, y| bench(&self.world, x, y), self.raining() > 0.0, dark, self.sun);
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -2790,6 +2837,8 @@ impl Engine {
             self.built.draw(&mut pass);
             self.upright.draw(&mut pass);
             pass.set_bind_group(1, &self.light.bind, &[]);
+            self.crew.draw(&mut pass);
+            pass.set_bind_group(1, &self.light.bind, &[]);
             pass.set_bind_group(3, &self.past.bind, &[]);
             if let Some(w) = self.world.as_ref() {
                 pass.set_pipeline(self.pipeline.with(parts));
@@ -2835,6 +2884,7 @@ impl Engine {
                 self.under.draw_ghost(pass);
                 self.water.draw_ghost(pass);
             });
+            self.crew.draw_shade(&mut pass, &self.light.bind);
             // the wire of a fence, and what stands but is thinner than a pixel can show
             self.upright.draw_over(&mut pass, &self.light.bind);
             if self.raining() > 0.0 && self.tree_fade() > 0.0 {

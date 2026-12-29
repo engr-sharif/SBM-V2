@@ -408,6 +408,7 @@ async function start(): Promise<void> {
     get trees() { return panel?.trees; },
     get underground() { return panel?.underground; },
     get gwater() { return panel?.gwater; },
+    get crew() { return panel?.crew; },
     /** Any layer as a file's text: `{text, name, why}` (layerout.ts). */
     layerText: (id: string, what: "geojson" | "geojson-6418" | "dxf") => layerText(engine, stream, kick, id, what),
     /** The report sheet of what has been made, as the document its button prints. */
