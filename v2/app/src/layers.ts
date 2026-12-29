@@ -51,6 +51,7 @@ import { groupsOf, seatOf, type Group } from "./topics.ts";
 import { LayerRow, type RowDeps } from "./layerrow.ts";
 import { attachLegend } from "./legendcard.ts";
 import { attachTrees, rowSaid, type TreeInventory } from "./treeinv.ts";
+import { attachCrew, type Crew } from "./crew.ts";
 import { attachGwater, type Gwater, TABLE as WATER_TABLE, WELLS } from "./gwater.ts";
 type Layer = { id: string; group: string; sub: string | null; label: string; on: boolean; opacity: number; loaded: boolean; features: number | null; provenance: string | null; props: string | null; classes: Class[]; /** The classes put away, and those given another colour (`[class, "#rrggbb"]`). */ away: number[]; tints: [number, string][]; /** A layer that is a picture on the ground (a drawing sheet): has it arrived? `null` for one that is not. */ picture: boolean | null; /** A layer that is the trees: how many, -1 until their table has arrived; `null` for one that is not. */ trees: number | null; /** A layer that is a design's surface: -1 until the design's file has arrived; `null` for one that is not. */ sheet: number | null; /** A layer of things built that stand on the ground (the buildings in triangles, the fences in posts, the poles one by one): -1 until they have arrived; `null` for one that is not. */ solids: number | null; /** The key prefix under which the layer's features have their boring logs; `null` for a layer that has none. */ logs: string | null; /** The key of the table of laboratory results the layer's features are looked up in by name; `null` for a layer that has none. */ metals: string | null; /** A layer that is numbers on a grid: its scale, and whether the grid has arrived; `null` for one that is not. */ values: Scale | null; /** The key of a table the layer's features are the rows of (the TEM soundings' measured models); `null` for a layer that has none. */ model: string | null; /** How many of the layer's features stand in the ground as columns (-1 until they have arrived); `null` for a layer that has none. */ columns: number | null; /** The analysis that works the layer out when it is switched on; `null` for a layer that is in the pack. */ worked: string | null; /** What the pack declares: on (1 or 0), and how strongly. */ usual: [number, number] };
 type Scale = { arrived: boolean; lo: number; hi: number; log: boolean; unit: string; stops: { at: number; color: string }[]; /** For a layer of kinds: what each is called (its classes then say the same, and are its legend). */ names: string[] };
@@ -164,7 +165,7 @@ const PLUMBING = new Set(["id", "from", "to", "next", "status", "cad_handles", "
 /** A place that can be gone to by its name: what it is called, what it is of, and where it is kept. */
 export type Known = { name: string; of: string; layer: string; i: number };
 
-export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive, shell: Shell): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; underground: Underground; /** The wells' water, the water table and what the water is (gwater.ts). */ gwater: Gwater; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void; whyNoPlaces(): string; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; deeds: { overtop?: () => void } } {
+export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: Stream, compute: Compute, kick: () => void, tools: Tools, named: () => void, section: Section, logsheet: LogSheet, earth: Earth, sheets: Sheets, drains: DrainLive, shell: Shell): { render(): void; /** What has been made is not what it was: the card that is open follows what it is of, or goes with it (`ground`: the finest ground under it has come in). */ follow(ground?: boolean): void; table: Table; tem: Tem; report(): string; datasets: Datasets; contours: Contours; presets: Presets; trees: TreeInventory; underground: Underground; /** The wells' water, the water table and what the water is (gwater.ts). */ gwater: Gwater; /** Two engineers on the bench over the impoundment. */ crew: Crew; cap: Cap; /** The cap design's own card. */ showCap(): void; known(): Promise<Known[]>; visit(k: Known): void; opened(): { layer: string; name: string } | null; openAsked(o: { layer: string; name: string }): Promise<void>; layer(id: string, on: boolean): void; print(): void; whyNoPlaces(): string; visitFor(k: Known, metal: string): void; showRow(id: string, words?: string[]): void; deeds: { overtop?: () => void } } {
   const panel = document.getElementById("layers")!;
   const phone = matchMedia("(max-width: 700px)");
   const body = panel.querySelector<HTMLElement>(".body")!;
@@ -210,6 +211,8 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     gone: () => { if (cardOf.startsWith(CAP_LAYER)) card.hidden = true; if (table.shown()?.startsWith(CAP_LAYER)) table.close(); },
   });
   cap.restore();
+  // two engineers on the bench over the impoundment, for whoever finds them
+  const crew = attachCrew(engine, kick);
   // the wells with their water in them, the water table through them, and what their water is (gwater.ts)
   const gwater = attachGwater(engine, stream, compute, kick, {
     card: document.getElementById("card")!, fresh: () => freshCard(), live: turn => turn === showing, head: (what, sub) => headOf(what, sub), save: (name, text, type) => saveText(name, text, type), say: tools.say,
@@ -641,6 +644,15 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   new MutationObserver(() => { if (!card.hidden) return; engine.unmark_down(); if (engine.marked().some(n => n > 0)) engine.unmark(); kick(); }).observe(card, { attributes: true, attributeFilter: ["hidden"] });
   const hover = () => {
     asked = false;
+    const who = at && !down ? crew.at(at[0], at[1]) : null;
+    if (who !== null && at) {
+      underground.at(null);
+      tip.hidden = false;
+      tip.replaceChildren(el("b", "", who));
+      tip.style.transform = `translate(${Math.round(at[0] + 14)}px, ${Math.round(at[1] + 16)}px)`;
+      canvas.classList.add("over");
+      return;
+    }
     const f = at && !down ? under(at[0], at[1])[0] : undefined;
     // a polygon the pointer is only inside is named on a click, not on every move across it
     underground.at(f?.metal ?? null);
@@ -677,6 +689,7 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
     if (Math.max(d.far, Math.hypot(x - d.x, y - d.y)) > slop(pointerOf(e.pointerType))) return;
     if (e.pointerType === "touch" && !tools.active() && e.timeStamp - d.t > TAP_MS) return;
     if (tools.active()) { tools.click(x, y); return; }
+    if (crew.click(x, y)) return;
     const found = under(x, y);
     // the cap, where the pointer meets it: what it is there, unless a point or a line of something is what was clicked
     capAt = Array.from(engine.cap_under(x, y));
@@ -1858,5 +1871,5 @@ export function attachLayers(canvas: HTMLCanvasElement, engine: Engine, stream: 
   const layersOf = () => (JSON.parse(engine.layers()) as Tree).layers;
   const visit = (k: Known) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === k.layer); if (l) goTo({ layer: k.layer, i: k.i, name: k.name }, l); };
   const layer = (id: string, on: boolean) => { const l = (JSON.parse(engine.layers()) as Tree).layers.find(x => x.id === id); if (!l) return; engine.set_layer(id, on, l.opacity); kick(); remember(); render(); };
-  return { render, follow, table, tem, gwater, report: reportDoc, datasets, contours, presets, trees, underground, cap, showCap, known, whyNoPlaces: () => noPlaces, visit, visitFor, showRow, deeds, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
+  return { render, follow, table, tem, gwater, crew, report: reportDoc, datasets, contours, presets, trees, underground, cap, showCap, known, whyNoPlaces: () => noPlaces, visit, visitFor, showRow, deeds, layer, opened, openAsked, print: () => printDoc(reportDoc()) };
 }

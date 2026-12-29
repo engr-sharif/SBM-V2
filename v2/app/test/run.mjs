@@ -4835,6 +4835,77 @@ for (const mode of modes) {
       check(mode, "one box finds or does anything: a command by its AutoCAD short name, a boring without its dash, a layer switched, a coordinate, a fence through borings named, and what the open card can do", fresh.up && fresh.focus && fresh.rows.length >= 8 && !shut.up && di.rows[0] === "Distance" && !armed.up && armed.pressed === "true" && hole && card && dus.rows[0].startsWith("Decision units") && o1 === !o0 && o2 === o0 && coord.rows[0] === "Go to E 6,371,500 N 2,129,300" && through.rows[0] === "Fence 9 10 11" && made.length === 1 && made[0].join("|") === "fence|SB-9,SB-10,SB-11" && /^Offset is on the card of what you have made/.test(none) && o.rows[0] === "Offset" && /offset/i.test(off.mode) && !off.up && last[0].startsWith("layer:") === false && last.includes("tool:distance"), JSON.stringify({ fresh, di: di.rows.slice(0, 3), armed, hole, card, dus: dus.rows.slice(0, 2), o0, o1, o2, coord: coord.rows[0], through: through.rows[0], made, none, o: o.rows.slice(0, 2), off, last }));
       await S(() => { SBV2.tools.stop(); SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; });
     }
+    // ---- two engineers on the bench over the impoundment: not to be seen from far off, there when one comes near; they
+    // stand still while nothing is to move and go about when it may; a click has them wave, and a tool in hand is not
+    // kept from its click
+    {
+      const said = at => S(a => JSON.parse(SBV2.engine.crew_said(a ?? undefined)), at);
+      const wait = ms => page.waitForTimeout(ms);
+      const flow = await S(() => SBV2.ground.flow());
+      const go = async (...v) => { await S(v => { SBV2.engine.fly(...v, 0); SBV2.kick(); }, v); await S(() => SBV2.settled(90000)); };
+      await S(() => { SBV2.engine.set_flow(false); document.getElementById("card").hidden = true; SBV2.tools.stop(); });
+      await go(6373353, 2127755, 20, 50, 9000);
+      const far = await said();
+      const nobody = await S(() => SBV2.engine.crew_over(0).length === 0 && SBV2.crew.at(innerWidth / 2, innerHeight / 2) === null);
+      await go(6373356, 2127752, 100, 14, 26);
+      const near = await said(8);
+      await S(() => { SBV2.kick(); return SBV2.settled(90000); });
+      // the drawing's two readers: a lime vest and an orange one, a blue hat and a white, where the engine says the hats are
+      const looks = () => S(() => {
+        const o = SBV2.canvas, c = document.createElement("canvas"); c.width = o.clientWidth; c.height = o.clientHeight;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        SBV2.engine.crew_said(8); SBV2.engine.frame(performance.now()); g.drawImage(o, 0, 0, c.width, c.height);
+        const n = { blue: 0, lime: 0, orange: 0 };
+        const hats = [0, 1].map(i => Array.from(SBV2.engine.crew_over(i)));
+        const d = g.getImageData(0, 0, c.width, c.height).data;
+        for (let i = 0; i < d.length; i += 4) {
+          const [r, gg, b] = [d[i], d[i + 1], d[i + 2]];
+          if (b > 110 && b > r * 2.2 && b > gg * 1.25) n.blue++;
+          if (gg > 150 && gg > b * 2.5 && gg > r * 1.02) n.lime++;
+          if (r > 170 && r > gg * 1.7 && gg > b * 1.4) n.orange++;
+        }
+        return { n, hats };
+      });
+      const look = await looks();
+      await S(() => { SBV2.kick(); return SBV2.settled(90000); });
+      const idle = await S(async () => { const a = SBV2.frames; await new Promise(r => setTimeout(r, 1500)); return SBV2.frames - a; });
+      const still = await said();
+      // a hand on the glass: named under the pointer, and clicked
+      const [mx, my] = look.hats[0];
+      await page.mouse.move(mx + 60, my - 60); await page.mouse.move(mx, my + 30); await wait(400);
+      const tip = await S(() => { const t = document.getElementById("tip"); return t.hidden ? "" : t.textContent; });
+      await page.mouse.click(mx, my + 30);
+      await page.screenshot({ path: `${SHOTS}/${mode}_crew.png` });
+      const card = await S(() => !document.getElementById("card").hidden);
+      const waves = await said();
+      // (a wave asked for is seen to its end though nothing else is to move, and then it is still again)
+      const waved = await page.waitForFunction(() => !JSON.parse(SBV2.engine.crew_said(undefined)).waves, null, { timeout: 60000 }).then(() => true, () => false);
+      const after = (await said()).clock;
+      // let things move, and they do: the clock of what they are about goes on, and pictures are asked for
+      await S(() => { SBV2.engine.set_flow(true); SBV2.kick(); });
+      const c0 = (await said()).clock;
+      const went = await page.waitForFunction(c => JSON.parse(SBV2.engine.crew_said(undefined)).clock > c + 0.3, c0, { timeout: 30000 }).then(() => true, () => false);
+      const moving = await said();
+      await S(() => { SBV2.engine.set_flow(false); SBV2.kick(); });
+      // the walk to the water with the drawing rolled up: neither of them where they were, and still side by side
+      await said(30); await S(() => { SBV2.kick(); return SBV2.settled(90000); });
+      const later = await said();
+      const apart = Math.hypot(later.at[0][0] - later.at[1][0], later.at[0][1] - later.at[1][1]), off = Math.hypot(later.at[0][0] - near.at[0][0], later.at[0][1] - near.at[0][1]);
+      // with a tool in hand the click is the tool's
+      await said(8); await S(() => { SBV2.kick(); return SBV2.settled(90000); });
+      await S(() => { document.querySelector('#tools [data-tool="distance"]').click(); });
+      await page.mouse.click(mx, my + 30); await wait(300);
+      const tool = await S(() => ({ waves: JSON.parse(SBV2.engine.crew_said(undefined)).waves, armed: document.querySelector('#tools [data-tool="distance"]').getAttribute("aria-pressed") }));
+      await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
+      // found by a word in the box
+      await page.keyboard.press("Control+k"); await page.keyboard.type("engineers"); await wait(150);
+      const row = await S(() => SBV2.palette.rows()[0]);
+      await page.keyboard.press("Escape");
+      check(mode, "two engineers stand on the bench over the impoundment with a drawing: not drawn from far off, seen when one comes near, and while nothing is to move they stand still and ask for no picture", !far.seen && nobody && near.seen && !near.acts && near.sheet > 0 && look.n.blue > 60 && look.n.lime > 40 && look.n.orange > 40 && idle === 0 && still.clock === 8, JSON.stringify({ far, near, look, idle, still: still.clock }));
+      check(mode, "one of them is named under the pointer; a click has them wave, and opens no card", tip === "Mo" && !card && waves.waves && !still.waves, JSON.stringify({ tip, card, waves: waves.waves }));
+      check(mode, "when things may move they go about together, never more than a few feet apart, and a wave comes to an end; a tool in hand has its click; and a word in the box finds them", went && waved && after === 8 && moving.acts && off > 5 && apart > 2 && apart < 6 && !tool.waves && tool.armed === "true" && row === "Mo and John, out on the site", JSON.stringify({ went, waved, after, off, apart, tool, row }));
+      await S(f => { SBV2.engine.set_flow(f); SBV2.tools.stop(); SBV2.engine.work_clear(); SBV2.tools.touched(); document.getElementById("card").hidden = true; }, flow);
+    }
     // ---- a link to what is on the view: copied from the views panel, and a page opened on it has the same view, the same
     // layers, the same ground and the same card — and leaves what the visitor's own page remembers alone
     if (mode === "gl") {
