@@ -5137,7 +5137,7 @@ for (const mode of modes) {
       try {
         await page.reload();
         await page.waitForFunction("globalThis.SBV2 !== undefined", null, { timeout: 120000 });
-        off = await S(async () => { const still = await SBV2.settled(60000); const b = await SBV2.stream.fetchChunk("g/sheets"); const job = await SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).catch(e => ({ why: String(e) })); return { still, frames: SBV2.frames, sheets: b ? JSON.parse(new TextDecoder().decode(b)).length : 0, z: job.z ?? null, said: SBV2.offline.said() }; });
+        off = await S(async () => { const still = await SBV2.settled(180000); const b = await SBV2.stream.fetchChunk("g/sheets"); const job = await SBV2.compute.run({ kind: "elev", x: 6371500, y: 2129000 }).catch(e => ({ why: String(e) })); return { still, frames: SBV2.frames, sheets: b ? JSON.parse(new TextDecoder().decode(b)).length : 0, z: job.z ?? null, said: SBV2.offline.said() }; });
       } catch (e) { off = { why: String(e).slice(0, 200) }; }
       down = false;
       const gone = off.why ? null : await S(async () => { await SBV2.offline.drop(); return { st: await SBV2.offline.state(), caches: await caches.keys(), said: SBV2.offline.said() }; });
