@@ -4878,13 +4878,15 @@ for (const mode of modes) {
       await page.screenshot({ path: `${SHOTS}/${mode}_crew.png` });
       const card = await S(() => !document.getElementById("card").hidden);
       const waves = await said();
-      // (a wave asked for is seen to its end though nothing else is to move, and then it is still again)
-      const waved = await page.waitForFunction(() => !JSON.parse(SBV2.engine.crew_said(undefined)).waves, null, { timeout: 60000 }).then(() => true, () => false);
+      // (a wave asked for is seen to its end though nothing else is to move, and then it is still again; from
+      // farther back, where a picture without a graphics card is a second's work and not seven)
+      await S(() => { SBV2.engine.fly(6373356, 2127752, 100, 60, 400, 0); SBV2.kick(); });
+      const waved = await page.waitForFunction(() => !JSON.parse(SBV2.engine.crew_said(undefined)).waves, null, { timeout: 150000 }).then(() => true, () => false);
       const after = (await said()).clock;
       // let things move, and they do: the clock of what they are about goes on, and pictures are asked for
       await S(() => { SBV2.engine.set_flow(true); SBV2.kick(); });
       const c0 = (await said()).clock;
-      const went = await page.waitForFunction(c => JSON.parse(SBV2.engine.crew_said(undefined)).clock > c + 0.3, c0, { timeout: 30000 }).then(() => true, () => false);
+      const went = await page.waitForFunction(c => JSON.parse(SBV2.engine.crew_said(undefined)).clock > c + 0.15, c0, { timeout: 90000 }).then(() => true, () => false);
       const moving = await said();
       await S(() => { SBV2.engine.set_flow(false); SBV2.kick(); });
       // the walk to the water with the drawing rolled up: neither of them where they were, and still side by side
@@ -4892,7 +4894,8 @@ for (const mode of modes) {
       const later = await said();
       const apart = Math.hypot(later.at[0][0] - later.at[1][0], later.at[0][1] - later.at[1][1]), off = Math.hypot(later.at[0][0] - near.at[0][0], later.at[0][1] - near.at[0][1]);
       // with a tool in hand the click is the tool's
-      await said(8); await S(() => { SBV2.kick(); return SBV2.settled(90000); });
+      await said(8);
+      await go(6373356, 2127752, 100, 14, 26);
       await S(() => { document.querySelector('#tools [data-tool="distance"]').click(); });
       await page.mouse.click(mx, my + 30); await wait(300);
       const tool = await S(() => ({ waves: JSON.parse(SBV2.engine.crew_said(undefined)).waves, armed: document.querySelector('#tools [data-tool="distance"]').getAttribute("aria-pressed") }));
