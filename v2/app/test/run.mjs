@@ -2943,11 +2943,12 @@ for (const mode of modes) {
         await until(() => G.state().ready);
         const names = () => { E.frame(performance.now()); return JSON.parse(E.labels()).filter(l => l.layer === "mywork/gw_contours"); };
         const view = async (x, y, ft) => { E.fly(x, y, 0, 90, ft, 0); SBV2.kick(); await SBV2.settled(60000); await wait(300); return { names: names().map(l => l.name), lines: JSON.parse(E.groundwater()).lines }; };
-        const point = async (x, y) => { SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + x, clientY: r.top + y, pointerType: "mouse", bubbles: true })); await until(() => !chip.hidden, 60); return chip.hidden ? "" : [...chip.children].map(p => p.textContent).join("|"); };
+        const point = async (x, y) => { SBV2.canvas.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + x, clientY: r.top + y, pointerType: "mouse", bubbles: true })); /* (it is read on the next frame: until then the chip is of where the pointer was) */ await new Promise(q => requestAnimationFrame(() => requestAnimationFrame(q))); await until(() => !chip.hidden, 60); return chip.hidden ? "" : [...chip.children].map(p => p.textContent).join("|"); };
         const mw = (await SBV2.stream.json("g/gwater")).wells.find(w => w.id === "MW-13");
         out.far = await view(6372000, 2127900, 5200);
         out.near = await view(mw.x, mw.y, 700);
         const [cx, cy] = [r.width / 2, r.height / 2];
+        await point(cx, cy);
         out.well = await point(cx + 6, cy);
         out.under = Array.from(E.water_under(cx + 6, cy));
         G.colour("depth");
