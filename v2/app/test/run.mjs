@@ -2617,14 +2617,16 @@ for (const mode of modes) {
       check(mode, "a tour is saved as a video at the size asked for, whatever the machine's pace: it opens and plays, whose it is is in its corner, and the view is the page's again", film.w === 640 && film.h === 360 && Math.abs(film.s - 0.5) < 0.05 && film.mark > 12 && film.colours > 60 && /^sbmm_tour_tour_\d{4}-\d\d-\d\d\.(mp4|webm)$/.test(film.name) && Math.abs(film.page[0] / film.page[2] - film.page[3]) < 0.02 && film.pane, JSON.stringify(film));
       // where a browser only records what a canvas shows as it happens, it is recorded as it happens
       const live = await S(async () => {
+        // (over before the machine has drawn its second picture, it has a picture in it all the same)
+        const brief = await SBV2.views.tours.record({ size: "640x360", seconds: 0.01, keep: false, realtime: true });
         const r = await SBV2.views.tours.record({ size: "640x360", seconds: 1, keep: false, realtime: true });
         if (!r) return { why: document.getElementById("toast").textContent };
         const v = document.createElement("video");
         v.muted = true; v.src = URL.createObjectURL(r.blob);
         const ok = await new Promise(y => { v.onloadeddata = () => y(true); v.onerror = () => y(false); });
-        return { ok, w: v.videoWidth, h: v.videoHeight, how: r.how, kind: r.kind, kb: Math.round(r.blob.size / 1e3) };
+        return { ok, w: v.videoWidth, h: v.videoHeight, how: r.how, kind: r.kind, kb: Math.round(r.blob.size / 1e3), brief: brief?.blob.size ?? 0 };
       });
-      check(mode, "without an encoder to hand it is recorded as it happens, and that opens too", live.ok && live.w === 640 && live.h === 360 && live.how === "as it happened", JSON.stringify(live));
+      check(mode, "without an encoder to hand it is recorded as it happens, and that opens too", live.ok && live.w === 640 && live.h === 360 && live.how === "as it happened" && live.brief > 500, JSON.stringify(live));
       const off = await S(async () => { const p = SBV2.views.tours.record({ size: "640x360", keep: false }); await new Promise(r => setTimeout(r, 1500)); const shown = !document.getElementById("filming").hidden, line = document.querySelector("#filming span").textContent; document.querySelector("#filming button").click(); const r = await p; return { r, shown, line, said: document.getElementById("toast").textContent, t: SBV2.views.tours.active() }; });
       check(mode, "how far a film has got is said, and Cancel saves nothing", off.r === null && off.shown && /^\d+ of \d+ s/.test(off.line) && /called off/.test(off.said) && off.t, `"${off.line}"`);
 
