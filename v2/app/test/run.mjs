@@ -4892,7 +4892,7 @@ for (const mode of modes) {
       // the walk to the water with the drawing rolled up: neither of them where they were, and still side by side
       await said(30); await S(() => { SBV2.kick(); return SBV2.settled(90000); });
       const later = await said();
-      const apart = Math.hypot(later.at[0][0] - later.at[1][0], later.at[0][1] - later.at[1][1]), off = Math.hypot(later.at[0][0] - near.at[0][0], later.at[0][1] - near.at[0][1]);
+      const apart = Math.hypot(later.at[0][0] - later.at[1][0], later.at[0][1] - later.at[1][1]) / later.times, off = Math.hypot(later.at[0][0] - near.at[0][0], later.at[0][1] - near.at[0][1]);
       // with a tool in hand the click is the tool's
       await said(8);
       await go(6373356, 2127752, 100, 14, 26);

@@ -10,7 +10,7 @@ use crate::*;
 use sbmm_core::crew::{self, Corner, Moment, Paper, Scene};
 
 /// How tall one is on the view, CSS pixels, under which there is nothing to see, and over which there is something to watch.
-const SEEN_PX: f64 = 4.0;
+const SEEN_PX: f64 = 7.0;
 const WATCH_PX: f64 = 11.0;
 /// They are helped to be this tall on it, up to so many times their size.
 const HELPED_PX: f64 = 26.0;
@@ -66,6 +66,8 @@ pub struct Crew {
     hail: Option<(f64, [f64; 2])>,
     met: f64,
     seen: bool,
+    /// How much of them there is: they fade in as they come near enough to be seen.
+    there: f32,
     acts: bool,
     times: f64,
     /// Whether it rains on them, and how dark it is.
@@ -138,6 +140,7 @@ impl Crew {
             hail: None,
             met: -1.0e9,
             seen: false,
+            there: 0.0,
             acts: false,
             times: 1.0,
             about: (false, 0.0),
@@ -172,7 +175,8 @@ impl Crew {
         let edge = 45.0 / ft_px;
         let near = (at - eye).length() < 80.0;
         let inside = near || (ahead && px.x > -edge && px.y > -edge && px.x < size.x + edge && px.y < size.y + edge);
-        self.seen = inside && tall * self.times >= SEEN_PX;
+        self.seen = inside && tall * self.times > SEEN_PX;
+        self.there = ((tall * self.times - SEEN_PX) / 2.0).clamp(0.0, 1.0) as f32;
         self.acts = inside && tall * self.times >= WATCH_PX;
         if !self.acts {
             self.hail = None;
@@ -223,7 +227,7 @@ impl Crew {
         let from = DVec2::new(crew::AT[0] - origin.x, crew::AT[1] - origin.y);
         let hail = self.hail.map(|(s, at)| { let w = (s / 0.4).clamp(0.0, 1.0) * ((WAVE_S - s) / 0.5).clamp(0.0, 1.0); (w * w * (3.0 - 2.0 * w), s, at) });
         let m = crew::moment(self.clock, &Scene { ground, from, times: self.times, rains, hail });
-        let mut u = Uniform { part: [[0.0; 4]; crew::ALL_PARTS * 3], eyes: [0.0; 4], at: [lamps, 1.0, 0.0, 0.0], foot: [[0.0; 4]; 2] };
+        let mut u = Uniform { part: [[0.0; 4]; crew::ALL_PARTS * 3], eyes: [0.0; 4], at: [lamps, self.there, 0.0, 0.0], foot: [[0.0; 4]; 2] };
         for (i, p) in m.parts.iter().enumerate() {
             let t = p.transpose();
             for (k, row) in [t.x_axis, t.y_axis, t.z_axis].into_iter().enumerate() {
