@@ -1524,6 +1524,16 @@ of the water that leaves the impoundment ends in the lake down the table's own s
 in it. The logger's own rain gauge catches a quarter of what the weather station does and
 is not used. The impoundment's highest since 2000 is 1.2 ft under the discharge pipes.
 
+**Contours that are read, and a reading at the pointer.** The table's lattice is drawn
+through a cubic, so its contours are smooth at any zoom, of the elevation or of the depth
+whichever colours it, at an interval that goes with the scale (`wells.rs`, `interval`). They
+are named by the engine from what is in the view, each name turned along its line, kept
+apart from its own line's others and from the wells' names (`Pair::marks`, `labels.rs`).
+`water_under` answers for the table where the pointer is on it, in 3D as in plan. How well a
+place is known goes by how far the nearest used well is, from every well of every round left
+out in turn: nine in ten within 1.4 ft with a well inside 100 ft, 1.7 inside 200, 6.5 inside
+400, 38 beyond.
+
 **On foot, tours and film.** V, the figure by the view's buttons, Ctrl+K or *Stand here* on
 a card goes down to eye level, 5.6 ft over the lidar, and Esc goes back. Walking keeps to
 the surveyed ground: still water, steep faces, buildings and the survey's edge stop it, and

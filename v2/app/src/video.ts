@@ -168,8 +168,17 @@ export async function shoot(st: Studio, o: Shoot, off: () => boolean, realtime =
       o.told(t, o.seconds - t);
       if (t >= o.seconds) break;
     }
+    // (on a slow machine the first picture can take as long as the whole film, and the recorder have none of it yet: the
+    // last is held before it until it has)
+    for (const until = performance.now() + PATIENCE; !parts.length && performance.now() < until && !off();) {
+      draw(o.seconds, performance.now());
+      await new Promise(r => setTimeout(r, 60));
+      rec.requestData();
+    }
     rec.stop();
     await over;
+    if (off()) return null;
+    if (!parts.length) throw new Error("The browser recorded nothing: this machine is too slow for a video.");
     for (const k of track.getTracks()) k.stop();
     const kind = /mp4/.test(mime) ? "mp4" : "webm";
     return { blob: new Blob(parts, { type: `video/${kind}` }), kind, how: "as it happened" };

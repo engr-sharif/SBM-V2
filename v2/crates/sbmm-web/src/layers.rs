@@ -392,6 +392,19 @@ struct LabelInst {
     rect: [f32; 4],
     uv: [f32; 4],
     tint: [f32; 4],
+    /// The way it runs, a unit across the view: `[1, 0]` is level.
+    turn: [f32; 2],
+}
+
+/// The names the water table's contours could have on the view as it is (`gwater.rs`): each a place, the way the line
+/// runs there, which of the layer's names it is, how steep it is across, and whether the line is a heavy one.
+#[derive(Clone, Copy)]
+pub struct LineName {
+    pub at: DVec3,
+    pub along: DVec2,
+    pub text: u32,
+    pub fall: f32,
+    pub heavy: bool,
 }
 
 pub struct Layer {
@@ -486,8 +499,11 @@ pub struct Layers {
     pub blocked: Vec<[f32; 4]>,
     /// A place on the ground (world feet, unscaled height) no name is placed over.
     pub clear_of: Option<[f64; 3]>,
-    /// The names on the last frame: `(layer, name, [centre x, centre y, w, h])`, CSS pixels.
-    label_last: Vec<(usize, u32, [f32; 4])>,
+    /// The names on the last frame: `(layer, which of its texts, which of its named features (none for a contour's),
+    /// [centre x, centre y, w, h])`, CSS pixels.
+    label_last: Vec<(usize, u32, usize, [f32; 4])>,
+    /// The contours' own, and the feet between two lines: none while they are not to be named.
+    pub line_names: (Vec<LineName>, f64),
 }
 
 fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, usage: wgpu::BufferUsages, bytes: &[u8]) -> wgpu::Buffer {
@@ -612,7 +628,7 @@ impl Layers {
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }),
-                    Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LabelInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4] }),
+                    Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LabelInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2] }),
                 ],
             },
             primitive: Default::default(),
@@ -684,6 +700,7 @@ impl Layers {
             label_runs: Vec::new(),
             label_shown: Vec::new(),
             label_last: Vec::new(),
+            line_names: (Vec::new(), 1.0),
             blocked: Vec::new(),
             clear_of: None,
             list: Vec::new(),
@@ -1382,8 +1399,8 @@ impl Layers {
             }
         }
         // the names on the view that are all there is of their place
-        for (li, k, b) in &self.label_last {
-            let Some(n) = self.list[*li].loaded.as_ref().and_then(|x| x.named.get(*k as usize).map(|n| (n.0, x.vector.features[n.0 as usize].label.clone()))) else { continue };
+        for (li, _, k, b) in &self.label_last {
+            let Some(n) = self.list[*li].loaded.as_ref().and_then(|x| x.named.get(*k).map(|n| (n.0, x.vector.features[n.0 as usize].label.clone()))) else { continue };
             if self.only_a_name(*li, n.0) && !self.put_away(*li, n.0) && (at[0] - b[0]).abs() <= b[2] * 0.5 && (at[1] - b[1]).abs() <= b[3] * 0.5 {
                 out.push(Found { layer: *li, feature: n.0, label: n.1, distance: 0.0, inside: false });
             }
@@ -1561,7 +1578,9 @@ impl Layers {
     pub fn place_labels(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, cam: &Camera, size: DVec2, ft_per_px: f64, z_scale: f32, ground: &dyn Surface) -> u32 {
         // every candidate, layer by layer: (layer, name index within the layer)
         let mut cands: Vec<Label> = Vec::new();
-        let mut of: Vec<(usize, usize)> = Vec::new();
+        // (the layer, which of its texts, and which of its named features)
+        let mut of: Vec<(usize, usize, usize)> = Vec::new();
+        let mut turns: Vec<[f32; 2]> = Vec::new();
         // (a well whose water is known is named with it: its own layer's name for it stands back)
         let wells = self.list.iter().any(|l| l.decl.id == WELL_NAMES && l.loaded.as_ref().is_some_and(|x| x.atlas.is_some() && !x.named.is_empty()));
         for (li, l) in self.list.iter().enumerate() {
@@ -1594,8 +1613,33 @@ impl Layers {
                     _ if l.decl.id == WELL_NAMES => 10.0,
                     _ => 0.0,
                 };
-                cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority + naming.map_or(0.0, |n| n.priority) });
-                of.push((li, k));
+                cands.push(Label { at: DVec3::new(n.2[0], n.2[1], (z * z_scale) as f64), size: r.1, gap, priority: l.decl.label_priority + naming.map_or(0.0, |n| n.priority), line: 0 });
+                of.push((li, n.1 as usize, k));
+                turns.push([1.0, 0.0]);
+            }
+            // the contours, each along its line; one so steep here that its lines run together has no name here
+            if l.decl.id == WATER_NAMES {
+                let across = |f: f32, iv: f64| f as f64 * ft_per_px / iv;
+                for m in &self.line_names.0 {
+                    let Some(r) = rects.get(m.text as usize) else { continue };
+                    if across(m.fall, self.line_names.1) > if m.heavy { 0.09 } else { 0.045 } {
+                        continue;
+                    }
+                    let at = DVec3::new(m.at.x, m.at.y, m.at.z * z_scale as f64);
+                    let ((p, a), (q, b)) = (cam.project(at, size), cam.project(at + (m.along * ft_per_px * 12.0).extend(0.0), size));
+                    let d = (q - p).normalize_or(DVec2::X);
+                    if !(a && b) {
+                        continue;
+                    }
+                    // (read from the left, or from the foot where it stands upright)
+                    let d = if d.x < -1e-6 || (d.x < 1e-6 && d.y > 0.0) { -d } else { d };
+                    let (c, s) = (d.x.abs() as f32, d.y.abs() as f32);
+                    // (the box is the letters': the picture's own margin round them is halo)
+                    let (w, h) = (r.1[0] - 4.0, r.1[1] - 5.0);
+                    cands.push(Label { at, size: [w * c + h * s, w * s + h * c], gap: 0.0, priority: l.decl.label_priority + if m.heavy { 0.4 } else { 0.0 }, line: m.text + 1 });
+                    of.push((li, m.text as usize, usize::MAX));
+                    turns.push([d.x as f32, d.y as f32]);
+                }
             }
         }
         if self.label_shown.len() != cands.len() {
@@ -1626,14 +1670,14 @@ impl Layers {
         self.label_last.clear();
         for p in &placed {
             self.label_shown[p.label as usize] = true;
-            let (li, k) = of[p.label as usize];
+            let (li, text, k) = of[p.label as usize];
             let x = self.list[li].loaded.as_ref().unwrap();
-            let r = &x.atlas.as_ref().unwrap().1[x.named[k].1 as usize];
+            let r = &x.atlas.as_ref().unwrap().1[text];
             // a feature with a colour of its own is named in it — most of the way: a name is read, and is lighter than its line
-            let own = x.vector.features[x.named[k].0 as usize].tint;
+            let own = x.named.get(k).map_or(0, |n| x.vector.features[n.0 as usize].tint);
             let ch = |shift: u32| if own == 0 { 1.0 } else { 0.3 + 0.7 * ((own >> shift & 255) as f32 / 255.0) };
-            inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [ch(16), ch(8), ch(0), self.list[li].opacity] }));
-            self.label_last.push((li, k as u32, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
+            inst.push((li, LabelInst { rect: [p.centre[0], p.centre[1], r.1[0], r.1[1]], uv: r.0, tint: [ch(16), ch(8), ch(0), self.list[li].opacity], turn: turns[p.label as usize] }));
+            self.label_last.push((li, text as u32, k, [p.centre[0], p.centre[1], r.1[0], r.1[1]]));
         }
         inst.sort_by_key(|i| i.0);
         self.label_runs.clear();
@@ -1657,10 +1701,10 @@ impl Layers {
         let out: Vec<_> = self
             .label_last
             .iter()
-            .filter_map(|(li, k, b)| {
+            .filter_map(|(li, k, _, b)| {
                 let l = &self.list[*li];
                 let x = l.loaded.as_ref()?;
-                Some(serde_json::json!({ "layer": l.decl.id, "name": x.texts.get(x.named.get(*k as usize)?.1 as usize)?.0, "box": b }))
+                Some(serde_json::json!({ "layer": l.decl.id, "name": x.texts.get(*k as usize)?.0, "box": b }))
             })
             .collect();
         serde_json::Value::Array(out).to_string()

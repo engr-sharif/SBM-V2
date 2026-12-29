@@ -42,8 +42,8 @@ export const ENDS: Record<"elev" | "depth", [number, number]> = { elev: [1318, 1
 /** `lake`, `hi`: the levels of Clear Lake and the impoundment on it; `over`: how far the shallow wells by the shore stood over the lake, at the middle. */
 type RoundOf = { round: number; from: number; to: number; read: number; used: number; dry: number; error: [number, number, number]; lake: number | null; hi: number | null; hi_by: string | null; shore: number; over: number | null };
 type Lattice = { x0: number; y0: number; cell: number; nx: number; ny: number };
-type Overview = { rounds: RoundOf[]; of: number; least: number; shallow: number; wells: number; lattice: Lattice; rule: string; note: string; ground: string };
-type Table = RoundOf & { level: number[]; out: [number, string][]; loo: number[]; error_without: [number, number, number] | null; held: { name: string; z: number; by: string; note: string }[]; lo: number; hi: number; acres: number; at_ground_ac: number; rows: [string, string, string][]; marks: [number, number, number][]; flow: { ways: { to: string; rim: boolean; p: [number, number, number][] }[] }; z: string; fade: string };
+type Overview = { rounds: RoundOf[]; of: number; least: number; shallow: number; wells: number; /** How far off a well is read from the others — half the time, and nine times in ten — by how far off the nearest of them is, up to so many feet (null: any farther). */ trust: [number | null, number, number][]; lattice: Lattice; rule: string; note: string; ground: string };
+type Table = RoundOf & { level: number[]; out: [number, string][]; loo: number[]; error_without: [number, number, number] | null; held: { name: string; z: number; by: string; note: string }[]; lo: number; hi: number; acres: number; at_ground_ac: number; rows: [string, string, string][]; flow: { ways: { to: string; rim: boolean; p: [number, number, number][] }[] }; z: string; fade: string };
 type Sheet = { t: Omit<Table, "used" | "z" | "fade"> & { used: number[] }; z: Float32Array; fade: Float32Array };
 
 /** The site's cards, as this module is given the use of them. */
@@ -52,6 +52,7 @@ export type Cards = {
   save(name: string, text: string | Uint8Array, type?: string): void; say(text: string, ms?: number): void;
   /** Go to a well and open its card. */
   visit(name: string): void; render(): void; named(): void; off(id: string): void;
+  /** Whether a tool has the pointer: nothing is read under it then. */ busy(): boolean;
 };
 export type Gwater = {
   sync(table: boolean, wells: boolean): void; waiting(): boolean; controls(): HTMLElement; wellsLine(): HTMLElement;
@@ -74,7 +75,22 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = ""):
   if (text) e.textContent = text;
   return e;
 };
+/** What the bar's words are, for who has not met them: behind its "?". */
+const SAYS: [string, string][] = [
+  ["Elevation", "How high the water stands, in feet above sea level (NAVD88). Water moves from high to low, so this is the one that shows which way it goes."],
+  ["Depth", "How far down you would dig to reach it: the ground's elevation less the water's."],
+  ["HI", "The Herman Impoundment, the flooded pit. Read by hand to 2015, by instruments since."],
+  ["Shore wells", `The shallow wells within ${L.BESIDE_FT} ft of Clear Lake. When their water stands over the lake's, groundwater is going into the lake.`],
+  ["Flow", "The ways water goes down the water table. Orange starts at HI."],
+  ["Round", "The few days in which the wells were all read. Scroll over this bar, or drag along it, to go from one to the next."],
+  ["Wells left out", "Deep wells read the pressure far below, not where the water table is. Details lists them, with why."],
+];
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+/** A level of HI this many days from a day is still said for it, with the day it was read. */
+const NEAR_DAYS = 45;
 const floats = (b64: string): Float32Array => { const b = fromBase64(b64); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
+/** Whether a place is inside a ring. */
+const within = (ring: [number, number][], x: number, y: number): boolean => { let on = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [a, b] = [ring[i]!, ring[j]!]; if (a[1] > y !== b[1] > y && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]) on = !on; } return on; };
 const button = (text: string, title: string, on: () => void): HTMLButtonElement => { const b = el("button", "", text); b.type = "button"; b.title = title; b.onclick = on; return b; };
 const PLAY = `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>`;
 const PAUSE = `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg>`;
@@ -179,13 +195,15 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     }
     kick();
     paint();
+    ask();
   };
   const style = () => { const [lo, hi] = ENDS[set.colour]; engine.set_water_style(set.colour === "depth", lo, hi, set.arrows); kick(); };
-  /** What is of a round and of no day between two: the contours' levels, each well's, and the ways the water goes. While the date moves they are away. */
+  /** What is of a round and of no day between two: the contours' names, each well's, and the ways the water goes. While the date moves they are away. */
   const names = (on: boolean) => {
     const s = here.get(at);
-    engine.set_water_names("contours", JSON.stringify(on && tableOn && s ? s.t.marks.map(m => [m[0], m[1], m[2], W.ft(m[2], 0)]) : []));
-    engine.set_water_names("wells", JSON.stringify(on && wellsOn && gw && levels[at] ? gw.wells.map((w, i) => { const z = levels[at]![i]!; return [w.x, w.y, Math.max(w.ground, w.toc ?? 0), Number.isNaN(z) ? w.id : `${w.id}  ${W.ft(z)}`]; }) : []));
+    // (the contours are named by the engine, along the lines themselves, wherever the view is)
+    engine.set_water_lines(on && tableOn && !!s);
+    engine.set_water_names(JSON.stringify(on && wellsOn && gw && levels[at] ? gw.wells.map((w, i) => { const z = levels[at]![i]!; return [w.x, w.y, Math.max(w.ground, w.toc ?? 0), Number.isNaN(z) ? w.id : `${w.id}  ${W.ft(z)}`]; }) : []));
     engine.set_water_ways(JSON.stringify(on && tableOn && s ? s.t.flow.ways.map(w => [w.p, w.rim, w.to === L.LAKE]) : []));
     cards.named();
   };
@@ -270,12 +288,15 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
   bar.id = "gwbar";
   bar.hidden = true;
   bar.setAttribute("aria-label", "Water through time");
-  bar.innerHTML = `<header><button type="button" class="play" aria-label="Play the rounds"></button><p><b></b><span></span></p><div class="seg" role="group" aria-label="What the colour is"><button type="button" data-c="elev" title="Coloured by the water's elevation">Elevation</button><button type="button" data-c="depth" title="Coloured by how far down the water is">Depth</button></div><button type="button" class="flow" title="The ways the water goes down the water table">Flow</button><button type="button" class="round" title="The round: its wells, its error, and the wells left out">Round</button><button type="button" class="close" aria-label="Close">×</button></header>
-<div class="track"><svg aria-hidden="true"></svg><svg class="cur" aria-hidden="true"></svg><input type="range" step="any" aria-label="The round of readings"></div>
-<div class="leg"><span></span><i><em hidden></em></i><span></span><small></small><span class="key" title="The ways the water goes down the table"><b class="rim"></b>from the impoundment<b></b>from elsewhere</span></div>`;
+  bar.innerHTML = `<header><button type="button" class="play" aria-label="Play the rounds"></button><p><b></b><span></span></p><div class="seg" role="group" aria-label="What the colour is"><button type="button" data-c="elev" title="How high the water stands, in feet above sea level">Elevation</button><button type="button" data-c="depth" title="How far down from the ground the water is">Depth</button></div><button type="button" class="flow" title="The ways the water goes down the water table">Flow</button><button type="button" class="round" title="This round: its wells, its error, and the wells left out">Details</button><button type="button" class="help" aria-label="What these are" title="What these are" aria-expanded="false">?</button><button type="button" class="close" aria-label="Close">×</button></header>
+<div class="nums"><button type="button" class="hi" title="HI: the Herman Impoundment, the flooded pit. Its card"><small>HI</small><b></b><span></span></button><button type="button" class="lake" title="Clear Lake, by USGS at Lakeport. Its card"><small>Clear Lake</small><b></b><span></span></button><p class="apart" title="How much higher HI stands than Clear Lake"><small>HI over the lake</small><b></b><span></span></p><p class="shore" title="The shallow wells within ${L.BESIDE_FT} ft of the shore, at the middle: where they stand over the lake the groundwater goes into it"><small>Shore wells over the lake</small><b></b><span></span></p></div>
+<div class="track"><svg aria-hidden="true"></svg><svg class="cur" aria-hidden="true"></svg><svg class="cur hov" aria-hidden="true" hidden></svg><input type="range" step="any" aria-label="The round of readings"><div class="tag" hidden></div></div>
+<div class="leg"><span></span><i><em hidden></em></i><span></span><small></small><span class="key" title="The ways the water goes down the table"><b class="rim"></b>from HI<b></b>from elsewhere</span></div>
+<dl class="says glass" hidden>${SAYS.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
   document.body.append(bar);
   const $ = <E extends Element>(q: string) => bar.querySelector<E>(q)!;
   const [playBtn, title, sub, track, cur, slide, flowBtn] = [$<HTMLButtonElement>(".play"), $<HTMLElement>("p b"), $<HTMLElement>("p span"), $<SVGSVGElement>(".track svg"), $<SVGSVGElement>(".track .cur"), $<HTMLInputElement>(".track input"), $<HTMLButtonElement>(".flow")];
+  const [hov, tag, says, help] = [$<SVGSVGElement>(".track .hov"), $<HTMLElement>(".track .tag"), $<HTMLElement>(".says"), $<HTMLButtonElement>(".help")];
   /** The track's own margins: at the left, room for its elevations. */
   const INSET = 8, GUT = 38;
   const tx = (d: number, w: number) => { const r = over!.rounds, [a, b] = [mid(r[0]!), mid(r[r.length - 1]!)]; return GUT + ((d - a) / (b - a)) * (w - GUT - INSET); };
@@ -304,8 +325,9 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     for (const yr of W.yearTicks(d0, d1, w < 420 ? 4 : 9)) { const px = x(W.dayOf(yr)); if (px > GUT && px < w - 12) s += `<text x="${px.toFixed(1)}" y="${h - 1.5}" text-anchor="middle">${yr}</text>`; }
     track.innerHTML = s;
     // (the cursor is a picture of its own over it: moved every frame, it has the lines under it drawn again on none)
-    cur.setAttribute("viewBox", `0 0 12 ${h}`);
-    cur.innerHTML = `<g class="c"><line x1="6" x2="6" y1="1" y2="${foot + 6}"/><circle class="hi" cx="6" r="3.6"/><circle class="lake" cx="6" r="3.6"/></g>`;
+    for (const c of [cur, hov]) c.setAttribute("viewBox", `0 0 12 ${h}`);
+    cur.innerHTML = hov.innerHTML = `<g class="c"><line x1="6" x2="6" y1="1" y2="${foot + 6}"/><circle class="hi" cx="6" r="3.6"/><circle class="lake" cx="6" r="3.6"/></g>`;
+    told = "";
     paint();
   };
   const paintPlay = () => { playBtn.innerHTML = playing ? PAUSE : PLAY; playBtn.setAttribute("aria-label", playing ? "Stop" : "Play the rounds"); playBtn.setAttribute("aria-pressed", String(playing)); };
@@ -324,26 +346,38 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
       }
     }
     if (document.activeElement !== slide || !held) slide.value = String(dayNow());
-    // what is said is of a round: it is said again when that is another, or its surface has come
-    const now = `${nearest()}|${tableOn}|${here.has(nearest())}|${why}|${added.length}|${r.hi}`;
+    // what is said is of a round: it is said again when that is another, or its surface has come. (In the hand the date is
+    // a day, and what is said is that day's)
+    const day = held ? Math.round(dayNow()) : null, now = `${nearest()}|${day}|${tableOn}|${here.has(nearest())}|${why}|${added.length}|${r.hi}`;
     if (now === told) return;
     told = now;
-    title.textContent = W.spanText(r.from, r.to);
+    title.textContent = day === null ? W.spanText(r.from, r.to) : W.dayText(day);
     const v = stood[nearest()];
-    const high = v === null || v === undefined ? "" : `${Math.abs(v) < 0.05 ? "the water of the site stood as usual" : `the water of the site stood ${W.ft(Math.abs(v))} ft ${v > 0 ? "over" : "under"} usual (the median over the wells of how far each stands from its own median)`}`;
+    const high_ = v === null || v === undefined ? "" : `${Math.abs(v) < 0.05 ? "the water of the site stood as usual" : `the water of the site stood ${W.ft(Math.abs(v))} ft ${v > 0 ? "over" : "under"} usual (the median over the wells of how far each stands from its own median)`}`;
     const s = here.get(nearest());
-    // how the two waters and the wells between them stood, which is which way the water went
-    // — each water's word in its line's colour: the track has no room for names
-    const word = (cls: string, text: string) => el("i", cls, text);
-    sub.replaceChildren(why && tableOn ? why : `${tableOn ? `${r.used} of ${r.read}` : r.read} wells read`);
-    if (r.lake !== null && !(why && tableOn) && (r.hi !== null || r.over !== null)) {
-      sub.append(" · ");
-      if (r.hi !== null) sub.append(word("hi", "impoundment"), ` ${W.ft(r.hi - r.lake)} ft${r.over === null ? "" : ", "}`);
-      if (r.over !== null) sub.append(word("shore", "shore wells"), ` ${W.ft(Math.abs(r.over))} ft`);
-      sub.append(r.over !== null && r.over < 0 ? " off " : " over ", word("lake", "Clear Lake"));
-    }
-    sub.title = [tableOn ? `The table is through ${r.used} shallow wells of the ${r.read} read with water on this round (${r.dry} dry) · a well left out is read within ${W.ft((s?.t.error ?? r.error)[0])} ft by half of them` : "", high, r.shore ? `${r.shore} shallow wells within ${L.BESIDE_FT} ft of the shore, at the middle` : ""].filter(Boolean).join(" · ");
+    sub.textContent = why && tableOn ? why : day !== null ? `the nearest round: ${W.spanText(r.from, r.to)}` : `${tableOn ? `${r.used} of ${r.read}` : r.read} wells read`;
+    sub.title = [tableOn ? `The table is through ${r.used} shallow wells of the ${r.read} read with water on this round (${r.dry} dry) · a well left out is read within ${W.ft((s?.t.error ?? r.error)[0])} ft by half of them` : "", high_].filter(Boolean).join(" · ");
+    nums(day, r);
     slide.setAttribute("aria-valuetext", `${W.spanText(r.from, r.to)}, ${tableOn ? `${r.used} of ` : ""}${r.read} wells, round ${nearest() + 1} of ${over.rounds.length}`);
+  };
+  /** HI and the lake on a day: what was read on it, or — of HI — the nearest reading, and the day of that. */
+  const onDay = (day: number): { hi: L.Level | null; lake: L.Level | null } => ({ hi: L.nearLevel(high()?.levels ?? [], day, NEAR_DAYS), lake: L.nearLevel((gw?.waters.find(w => w.name === L.LAKE)?.levels ?? []) as L.Level[], day, 2) });
+  /** When HI was read nearest a day it was not read near, as it is said. */
+  const readNear = (day: number): string => { const l = L.nearLevel(high()?.levels ?? [], day, Infinity); return l ? `nearest read ${W.dayText(l[0])}` : ""; };
+  /** The four numbers over the chart: the round's own, or a day's while the date is in the hand. */
+  const nums = (day: number | null, r: RoundOf) => {
+    const put = (cls: string, v: number | null, dp: number, more: string) => {
+      const e = $<HTMLElement>(`.nums .${cls}`), b = e.querySelector("b")!;
+      b.replaceChildren(v === null ? "—" : W.ft(Math.abs(v), dp), ...(v === null ? [] : [el("i", "", "ft")]));
+      e.querySelector("span")!.textContent = more;
+    };
+    const d = onDay(day ?? Math.round(mid(r))), hi = day === null ? r.hi : d.hi?.[1] ?? null, lake = day === null ? r.lake : d.lake?.[1] ?? null;
+    const read = d.hi?.[0], on = day === null ? read !== undefined && read >= r.from && read <= r.to : read === day;
+    put("hi", hi, 2, hi === null ? readNear(day ?? mid(r)) : day === null && /between two readings/.test(r.hi_by ?? "") ? "between two readings" : read === undefined ? "" : on && day !== null ? "read that day" : `read ${W.dayText(read)}`);
+    put("lake", lake, 2, "daily mean");
+    put("apart", hi === null || lake === null ? null : hi - lake, 1, "");
+    put("shore", r.over, 1, r.over === null ? "too few read" : `${r.over < 0 ? "under it · " : ""}${r.shore} wells`);
+    $<HTMLElement>(".nums .shore small").textContent = r.over !== null && r.over < 0 ? "Shore wells under the lake" : "Shore wells over the lake";
   };
   const paintStyle = () => {
     for (const b of bar.querySelectorAll<HTMLButtonElement>(".seg button")) b.setAttribute("aria-pressed", String(b.dataset["c"] === set.colour));
@@ -353,14 +387,32 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     a!.textContent = set.colour === "elev" ? `≤ ${W.ft(lo, 0)}` : "0";
     b!.textContent = set.colour === "elev" ? `≥ ${W.ft(hi, 0)}` : `≥ ${hi}`;
     $<HTMLElement>(".leg i").style.background = `linear-gradient(to right, ${RAMPS[set.colour].join(", ")})`;
-    $<HTMLElement>(".leg small").textContent = set.colour === "elev" ? "ft, the water's elevation" : "ft down to water";
+    $<HTMLElement>(".leg small").textContent = set.colour === "elev" ? "ft above sea level" : "ft down to water";
+    lined = "";
+    sayLines();
     $<HTMLElement>(".leg .key").hidden = !set.arrows;
     bar.classList.toggle("only", !tableOn);
   };
-  const colour = (by: "elev" | "depth") => { set.colour = by; keep(); style(); paintStyle(); };
+  /** How far apart the contours are, which goes with how near they are looked at. */
+  let lined = "";
+  const sayLines = () => {
+    if (bar.hidden || !tableOn) return;
+    const { lines } = JSON.parse(engine.groundwater()) as { lines?: number }, text = lines ? ` · a line every ${lines === 0.5 ? "half a foot" : lines === 1 ? "foot" : `${lines} ft`}` : "";
+    if (text === lined) return;
+    lined = text;
+    $<HTMLElement>(".leg small").textContent = (set.colour === "elev" ? "ft above sea level" : "ft down to water") + text;
+  };
+  setInterval(() => { if (!document.hidden) sayLines(); }, 400);
+  const colour = (by: "elev" | "depth") => { set.colour = by; keep(); style(); paintStyle(); ask(); };
   for (const b of bar.querySelectorAll<HTMLButtonElement>(".seg button")) b.onclick = () => colour(b.dataset["c"] as "elev" | "depth");
   flowBtn.onclick = () => { set.arrows = !set.arrows; keep(); style(); paintStyle(); };
   $<HTMLButtonElement>(".round").onclick = () => void about();
+  $<HTMLButtonElement>(".nums .hi").onclick = () => void water(L.HIGH);
+  $<HTMLButtonElement>(".nums .lake").onclick = () => void water(L.LAKE);
+  const explain = (on: boolean) => { says.hidden = !on; help.setAttribute("aria-expanded", String(on)); };
+  help.onclick = () => explain(says.hidden);
+  document.addEventListener("pointerdown", e => { if (!says.hidden && !(e.target as Element).closest?.("#gwbar .says, #gwbar .help")) explain(false); }, true);
+  bar.addEventListener("keydown", e => { if (e.key === "Escape" && !says.hidden) { explain(false); help.focus(); e.stopPropagation(); } });
   $<HTMLButtonElement>(".close").onclick = () => { play(false); set.bar = false; keep(); if (tableOn) cards.off(TABLE); else { raise(false); cards.render(); } };
   playBtn.onclick = () => play();
   // the slider: dragged, the rounds either side turn into one another as far as they are worked out; let go, it comes to the nearest
@@ -372,8 +424,8 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     const f = Math.max(0, Math.min(1, (day - mid(r[i]!)) / (mid(r[i + 1]!) - mid(r[i]!))));
     return i + f;
   };
-  slide.addEventListener("pointerdown", () => { held = true; if (playing) { playing = false; paintPlay(); } });
-  const let_go = () => { if (!held) return; held = false; void glide(Math.round(to(Number(slide.value))), 180); };
+  slide.addEventListener("pointerdown", () => { held = true; point(null); if (playing) { playing = false; paintPlay(); } });
+  const let_go = () => { if (!held) return; held = false; told = ""; void glide(Math.round(to(Number(slide.value))), 180); };
   slide.addEventListener("pointerup", let_go);
   slide.addEventListener("pointercancel", let_go);
   slide.addEventListener("input", () => {
@@ -398,6 +450,42 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     if (playing) { playing = false; paintPlay(); }
     void glide(nearest() + go, 260);
   });
+  // the pointer over the chart: the two waters on the day under it, whatever round is shown
+  const point = (x: number | null) => {
+    const off = x === null || !over || !gw || held;
+    hov.toggleAttribute("hidden", off);
+    tag.hidden = off;
+    if (off) return;
+    const r = over!.rounds, w = Math.max(200, track.clientWidth), [a, b] = [mid(r[0]!), mid(r[r.length - 1]!)];
+    const day = Math.round(Math.max(a, Math.min(b, a + ((x! - GUT) / (w - GUT - INSET)) * (b - a)))), px = tx(day, w), d = onDay(day);
+    hov.style.transform = `translateX(${(px - 6).toFixed(1)}px)`;
+    for (const k of ["hi", "lake"] as const) { const e = hov.querySelector(`circle.${k}`)!, z = d[k]; e.setAttribute("visibility", z ? "visible" : "hidden"); if (z) e.setAttribute("cy", ty(z[1]).toFixed(1)); }
+    const line = (cls: string, name: string, text: string, more = "") => { const p = el("p", cls); p.append(el("span", "", name), el("b", "", text)); if (more) p.append(el("small", "", more)); return p; };
+    tag.replaceChildren(el("time", "", W.dayText(day)),
+      line("hi", "HI", d.hi ? `${W.ft(d.hi[1], 2)} ft` : "not read", d.hi ? (d.hi[0] !== day ? `read ${W.dayText(d.hi[0])}` : "") : readNear(day)),
+      line("lake", "Clear Lake", d.lake ? `${W.ft(d.lake[1], 2)} ft` : "not read"),
+      ...(d.hi && d.lake ? [line("", "HI over it", `${W.ft(d.hi[1] - d.lake[1], 1)} ft`)] : []));
+    const left = px + 12 + tag.offsetWidth > w;
+    tag.style.transform = `translate(${Math.round(left ? px - 12 - tag.offsetWidth : px + 12)}px, ${Math.round((track.clientHeight - 18 - tag.offsetHeight) / 2)}px)`;
+  };
+  const chart = track.parentElement!;
+  chart.addEventListener("pointermove", e => { if (e.pointerType !== "touch") point(e.clientX - track.getBoundingClientRect().left); });
+  chart.addEventListener("pointerleave", () => point(null));
+  // the wheel over the bar goes from round to round, down and right to the later
+  let [turned, last, goal] = [0, 0, null as number | null];
+  bar.addEventListener("wheel", e => {
+    if (!over || e.ctrlKey) return;
+    e.preventDefault();
+    if (held) return;
+    const now = performance.now(), d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1);
+    if (now - last > 500) { turned = 0; goal = null; }
+    turned += d;
+    if (Math.abs(turned) < 40 || now - last < 70) return;
+    if (playing) { playing = false; paintPlay(); }
+    goal = Math.max(0, Math.min(over.rounds.length - 1, (goal ?? nearest()) + Math.sign(turned)));
+    [turned, last] = [0, now];
+    void glide(goal, 200);
+  }, { passive: false });
   new ResizeObserver(() => { if (!bar.hidden) drawTrack(); }).observe(bar);
   // what the pointer is over on the table, marked on its colours
   document.addEventListener(READ, e => {
@@ -409,12 +497,71 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     m.style.left = `${(Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * 100).toFixed(1)}%`;
   });
 
+  // ---- what is under the pointer, beside it: the water there, and how well it is known
+  const view = document.getElementById("view") as HTMLCanvasElement, chip = el("div");
+  chip.id = "gwread";
+  chip.hidden = true;
+  view.after(chip);
+  let over_: { x: number; y: number } | null = null, pressed = false, asked = false;
+  /** The used well of the round nearest a place, how far off it is, and how well a place that far from one is known. */
+  const known = (x: number, y: number): { name: string; off: number; usual: number; most: number; far: boolean } | null => {
+    const s = here.get(at);
+    if (!s || !gw || mix > 0) return null;
+    let [name, off] = ["", Infinity];
+    for (const w of s.t.used) { const q = gw.wells[w]!, d = Math.hypot(q.x - x, q.y - y); if (d < off) [name, off] = [q.id, d]; }
+    const t = over!.trust.find(t => t[0] === null || off < t[0]);
+    return t ? { name, off, usual: t[1], most: t[2], far: t[0] === null } : null;
+  };
+  /** The water that lies open at a place: which, and how it stood on the round. */
+  const open = (x: number, y: number): string | null => gw?.open?.find(o => (o.name === L.HIGH || o.name === L.LAKE) && within(o.ring, x, y))?.name ?? null;
+  const readHere = () => {
+    asked = false;
+    const p = over_;
+    if (!p || !tableOn || pressed || !over || cards.busy()) { chip.hidden = true; return; }
+    const v = Array.from(engine.water_under(p.x, p.y)), deep = set.colour === "depth", r = over.rounds[nearest()]!;
+    const lead = (n: string, what: string) => { const b = el("p", "lead"); b.append(el("b", "", n), el("span", "", what)); return b; };
+    const put: HTMLElement[] = [];
+    if (v.length) {
+      const [x, y, z, fall, to, ground] = v as [number, number, number, number, number, number], down = ground - z, k = known(x, y);
+      const said = down < 0 ? `${W.ft(-down)} ft above the ground` : `${W.ft(down)} ft down`;
+      put.push(lead(deep ? said : `${W.ft(z)} ft`, deep ? "to water" : "water"));
+      put.push(el("p", "", deep ? `Water at ${W.ft(z)} ft, ground at ${W.ft(ground)} ft` : `${said}, ground at ${W.ft(ground)} ft`));
+      put.push(el("p", "", fall < 5e-4 ? "Level here" : `Flows ${COMPASS[Math.round(to / 45) % 8]}, falling ${W.ft(fall * 100, fall < 0.01 ? 2 : 1)} ft in 100 ft`));
+      if (k) put.push(el("p", k.far ? "sure rough" : "sure", k.far ? `Rough here: no shallow well within 400 ft, and it can be ${W.ft(k.most, 0)} ft out` : `Usually within ${W.ft(k.most)} ft`), el("p", "well", `Nearest well ${k.name}, ${W.ft(k.off, 0)} ft away`));
+    } else {
+      const g = engine.pick(p.x, p.y), name = g.length ? open(g[0]!, g[1]!) : null;
+      if (name) {
+        const z = name === L.LAKE ? r.lake : r.hi;
+        put.push(lead(z === null ? "Not read" : `${W.ft(z, 2)} ft`, name === L.LAKE ? "Clear Lake" : "HI"));
+        if (name === L.HIGH && r.hi !== null && r.lake !== null) put.push(el("p", "", `${W.ft(r.hi - r.lake)} ft over Clear Lake`));
+        put.push(el("p", "well", W.spanText(r.from, r.to)));
+      }
+    }
+    if (!put.length) { chip.hidden = true; return; }
+    chip.replaceChildren(...put);
+    chip.hidden = false;
+    // over the pointer and to its right: what is pointed at is named under it (layers.ts)
+    const [w, h] = [chip.offsetWidth, chip.offsetHeight], x = p.x + 18 + w > view.clientWidth ? p.x - 18 - w : p.x + 18;
+    chip.style.transform = `translate(${Math.round(Math.max(6, x))}px, ${Math.round(p.y - h - 12 < 60 ? p.y + 22 : p.y - h - 12)}px)`;
+  };
+  const ask = () => { if (!asked && (tableOn || !chip.hidden)) { asked = true; requestAnimationFrame(readHere); } };
+  const spot = (e: PointerEvent) => { const b = view.getBoundingClientRect(); over_ = { x: e.clientX - b.left, y: e.clientY - b.top }; ask(); };
+  view.addEventListener("pointermove", e => { if (e.pointerType === "touch") return; pressed = e.buttons > 0; spot(e); });
+  view.addEventListener("pointerleave", e => { if (e.pointerType === "touch") return; over_ = null; ask(); });
+  let press: [number, number] | null = null;
+  view.addEventListener("pointerdown", e => { press = [e.clientX, e.clientY]; pressed = true; if (e.pointerType === "touch") over_ = null; ask(); });
+  // (a finger has nothing to hover with: what it taps is read, until it is on the glass again)
+  view.addEventListener("pointerup", e => { pressed = false; const p = press; press = null; if (e.pointerType !== "touch") { ask(); return; } if (p && Math.hypot(e.clientX - p[0], e.clientY - p[1]) < 10) spot(e); });
+  view.addEventListener("pointercancel", () => { pressed = false; over_ = null; ask(); });
+  // (the view under a pointer that rests can move, and the finer ground come: it is read as the coordinates are)
+  document.addEventListener(READ, ask);
+
   // ---- the layers going on and off
   const sync = (table: boolean, wellsLayer: boolean) => {
     if (table === tableOn && wellsLayer === wellsOn) return;
     const first = table && !tableOn;
     [tableOn, wellsOn] = [table, wellsLayer];
-    if (!tableOn && !wellsOn) { playing = false; paintPlay(); raise(false); if (over) names(false); return; }
+    if (!tableOn && !wellsOn) { playing = false; paintPlay(); raise(false); explain(false); if (over) names(false); ask(); return; }
     void start().then(ok => {
       if (!tableOn && !wellsOn) return;
       raise((tableOn || set.bar) && ok);
@@ -491,7 +638,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
   const row = (): HTMLElement => {
     const p = el("p", "btns");
     p.append(button("Clear Lake", "The lake's level since 1913, and how the wells by its shore stand against it", () => void water(L.LAKE)),
-      button("Impoundment", "The impoundment's level through time, over the lake's; readings are added there", () => void water(L.HIGH)),
+      button("HI", "HI, the Herman Impoundment: its level through time, over the lake's; readings are added there", () => void water(L.HIGH)),
       button("Piper", "What the ions of every water make it: a Piper diagram, and a Stiff for each", () => void piper()),
       button("Levels CSV", "Every level read in every well", () => void wells().then(g => { if (g) cards.save("sbmm_water_levels.csv", W.levelsCsv(g.wells, g.sources)); }, e => cards.say(`No levels: ${whyOf(e)}.`))),
       button("Chemistry CSV", "Every water result of every well and of the open waters", () => void chem().then(c => { if (c) cards.save("sbmm_water_chemistry.csv", W.chemCsv(c)); }, e => cards.say(`No results: ${whyOf(e)}.`))));
@@ -767,7 +914,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     const t = cards.fresh(), c = cards.card, isLake = name === L.LAKE;
     c.dataset["water"] = isLake ? "lake" : "high";
     c.classList.add("hasgw");
-    c.append(cards.head(name, isLake ? "USGS 11450000 at Lakeport" : "Its level"));
+    c.append(cards.head(name, isLake ? "USGS 11450000 at Lakeport" : "HI · its level"));
     const box = el("div", "gw");
     c.append(box);
     box.append(el("p", "note", "Reading…"));
@@ -800,7 +947,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
       if (r) {
         const z = isLake ? r.lake : r.hi;
         fact("On the round", z === null ? "not read" : `${W.ft(z, 2)} ft`, `${W.spanText(r.from, r.to)}${!isLake && r.hi !== null && r.lake !== null ? ` · ${W.ft(r.hi - r.lake)} ft over Clear Lake` : ""}`);
-        if (isLake) fact("The impoundment over it", r.hi === null || r.lake === null ? "—" : `${W.ft(r.hi - r.lake)} ft`, r.hi === null ? "the impoundment was not read" : "on the round");
+        if (isLake) fact("HI over it", r.hi === null || r.lake === null ? "—" : `${W.ft(r.hi - r.lake)} ft`, r.hi === null ? "HI was not read" : "on the round");
       }
     };
     // through time
@@ -811,7 +958,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     const draw = () => {
       const [, a, b] = spans[on]!, r = round();
       const others = isLake ? all : [...day] as L.Level[], top = isLake ? high()?.levels ?? [] : all;
-      const lines: L.Line[] = [{ key: "lake", name: L.LAKE, pts: others }, ...(on === 2 && isLake ? [] : [{ key: "hi" as const, name: "impoundment", pts: top }, { key: "shore" as const, name: "shore wells", pts: dots, dots: true }])];
+      const lines: L.Line[] = [{ key: "lake", name: L.LAKE, pts: others }, ...(on === 2 && isLake ? [] : [{ key: "hi" as const, name: "HI", pts: top }, { key: "shore" as const, name: "shore wells", pts: dots, dots: true }])];
       const q = L.levelLines(name, lines, a, b, r ? mid(r) : null, isLake ? null : g.v!.known?.out ?? null);
       if (!q) { fig.replaceChildren(el("p", "said", "No level on record.")); return; }
       fig.innerHTML = q.svg;
@@ -823,7 +970,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
     };
     for (const [i, s] of spans.entries()) { const b = button(s[0], "", () => { on = i; for (const [k, q] of [...opts.children].entries()) q.setAttribute("aria-pressed", String(k === i)); draw(); }); b.removeAttribute("title"); b.setAttribute("aria-pressed", String(i === on)); opts.append(b); }
     const key = el("p", "tkey");
-    key.innerHTML = `<span><b class="lake"></b>Clear Lake</span><span><b class="hi"></b>impoundment</span><span><i class="shore"></i>wells by the shore, a round's middle</span>`;
+    key.innerHTML = `<span><b class="lake"></b>Clear Lake</span><span><b class="hi"></b>HI</span><span><i class="shore"></i>wells by the shore, a round's middle</span>`;
     box.append(dl, opts, fig, key);
     // what the wells beside the lake say of it
     let tell = () => {};
@@ -865,7 +1012,7 @@ export function attachGwater(engine: Engine, stream: Stream, compute: Compute, k
       box.append(addPart(name));
     }
     const acts = el("div", "acts");
-    acts.append(button("Levels CSV", "Every level on this card", () => cards.save(isLake ? "clear_lake_levels.csv" : "impoundment_levels.csv", isLake ? L.lakeCsv(rec.v!) : L.highCsv(all, by, log.v))));
+    acts.append(button("Levels CSV", "Every level on this card", () => cards.save(isLake ? "clear_lake_levels.csv" : "HI_levels.csv", isLake ? L.lakeCsv(rec.v!) : L.highCsv(all, by, log.v))));
     if (isLake && shore.length) acts.append(button("Wells beside it CSV", "Each reading of each well by the shore, against the lake that day", () => cards.save("wells_beside_clear_lake.csv", L.shoreCsv(shore))));
     if (isLake) { const a = el("a", "", "USGS page"); a.href = rec.v!.of; a.target = "_blank"; a.rel = "noopener noreferrer"; acts.append(a); }
     box.append(acts);

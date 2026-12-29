@@ -1,7 +1,7 @@
 /* The wells and the water: a well's card (its pipe and its water on one axis, what is in the water, what its ions make
    it), the bar the rounds are walked by, and every water on one Piper diagram. One accent, the water's own blue; what is
    over a level is the over colour, and the rest is quiet. */
-#card.hasgw, #gwbar, #piper { --w: #5cc1f2; --w-soft: rgb(92 193 242 / 0.16); --over: #ff6a4d; --mid: #f0b04a; --screen: #e2bb6c; --lake: #45b8a4; --hi: #f39a3e; --soil: #c4a67c; }
+#card.hasgw, #gwbar, #gwread, #piper { --w: #5cc1f2; --w-soft: rgb(92 193 242 / 0.16); --over: #ff6a4d; --mid: #f0b04a; --screen: #e2bb6c; --lake: #45b8a4; --hi: #f39a3e; --soil: #c4a67c; }
 
 /* ---- the card */
 #card .gw { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
@@ -213,12 +213,53 @@
 #gwbar .seg button:first-child { border-radius: 6px 0 0 6px; }
 #gwbar .seg button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
 #gwbar .close { border: 0; background: none; font-size: 20px; padding: 0 5px; color: var(--dim); }
-#gwbar .track { position: relative; height: 80px; margin-top: 6px; }
+#foot > #gwbar { position: relative; }
+#gwbar .help { width: 28px; padding: 0; border-radius: 50%; color: var(--dim); }
+/* (the numbers of the date: each in its line's colour, where the eye is already) */
+#gwbar .nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 9px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+#gwbar .nums > * { height: auto; margin: 0; padding: 7px 10px 7px 12px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: none; text-align: left; color: var(--text); min-width: 0; }
+#gwbar .nums > :first-child { border-left: 0; padding-left: 4px; }
+#gwbar .nums > button:hover { background: var(--ink-3); }
+#gwbar .nums :is(small, b, span) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#gwbar .nums small { font: 500 11px/1.3 var(--sans); color: var(--dim); }
+#gwbar .nums b { font: 600 19px/1.25 var(--display); font-variant-numeric: tabular-nums; }
+#gwbar .nums b i { margin-left: 4px; font: 400 12px/1 var(--sans); color: var(--dim); }
+#gwbar .nums span { min-height: 14px; font: 400 11px/1.3 var(--sans); color: var(--dim); font-variant-numeric: tabular-nums; }
+#gwbar .nums .hi :is(small, b) { color: var(--hi); }
+#gwbar .nums .lake :is(small, b) { color: #63cdb9; }
+#gwbar .nums .shore b { color: #d8f1fd; }
+#gwbar .track .hov { opacity: 0.75; }
+#gwbar .track .hov[hidden] { display: none; }
+#gwbar .track .tag { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; padding: 6px 9px 7px; border-radius: 7px; background: rgb(9 13 16 / 0.94); border: 1px solid var(--line-2); font: 12px/1.4 var(--sans); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#gwbar .track .tag[hidden] { display: none; }
+#gwbar .track .tag time { display: block; font-weight: 600; }
+#gwbar .track .tag p { display: flex; gap: 8px; margin: 0; }
+#gwbar .track .tag span { flex: 1 1 auto; color: var(--dim); }
+#gwbar .track .tag b { font-weight: 600; }
+#gwbar .track .tag small { align-self: center; color: var(--dim); font-size: 11px; }
+#gwbar .track .tag .hi b { color: var(--hi); }
+#gwbar .track .tag .lake b { color: #63cdb9; }
+#gwbar .says { position: absolute; right: 0; bottom: calc(100% + 8px); width: min(400px, 100%); max-height: 60vh; overflow-y: auto; margin: 0; padding: 12px 16px 14px; font: 13px/1.45 var(--sans); }
+#gwbar .says[hidden] { display: none; }
+#gwbar .says dt { margin-top: 9px; font-weight: 600; }
+#gwbar .says dt:first-child { margin-top: 0; }
+#gwbar .says dd { margin: 0; color: var(--dim); }
+/* ---- what is under the pointer on the water table */
+#gwread { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; max-width: 270px; padding: 8px 11px 9px; border-radius: 8px; background: rgb(9 13 16 / 0.92); border: 1px solid var(--line); border-left: 3px solid var(--w); font: 12px/1.45 var(--sans); color: var(--text); font-variant-numeric: tabular-nums; }
+#gwread[hidden] { display: none; }
+#gwread p { margin: 0; }
+#gwread .lead { display: flex; align-items: baseline; gap: 6px; }
+#gwread .lead b { font: 600 17px/1.3 var(--display); }
+#gwread :is(.lead span, .well) { color: var(--dim); }
+#gwread .sure { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+#gwread .rough { color: #f0b35a; }
+body:is(.quiet, .filming) #gwread { display: none; }
+#gwbar .track { position: relative; height: 96px; margin-top: 6px; }
 #gwbar .track svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #gwbar .track .cur { right: auto; width: 12px; will-change: transform; }
 #gwbar .track input { position: absolute; inset: 0 0 0 30px; width: calc(100% - 30px); height: 100%; margin: 0; opacity: 0; cursor: ew-resize; -webkit-appearance: none; appearance: none; touch-action: none; }
-#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 80px; }
-#gwbar .track input::-moz-range-thumb { width: 16px; height: 80px; border: 0; }
+#gwbar .track input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 96px; }
+#gwbar .track input::-moz-range-thumb { width: 16px; height: 96px; border: 0; }
 #gwbar .track:focus-within { outline: 2px solid var(--lidar); outline-offset: 2px; border-radius: 4px; }
 #gwbar .track .z { stroke: var(--line); }
 #gwbar .track .a { fill: var(--lake); fill-opacity: 0.16; }
@@ -238,15 +279,11 @@
 #gwbar .leg i { position: relative; flex: 1 1 0; height: 6px; border-radius: 3px; }
 #gwbar .leg em { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6); }
 #gwbar .leg small { font: 11px/1 var(--sans); }
-#gwbar > header p i { font-style: normal; font-weight: 600; }
-#gwbar > header p .hi { color: var(--hi); }
-#gwbar > header p .lake { color: #63cdb9; }
-#gwbar > header p .shore { color: #d8f1fd; }
 #gwbar .leg .key { margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--line); font: 11px/1.2 var(--sans); white-space: nowrap; }
 #gwbar .leg .key[hidden] { display: none; }
 #gwbar .leg .key b { display: inline-block; width: 16px; height: 2px; margin: 0 6px 3px 10px; background: #9edbfa; }
 #gwbar .leg .key b.rim { margin-left: 0; background: #ff7a14; }
 #gwbar.only :is(.leg, .seg, .flow, .round) { display: none; }
 #gwbar.busy .play { animation: gwbusy 0.9s ease-in-out infinite alternate; }
-@media (max-width: 600px) { #gwbar .round, #gwbar .leg .key { display: none; } #gwbar .track, #gwbar .track input::-webkit-slider-thumb { height: 64px; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 96px); } #gwbar > header .close { order: 1; } #gwbar .seg, #gwbar .flow { order: 2; } }
+@media (max-width: 600px) { #gwbar .leg :is(.key, small) { display: none; } #gwbar .nums { grid-template-columns: 1fr 1fr; } #gwbar .nums > * { padding: 5px 8px; } #gwbar .nums > :nth-child(3) { border-left: 0; padding-left: 4px; } #gwbar .nums > :nth-child(n + 3) { border-top: 1px solid var(--line); } #gwbar .nums b { font-size: 17px; } #gwbar .nums p { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; } #gwbar .nums p b { flex: none; font-size: 14px; } #gwbar .nums p span { display: none; } #gwbar .nums p small { white-space: normal; } #gwbar .track, #gwbar .track input::-webkit-slider-thumb { height: 64px; } #gwbar > header { flex-wrap: wrap; } #gwbar > header p { flex-basis: calc(100% - 96px); } #gwbar > header .close { order: 1; } #gwbar :is(.seg, .flow, .round, .help) { order: 2; } #gwbar .help { margin-left: auto; } #gwbar .says { max-height: 44vh; } }
 @media (prefers-reduced-motion: reduce) { #gwbar *, #piper *, #card .gw * { transition: none !important; } #gwbar.busy .play { animation: none; } }

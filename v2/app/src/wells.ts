@@ -90,7 +90,7 @@ export function besides(gw: Groundwater, d0: number, d1: number): Beside[] {
     const all: [number, number][] = [...w.levels, ...(gw.known?.name === w.name ? gw.known.levels.map(l => [l.day, l.z] as [number, number]) : [])].filter(p => p[0] >= d0 - 40 && p[0] <= d1 + 40).sort((a, b) => a[0] - b[0]);
     const by = new Map<number, [number, number][]>();
     for (const p of all) { const m = Math.floor(p[0] / 30.44); const q = by.get(m); if (q) q.push(p); else by.set(m, [p]); }
-    return { name: w.name === "Clear Lake" ? "Clear Lake" : "impoundment", key: w.name === "Clear Lake" ? "lake" : "hi", pts: [...by.values()].map(q => q[q.length >> 1]!) };
+    return { name: w.name === "Clear Lake" ? "Clear Lake" : "HI", key: w.name === "Clear Lake" ? "lake" : "hi", pts: [...by.values()].map(q => q[q.length >> 1]!) };
   }).filter(b => b.pts.length > 0);
 }
 

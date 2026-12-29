@@ -2720,6 +2720,9 @@ impl Engine {
         }
         self.stats[20] = (!flowing && self.still < self.stills) as u32 as f64;
         // this frame's names
+        if let Some(n) = self.water.line_names() {
+            self.layers.line_names = n;
+        }
         self.stats[12] = match self.world.as_ref() {
             Some(w) => self.layers.place_labels(&self.device, &self.queue, &self.rig.cam, self.rig.size(), self.rig.cam.ft_per_px() * self.scale, self.cfg.z_scale, &Lands(&w.sources, self.cfg.z_scale)) as f64,
             None => 0.0,

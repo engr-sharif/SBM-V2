@@ -31,6 +31,9 @@ pub struct Label {
     pub gap: f32,
     /// Greater is kept first.
     pub priority: f32,
+    /// 0: a name of its own. Otherwise the line it is one of the names of: a line is named again only a good way along
+    /// it, and no two lines are named side by side.
+    pub line: u32,
 }
 
 /// A label that is shown: which one, and the centre of its box, pixels.
@@ -42,6 +45,9 @@ pub struct Placed {
 
 /// Pixels kept clear between two labels.
 const PAD: f32 = 3.0;
+/// Pixels between the names of two lines, and between two names of one.
+const LINES_APART: f32 = 84.0;
+const AGAIN: f32 = 300.0;
 /// Side of the collision grid's cells, pixels.
 const CELL: f32 = 96.0;
 
@@ -91,12 +97,16 @@ pub fn place(labels: &[Label], cam: &Camera, size: DVec2, shown: &[bool], most: 
     for b in blocked {
         add(&mut grid, *b);
     }
+    let mut lines: Vec<(u32, [f32; 2])> = Vec::new();
     let mut out = Vec::new();
     for c in cands {
         if out.len() >= most {
             break;
         }
         let l = &labels[c.i as usize];
+        if l.line > 0 && lines.iter().any(|(n, q)| (q[0] - c.p[0]).hypot(q[1] - c.p[1]) < if *n == l.line { AGAIN } else { LINES_APART }) {
+            continue;
+        }
         let (hw, hh) = (l.size[0] * 0.5, l.size[1] * 0.5);
         // where it may stand, in the order tried
         let beside = [[hw + l.gap, 0.0], [-hw - l.gap, 0.0], [0.0, -hh - l.gap], [0.0, hh + l.gap]];
@@ -112,6 +122,9 @@ pub fn place(labels: &[Label], cam: &Camera, size: DVec2, shown: &[bool], most: 
             let clear = (j0..=j1).all(|j| (i0..=i1).all(|i| grid[j * gw + i].iter().all(|o| !(b[0] < o[2] && o[0] < b[2] && b[1] < o[3] && o[1] < b[3]))));
             if clear {
                 add(&mut grid, b);
+                if l.line > 0 {
+                    lines.push((l.line, c.p));
+                }
                 out.push(Placed { label: c.i, centre });
                 break;
             }
@@ -130,7 +143,7 @@ mod tests {
         Camera { target: DVec3::new(5000.0, 5000.0, 100.0), azimuth: 0.0, elevation: FRAC_PI_2, range: 1000.0, aspect: 1.6, viewport_h: 900.0 }
     }
     fn label(x: f64, y: f64, priority: f32) -> Label {
-        Label { at: DVec3::new(x, y, 100.0), size: [60.0, 14.0], gap: 0.0, priority }
+        Label { at: DVec3::new(x, y, 100.0), size: [60.0, 14.0], gap: 0.0, priority, line: 0 }
     }
 
     #[test]
@@ -185,7 +198,7 @@ mod tests {
     fn a_point_s_name_stands_beside_it_where_there_is_room_and_nothing_goes_under_a_panel() {
         let c = cam();
         let ft = c.ft_per_px();
-        let well = |x: f64, y: f64| Label { at: DVec3::new(x, y, 100.0), size: [60.0, 14.0], gap: 8.0, priority: 1.0 };
+        let well = |x: f64, y: f64| Label { at: DVec3::new(x, y, 100.0), size: [60.0, 14.0], gap: 8.0, priority: 1.0, line: 0 };
         // one well: its name to the right, clear of the symbol
         let p = place(&[well(5000.0, 5000.0)], &c, SIZE, &[], 100, &[]);
         assert_eq!(p[0].centre, [720.0 + 30.0 + 8.0, 450.0]);

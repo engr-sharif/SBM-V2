@@ -31,6 +31,14 @@ export const LOGGED: { key: string; name: string; unit: string; dp: number; of(r
 ];
 export const lakeLevels = (r: LakeRecord): Level[] => { const d0 = Date.parse(r.first) / 86400000; return r.h.flatMap((h, i) => (h === null ? [] : [[d0 + i, Math.round(r.zero * 100 + h) / 100] as Level])); };
 
+/** The reading nearest a day, no farther from it than so many days (of two as near, the earlier). */
+export function nearLevel(v: readonly Level[], day: number, within: number): Level | null {
+  let [a, b] = [0, v.length];
+  while (a < b) { const m = (a + b) >> 1; if (v[m]![0] < day) a = m + 1; else b = m; }
+  const [p, q] = [v[a - 1], v[a]], best = p && (!q || day - p[0] <= q[0] - day) ? p : q;
+  return best && Math.abs(best[0] - day) <= within ? best : null;
+}
+
 // ------------------------------------------------------------ the readings added here
 
 /** Lines of a date and a level, as they are typed or pasted from a sheet: what was read of them, and what was not, with why.

@@ -8,15 +8,32 @@
 //! between two rounds only numbers change. Nothing is drawn, or kept on the
 //! GPU, until it has been handed over; and nothing here asks for a frame.
 
-use crate::layers;
+use crate::layers::{self, LineName};
 use crate::Engine;
 use bytemuck::{Pod, Zeroable};
 use sbmm_core::columns::{self, Columns};
-use sbmm_core::glam::DVec2;
-use sbmm_core::wells::{self, Pair, Well};
+use sbmm_core::glam::{DVec2, DVec3};
+use sbmm_core::wells::{self, interval, Pair, Well};
 use wasm_bindgen::prelude::*;
 
 /// The layer of the table, and what the wells' layer's id begins with (it ends in how many there are).
+/// The names a contour can have: the elevations it can be of, a half foot apart, and then the depths, a foot apart.
+const LOWEST: f64 = 1290.0;
+const LEVELS: u32 = 240;
+const DEPTHS: u32 = 200;
+const TEXTS: u32 = LEVELS + DEPTHS;
+fn text(n: u32) -> String {
+    if n >= LEVELS {
+        return format!("{} ft down", n - LEVELS + 1);
+    }
+    let z = LOWEST + n as f64 * 0.5;
+    if z.fract() == 0.0 { format!("1,{:03.0}", z - 1000.0) } else { format!("1,{:05.1}", z - 1000.0) }
+}
+fn text_of(depth: bool, level: f64) -> Option<u32> {
+    let n = if depth { level - 1.0 } else { (level - LOWEST) * 2.0 };
+    (n >= 0.0 && n.fract() == 0.0 && n < if depth { DEPTHS } else { LEVELS } as f64).then_some(n as u32 + if depth { LEVELS } else { 0 })
+}
+
 pub const TABLE: &str = "invest/water_table";
 pub const WELLS: &str = "invest/monitoring_wells";
 
@@ -101,6 +118,11 @@ pub struct Water {
     colour: [f32; 3],
     /// Whether the ways the water goes are drawn.
     arrows: bool,
+    /// How far apart the contours are and which are heavy, feet, as last drawn; whether they are named; and what their
+    /// names were last laid out for.
+    lines: (f64, f64),
+    named: bool,
+    named_for: Option<(u64, bool, bool)>,
     /// The ground is cut open to show a standing section's wall.
     pub walled: bool,
     /// Drawn this frame: the table; what the ground hides of the wells.
@@ -188,6 +210,9 @@ impl Water {
             ways: None,
             colour: [0.0, 1318.0, 1350.0],
             arrows: true,
+            lines: (2.0, 10.0),
+            named: false,
+            named_for: None,
             walled: false,
             shown: false,
             ghosted: false,
@@ -229,13 +254,13 @@ impl Water {
         self.shown = table > 0.0 && self.sheet.is_some();
         if let Some(s) = self.sheet.as_ref().filter(|_| self.shown) {
             let p = &s.pair;
-            // contours a foot apart where a foot of them can be read, two, or five
-            let iv = if ft_px < 0.6 { 1.0 } else if ft_px < 3.0 { 2.0 } else { 5.0 };
+            self.lines = interval(self.colour[0] > 0.5, ft_px);
             let u = Uniform {
                 at: [(p.x0 - origin[0]) as f32, (p.y0 - origin[1]) as f32, p.cell as f32, p.mix],
                 size: [p.nx as f32, p.ny as f32, table, self.colour[0]],
-                walled: [self.walled as u32 as f32, 0.0, 0.0, 0.0],
-                scale: [self.colour[1], self.colour[2], iv, 0.0],
+                // (smooth lines take sixteen readings of the lattice a pixel: from so far that a cell of it is a few pixels, none could be told from its straight ones)
+                walled: [self.walled as u32 as f32, self.lines.1 as f32, (p.cell > 5.0 * ft_px) as u32 as f32, 0.0],
+                scale: [self.colour[1], self.colour[2], self.lines.0 as f32, 0.0],
             };
             if u != self.was {
                 self.was = u;
@@ -295,6 +320,24 @@ impl Water {
         if self.ghosted {
             self.pipes_in(pass, &self.wells_ghost, &self.wells_ghost_bind);
         }
+    }
+
+    /// The names the contours could have, when what they would be is not what it was: worked out again only as the round,
+    /// what the lines are of, or how far apart they are changes; the ones on the view are chosen each frame.
+    pub fn line_names(&mut self) -> Option<(Vec<LineName>, f64)> {
+        let depth = self.colour[0] > 0.5;
+        let on = self.named && self.shown;
+        let now = on.then_some((self.lines.0.to_bits(), depth, true));
+        if now == self.named_for {
+            return None;
+        }
+        self.named_for = now;
+        let (iv, heavy) = self.lines;
+        let Some(s) = self.sheet.as_ref().filter(|_| on) else { return Some((Vec::new(), iv)) };
+        // near enough one another along a line that wherever it crosses the view there is one on it
+        let apart = (iv * if depth { 12.0 } else { 40.0 }).clamp(40.0, 160.0);
+        let all = s.pair.marks(depth, iv, apart);
+        Some((all.into_iter().filter_map(|m| Some(LineName { at: DVec3::new(m.x, m.y, m.z), along: DVec2::from(m.along), text: text_of(depth, m.level)?, fall: m.fall as f32, heavy: (m.level / heavy).fract().abs() < 1e-6 })).collect(), iv))
     }
 
     /// Whether there are ways for light to run down.
@@ -441,6 +484,10 @@ impl Engine {
         }
         let s = self.water.sheet.as_mut().expect("made above");
         s.pair = pair;
+        // (whatever they were named for, it was not this)
+        self.water.named_for = Some((0, false, false));
+        self.name_lines();
+        let s = self.water.sheet.as_mut().expect("made above");
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &s.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&s.pair.texels()),
@@ -502,16 +549,64 @@ impl Engine {
         serde_json::json!({
             "wells": p.map_or(0, |p| p.wells.len()), "drawn": p.map_or(0, |p| p.drawn), "prisms": p.map_or(0, |p| p.count), "known": p.map_or(0, |p| p.level.iter().flatten().count()),
             "ghost": self.water.ghosted, "table": self.water.shown, "nodes": self.water.sheet.as_ref().map_or(0, |s| s.pair.nx * s.pair.ny), "mix": self.water.sheet.as_ref().map_or(0.0, |s| s.pair.mix),
+            "lines": self.water.lines.0, "heavy": self.water.lines.1,
             "ways": if self.water.goes() { self.water.ways.as_ref().map_or(0, |w| w.lines) } else { 0 },
         })
         .to_string()
     }
 
-    /// Names that stand at an elevation of their own, for the groundwater: `contours` or `wells` (each its own, and an
-    /// empty list takes it away): `[[x, y, elevation, name]…]`.
-    pub fn set_water_names(&mut self, what: &str, json: &str) -> bool {
-        let id = if what == "wells" { layers::WELL_NAMES } else { layers::WATER_NAMES };
-        let Some(i) = self.layers.find(id) else { return false };
+    /// Every name a contour can have, once: the picture of them is the same for every round and however near they are
+    /// looked at. Which of them are on the view, and where, is each frame's (`Layers::place_labels`).
+    fn name_lines(&mut self) {
+        let Some(i) = self.layers.find(layers::WATER_NAMES).filter(|&i| self.layers.loaded(i).is_none_or(|n| n == 0)) else { return };
+        let mut g = sbmm_core::vector::VectorLayer::default();
+        for n in 0..TEXTS {
+            // (they have no place of their own: the lines' are handed over apart)
+            g.push_point(0, &text(n), [0.0, 0.0]);
+        }
+        self.layers.install_at(&self.device, i, g, vec![None; TEXTS as usize]);
+    }
+
+    /// Whether the contours are named: not while the date moves.
+    pub fn set_water_lines(&mut self, on: bool) {
+        self.dirty |= self.water.named != on;
+        self.water.named = on;
+    }
+
+    /// The water table where the pointer is on it — not on the ground over it — as `water_at` says it, after where
+    /// that is: `[x, y, elevation, feet of fall a foot, the compass way it falls, the ground there]`; empty where the
+    /// table is not drawn under the pointer.
+    pub fn water_under(&self, px: f64, py: f64) -> Vec<f64> {
+        let (o, d) = self.rig.cam.ray(DVec2::new(px, py), self.rig.size());
+        let zs = self.cfg.z_scale as f64;
+        if !self.water.shown || d.z > -1e-4 {
+            return Vec::new();
+        }
+        // it is nearly level: from where the ray meets the level it was last found at, in a few steps
+        let mut z = 0.5 * (self.water.colour[1] + self.water.colour[2]) as f64;
+        if self.water.colour[0] > 0.5 || !(1000.0..2000.0).contains(&z) {
+            z = 1330.0;
+        }
+        let mut found = None;
+        for _ in 0..40 {
+            let p = o + d * ((z * zs - o.z) / d.z);
+            let Some(a) = self.water.at(p.x, p.y) else { found = None; break };
+            let off = a.z - z;
+            found = Some((p, off));
+            if off.abs() < 1e-3 {
+                break;
+            }
+            z += off * 0.8;
+        }
+        let Some((p, _)) = found.filter(|f| f.1.abs() < 0.05) else { return Vec::new() };
+        let at = self.water_at(p.x, p.y);
+        if at.is_empty() { at } else { [vec![p.x, p.y], at].concat() }
+    }
+
+    /// Names that stand at an elevation of their own, for the wells (an empty list takes them away):
+    /// `[[x, y, elevation, name]…]`.
+    pub fn set_water_names(&mut self, json: &str) -> bool {
+        let Some(i) = self.layers.find(layers::WELL_NAMES) else { return false };
         let v: Vec<(f64, f64, f64, String)> = serde_json::from_str(if json.is_empty() { "[]" } else { json }).unwrap_or_default();
         let mut g = sbmm_core::vector::VectorLayer::default();
         let mut z = Vec::new();
